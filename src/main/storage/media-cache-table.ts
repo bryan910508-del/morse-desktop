@@ -16,6 +16,8 @@ export type MediaCacheCommand =
   | { kind: 'media-cache-write'; key: string; data: Uint8Array }
   | { kind: 'media-cache-usage' }
   | { kind: 'media-cache-clear' }
+  // B371: a streamed video's kept slices, once they are stale or the whole file is kept.
+  | { kind: 'media-cache-delete'; keys: string[] }
 
 export const maxMediaCacheBytes = 1024 * 1024 * 1024
 export const maxMediaCacheEntries = 20000
@@ -86,6 +88,12 @@ export class MediaCacheStore {
         return (db.prepare('SELECT COALESCE(SUM(size),0) AS bytes FROM media_files').get() as { bytes: number }).bytes
       case 'media-cache-clear':
         this.clear(); return null
+      case 'media-cache-delete': {
+        if (!Array.isArray(command.keys) || command.keys.length > 256) throw new Error('Invalid media cache keys')
+        const remove = db.prepare('DELETE FROM media_files WHERE key=?')
+        db.transaction(() => { for (const key of command.keys) remove.run(validKey(key)) })()
+        return null
+      }
     }
   }
   private evict(db: Database.Database): void {

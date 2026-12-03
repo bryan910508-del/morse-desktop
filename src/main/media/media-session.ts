@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { rangeResponse } from './range-response'
+import { writeOnce } from './shared-downloads'
 import { open, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { MediaReady, MediaRequest } from '../../shared/media'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { safeFileName, type MediaResource } from './media-document'
 import { restoreFile } from './compression'
-import { downloadMedia, MediaFailure } from './download-media'
+import { downloadMedia, MediaFailure, storageRange } from './download-media'
+import { RangedVideo } from './ranged-video'
 import { mediaCacheFor } from '../accounts/media-cache'
 import { tr } from '../../shared/i18n'
+import { maxReceivedMediaBytes } from '../../shared/media-limits'
 import { markDownloaded } from '../platform/zone-mark'
 
 interface OwnedMedia {
@@ -20,6 +23,8 @@ interface OwnedMedia {
   bytes: Buffer | null
   mime: string
   ready: MediaReady | null
+  // B371: an ordinary video playing while it downloads; its bytes come from here until it is whole.
+  ranged: RangedVideo | null
 }
 
 function format(bytes: Buffer, resource: MediaResource): { mime: string; presentation: MediaReady['presentation']; extension: string } {
@@ -68,7 +73,7 @@ export class MediaSession {
   clear(requestId?: string): void {
     if (!this.selected || (requestId && this.selected.request.requestId !== requestId)) return
     const owner = this.selected
-    this.selected = null; owner.abort.abort(); owner.bytes?.fill(0); owner.bytes = null; owner.ready = null
+    this.selected = null; owner.abort.abort(); owner.ranged?.close(); owner.ranged = null; owner.bytes?.fill(0); owner.bytes = null; owner.ready = null
   }
   async close(): Promise<void> {
     this.closed = true; this.clear()
@@ -81,7 +86,7 @@ export class MediaSession {
     this.clear()
     const resource = this.resolve(chatId, request)
     if (this.closed || !resource?.summary.available || !resource.path) throw new MediaFailure(tr('현재 메시지에서 열 수 있는 첨부를 확인하지 못했습니다.'))
-    const owner: OwnedMedia = { chatId, request, resource, abort: new AbortController(), token: randomUUID(), bytes: null, mime: '', ready: null }
+    const owner: OwnedMedia = { chatId, request, resource, abort: new AbortController(), token: randomUUID(), bytes: null, mime: '', ready: null, ranged: null }
     this.selected = owner
     const task = this.download(owner).then(result => { this.requireCurrent(owner); return result }).catch(error => {
       const cancelled = owner.abort.signal.aborted || this.credentials.signal.aborted
@@ -108,10 +113,27 @@ export class MediaSession {
       else { try { format(stored, owner.resource); bytes = stored } catch { stored.fill(0) } }
       if (bytes) this.progress(owner.request.requestId, bytes.length, bytes.length)
     }
+    // B371 §7-3: an ordinary video whose first box is ftyp plays while it downloads; anything else is downloaded whole.
+    // Release review 0.241.54 #1: only under the received-media cap, as a channel post's and a story's — over it, the whole
+    // download refuses it as before (download-media.ts), not a stream that holds the whole object in memory once it is in.
+    if (!bytes && owner.resource.streamable && cache) {
+      const ranged = new RangedVideo(this.credentials, path, storageRange(this.credentials, path), cache, () => this.requireCurrent(owner))
+      let streams = false
+      try { streams = await ranged.start() === 'stream' && ranged.total < maxReceivedMediaBytes } catch (error) { ranged.close(); if (!this.current(owner)) throw error }
+      if (streams) {
+        this.requireCurrent(owner)
+        owner.ranged = ranged; owner.mime = ranged.mime
+        this.progress(owner.request.requestId, ranged.total, ranged.total)
+        owner.ready = { requestId: owner.request.requestId, presentation: 'video', url: `morse://app/__media/${owner.token}`,
+          name: safeFileName(owner.resource.summary.name + (ranged.mime === 'video/quicktime' ? '.mov' : '.mp4')), size: ranged.total }
+        return owner.ready
+      }
+      ranged.close()
+    }
     if (!bytes) {
       bytes = await downloadMedia(this.credentials, owner.resource, signal, () => this.requireCurrent(owner),
         (loaded, total) => this.progress(owner.request.requestId, loaded, total))
-      if (this.current(owner)) cache?.write(path, bytes)
+      if (this.current(owner)) writeOnce(cache, path, bytes)
     }
     if (!this.current(owner)) { bytes.fill(0); this.requireCurrent(owner) }
     owner.bytes = bytes
@@ -134,16 +156,18 @@ export class MediaSession {
   response(token: string, request: Request): Response {
     this.prune()
     const owner = this.selected
-    if (!owner?.bytes || !owner.ready || owner.token !== token || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 403 })
-    return rangeResponse(owner.bytes, owner.mime, request)
+    if ((!owner?.bytes && !owner?.ranged) || !owner.ready || owner.token !== token || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 403 })
+    return owner.bytes ? rangeResponse(owner.bytes, owner.mime, request) : owner.ranged!.response(request)
   }
 
   async save(requestId: string, choose: (name: string) => Promise<string | null>): Promise<boolean> {
     if (this.saving) throw new MediaFailure(tr('저장 위치를 선택 중입니다.'))
     const owner = this.selected
-    if (!owner?.ready || !owner.bytes || owner.request.requestId !== requestId) throw new MediaFailure(tr('첨부를 먼저 열어 주세요.'))
+    if (!owner?.ready || (!owner.bytes && !owner.ranged) || owner.request.requestId !== requestId) throw new MediaFailure(tr('첨부를 먼저 열어 주세요.'))
     this.requireCurrent(owner); this.saving = true
     try {
+      // B371: a video still playing from its parts is completed first (the rest is fetched, checked and kept whole).
+      if (!owner.bytes) owner.bytes = await owner.ranged!.finish()
       const destination = await choose(owner.ready.name)
       if (!destination) return false
       this.requireCurrent(owner)

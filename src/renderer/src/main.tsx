@@ -22,6 +22,7 @@ import { installTapRecorder } from './app/tap-recorder'
 import { drawAppBadge } from './app/app-badge-image'
 import { showProblemReportBox } from './settings/problem-report-box'
 import { accountSettled, CrashNotice, crashNoticeWait } from './app/crash-notice'
+import { takeForgottenAccounts } from './app/account-window-values'
 
 function takeOpenLink(): void {
   void window.morse.takeOpenLink().then(url => {
@@ -75,6 +76,8 @@ function App() {
   }, [account])
   // A morse:// or talky:// link opens like the same link pressed in a message, once an account is open.
   useEffect(() => { if (ready && account) takeOpenLink() }, [ready, account])
+  // B594 덧: accounts that left for good while this window was not listening (a fresh window, a reload).
+  useEffect(() => { if (ready) takeForgottenAccounts() }, [ready])
   // 0.241.36: the last run ended without quitting — said once, with the logs folder for an inquiry (tdesktop asks at
   // the next launch too, core/crash_report_window.cpp; nothing is sent from here).
   // F-ST-004 B (contract §7-1 2): the notice offers «문제 보고» (R12); the box opens only when pressed. Signed out,
@@ -96,6 +99,7 @@ function App() {
     } else if (event.type === 'error') controller.toast(event.message, 'error')
     else if (event.type === 'attachment-preparing' && event.active) controller.toast(tr('동영상을 압축하고 있어요…'))
     else if (event.type === 'open-link' && desktop.value?.activeAccountUid) takeOpenLink()
+    else if (event.type === 'accounts-forgotten') takeForgottenAccounts()
     else if (event.type === 'full-screen') document.documentElement.dataset.fullScreen = String(event.value)
     // B348: the Windows taskbar overlay is drawn here and handed back to the main process.
     // B348: a picture that could not be drawn is told by its error's name (badge-check.log), not dropped here.

@@ -16,6 +16,8 @@ export class DiscussionAvatars {
   private loading = new Set<string>()
   private locked = false
   private closed = false
+  // B590 ③: set by the unlock until the rows' pictures are asked for again (resume, or the next list).
+  private resumePending = false
   private readonly photos: ChannelImages
 
   constructor(private readonly auth: ReadCredentials, private readonly changed: () => void) {
@@ -31,7 +33,8 @@ export class DiscussionAvatars {
   setVisible(channelIds: string[]): void {
     if (this.closed || this.locked) return
     const ids = [...new Set(channelIds)].slice(0, maxChannels)
-    if (ids.length !== this.wanted.length || ids.some((id, index) => id !== this.wanted[index])) {
+    if (this.resumePending || ids.length !== this.wanted.length || ids.some((id, index) => id !== this.wanted[index])) {
+      this.resumePending = false
       this.wanted = ids
       for (const id of [...this.docs.keys()]) if (!ids.includes(id)) this.docs.delete(id)
       this.photos.setVisible(ids.filter(id => this.docs.has(id)))
@@ -59,10 +62,23 @@ export class DiscussionAvatars {
     if (this.closed || this.locked) return null
     try { return this.photos.snapshot(channelId) } catch { return null }
   }
+  // B590 ③: the lock takes the pictures out of memory and stops the reads, but keeps the channel documents already read
+  // and the rows they belong to (public channel documents; document() and snapshot() give nothing while locked), so the
+  // unlock draws the rows again without reading every channel over the network first.
   setLocked(locked: boolean): void {
     if (this.locked === locked) return
     this.locked = locked
-    if (locked) this.pause()
+    if (locked) { this.loading.clear(); this.photos.clear(); this.reader?.close(); this.reader = null }
+    else this.resumePending = this.wanted.length > 0
+  }
+  // The pictures the rows draw now (the session keeps their addresses across the lock).
+  drawnPictures(): string[] { return this.closed || this.locked ? [] : this.photos.drawnRaws(this.wanted) }
+  // Unlocked and the pictures back in memory: the rows ask for them again, from memory or the cache file.
+  resume(): void {
+    if (this.closed || this.locked || !this.resumePending) return
+    this.resumePending = false
+    this.photos.setVisible(this.wanted.filter(id => this.docs.has(id)))
+    this.changed()
   }
   pause(): void {
     this.wanted = []; this.docs.clear(); this.loading.clear()

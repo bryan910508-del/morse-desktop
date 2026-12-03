@@ -88,13 +88,13 @@ export class PeerStoryVideo {
     if (this.closed || prepared.ownerId === this.uid || prepared.story.mediaType !== 'video' || prepared.story.audio !== (paired ? 'attached' : 'none') || !prepared.video || (paired && !prepared.audio)) throw new Error(tr('현재 영상 스토리를 다시 선택해 주세요.'))
     return prepared
   }
-  private viewer(request: PeerStoryVideoRequest, prepared: PeerStoryDetail, valid: () => void, changed: () => void): OwnStoryVideo {
+  private viewer(request: PeerStoryVideoRequest, prepared: PeerStoryDetail, valid: () => void, changed: () => void, whole = false): OwnStoryVideo {
     const { ownerId, storyPath } = prepared
     return new OwnStoryVideo(ownerId, this.auth, current => {
       this.auth.signal.throwIfAborted(); valid()
       if (!same(current, request) || current.mode !== request.mode) throw new Error(tr('영상 선택이 변경되었습니다.'))
       return this.prepared(request).story
-    }, changed, { prefix: '__peer-story-video', cache: this.cache, address: () => { const current = this.prepared(request); return { path: current.video, audioPath: request.mode === 'with-audio' ? current.audio : null } }, gone: () => this.gone(storyPath) })
+    }, changed, { prefix: '__peer-story-video', cache: this.cache, address: () => { const current = this.prepared(request); return { path: current.video, audioPath: request.mode === 'with-audio' ? current.audio : null } }, gone: () => this.gone(storyPath), whole })
   }
   get snapshot(): PeerStoryVideoSnapshot | null {
     const selected = this.selected
@@ -118,7 +118,8 @@ export class PeerStoryVideo {
   preload(input: unknown): Promise<void> {
     const request = peerStoryVideoRequest(input), prepared = this.prepared(request)
     if (this.cache.has(storyMediaKey(prepared.ownerId, request.storyId, request.version, `video:${request.mode}:${prepared.story.privacy}`))) return Promise.resolve()
-    const viewer = this.viewer(request, prepared, () => { if (this.closed) throw new Error(tr('영상 선택이 변경되었습니다.')) }, () => {})
+    // B371 2판: the preloader fetches the video whole into the memory cache, as before; the viewer streams.
+    const viewer = this.viewer(request, prepared, () => { if (this.closed) throw new Error(tr('영상 선택이 변경되었습니다.')) }, () => {}, true)
     return viewer.load(request).finally(() => void viewer.close())
   }
   response(token: string, request: Request, audio = false): Response {

@@ -126,6 +126,12 @@ export class DialogAvatars {
     }
     return [...raws]
   }
+  // B590: the rows on screen, by id — the lock keeps them with drawnPictures, so the unlock can draw them in its first frame.
+  visibleIds(): string[] { return [...this.wanted] }
+  // B590: unlocked, once the pictures are back in memory, the rows that were on screen get their entries again — each
+  // attaches its picture from memory at once (GroupPhoto.attach, DirectAvatar.refresh) — so the first list after the
+  // unlock draws them. A list the window has already sent since the unlock stands.
+  restoreVisible(ids: string[]): void { if (!this.closed && !this.wanted.length && ids.length) this.setVisible(ids) }
   clear(): void {
     this.wanted = []; this.retained = []
     for (const entry of this.entries.values()) void entry.photo.close()

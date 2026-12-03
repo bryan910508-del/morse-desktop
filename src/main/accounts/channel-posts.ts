@@ -23,7 +23,7 @@ import { channelPostLikeState } from './channel-post-like-state'
 import { ChannelListUnavailable } from './channel-list-availability'
 import { ChannelPostMediaSession } from './channel-post-media'
 import type { ChannelPostMediaRequest } from '../../shared/channel-post-media'
-import { channelPostMedia, channelPostRevision } from '../media/channel-post-media-document'
+import { channelPostMedia, channelPostMediaPath, channelPostRevision } from '../media/channel-post-media-document'
 import { ChannelPostPictures, type PictureSource } from './channel-post-pictures'
 import type { ChannelPostsRequest, ChannelPostsSnapshot, ChannelPostText } from '../../shared/channel-posts'
 import { comparePosition, type MessagePosition } from '../../shared/model'
@@ -152,10 +152,10 @@ export class ChannelPosts {
     if (!value || value.status !== 'ready' || value.requestId !== request.requestId || value.channelId !== request.channelId) throw new Error('Post selection unavailable')
     const scope = this.validate(request.channelId)
     const doc = this.rows.get(`${documents}/channels/${request.channelId}/posts/${request.postId}`)
-    if (!doc || channelPostRevision(doc) !== request.revision) throw new Error('Post changed')
+    // B566: a like or a new comment count does not close what is open (channelPostMediaPath).
+    if (!doc) throw new Error('Post changed')
     decodeChannelPost(doc, request.channelId, scope, this.uid)
-    const item = channelPostMedia(doc, request.channelId).items[request.index]
-    const path = request.presentation === 'video' ? item?.videoPath : item?.path
+    const path = channelPostMediaPath(doc, request.channelId, request.index, request.presentation)
     if (!path) throw new Error('Post media unavailable')
     return path
   }

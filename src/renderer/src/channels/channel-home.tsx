@@ -18,6 +18,7 @@ import { openChannelOrPreview as openChannel } from './channel-discovery-box'
 import { ChannelStoryRing, showChannelStoryComposer, useChannelStoryVisibility } from './channel-stories'
 import { locale, tr } from '../../../shared/i18n'
 import { subscriberCountText } from '../../../shared/channel-subscriber-count'
+import { channelFeedAspect, type ChannelFeedView } from '../../../shared/photo-sizes'
 import { commentCountFor, editView, enqueueChannelOperation, likeView, removedPosts, useChannelOperations, useCommentNudges } from './channel-operations'
 
 const noChannels: ChannelHomeChannel[] = []
@@ -35,10 +36,8 @@ function relativeTime(time: number, now = Date.now()): string {
   if (seconds < 604800) return tr('{0}일 전', [Math.floor(seconds / 86400)])
   return new Intl.DateTimeFormat(locale(), { month: 'short', day: 'numeric' }).format(time)
 }
-// MorseChannelFeedPreviewAspect: a picture between 3:4 and 1.91:1.
-function aspect(width: number, height: number): number {
-  return width > 0 && height > 0 ? Math.min(Math.max(width / height, 3 / 4), 1.91) : 1
-}
+// MorseChannelFeedPreviewAspect: a picture between 3:4 and 1.91:1 (shared with main's choice of a server copy, B364).
+const aspect = channelFeedAspect
 
 function ChannelAvatar({ channel, size }: { channel: Pick<ChannelHomeChannel, 'id' | 'name' | 'avatar'>; size: number }) {
   return <PeerAvatar id={channel.id} name={channel.name || tr('채널')} image={channel.avatar} size={size} kind="channel" surface="channels" />
@@ -251,14 +250,27 @@ export function ChannelHome({ accountUid, query }: { accountUid: string; query: 
   const home = useDesktop(state => state?.channelHome ?? null)
   const exploring = useUi(state => state.channelExplore) || Boolean(query.trim())
   useEffect(() => retainChannels(accountUid), [accountUid])
+  const scroll = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    void window.morse.openChannelHome(accountUid).catch(() => {})
-    const visible = (): void => { if (!document.hidden) void window.morse.openChannelHome(accountUid).catch(() => {}) }
+    // B364: the feed's width in CSS px and the screen's pixel ratio, so main fetches the smallest server copy that fills
+    // a post's picture. The list's own width when it is there, else the column's (a little wider: never too small). A
+    // feed that grows by more than a tenth says so again; what is already drawn stays.
+    let said = 0
+    const view = (): ChannelFeedView | undefined => {
+      const element = scroll.current, list = element?.querySelector('.channel-home-list')
+      const width = (list ?? element)?.getBoundingClientRect().width ?? 0
+      return width > 0 ? { width, scale: window.devicePixelRatio || 1 } : undefined
+    }
+    const open = (): void => { const next = view(); said = Math.max(said, next?.width ?? 0); void window.morse.openChannelHome(accountUid, next).catch(() => {}) }
+    open()
+    const visible = (): void => { if (!document.hidden) open() }
+    const resized = new ResizeObserver(() => { const width = view()?.width ?? 0; if (width > said * 1.1) open() })
+    if (scroll.current) resized.observe(scroll.current)
     document.addEventListener('visibilitychange', visible)
-    return () => { document.removeEventListener('visibilitychange', visible); void window.morse.closeChannelHome(accountUid).catch(() => {}) }
+    return () => { resized.disconnect(); document.removeEventListener('visibilitychange', visible); void window.morse.closeChannelHome(accountUid).catch(() => {}) }
   }, [accountUid])
   return <AvatarScope accountUid={accountUid} enabled surface="channels">
-    <div className="dialogs-scroll channel-home">
+    <div ref={scroll} className="dialogs-scroll channel-home">
       {exploring ? <Explore accountUid={accountUid} home={home} query={query} />
         : home ? <Feed accountUid={accountUid} home={home} /> : <div className="dialogs-empty" role="status"><Spinner size={22} /></div>}
     </div>

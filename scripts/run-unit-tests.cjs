@@ -23,7 +23,7 @@ for (const name of tests) {
   const file = join(out, name.replace(/\.ts$/, '.cjs'))
   try {
     esbuild.buildSync({ entryPoints: [join(unit, name)], bundle: true, platform: 'node', format: 'cjs', logLevel: 'warning', outfile: file,
-      absWorkingDir: root, alias: { electron: join(unit, 'electron-stub.ts') }, external: ['better-sqlite3-multiple-ciphers', '@grpc/grpc-js', '@grpc/proto-loader'] })
+      absWorkingDir: root, alias: { electron: join(unit, 'electron-stub.ts') }, external: ['better-sqlite3-multiple-ciphers', '@grpc/grpc-js', '@grpc/proto-loader', 'koffi'] })
   } catch (error) {
     console.error(`${name}: ${error instanceof Error ? error.message : error}`)
     process.exit(1)

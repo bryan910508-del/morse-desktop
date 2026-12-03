@@ -209,6 +209,9 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 /* historyFileThumbDownload: a dark circle on the blurred photo, the press that fetches it. */
 .media-download { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: rgb(0 0 0 / .45); color: #fff }
 .media-tile:hover:not(:disabled) .media-download { background: rgb(0 0 0 / .6) }
+/* B558: tdesktop's cancel in a turning ring while the picture loads (history_view_photo.cpp:445-456). */
+.media-download.media-loading { position: relative }
+.media-download.media-loading .spinner { position: absolute; top: 2px; left: 2px }
 .media-tile.previewed { background: transparent }
 .media-tile.previewed > span { position: absolute; margin: 6px; padding: 1px 6px; border-radius: 8px; background: rgb(0 0 0 / .45); color: #fff }
 .media-tile.previewed { position: relative; place-content: stretch; justify-items: stretch }

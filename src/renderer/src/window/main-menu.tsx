@@ -1,13 +1,15 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useState, type ReactNode } from 'react'
-import { ChevronDown, Moon } from 'lucide-react'
+import { Archive, ChevronDown, List, Moon } from 'lucide-react'
 import { desktop, useDesktop } from '../app/store'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { useShortcut } from '../app/shortcuts'
 import { Avatar } from '../ui/avatar'
 import { Switch } from '../ui/controls'
+import { popupMenu, pointFor } from '../ui/popup-menu'
+import { archiveMenuShown, setArchiveInMainMenu, useArchiveInMainMenu, useArchiveLine } from '../dialogs/archive-placement'
 import { mainMenuItems } from './main-menu-items'
 import { AccountsList } from './accounts-list'
 import { tr } from '../../../shared/i18n'
@@ -19,6 +21,26 @@ export function MainMenuItem({ icon, label, onClick, separatorBefore }: { icon: 
   </>
 }
 
+// B594: tdesktop MainMenu::setupArchive (window_main_menu.cpp:491-592) — the archive moved here stands below the
+// accounts and above the actions with a separator under it, its unread chats counted in grey. A left click opens it;
+// a right click (or the menu key) gives «Move to chat list» (:539-552), the one way back (window_peer_menu.cpp:2073).
+function ArchiveMenuItem({ accountUid, unread }: { accountUid: string; unread: number }) {
+  const openMenu = (point: { x: number; y: number }): void => popupMenu.open(point, [
+    { label: tr('채팅 목록으로 옮기기'), icon: <List size={18} />, onSelect: () => {
+      if (!setArchiveInMainMenu(accountUid, false)) { controller.toast(tr('설정을 저장하지 못했습니다.'), 'error'); return }
+      controller.setMainMenu(false)
+    } }
+  ])
+  return <>
+    <button type="button" className="main-menu-item main-menu-archive" onClick={() => controller.openArchive()}
+      onContextMenu={event => { event.preventDefault(); openMenu(pointFor(event, event.currentTarget)) }}
+      onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); openMenu(pointFor(null, event.currentTarget)) } }}>
+      <Archive size={20} /><span>{tr('보관함')}</span>{unread > 0 && <span className="dialog-row-badge muted">{unread}</span>}
+    </button>
+    <div className="main-menu-separator" role="separator" />
+  </>
+}
+
 // Window::MainMenu: cover with the account and night mode, then actions.
 export function MainMenu({ accountUid }: { accountUid: string }) {
   const profile = useDesktop(snapshot => snapshot?.selfProfile ?? null)
@@ -26,6 +48,7 @@ export function MainMenu({ accountUid }: { accountUid: string }) {
   const theme = useDesktop(snapshot => snapshot?.preferences.theme ?? 'system')
   const systemDark = useDesktop(snapshot => snapshot?.systemDark ?? true)
   const appVersion = useDesktop(snapshot => snapshot?.appVersion ?? '')
+  const archive = useArchiveLine(accountUid), inMainMenu = useArchiveInMainMenu(accountUid)
   // B191: the account list is open unless the person closed it, and stays as they left it (tdesktop
   // Core::Settings::_mainMenuAccountsShown = true, core_settings.h:1146; MainMenu::toggleAccounts saves it,
   // window_main_menu.cpp:596·614). The press shows its result at once; the saved value follows.
@@ -54,6 +77,7 @@ export function MainMenu({ accountUid }: { accountUid: string }) {
       </header>
       {accounts && <AccountsList variant="menu" onDone={() => controller.setMainMenu(false)} />}
       <div className="main-menu-items">
+        {archiveMenuShown(inMainMenu, archive) && <ArchiveMenuItem accountUid={accountUid} unread={archive!.unread} />}
         {mainMenuItems(accountUid).map(item => <MainMenuItem key={item.label} {...item} />)}
         <label className="main-menu-item main-menu-night-row"><Moon size={20} /><span>{tr('야간 모드')}</span><Switch checked={dark} label={tr('야간 모드')} onChange={value => { void window.morse.updatePreferences({ theme: value ? 'dark' : 'light' }).catch(() => controller.toast(tr('테마를 바꾸지 못했습니다.'), 'error')) }} /></label>
       </div>

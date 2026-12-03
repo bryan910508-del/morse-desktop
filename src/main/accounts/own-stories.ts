@@ -14,6 +14,8 @@ import { type MessagePosition, comparePosition, positionAt, positionMilliseconds
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { documents, positionValue } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
+import { storyEnded, storyTimeLeft } from '../network/story-clock'
+import { serverNow } from '../network/server-clock'
 interface StoryCursor { expires: MessagePosition; created: MessagePosition }
 const compareStoryCursor = (a: StoryCursor, b: StoryCursor): number => a.expires.seconds - b.expires.seconds || a.expires.nanoseconds - b.expires.nanoseconds || comparePosition(a.created, b.created)
 const cursorFor = (item: OwnStoryDetail): StoryCursor => ({ expires: { ...item.expires }, created: { ...item.created } })
@@ -50,42 +52,42 @@ export class OwnStories {
   }
   captionDraftSource(target: StoryCaptionDraftStart): StoryCaptionDraft {
     const item = this.items.get(target.storyId)
-    if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== target.requestId || this.value.status !== 'ready' || this.selected !== target.storyId || !item || item.privacy !== target.privacy || item.version !== target.version || positionMilliseconds(item.expires) <= Date.now()) throw new Error(tr('현재 내 스토리에서 설명 초안을 시작해 주세요.'))
+    if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== target.requestId || this.value.status !== 'ready' || this.selected !== target.storyId || !item || item.privacy !== target.privacy || item.version !== target.version || storyEnded(item.expires)) throw new Error(tr('현재 내 스토리에서 설명 초안을 시작해 주세요.'))
     return { baseVersion: item.version, baseCaption: item.caption, caption: item.caption }
   }
   private audioSource(request: OwnStoryAudioRequest): OwnStoryDetail {
     const item = this.items.get(request.storyId)
-    if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== request.requestId || this.value.status !== 'ready' || this.selected !== request.storyId || !item || item.version !== request.version || !['image', 'video'].includes(item.mediaType) || item.audio !== 'attached' || positionMilliseconds(item.expires) <= Date.now()) throw new Error(tr('현재 내 스토리의 첨부 오디오를 확인해 주세요.'))
+    if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== request.requestId || this.value.status !== 'ready' || this.selected !== request.storyId || !item || item.version !== request.version || !['image', 'video'].includes(item.mediaType) || item.audio !== 'attached' || storyEnded(item.expires)) throw new Error(tr('현재 내 스토리의 첨부 오디오를 확인해 주세요.'))
     return item
   }
   loadAudio(request: OwnStoryAudioRequest): Promise<void> { this.audioSource(request); this.video.clear(); return this.audio.load(request) }
   private videoSource(request: OwnStoryVideoRequest): OwnStoryDetail {
     const item = this.items.get(request.storyId)
-    if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== request.requestId || this.value.status !== 'ready' || this.selected !== request.storyId || !item || item.version !== request.version || item.mediaType !== 'video' || item.audio !== (request.mode === 'with-audio' ? 'attached' : 'none') || positionMilliseconds(item.expires) <= Date.now()) throw new Error(tr('현재 내 영상 스토리와 추가 오디오 구성을 확인해 주세요.'))
+    if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== request.requestId || this.value.status !== 'ready' || this.selected !== request.storyId || !item || item.version !== request.version || item.mediaType !== 'video' || item.audio !== (request.mode === 'with-audio' ? 'attached' : 'none') || storyEnded(item.expires)) throw new Error(tr('현재 내 영상 스토리와 추가 오디오 구성을 확인해 주세요.'))
     return item
   }
   loadPhoto(request: OwnStoryPhotoRequest): Promise<void> { this.photoSource(request); this.video.clear(); return this.photo.load(request) }
   loadVideo(request: OwnStoryVideoRequest): Promise<void> { this.videoSource(request); this.audio.clear(); this.photo.clear(); return this.video.load(request) }
   private photoSource(request: OwnStoryPhotoRequest): OwnStoryDetail {
     const item = this.items.get(request.storyId)
-    if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== request.requestId || this.value.status !== 'ready' || this.selected !== request.storyId || !item || item.version !== request.version || item.mediaType !== (request.presentation === 'video-poster' ? 'video' : 'image') || (request.presentation === 'video-poster' && !item.hasThumbnail) || positionMilliseconds(item.expires) <= Date.now()) throw new Error(tr('현재 스토리 사진 또는 영상 미리보기 선택이 변경되었습니다.'))
+    if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== request.requestId || this.value.status !== 'ready' || this.selected !== request.storyId || !item || item.version !== request.version || item.mediaType !== (request.presentation === 'video-poster' ? 'video' : 'image') || (request.presentation === 'video-poster' && !item.hasThumbnail) || storyEnded(item.expires)) throw new Error(tr('현재 스토리 사진 또는 영상 미리보기 선택이 변경되었습니다.'))
     return item
   }
   private publish(): void { this.audio.prune(); this.video.prune(); this.photo.prune(); if (!this.closed) this.changed() }
   get snapshot(): OwnStoriesSnapshot {
     if (!this.accessible()) return empty()
-    const now = Date.now(), copy = (item: OwnStoryDetail): OwnStoryDetail => ({ ...item, created: { ...item.created }, expires: { ...item.expires } })
+    const now = serverNow(), copy = (item: OwnStoryDetail): OwnStoryDetail => ({ ...item, created: { ...item.created }, expires: { ...item.expires } })
     const current = [...this.items.values()].filter(item => positionMilliseconds(item.expires) > now).sort((a, b) => comparePosition(a.created, b.created))
     const selected = current.find(item => item.id === this.selected)
     return { ...this.value, page: { ...this.value.page, next: this.value.page.next ? { ...this.value.page.next } : null }, audio: this.audio.snapshot, video: this.video.snapshot, photo: this.photo.snapshot, rows: current.map(item => { const { caption: _caption, ...row } = copy(item); return row }), selected: selected ? copy(selected) : null }
   }
   private expire(): void {
     if (this.timer) clearTimeout(this.timer); this.timer = null
-    const now = Date.now()
+    const now = serverNow()
     for (const [id, item] of this.items) if (positionMilliseconds(item.expires) <= now) this.items.delete(id)
     if (this.selected && !this.items.has(this.selected)) this.selected = null
     const next = Math.min(...[...this.items.values()].map(item => positionMilliseconds(item.expires)))
-    if (Number.isFinite(next) && this.owner && this.accessible()) this.timer = setTimeout(() => { this.expire(); this.publish() }, Math.min(86400000, Math.max(1, next - Date.now() + 1)))
+    if (Number.isFinite(next) && this.owner && this.accessible()) this.timer = setTimeout(() => { this.expire(); this.publish() }, Math.min(86400000, Math.max(1, storyTimeLeft(next) + 1)))
   }
   pause(): void {
     this.audio.clear(); this.video.clear(); this.photo.clear()
@@ -97,7 +99,7 @@ export class OwnStories {
   select(request: OwnStorySelection): void {
     if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== request.requestId || this.value.status !== 'ready') throw new Error(tr('현재 내 스토리 목록을 다시 읽어 주세요.'))
     const item = request.storyId ? this.items.get(request.storyId) : null
-    if (request.storyId && (!item || item.version !== request.version || positionMilliseconds(item.expires) <= Date.now())) throw new Error(tr('스토리가 만료되었거나 목록이 변경되었습니다.'))
+    if (request.storyId && (!item || item.version !== request.version || storyEnded(item.expires))) throw new Error(tr('스토리가 만료되었거나 목록이 변경되었습니다.'))
     if (this.selected !== request.storyId) { this.audio.clear(); this.video.clear(); this.photo.clear() }
     this.selected = request.storyId; this.publish()
   }
@@ -115,7 +117,7 @@ export class OwnStories {
       access()
       const item = doc ? ownStoryFromDocument(doc, this.uid, request.privacy) : null
       if (item && item.id !== storyId) throw new Error('Different story response')
-      const valid = item && positionMilliseconds(item.expires) > Date.now() ? item : null
+      const valid = item && !storyEnded(item.expires) ? item : null
       this.items = new Map(valid ? [[valid.id, valid]] : []); this.selected = valid?.id ?? null
       this.value = { ...this.value, status: 'ready', observedAt: Date.now(), message: valid ? tr('원래 게시 범위의 현재 스토리를 읽었습니다. 게시 기록의 성공 응답을 대신하지 않으며 이후 상세 동작은 현재 읽은 버전을 사용합니다.') : item ? tr('현재 문서는 만료되었습니다. 게시 기록과 원래 초안은 변경하지 않습니다.') : tr('원래 게시 범위에 같은 ID 문서가 없습니다. 다른 공개 범위로 이동했는지나 과거 게시 결과는 추정하지 않습니다.') }
       this.expire()
@@ -146,7 +148,7 @@ export class OwnStories {
     const page = { number: pageNumber, canPrevious: history.length > 0, next: null }
     this.value = { ...empty(), page, requestId: request.requestId, privacy: request.privacy, status: 'loading', message: tr('선택한 공개 범위의 내 스토리를 읽고 있습니다.') }
     const current = (): boolean => this.accessible() && this.owner === owner && !owner.abort.signal.aborted
-    const signal = AbortSignal.any([owner.abort.signal, AbortSignal.timeout(35000)]), cutoff = Date.now()
+    const signal = AbortSignal.any([owner.abort.signal, AbortSignal.timeout(35000)]), cutoff = serverNow()
     const task = Promise.resolve().then(async () => {
       const rows = await owner.reader.query(`${documents}/users/${this.uid}`, {
         from: [{ collectionId: ownStoryCollections[request.privacy] }], where: { fieldFilter: { field: { fieldPath: 'expiresAt' }, op: 'GREATER_THAN', value: positionValue(positionAt(cutoff, '')) } },

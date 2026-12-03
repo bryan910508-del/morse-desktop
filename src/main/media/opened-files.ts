@@ -6,6 +6,7 @@ import { fileWarning, type FileWarning } from './file-types'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { safeFileName, type MediaResource } from './media-document'
 import { restoreFile } from './compression'
+import { writeOnce } from './shared-downloads'
 import { downloadMedia, MediaFailure } from './download-media'
 import { mediaCacheFor } from '../accounts/media-cache'
 import { tr } from '../../shared/i18n'
@@ -89,7 +90,7 @@ export class OpenedFiles {
     const bytes = await downloadMedia(this.credentials, resource, signal, () => {
       if (this.closed) throw new MediaFailure(tr('다운로드가 취소되었습니다.'))
     }, progress)
-    cache?.write(path, bytes)
+    writeOnce(cache, path, bytes)
     return bytes
   }
 

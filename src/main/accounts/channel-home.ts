@@ -16,6 +16,7 @@ import { decodeChannelPost, publicChannelPosts } from './channel-posts'
 import { decodeChannelSummary } from './channels'
 import { channelPostLikeState } from './channel-post-like-state'
 import { tr } from '../../shared/i18n'
+import { channelFeedNeed, type ChannelFeedView } from '../../shared/photo-sizes'
 
 // iOS ChannelFeedView.reload: three posts from every subscribed or owned channel, newest twenty,
 // refreshed at most once a minute (recentPostsTTL); ChannelService.loadTrendingChannels /
@@ -79,9 +80,9 @@ export class ChannelHome {
   private loadedSignature = ''
   private jobSignature = ''
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly listed: ListedChannels,
-    private readonly allowed: () => boolean, private readonly changed: () => void) {
+    private readonly allowed: () => boolean, private readonly changed: () => void, since: (() => Promise<number | null>) | null = null) {
     this.avatars = new ChannelImages(auth, id => this.otherDocument(id), changed)
-    this.images = new ChannelPostPictures(auth, key => this.imageSource(key), changed)
+    this.images = new ChannelPostPictures(auth, key => this.imageSource(key), changed, '__channel-home-image', since)
   }
   private otherDocument(id: string): FirestoreDocument {
     const doc = this.others.get(id)
@@ -94,9 +95,14 @@ export class ChannelHome {
     const item = [...this.boosted, ...this.feed].find(post => `${post.channelId}/${post.post.id}` === key)
     const media = item ? channelPostMedia(item.doc, item.channelId).items[0] : undefined
     if (!item || !media?.path || media.kind === 'unsupported') throw new Error('Post picture unavailable')
+    // B364: a photo takes the smallest server copy that fills its place in the feed, as the window measured it.
+    const need = media.kind === 'image' && this.view ? channelFeedNeed(this.view, media.width ?? 0, media.height ?? 0) : 0
     return { path: media.path, video: media.kind === 'video', postId: item.post.id,
-      blur: media.blur, width: media.width ?? 0, height: media.height ?? 0 }
+      blur: media.blur, width: media.width ?? 0, height: media.height ?? 0,
+      ...(need > 0 ? { sizing: { need, longEdge: media.width && media.height ? Math.max(media.width, media.height) : null,
+        createdAt: item.post.position.seconds * 1000 + Math.floor(item.post.position.nanoseconds / 1e6) } } : {}) }
   }
+  private view: ChannelFeedView | null = null
 
   // The feed's posts of one channel among `ids` (iOS reads the channel tab feed as the channel screen).
   seenPosts(channelId: string, ids: readonly string[]): { id: string; position: MessagePosition; own: boolean }[] {
@@ -164,8 +170,9 @@ export class ChannelHome {
     this.changed()
   }
 
-  open(): void {
+  open(view: ChannelFeedView | null = null): void {
     if (this.closed) return
+    if (view) this.view = view
     this.visible = true
     this.schedule(false)
     this.changed()

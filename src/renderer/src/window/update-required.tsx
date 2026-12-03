@@ -23,7 +23,8 @@ export function UpdateRequiredScreen() {
   const page = !update?.available || update.status === 'error' || update.status === 'latest'
   return <div className="lock-screen" role="dialog" aria-modal="true" aria-label={tr('업데이트 필요')}>
     <div className="lock-screen-form">
-      <img src="/morse.png" alt="" className="lock-screen-logo" />
+      {/* The sign-in screens' logo (auth.css .intro-logo), as on the lock screen, not a square one. */}
+      <img src="/morse.png" alt="" className="intro-logo" />
       <h1>{tr('업데이트가 필요해요')}</h1>
       <p className="lock-screen-note">{gate?.message || tr('최신 버전의 Morse로 업데이트해야 연결할 수 있습니다. 보내지 않은 메시지와 초안은 그대로 있습니다.')}</p>
       {status && <p className="lock-screen-note" role="status">{status}</p>}

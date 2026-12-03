@@ -44,6 +44,15 @@ export function blurThumb(value: unknown): string {
   return `data:image/jpeg;base64,${raw}`
 }
 export function channelPostRevision(doc: FirestoreDocument): string { return createHash('sha256').update(JSON.stringify(doc)).digest('hex') }
+// B566: the file an opened picture or video reads, from the post as it is now. The post's revision is not asked: it
+// changes with every like, comment count, pin or edit (the whole document's hash, above), and none of those changes
+// what is on screen. tdesktop's media viewer likewise stays on an edited message while its photo or document is the
+// same and closes when the message goes (media_view_overlay_widget.cpp:7868-7883 · :7885-7903); here an item whose
+// file changed reads another path, and the open selection compares paths (channel-post-media.ts validate).
+export function channelPostMediaPath(doc: FirestoreDocument, channelId: string, index: number, presentation: 'image' | 'video'): string | null {
+  const item = channelPostMedia(doc, channelId).items[index]
+  return (presentation === 'video' ? item?.videoPath : item?.path) ?? null
+}
 export function channelPostMedia(doc: FirestoreDocument, channelId: string): { count: number; items: (ChannelPostMediaItem & { path: string | null; videoPath: string | null })[] } {
   const keys = values(doc, 'mediaKeys'), types = values(doc, 'mediaTypes'), thumbnails = values(doc, 'thumbnailKeys')
   // thumbDataBase64/mediaWidthsPx are optional: a post written before them reads exactly as it did.

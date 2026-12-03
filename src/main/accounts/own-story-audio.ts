@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { OwnStoryDetail } from '../../shared/own-stories'
 import type { OwnStoryAudioRequest, OwnStoryAudioSnapshot } from '../../shared/own-story-audio'
-import { positionMilliseconds } from '../../shared/model'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { documents } from '../network/firestore-values'
 import { ownStoryCollections, ownStoryFromDocument } from '../network/own-story-document'
@@ -9,6 +8,7 @@ import { ownStoryAudioPath } from '../media/own-story-audio-document'
 import { downloadOwnStoryAudio } from '../network/own-story-audio'
 import { channelMediaResponse } from '../media/channel-media-response'
 import { tr } from '../../shared/i18n'
+import { storyEnded, storyTimeLeft } from '../network/story-clock'
 // B408 S2: someone else's story sound comes only from the address its feed copy names.
 export interface PeerStoryAudioOptions { prefix: '__peer-story-photo-audio-sound'; address(request: OwnStoryAudioRequest): string | null }
 interface Selection { request: OwnStoryAudioRequest; abort: AbortController; reader: FirestoreReader; token: string; path: string | null; watched: boolean; bytes: Buffer | null; mime: string; deadline: number }
@@ -40,7 +40,7 @@ export class OwnStoryAudio {
   dismiss(selectionId: string): void { if (this.value?.selectionId === selectionId) { this.clear(); this.publish() } }
   load(request: OwnStoryAudioRequest): Promise<void> {
     if (this.closed || this.job) throw new Error(tr('진행 중인 오디오 읽기를 마친 뒤 다시 선택해 주세요.'))
-    const source = this.source(request), lifetime = Math.min(10 * 60000, positionMilliseconds(source.expires) - Date.now())
+    const source = this.source(request), lifetime = Math.min(10 * 60000, storyTimeLeft(source.expires))
     if (!['image', 'video'].includes(source.mediaType) || source.audio !== 'attached' || lifetime <= 0) throw new Error(tr('현재 만료되지 않은 오디오 스토리를 선택해 주세요.'))
     this.clear()
     const media: Selection = { request: { ...request }, abort: new AbortController(), reader: new FirestoreReader(this.auth), token: randomUUID(), path: null, watched: false, bytes: null, mime: '', deadline: performance.now() + lifetime }
@@ -72,7 +72,7 @@ export class OwnStoryAudio {
             const doc = rows.get(path)
             if (rows.size !== 1 || !doc || doc.name !== path) throw new Error('Story is absent')
             const current = ownStoryFromDocument(doc, this.uid, source.privacy)
-            if (current.version !== media.request.version || !['image', 'video'].includes(current.mediaType) || current.audio !== 'attached' || positionMilliseconds(current.expires) <= Date.now()) throw new Error('Story changed or expired')
+            if (current.version !== media.request.version || !['image', 'video'].includes(current.mediaType) || current.audio !== 'attached' || storyEnded(current.expires)) throw new Error('Story changed or expired')
             const audioPath = ownStoryAudioPath(doc, this.uid)
             if (media.path && media.path !== audioPath) throw new Error('Story audio source changed')
             media.path = audioPath; media.watched = true; finish()

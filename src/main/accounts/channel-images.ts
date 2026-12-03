@@ -167,6 +167,10 @@ export class ChannelImages {
       } })
     } catch { return new Response(null, { status: 403 }) }
   }
+  // B590: the pictures these rows draw now, by their addresses (what the lock takes out of memory and the unlock reads back).
+  drawnRaws(ids: string[]): string[] {
+    return [...new Set(ids.flatMap(id => { const entry = this.entries.get(id); return entry && entry.value.status === 'ready' ? [entry.raw] : [] }))]
+  }
   clear(): void { this.wanted = []; this.retained = []; for (const entry of this.entries.values()) this.release(entry); this.entries.clear() }
   close(): void { this.closed = true; this.clear() }
 }

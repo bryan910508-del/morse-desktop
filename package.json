@@ -1,6 +1,6 @@
 {
   "name": "morse-messenger-desktop",
-  "version": "0.241.53",
+  "version": "0.241.54",
   "description": "Morse Messenger for macOS and Windows",
   "author": "Morse",
   "private": true,
@@ -27,6 +27,7 @@
     "better-sqlite3-multiple-ciphers": "13.0.3",
     "electron-updater": "6.8.9",
     "google-proto-files": "6.0.1",
+    "koffi": "3.3.3",
     "lucide-react": "1.45.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -64,14 +65,17 @@
       "resources/native/morse-media",
       "!node_modules/better-sqlite3-multiple-ciphers/{deps,src}/**/*",
       "!node_modules/better-sqlite3-multiple-ciphers/prebuilds/{linux,linuxmusl}-*",
-      "!node_modules/better-sqlite3-multiple-ciphers/prebuilds/win32-arm64.node"
+      "!node_modules/better-sqlite3-multiple-ciphers/prebuilds/win32-arm64.node",
+      "!node_modules/koffi/**/*",
+      "!node_modules/@koromix/**/*"
     ],
     "asar": true,
     "asarUnpack": [
       "node_modules/better-sqlite3-multiple-ciphers/**/*",
       "resources/native/*.node",
       "resources/native/morse-translate",
-      "resources/native/morse-media"
+      "resources/native/morse-media",
+      "node_modules/@koromix/**/*"
     ],
     "npmRebuild": true,
     "protocols": [

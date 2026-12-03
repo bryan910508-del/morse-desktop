@@ -45,7 +45,7 @@ export function SharedMedia({ accountUid, chatId }: { accountUid: string; chatId
       className={filter === tab.id ? 'active' : undefined} onClick={() => setFilter(tab.id)}>{tab.label}</button>)}</div>
     {error && <p className="box-error side-note" role="alert">{error}</p>}
     {filter === 'media' && <div className="shared-media-grid">{hits.flatMap((hit, hitIndex) => (hit.message!.attachments ?? []).filter(part => !part.blind).map(part =>
-      <MediaTile key={`${hit.id}:${part.index}`} accountUid={accountUid} chatId={chatId} message={hit.message!} part={part} single={false} ratio={null}
+      <MediaTile key={`${hit.id}:${part.index}`} accountUid={accountUid} chatId={chatId} message={hit.message!} part={part} single={false} ratio={null} grid
         label={part.kind === 'video' && hit.message!.mediaMetadata?.videoDuration !== undefined ? formatDuration(hit.message!.mediaMetadata.videoDuration) : ''}
         onOpen={(_message, index) => open(hitIndex, index)} />))}</div>}
     {filter === 'files' && <div className="shared-media-list">{hits.flatMap((hit, hitIndex) => (hit.message!.attachments ?? []).filter(part => !part.blind).map(part =>

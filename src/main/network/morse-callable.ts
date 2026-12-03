@@ -67,7 +67,7 @@ const endpoint = 'https://asia-northeast3-talky-a38c3.cloudfunctions.net'
 // resend.ts: a connection that was never made is tried again after one, two and four seconds.
 const resendDelays: readonly number[] = [1000, 2000, 4000]
 
-function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
+export function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((done, fail) => {
     const stop = (): void => { clearTimeout(timer); fail(new Error('Resend cancelled')) }
     const timer = setTimeout(() => { signal.removeEventListener('abort', stop); done() }, milliseconds)

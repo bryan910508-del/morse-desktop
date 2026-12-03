@@ -8,6 +8,10 @@ import { callableStories, storyReactionWrite, storyReadMarkWrite, storyViewedWri
 import { positionMilliseconds } from '../../shared/model'
 import { channelStoryObject, channelStoryPath, deleteChannelStoryFile, downloadChannelStoryFile, uploadChannelStoryFile } from '../network/channel-story-media'
 import { MediaGone } from '../network/granted-storage-read'
+import { grantedRange } from '../network/granted-range'
+import { RangedVideo } from '../media/ranged-video'
+import { objectKey } from '../media/shared-downloads'
+import { mediaCacheFor } from './media-cache'
 import { channelStoriesQuery, channelStoryFields } from '../network/channel-story-write'
 import { channelStoryReactions, maxChannelStoryCaption, type ChannelStoriesSnapshot, type ChannelStory, type ChannelStoryMedia, type ChannelStoryPublish } from '../../shared/channel-stories'
 import { identifier } from '../../shared/validation'
@@ -20,7 +24,9 @@ const lifetime = 60000, maxChannels = 30, maxStories = 50
 // storage.rules: pictures under 10 MB, videos under 50 MB, sounds under 15 MB.
 const maxPhoto = 10 * 1024 * 1024, maxVideo = 50 * 1024 * 1024, maxAudio = 15 * 1024 * 1024, maxHeld = 4
 interface Row { story: ChannelStory; mediaPath: string; thumbnailPath: string | null; audioPath: string | null; storyPath: string; reactionRead?: boolean }
-interface Held { token: string; channelId: string; storyId: string; bytes: Buffer; contentType: string }
+// ranged: B371 2판 — a channel story's video playing while it downloads (its bytes come from there, not `bytes`).
+interface Held { token: string; channelId: string; storyId: string; bytes: Buffer | null; contentType: string; ranged?: RangedVideo }
+function release(item: Held): void { item.ranged?.close(); item.bytes?.fill(0) }
 
 export function decodeChannelStory(doc: FirestoreDocument, channelId: string, uid: string, now = Date.now()): Row | null {
   const f = doc.fields, prefix = `${documents}/channels/${channelId}/stories/`
@@ -150,7 +156,7 @@ export class ChannelStories {
       const gone = list.rows.find(row => row.storyPath === storyPath)
       if (!gone) continue
       list.rows = list.rows.filter(row => row !== gone); removed = true
-      this.held = this.held.filter(item => { const drop = item.channelId === channelId && item.storyId === gone.story.id; if (drop) item.bytes.fill(0); return !drop })
+      this.held = this.held.filter(item => { const drop = item.channelId === channelId && item.storyId === gone.story.id; if (drop) release(item); return !drop })
     }
     if (removed && !this.closed) this.changed()
   }
@@ -167,11 +173,33 @@ export class ChannelStories {
     const fetchOne = async (path: string, types: string[], max: number): Promise<string> => {
       const existing = this.held.find(item => item.channelId === channelId && item.storyId === storyId && item.token.endsWith(`:${path}`))
       if (existing) return `morse://app/__channel-story/${existing.token.split(':')[0]}`
+      const current = (): void => { if (generation !== this.generation || this.closed || this.locked) throw new Error(tr('스토리를 다시 열어 주세요.')) }
+      const keep = (item: Omit<Held, 'token'>): string => {
+        const key = randomBytes(18).toString('base64url')
+        this.held.push({ token: `${key}:${path}`, ...item })
+        while (this.held.length > maxHeld * 2) release(this.held.shift()!)
+        return key
+      }
+      // B371 2판 (§7-6): a channel story's video plays while it downloads, through a grant renewed as it ages — or from
+      // the account's cache when a viewing before finished it. Anything else is read whole, as before.
+      if (row.story.mediaType === 'video' && path === row.mediaPath) {
+        const cache = mediaCacheFor(this.auth), kept = await cache?.read(path, max)
+        current()
+        if (kept && kept.toString('latin1', 4, 8) === 'ftyp') return `morse://app/__channel-story/${keep({ channelId, storyId, bytes: kept, contentType: kept.toString('latin1', 8, 12) === 'qt  ' ? 'video/quicktime' : 'video/mp4' })}`
+        kept?.fill(0)
+        const ranged = new RangedVideo(this.auth, path, grantedRange(this.auth, path, { label: 'Channel story', custom: { storyId: row.story.id, ownerUid: row.story.authorId }, contentTypes: types }),
+          cache, current, objectKey(path, `story:${row.story.id}`))
+        let streams = false
+        try { streams = await ranged.start() === 'stream' && ranged.total < max } catch (error) { if (error instanceof MediaGone) { ranged.close(); throw error } }
+        if (streams) {
+          try { current() } catch (error) { ranged.close(); throw error }
+          return `morse://app/__channel-story/${keep({ channelId, storyId, bytes: null, contentType: ranged.mime, ranged })}`
+        }
+        ranged.close()
+      }
       const file = await downloadChannelStoryFile(this.auth, path, row.story.id, row.story.authorId, types, max, AbortSignal.any([this.auth.signal, AbortSignal.timeout(120000)]))
       if (generation !== this.generation || this.closed || this.locked) { file.bytes.fill(0); throw new Error(tr('스토리를 다시 열어 주세요.')) }
-      const key = randomBytes(18).toString('base64url')
-      this.held.push({ token: `${key}:${path}`, channelId, storyId, bytes: file.bytes, contentType: file.contentType })
-      while (this.held.length > maxHeld * 2) this.held.shift()!.bytes.fill(0)
+      const key = keep({ channelId, storyId, bytes: file.bytes, contentType: file.contentType })
       return `morse://app/__channel-story/${key}`
     }
     void this.readReaction(row)
@@ -183,6 +211,8 @@ export class ChannelStories {
   response(key: string, request: Request): Response {
     const item = this.closed || this.locked || !/^[A-Za-z0-9_-]{24}$/.test(key) ? undefined : this.held.find(value => value.token.startsWith(`${key}:`))
     if (!item || request.method !== 'GET') return new Response(null, { status: 404 })
+    if (item.ranged) return item.ranged.response(request)
+    if (!item.bytes) return new Response(null, { status: 404 })
     const range = request.headers.get('range'), size = item.bytes.length
     const match = range ? /^bytes=(\d+)-(\d*)$/.exec(range) : null
     if (match) {
@@ -268,7 +298,7 @@ export class ChannelStories {
     await this.reader.deleteChannelStory(identifier(channelId), row.story.id, this.auth.signal)
     const list = this.lists.get(identifier(channelId))
     if (list) list.rows = list.rows.filter(value => value !== row)
-    for (const item of this.held.filter(value => value.storyId === row.story.id)) item.bytes.fill(0)
+    for (const item of this.held.filter(value => value.storyId === row.story.id)) release(item)
     this.held = this.held.filter(value => value.storyId !== row.story.id)
     this.changed()
     for (const path of [row.mediaPath, row.thumbnailPath, row.audioPath]) if (path) await deleteChannelStoryFile(this.auth, path, AbortSignal.timeout(30000)).catch(() => {})
@@ -277,7 +307,7 @@ export class ChannelStories {
   private forget(): void {
     this.generation++
     this.lists.clear(); this.loading.clear(); this.wanted = []; this.screen = null
-    for (const item of this.held) item.bytes.fill(0)
+    for (const item of this.held) release(item)
     this.held = []
     this.reader?.close(); this.reader = null
   }

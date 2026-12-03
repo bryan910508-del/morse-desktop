@@ -154,6 +154,10 @@ export const controller = {
   focusSearch(): void { set({ section: 'chats', mainMenu: false, searchFocus: state.searchFocus + 1 }) },
   setFolder(folder: Folder): void { set({ folder, archived: false, channelExplore: false }) },
   setArchived(archived: boolean): void { set({ archived }) },
+  // B594: the main menu's «보관함» opens the archive of «전체», wherever the window was — tdesktop openFolder moves to
+  // filter 0 first (window_session_controller.cpp:2097-2098), so «뒤로» comes back to the whole list. A search is
+  // cleared, or it would stand in the archive's place.
+  openArchive(): void { set({ section: 'chats', folder: 'all', archived: true, channelExplore: false, channelId: null, noteId: null, inquiry: null, mainMenu: false, dialogsQuery: '' }) },
   setMainMenu(mainMenu: boolean): void { set({ mainMenu }) },
   focusComposer(): void { set({ composerFocus: state.composerFocus + 1 }) },
   setDialogsWidth(width: number): void {

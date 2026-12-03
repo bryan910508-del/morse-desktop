@@ -43,23 +43,29 @@ const Nearest = createContext<PhotoSurface | null>(null)
 // Every mounted scope of one surface contributes to a single list, so a box or a story row
 // does not replace the rows of the window behind it. A refused list is sent again later.
 interface Member { ids(): string[] }
-interface Registry { members: Set<Member>; timer: ReturnType<typeof setTimeout> | null; last: string; send(ids: string[]): Promise<void> }
+// retry: the timer waiting is the 3-second resend of a refused list, which a new change does not wait behind (B590).
+interface Registry { members: Set<Member>; timer: ReturnType<typeof setTimeout> | null; retry: boolean; last: string; send(ids: string[]): Promise<void> }
 const registries = new Map<string, Registry>()
 function registry(accountUid: string, surface: PhotoSurface): Registry {
   const key = `${accountUid}:${surface}`
   let value = registries.get(key)
   if (!value) {
-    value = { members: new Set(), timer: null, last: '', send: ids => surface === 'channels' ? window.morse.setVisibleChannelPhotos(accountUid, ids)
+    value = { members: new Set(), timer: null, retry: false, last: '', send: ids => surface === 'channels' ? window.morse.setVisibleChannelPhotos(accountUid, ids)
       : surface === 'contacts' ? window.morse.setVisibleContactPhotos(accountUid, ids) : window.morse.setVisibleDialogPhotos(accountUid, ids) }
     registries.set(key, value)
   }
   return value
 }
-function schedule(accountUid: string, surface: PhotoSurface, delay = 40): void {
+// B590 ②: whether a request waits behind the timer already set — a change does wait behind a change (they are sent
+// together), but not behind the 3-second resend of a refused list, which it replaces with its own 40 ms.
+export function photoListWaits(value: { timer: unknown; retry: boolean }, retry: boolean): boolean { return value.timer !== null && (!value.retry || retry) }
+function schedule(accountUid: string, surface: PhotoSurface, delay = 40, retry = false): void {
   const value = registry(accountUid, surface)
-  if (value.timer !== null) return
+  if (photoListWaits(value, retry)) return
+  if (value.timer !== null) { clearTimeout(value.timer); value.timer = null }
+  value.retry = retry
   value.timer = setTimeout(() => {
-    value.timer = null
+    value.timer = null; value.retry = false
     const ids = [...new Set([...value.members].flatMap(member => member.ids()))].slice(0, maxDialogAvatars)
     const key = JSON.stringify(ids)
     if (key === value.last) return
@@ -67,7 +73,7 @@ function schedule(accountUid: string, surface: PhotoSurface, delay = 40): void {
     void value.send(ids).catch(() => {
       if (value.last !== key) return
       value.last = ''
-      schedule(accountUid, surface, 3000)
+      schedule(accountUid, surface, 3000, true)
     })
   }, delay)
 }

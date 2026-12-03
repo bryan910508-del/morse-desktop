@@ -10,6 +10,7 @@ import type { PostCreationCommand, PostPhotoRecord } from '../storage/channel-po
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { ChannelPostCreationFailure, postCreationContext, validatePostCreationSource, type PostCreationSource } from '../network/channel-post-creation-write'
 import { tr } from '../../shared/i18n'
+import { backgroundImageInfo } from '../../shared/background-photo-bytes'
 import { recordConnectionStep, recordRetry } from '../platform/connection-diagnostics'
 
 // What one attempt came to: the post is on the server, it will not be, it goes again after a wait, or it must be
@@ -79,10 +80,15 @@ export class ChannelPostCreation {
       validate(); this.value.pending = pending; this.value.status = 'ready'
     }).then(() => { this.kick() })
   }
-  prepare(input: PostCreationPrepare, photos: Uint8Array[] = []): Promise<void> {
+  // blurs: B561 — each photo's 24px blurred JPEG in base64 (made where Electron draws, index.ts), '' when none.
+  prepare(input: PostCreationPrepare, photos: Uint8Array[] = [], blurs: string[] = []): Promise<void> {
     if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('이전 글 게시 기록을 먼저 확인해 주세요.'))
     this.validate(true)
-    const photoInfo = photos.map(bytes => ({ id: randomUUID(), sha256: createHash('sha256').update(bytes).digest('hex'), md5: createHash('md5').update(bytes).digest('base64'), size: bytes.byteLength }))
+    const photoInfo = photos.map((bytes, index) => {
+      const info = backgroundImageInfo(bytes, true), blur = blurs[index] ?? ''
+      return { id: randomUUID(), sha256: createHash('sha256').update(bytes).digest('hex'), md5: createHash('md5').update(bytes).digest('base64'), size: bytes.byteLength,
+        width: info.width, height: info.height, ...(blur ? { blur } : {}) }
+    })
     const request = postCreationRequest({ ...input, photos: photoInfo, ...postCreationContext(this.uid, input.channelId, this.channel(input.channelId)) })
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.source(request) }

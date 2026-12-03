@@ -49,7 +49,8 @@ export function LockScreen() {
   }
   return <div className="lock-screen" role="dialog" aria-modal="true" aria-label={tr('Morse 잠금')}>
     <form className="lock-screen-form" onSubmit={event => { event.preventDefault(); void submit() }}>
-      <img src="/morse.png" alt="" className="lock-screen-logo" />
+      {/* The sign-in screens' logo (auth.css .intro-logo: the same size and rounded corners), not a square one. */}
+      <img src="/morse.png" alt="" className="intro-logo" />
       <h1>{tr('로컬 암호를 입력하세요')}</h1>
       <div className="lock-screen-field">
         <input ref={input} type="password" value={passcode} placeholder={tr('암호')} maxLength={256} aria-label={tr('암호')} autoComplete="off" aria-invalid={Boolean(error)}

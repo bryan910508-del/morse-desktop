@@ -17,6 +17,7 @@ import { useShortcut } from '../app/shortcuts'
 import { Spinner } from '../ui/controls'
 import { UserAvatar } from '../ui/user-avatar'
 import { tr } from '../../../shared/i18n'
+import { serverTimeNow } from '../app/server-time'
 
 export interface StoryMediaState { status: 'loading' | 'ready' | 'error'; url: string | null; audioUrl: string | null; loaded: number; total: number | null; message: string }
 export type StoryKind = 'photo' | 'photo-audio' | 'poster' | 'video' | 'none'
@@ -30,8 +31,10 @@ export function storyKind(story: { mediaType: 'image' | 'video' | 'unknown'; aud
   return 'none'
 }
 
-export function storyAgo(time: number): string {
-  const minutes = Math.floor((Date.now() - time) / 60000)
+// B555 덧: how long ago the server dated the story, by the server's time (tdesktop ComposeTimestamp(when, base::unixtime::now()),
+// media/stories/media_stories_header.cpp:204-212 · :383 · :968).
+export function storyAgo(time: number, now: number = serverTimeNow()): string {
+  const minutes = Math.floor((now - time) / 60000)
   return minutes < 1 ? tr('방금') : minutes < 60 ? tr('{0}분 전', [minutes]) : tr('{0}시간 전', [Math.floor(minutes / 60)])
 }
 

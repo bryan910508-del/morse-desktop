@@ -1,0 +1,288 @@
+// B371 1판 (contracts/B371-video-range-download.md §7-1 – §7-5): a chat or inquiry video plays while it downloads.
+// The window's <video> already reads morse://app/__media/<token> by byte ranges (range-response.ts); here main answers
+// those ranges from Storage range requests instead of a file downloaded whole first — tdesktop's streaming loader
+// (media/streaming: Loader::load(offset) in 128 KiB parts, Reader slices of 64 parts kept two at a time in memory and
+// the rest in the cache, media_streaming_reader.cpp:20-26 · :724-843 · :1196-1215).
+//
+// - A request asks for at least one 1 MiB part (§7-2), one range per request; the player's position is served first and
+//   up to 8 MiB ahead of it is fetched meanwhile, two requests at a time.
+// - A seek moves the line: when the player asks for a part that is not first in line, everything asked from then on —
+//   the new position and its 8 MiB ahead, and parts already waiting that are asked again — goes before what was waiting
+//   (tdesktop Reader::checkLoadWillBeFirst → PriorityQueue::resetPriorities, media_streaming_reader.cpp:1306-1333,
+//   media_streaming_loader.cpp:19-42 · :89-91). Nothing already sent is cancelled.
+// - Parts are kept on the disk in 8 MiB slices in the account's media cache, under the object's size and version
+//   (ETag, else x-goog-generation): opening the video again fetches only what is missing, and a different object
+//   throws the old slices away (§7-5).
+// - When every part is here the file is checked for its length, kept under the object's own cache key — the one the
+//   viewer, saving and forwarding read — and the slices go.
+// - A file whose first box is not ftyp is not streamed: the caller downloads it whole, as before (§7-3).
+import { createHash } from 'node:crypto'
+import type { MediaCache } from '../accounts/media-cache'
+import { objectKey, sharedDownload } from './shared-downloads'
+
+export const partBytes = 1024 * 1024
+export const partsInSlice = 8
+export const sliceBytes = partBytes * partsInSlice
+export const aheadBytes = 8 * 1024 * 1024
+const slicesInMemory = 3
+const parallel = 2
+
+// digest: the whole object's md5 (base64) when the answer says it (a granted read does: x-goog-hash) — checked once whole.
+export interface RangeAnswer { status: number; bytes: Buffer; total: number | null; version: string; digest?: string }
+// One range of the object from Storage: [start, end] inclusive.
+export type RangeFetch = (start: number, end: number, signal: AbortSignal) => Promise<RangeAnswer>
+type Store = Pick<MediaCache, 'read' | 'write' | 'delete'>
+interface Slice { parts: (Buffer | null)[]; dirty: boolean }
+interface Meta { total: number; version: string; parts: number[] }
+
+export class RangedVideoFailure extends Error {}
+
+// A slice as it is kept: one byte telling which of its parts are present, then those parts in order.
+export function packSlice(parts: (Buffer | null)[]): Buffer {
+  let mask = 0
+  parts.forEach((part, index) => { if (part) mask |= 1 << index })
+  return Buffer.concat([Buffer.from([mask]), ...parts.filter((part): part is Buffer => Boolean(part))])
+}
+export function unpackSlice(data: Buffer, sizes: number[]): (Buffer | null)[] | null {
+  if (!data.length) return null
+  const mask = data[0]!, parts: (Buffer | null)[] = []
+  let at = 1
+  for (let index = 0; index < sizes.length; index++) {
+    if (!(mask & (1 << index))) { parts.push(null); continue }
+    const size = sizes[index]!
+    if (at + size > data.length) return null
+    parts.push(Buffer.from(data.subarray(at, at + size)))
+    at += size
+  }
+  return at === data.length ? parts : null
+}
+
+export class RangedVideo {
+  total = 0
+  // The container as the first box says it (format() in media-session.ts reads the same brand).
+  mime = 'video/mp4'
+  private version = ''
+  private digest = ''
+  private readonly slices = new Map<number, Slice>()
+  private readonly have = new Set<number>()
+  private readonly running = new Map<number, Promise<Buffer>>()
+  // Parts asked and not here yet (sent or waiting), with their priority: higher first, then the lower part — tdesktop's
+  // Reader::_loadingOffsets / PriorityQueue. Those waiting for one of the two request places hold their start here.
+  private readonly loading = new Map<number, number>()
+  private readonly waiting = new Map<number, () => void>()
+  private priority = 0
+  private active = 0
+  private readonly abort = new AbortController()
+  private whole: Buffer | null = null
+  private finishing: Promise<Buffer> | null = null
+  private closed = false
+
+  constructor(private readonly account: object, private readonly path: string, private readonly fetchRange: RangeFetch,
+    private readonly store: Store | null, private readonly current: () => void,
+    // B560: the key ranges of this object are shared under (a granted read: the post or story it is granted through).
+    private readonly shareKey = objectKey(path)) {}
+
+  private get parts(): number { return Math.ceil(this.total / partBytes) }
+  private partSize(index: number): number { return Math.min(partBytes, this.total - index * partBytes) }
+  private sliceSizes(slice: number): number[] {
+    const first = slice * partsInSlice, sizes: number[] = []
+    for (let index = first; index < Math.min(first + partsInSlice, this.parts); index++) sizes.push(this.partSize(index))
+    return sizes
+  }
+  private metaPath(): string { return `${this.path}#b371/meta` }
+  private slicePath(slice: number): string { return `${this.path}#b371/${this.total}/${this.version}/s${slice}` }
+
+  // The first part tells the object's size and version and whether it can be streamed. 'whole': download it whole.
+  async start(): Promise<'stream' | 'whole'> {
+    const first = await this.fetchRange(0, partBytes - 1, this.abort.signal)
+    this.current()
+    if (first.status !== 206 || !first.total || first.bytes.toString('latin1', 4, 8) !== 'ftyp') { first.bytes.fill(0); return 'whole' }
+    this.total = first.total; this.version = first.version; this.digest = first.digest ?? ''
+    if (first.bytes.toString('latin1', 8, 12) === 'qt  ') this.mime = 'video/quicktime'
+    const expected = this.partSize(0)
+    if (first.bytes.length !== expected) { first.bytes.fill(0); return 'whole' }
+    // §7-5: what was kept of this object is used only while it is still the same object.
+    const raw = await this.store?.read(this.metaPath(), 64 * 1024) ?? null
+    let meta: Meta | null = null
+    try { meta = raw ? JSON.parse(raw.toString('utf8')) as Meta : null } catch { meta = null }
+    if (meta && (meta.total !== this.total || meta.version !== this.version)) {
+      this.store?.delete([this.metaPath(), ...Array.from({ length: Math.ceil(meta.total / sliceBytes) }, (_, slice) => `${this.path}#b371/${meta!.total}/${meta!.version}/s${slice}`)])
+      meta = null
+    }
+    for (const index of meta?.parts ?? []) if (Number.isSafeInteger(index) && index >= 0 && index < this.parts) this.have.add(index)
+    await this.put(0, first.bytes)
+    return 'stream'
+  }
+
+  private async slice(index: number): Promise<Slice> {
+    let slice = this.slices.get(index)
+    if (slice) { this.slices.delete(index); this.slices.set(index, slice); return slice }
+    const sizes = this.sliceSizes(index)
+    const kept = [...Array(sizes.length).keys()].some(part => this.have.has(index * partsInSlice + part))
+      ? await this.store?.read(this.slicePath(index)) ?? null : null
+    const parts = kept ? unpackSlice(kept, sizes) : null
+    slice = this.slices.get(index) ?? { parts: parts ?? sizes.map(() => null), dirty: false }
+    if (!parts) for (let part = 0; part < sizes.length; part++) if (!slice.parts[part]) this.have.delete(index * partsInSlice + part)
+    this.slices.set(index, slice)
+    this.unload()
+    return slice
+  }
+  // tdesktop keeps two slices in memory and writes the others away (Reader::Slices::serializeAndUnloadUnused).
+  private unload(): void {
+    while (this.slices.size > slicesInMemory) {
+      const [index, slice] = this.slices.entries().next().value as [number, Slice]
+      this.slices.delete(index)
+      // Not zeroed here: a response may still be copying from one of its parts.
+      if (slice.dirty) this.keep(index, slice)
+    }
+  }
+  private keep(index: number, slice: Slice): void {
+    if (!this.store || this.whole) return
+    this.store.write(this.slicePath(index), packSlice(slice.parts))
+    slice.dirty = false
+    this.store.write(this.metaPath(), Buffer.from(JSON.stringify({ total: this.total, version: this.version, parts: [...this.have].sort((a, b) => a - b) } satisfies Meta)))
+  }
+  private async put(index: number, bytes: Buffer): Promise<void> {
+    const slice = await this.slice(Math.floor(index / partsInSlice)), at = index % partsInSlice
+    if (!slice.parts[at]) { slice.parts[at] = bytes; slice.dirty = true; this.have.add(index) } else bytes.fill(0)
+    if (slice.parts.every(Boolean)) this.keep(Math.floor(index / partsInSlice), slice)
+    if (this.have.size === this.parts) void this.finish().catch(() => {})
+  }
+
+  // One part: from memory, the disk, or Storage — a request asks for this part only (≥ 1 MiB, the last one shorter).
+  async part(index: number, urgent = true): Promise<Buffer> {
+    if (this.closed) throw new RangedVideoFailure('closed')
+    if (this.whole) return this.whole.subarray(index * partBytes, index * partBytes + this.partSize(index))
+    const slice = await this.slice(Math.floor(index / partsInSlice)), held = slice.parts[index % partsInSlice]
+    if (held) return held
+    // The player's part is not the next one out (a seek): what is asked from now on goes first (checkLoadWillBeFirst).
+    if (urgent) { const front = this.first(this.loading.keys()); if (front !== undefined && front !== index) this.priority++ }
+    let task = this.running.get(index)
+    if (!task) {
+      this.loading.set(index, this.priority)
+      task = this.fetchPart(index).finally(() => { this.running.delete(index); this.loading.delete(index) })
+      this.running.set(index, task)
+    } else this.loading.set(index, this.priority)
+    return task
+  }
+  // The part that comes first: higher priority, then the lower part (PriorityQueue's order).
+  private first(indexes: Iterable<number>): number | undefined {
+    let best: number | undefined
+    for (const index of indexes) {
+      const priority = this.loading.get(index) ?? 0, top = best === undefined ? -Infinity : this.loading.get(best) ?? 0
+      if (priority > top || (priority === top && index < best!)) best = index
+    }
+    return best
+  }
+  private async fetchPart(index: number): Promise<Buffer> {
+    await new Promise<void>(go => {
+      if (this.active < parallel) { this.active++; go(); return }
+      this.waiting.set(index, () => { this.active++; go() })
+    })
+    try {
+      const start = index * partBytes, end = start + this.partSize(index) - 1, size = end - start + 1
+      // B560: two places asking for the same range of the same object share one request.
+      const bytes = await sharedDownload(this.account, `${this.shareKey}#${start}-${end}`,
+        { maxBytes: size + 1, over: length => length > size, error: () => new RangedVideoFailure('range too long') },
+        this.abort.signal, this.current, () => {}, async signal => {
+          const answer = await this.fetchRange(start, end, signal)
+          if (answer.status !== 206 || answer.total !== this.total || answer.version !== this.version || answer.bytes.length !== size) {
+            answer.bytes.fill(0); throw new RangedVideoFailure('object changed')
+          }
+          return answer.bytes
+        })
+      this.current()
+      await this.put(index, bytes)
+      return (await this.slice(Math.floor(index / partsInSlice))).parts[index % partsInSlice] ?? bytes
+    } finally {
+      this.active--
+      const next = this.first(this.waiting.keys())
+      if (next !== undefined) { const go = this.waiting.get(next)!; this.waiting.delete(next); go() }
+    }
+  }
+  // Up to 8 MiB after `offset` is fetched meanwhile (§7-2).
+  private ahead(offset: number): void {
+    const first = Math.floor(offset / partBytes) + 1, last = Math.min(this.parts - 1, Math.floor((offset + aheadBytes - 1) / partBytes))
+    for (let index = first; index <= last; index++) {
+      if (this.have.has(index)) continue
+      // A part already asked takes the current priority again (Reader::loadAtOffset → PriorityQueue::add).
+      if (this.running.has(index)) this.loading.set(index, this.priority)
+      else void this.part(index, false).catch(() => {})
+    }
+  }
+
+  // Every part, then the file is checked and kept under the object's own key; the slices go (§7-5).
+  finish(): Promise<Buffer> {
+    if (this.whole) return Promise.resolve(this.whole)
+    this.finishing ??= (async () => {
+      const parts: Buffer[] = []
+      for (let index = 0; index < this.parts; index++) parts.push(await this.part(index, false))
+      const whole = Buffer.concat(parts, this.total)
+      const broken = whole.length !== this.total || (this.digest && createHash('md5').update(whole).digest('base64') !== this.digest)
+      if (broken) {
+        // What was kept is not this object: none of it is used again.
+        whole.fill(0)
+        this.store?.delete([this.metaPath(), ...Array.from({ length: Math.ceil(this.total / sliceBytes) }, (_, slice) => this.slicePath(slice))])
+        throw new RangedVideoFailure('whole file differs')
+      }
+      this.current()
+      this.whole = whole
+      this.store?.write(this.path, whole)
+      this.store?.delete([this.metaPath(), ...Array.from({ length: Math.ceil(this.total / sliceBytes) }, (_, slice) => this.slicePath(slice))])
+      // Not zeroed here (as in unload): the part that came last is the buffer fetchPart() hands back, and a response may
+      // copy it only after this has run (review 11-30 01:0x). The plain bytes held are zeroed when the viewer closes.
+      this.slices.clear()
+      return whole
+    })()
+    this.finishing.catch(() => { this.finishing = null })
+    return this.finishing
+  }
+
+  // The window's range request, answered as the parts come (a body that ends early is read again by the player).
+  response(request: Request): Response {
+    const headers: Record<string, string> = { 'Content-Type': this.mime, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes',
+      'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" }
+    if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 403 })
+    let start = 0, end = this.total - 1
+    const range = request.headers.get('range')
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+      const invalid = (): Response => new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${this.total}` } })
+      if (!match || (!match[1] && !match[2])) return invalid()
+      if (!match[1]) start = Math.max(0, this.total - Number(match[2]))
+      else { start = Number(match[1]); if (match[2]) end = Math.min(Number(match[2]), end) }
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= this.total || start > end) return invalid()
+    }
+    const status = range ? 206 : 200
+    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${this.total}`
+    headers['Content-Length'] = String(end - start + 1)
+    if (request.method === 'HEAD') return new Response(null, { status, headers })
+    let cursor = start
+    const body = new ReadableStream<Uint8Array>({
+      pull: async controller => {
+        if (cursor > end) { controller.close(); return }
+        const index = Math.floor(cursor / partBytes)
+        try {
+          const part = await this.part(index)
+          this.ahead(cursor)
+          const from = cursor - index * partBytes, to = Math.min(part.length, end - index * partBytes + 1)
+          controller.enqueue(new Uint8Array(part.subarray(from, to)))
+          cursor = index * partBytes + to
+          if (cursor > end) controller.close()
+        } catch (error) { controller.error(error) }
+      }
+    }, { highWaterMark: 0 })
+    return new Response(body, { status, headers })
+  }
+
+  // The viewer closed: what is held is kept on the disk for the next time (§7-5 «끊기면 처음부터» 없앰).
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.abort.abort(new RangedVideoFailure('closed'))
+    for (const [index, slice] of this.slices) { if (slice.dirty) this.keep(index, slice); slice.parts.forEach(part => part?.fill(0)) }
+    this.slices.clear()
+    this.whole?.fill(0)
+    this.whole = null
+  }
+}

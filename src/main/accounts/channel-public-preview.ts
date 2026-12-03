@@ -7,7 +7,7 @@ import { PublicChannelComments } from './channel-public-comments'
 import type { ChannelCommentsRequest } from '../../shared/channel-comments'
 import { ChannelPostMediaSession } from './channel-post-media'
 import type { ChannelPostMediaRequest } from '../../shared/channel-post-media'
-import { channelPostMedia, channelPostRevision } from '../media/channel-post-media-document'
+import { channelPostMediaPath, channelPostRevision } from '../media/channel-post-media-document'
 import type { FirestoreDocument } from '../network/firestore-values'
 import type { PublicChannelPreviewRequest, PublicChannelPreviewSnapshot } from '../../shared/channel-public-preview'
 import { comparePosition } from '../../shared/model'
@@ -93,9 +93,10 @@ export class ChannelPublicPreview {
     const owner = this.owner, value = this.value
     if (!owner || !this.current(owner) || !value || value.status !== 'ready' || !value.metadata || value.postStatus !== 'ready' || value.requestId !== request.requestId || value.channelId !== request.channelId) throw new Error('Public preview media scope changed')
     const doc = this.rows.get(`${documents}/channels/${request.channelId}/posts/${request.postId}`)
-    if (!doc || channelPostRevision(doc) !== request.revision) throw new Error('Public post changed')
+    // B566: a like or a new comment count does not close what is open (channelPostMediaPath).
+    if (!doc) throw new Error('Public post changed')
     decodeChannelPost(doc, request.channelId, 'public', this.uid)
-    const item = channelPostMedia(doc, request.channelId).items[request.index], path = request.presentation === 'video' ? item?.videoPath : item?.path
+    const path = channelPostMediaPath(doc, request.channelId, request.index, request.presentation)
     if (!path) throw new Error('Public post media unavailable')
     return path
   }

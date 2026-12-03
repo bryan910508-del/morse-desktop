@@ -9,6 +9,7 @@ import type { StoryHiddenChangeCommand } from '../storage/story-hidden-change-ta
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { StoryHiddenChangeFailure } from '../network/story-hidden-change-write'
 import { tr } from '../../shared/i18n'
+import { storyEnded } from '../network/story-clock'
 export class StoryHiddenChange {
   private closed = false
   private job: Promise<void> | null = null
@@ -59,10 +60,10 @@ export class StoryHiddenChange {
         const doc = await reader.getDocument(`${documents}/users/${this.uid}/${ownStoryCollections[privacy]}/${storyId}`, signal, validate); validate()
         if (!doc) throw new Error(tr('현재 스토리를 확인해 주세요.'))
         const story = ownStoryFromDocument(doc, this.uid, privacy), original = storyHiddenFrom(doc).hiddenFrom, expiresAt = positionMilliseconds(story.expires)
-        if (story.version !== version || expiresAt <= Date.now()) throw new Error(tr('스토리가 바뀌었거나 만료되었습니다.'))
+        if (story.version !== version || storyEnded(expiresAt)) throw new Error(tr('스토리가 바뀌었거나 만료되었습니다.'))
         const desired = mode === 'add' ? [...original, peerUid] : original.filter(uid => uid !== peerUid)
         const request = storyHiddenChangeRequest({ id, mode, peerUid, version, privacy, storyId, ...selected, ownerId: this.uid, original, desired, caption: story.caption, expiresAt })
-        this.value.pending = await this.store<PendingStoryHiddenChange>({ kind: 'story-hidden-change-prepare', request }, () => { validate(); if (expiresAt <= Date.now()) throw new Error(tr('스토리가 만료되었습니다.')) })
+        this.value.pending = await this.store<PendingStoryHiddenChange>({ kind: 'story-hidden-change-prepare', request }, () => { validate(); if (storyEnded(expiresAt)) throw new Error(tr('스토리가 만료되었습니다.')) })
         this.value.status = 'ready'; this.value.message = tr('선택한 한 명의 숨김 추가·해제를 보관했습니다. 공개 범위와 대상을 확인한 뒤 변경해 주세요.')
       } finally { reader.close() }
     })

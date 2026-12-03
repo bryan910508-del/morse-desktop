@@ -1,0 +1,77 @@
+// Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 42f8a36d4),
+// Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
+import { useSyncExternalStore } from 'react'
+import type { InquiryRow } from '../../../shared/channel-inquiries'
+import { effectiveUnreadCount } from '../../../shared/manual-unread'
+import type { DialogSummary } from '../../../shared/model'
+import type { InquiryRowState } from './inquiry-row-state'
+
+// B594 (contract B594-desktop-archive-placement §4): the archive is a row at the top of «전체», or — moved there from
+// the row's menu — an item of the main menu, as tdesktop's Main::SessionSettings::archiveInMainMenu
+// (main_session_settings.h:227): one choice per account, kept on this device only, off at first, never sent anywhere.
+// The archived flags themselves stay where they are (chat flags and the server's dialog preferences).
+
+// The archive's line: what it holds and how many of its chats are unread, the same number in the row and in the
+// menu. Telegram counts the archive's unread chats, muted ones too, in a grey badge (data_folder.cpp:385-397); the
+// row's own count already did (dialogs-widget, before B594). Hidden stories alone keep it (B482).
+export interface ArchiveLine { count: number; unread: number }
+export function archiveLine(dialogs: readonly DialogSummary[], inquiries: readonly InquiryRow[], rowState: (id: string) => InquiryRowState,
+  hiddenStories: number): ArchiveLine | null {
+  const stored = dialogs.filter(dialog => dialog.archived)
+  const storedInquiries = inquiries.filter(row => rowState(row.id).archived)
+  if (!stored.length && !storedInquiries.length && !hiddenStories) return null
+  return { count: stored.length + storedInquiries.length,
+    unread: stored.filter(dialog => effectiveUnreadCount(dialog) > 0).length + storedInquiries.filter(row => row.unread > 0 || rowState(row.id).unread).length }
+}
+
+const key = (accountUid: string): string => `morse.archiveInMainMenu.${accountUid}`
+const listeners = new Set<() => void>()
+const held = new Map<string, boolean>()
+const emit = (): void => { for (const listener of [...listeners]) listener() }
+const subscribe = (listener: () => void): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
+
+export function archiveInMainMenu(accountUid: string): boolean {
+  const cached = held.get(accountUid)
+  if (cached !== undefined) return cached
+  let value = false
+  try { value = localStorage.getItem(key(accountUid)) === '1' } catch { /* A window with no storage keeps the row. */ }
+  held.set(accountUid, value)
+  return value
+}
+// tdesktop setArchiveInMainMenu + saveSettingsDelayed (window_peer_menu.cpp:2073-2074). A value this device could not
+// keep is not shown either: the caller says so, and the archive stays where it was.
+export function setArchiveInMainMenu(accountUid: string, inMainMenu: boolean): boolean {
+  if (archiveInMainMenu(accountUid) === inMainMenu) return true
+  try {
+    if (inMainMenu) localStorage.setItem(key(accountUid), '1')
+    else localStorage.removeItem(key(accountUid))
+  } catch { return false }
+  held.set(accountUid, inMainMenu)
+  emit()
+  return true
+}
+// B594 덧: the account left this Desktop for good (account-window-values.ts) — its choice goes with it.
+export function forgetArchivePlacement(accountUid: string): void {
+  try { localStorage.removeItem(key(accountUid)) } catch { /* nothing kept, nothing to forget */ }
+  held.delete(accountUid); lines.delete(accountUid)
+  emit()
+}
+export function useArchiveInMainMenu(accountUid: string): boolean {
+  return useSyncExternalStore(subscribe, () => archiveInMainMenu(accountUid))
+}
+
+// The chat list works the line out (it holds the chats, the inquiry rows and the hidden stories) and leaves it here for
+// the main menu, which only opens from that list's top bar.
+const lines = new Map<string, ArchiveLine | null>()
+export function publishArchiveLine(accountUid: string, line: ArchiveLine | null): void {
+  const current = lines.get(accountUid) ?? null
+  if (current === line || (current && line && current.count === line.count && current.unread === line.unread)) return
+  lines.set(accountUid, line)
+  emit()
+}
+export function shownArchiveLine(accountUid: string): ArchiveLine | null { return lines.get(accountUid) ?? null }
+export function useArchiveLine(accountUid: string): ArchiveLine | null {
+  return useSyncExternalStore(subscribe, () => shownArchiveLine(accountUid))
+}
+// tdesktop MainMenu::setupArchive checkArchive (window_main_menu.cpp:511-516): moved to the menu, and something to show.
+export function archiveMenuShown(inMainMenu: boolean, line: ArchiveLine | null): boolean { return inMainMenu && line !== null }

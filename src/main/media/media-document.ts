@@ -1,12 +1,17 @@
 import type { AttachmentKind, AttachmentSummary } from '../../shared/media'
-import type { FirestoreDocument } from '../network/firestore-values'
+import { timestamp, type FirestoreDocument } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 import { channelPostCardPath } from './channel-post-media-document'
 
 export const storageBucket = 'talky-a38c3.firebasestorage.app'
 export interface MediaResource { summary: AttachmentSummary; path: string | null
   // A channel post's picture is read through authorizeMorseMediaRead, which needs the post it belongs to.
-  grantPostId?: string }
+  grantPostId?: string
+  // B364: what picks a server copy for a photo (photo-sizes.ts) — the original's long side when the message says it,
+  // and when the message was made.
+  photo?: { longEdge: number | null; createdAt: number | null }
+  // B371: an ordinary chat or inquiry video, which the viewer may play while it downloads (ranged-video.ts).
+  streamable?: true }
 const labels: Record<AttachmentKind, string> = { image: tr('사진'), video: tr('동영상'), voice: tr('음성 메시지'), file: tr('파일'), sticker: tr('스티커') }
 
 // fileSize as iOS and Android write it (an integer of bytes); none when it is missing or out of range.
@@ -92,7 +97,29 @@ export function mediaResources(doc: FirestoreDocument, chatId: string | readonly
       // server's registry) — automatic download weighs it before asking (tdesktop data_auto_download.cpp:406-424). One
       // fileSize names one object, so a message of several photos gives none.
       ...((kind === 'file' || ((kind === 'image' || kind === 'sticker') && candidates.length === 1)) && fileSize(doc) ? { size: fileSize(doc) } : {}) },
+    ...(kind === 'image' ? { photo: photoFacts(doc, index, candidates.length > 1) } : {}),
+    // B371 §7-1: an ordinary chat or inquiry video may play while it downloads — not a round one (nor a channel's, a
+    // story's, a secret one, which never reach here as a chat video).
+    ...(kind === 'video' && raw.length <= 10000 && /^(chat_videos|inquiry_videos)\//.test(storagePath(raw, chatId, kind, scope) ?? '') &&
+      doc.fields.isCircleVideo?.booleanValue !== true && value(doc, 'thumbnailUrl') !== '__blind__' ? { streamable: true as const } : {}),
   }))
+}
+// B364: the original's size as the sender wrote it (attachment-staging.ts:139 · :146 and the other apps the same).
+function number(field: unknown): number | null {
+  const raw = field as { integerValue?: unknown; doubleValue?: unknown } | undefined
+  const n = Number(typeof raw?.integerValue === 'string' ? raw.integerValue : raw?.doubleValue)
+  return Number.isFinite(n) && n > 0 && n < 100000 ? n : null
+}
+function listed(field: unknown, index: number): number | null {
+  const values = (field as { arrayValue?: { values?: unknown[] } } | undefined)?.arrayValue?.values
+  return Array.isArray(values) ? number(values[index]) : null
+}
+function photoFacts(doc: FirestoreDocument, index: number, several: boolean): { longEdge: number | null; createdAt: number | null } {
+  const width = several ? listed(doc.fields.imageWidthsPx, index) : number(doc.fields.mediaWidthPx)
+  const height = several ? listed(doc.fields.imageHeightsPx, index) : number(doc.fields.mediaHeightPx)
+  let createdAt: number | null = null
+  try { const at = timestamp((doc.fields.createdAt as { timestampValue?: unknown } | undefined)?.timestampValue, ''); createdAt = at.seconds * 1000 + Math.floor(at.nanoseconds / 1e6) } catch { createdAt = null }
+  return { longEdge: width !== null && height !== null ? Math.max(width, height) : null, createdAt: createdAt && createdAt > 0 ? createdAt : null }
 }
 export function mediaCaption(doc: FirestoreDocument, kind: string): string {
   return value(doc, kind === 'image' ? 'imageCaption' : kind === 'video' ? 'videoCaption' : '').slice(0, 3000)

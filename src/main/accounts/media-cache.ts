@@ -30,6 +30,11 @@ export class MediaCache {
     if (this.closed || !path || !bytes.length || bytes.length > maxMediaEntryBytes) return
     void this.store({ kind: 'media-cache-write', key: MediaCache.key(path), data: new Uint8Array(bytes) }).catch(() => {})
   }
+  // B371: remove these entries (a streamed video's slices); nothing else.
+  delete(paths: string[]): void {
+    if (this.closed || !paths.length) return
+    void this.store({ kind: 'media-cache-delete', keys: paths.slice(0, 256).map(path => MediaCache.key(path)) }).catch(() => {})
+  }
   usage(): Promise<number> { return this.closed ? Promise.resolve(0) : this.store<number>({ kind: 'media-cache-usage' }).catch(() => 0) }
   async clear(): Promise<void> {
     if (this.closed) return

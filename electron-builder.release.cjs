@@ -8,9 +8,14 @@
 // Both publish to the GitHub repository in src/shared/app-release.ts, which also carries the source (GPLv3 §6).
 const base = require('./package.json').build
 const releaseOwner = 'bryan910508-del', releaseRepository = 'morse-desktop'
+// B513: koffi reads Windows' notification state (src/main/platform/notification-state-read.ts) and ships only in a Windows
+// build. package.json leaves it out; a release made on Windows (release-windows.yml, windows-check.yml) takes it back.
+// electron-builder cannot leave files out for one platform: a platform's own list is copied besides the shared one.
+const koffiFiles = ['!node_modules/koffi/**/*', '!node_modules/@koromix/**/*']
 
 module.exports = {
   ...base,
+  files: process.platform === 'win32' ? base.files.filter(pattern => !koffiFiles.includes(pattern)) : base.files,
   artifactName: 'Morse-${version}-${os}-${arch}.${ext}',
   publish: [{ provider: 'github', owner: releaseOwner, repo: releaseRepository, releaseType: 'release' }],
   // Electron's security checklist (docs/tutorial/fuses.md), set in the released binary before it is signed: the signed

@@ -7,6 +7,7 @@ import { tr } from '../../shared/i18n'
 import { closeToTrayEffective } from '../../shared/close-to-tray'
 import type { NotificationsMenu } from '../../shared/notification-alerts'
 import { errorName, type BadgeDetail } from './badge-diagnostics'
+import type { NotificationState } from './notification-state'
 
 // The window that carries the Windows taskbar overlay (BrowserWindow.setOverlayIcon), the scale it is shown at, and its
 // title (B348d-3).
@@ -63,7 +64,9 @@ export class DesktopShell {
     // B348: badge-check.log (badge-diagnostics.ts); a test gives its own.
     private readonly record: (step: string, detail: BadgeDetail) => void = () => {},
     // B378 ①: the notifications line of the tray or Dock menu was chosen.
-    private readonly toggleNotifications: (from: NotificationsMenu) => void = () => {}) {}
+    private readonly toggleNotifications: (from: NotificationsMenu) => void = () => {},
+    // B513: whether Windows' presentation, full-screen and Focus Assist state lets the taskbar flash go (notification-state.ts).
+    private readonly quiet: Pick<NotificationState, 'flashAllowed' | 'close'> | null = null) {}
   private lastTrayClick = 0
   // B378 ①: what the menus were last made for (notifications on, local passcode locked); a Dock bounce under way.
   private menusFor = ''
@@ -260,18 +263,28 @@ export class DesktopShell {
       this.menusFor = key
     } catch { this.message = this.platform === 'darwin' ? tr('Dock 메뉴와 메시지 수 표시를 초기화하지 못했습니다.') : tr('시스템 트레이를 만들지 못했습니다. 창을 닫으면 앱이 종료됩니다.') }
   }
-  // B378 ②: tdesktop maybeFlashBounce → QWindow::alert(kSystemAlertDuration) (notifications_manager.cpp:753-764), which
-  // does nothing to a window in front. Windows flashes the taskbar button until the window comes in front (flashFrame,
-  // stopped again by windowFocused); a Mac bounces the Dock icon once for a second (requestUserAttention informational,
-  // always, notifications_manager_mac.mm:636-638). Windows' own skips (quiet hours, Focus Assist, a full-screen app:
-  // notifications_manager_win.cpp:1020-1027) are not told to Electron; a locked screen never gets here (the callers' locked).
+  // B378 ②: tdesktop maybeFlashBounce → QWindow::alert(kSystemAlertDuration) (notifications_manager.cpp:751-761, tdesktop
+  // 42f8a36d4), which does nothing to a window in front. Windows flashes the taskbar button until the window comes in front
+  // (flashFrame, stopped again by windowFocused); a Mac bounces the Dock icon once for a second (requestUserAttention
+  // informational, always, notifications_manager_mac.mm:736-738 — its Do Not Disturb value is never read). B513: Windows
+  // leaves the flash out in a presentation, a full-screen game, quiet hours or Focus Assist (notifications_manager_win.cpp
+  // :967-974), asked of `quiet` first; a locked screen never gets here (the callers' locked).
   alert(): void {
     if (this.closed) return
     const window = this.window()
     if (!window || window.focused?.()) return
     try {
-      if (this.platform === 'win32') window.flash?.(true)
-      else if (this.platform === 'darwin' && app.dock && !this.bounce) {
+      if (this.platform === 'win32') {
+        if (!this.quiet) window.flash?.(true)
+        else {
+          // Whatever fails flashes, as before B513; a window brought in front meanwhile is not alerted.
+          const flash = (allowed: boolean): void => {
+            const now = this.window()
+            if (allowed && !this.closed && now && !now.focused?.()) now.flash?.(true)
+          }
+          void this.quiet.flashAllowed().then(flash, () => flash(true))
+        }
+      } else if (this.platform === 'darwin' && app.dock && !this.bounce) {
         const id = app.dock.bounce('informational')
         this.bounce = { id, timer: setTimeout(() => { this.stopBounce() }, dockBounceMs) }
       }
@@ -290,6 +303,7 @@ export class DesktopShell {
   close(): void {
     if (this.closed) return
     this.stopBounce()
+    this.quiet?.close()
     this.closed = true
     try {
       this.tray?.destroy()

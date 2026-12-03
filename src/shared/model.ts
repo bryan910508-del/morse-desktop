@@ -496,6 +496,8 @@ export type DesktopEvent =
   | { type: 'attachment-preparing'; active: boolean }
   // A morse:// or talky:// link is waiting for the window (takeOpenLink).
   | { type: 'open-link' }
+  // B594 덧: an account left this Desktop for good; the window forgets what it kept for it (takeForgottenAccounts).
+  | { type: 'accounts-forgotten' }
   // macOS hides the window buttons in full screen, so the title strip they need goes away.
   | { type: 'full-screen'; value: boolean }
   | { type: 'prepare-close'; requestId: string }
@@ -512,6 +514,8 @@ export interface DesktopBridge {
   setContentProtection(enabled: boolean): Promise<void>
   // The web address of the morse:// or talky:// link the app was opened with, once.
   takeOpenLink(): Promise<string | null>
+  // B594 덧: the accounts that left this Desktop for good since the window last asked, once each.
+  takeForgottenAccounts(): Promise<string[]>
   // 0.241.36: whether the last run ended without quitting (crash-diagnostics.ts), told once; and the logs folder.
   takeCrashNotice(): Promise<boolean>
   // F-ST-004 B (contract §7): the «문제 보고» file as it will be sent, under a token the send takes.
@@ -856,7 +860,8 @@ export interface DesktopBridge {
   loadPublicPreviewPosts(accountUid: string, requestId: string): Promise<void>
   searchPublicChannels(accountUid: string, request: import('./channel-discovery').ChannelDiscoveryRequest): Promise<void>
   // iOS channel tab: recent posts of the account's channels, the discover rail and categories.
-  openChannelHome(accountUid: string): Promise<void>
+  // B364: view — the feed's width and pixel ratio, for the size of the server copy its pictures take.
+  openChannelHome(accountUid: string, view?: import('./photo-sizes').ChannelFeedView): Promise<void>
   checkAppUpdate(): Promise<void>
   installAppUpdate(): Promise<void>
   // The version gate's page (app_config/desktop storeUrl or the release page), and quitting from its screen.
@@ -967,6 +972,8 @@ export interface DesktopBridge {
   stickerPreview(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<{ url: string; video: boolean } | null>
   photoPreview(accountUid: string, chatId: string, request: import('./media').MediaRequest, asked: boolean): Promise<string | null>
   photoThumb(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<string | null>
+  // B558: stop a photo loading in its bubble.
+  cancelPhotoPreview(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<void>
   saveMedia(accountUid: string, requestId: string): Promise<boolean>
   // B323-a·b: a picture or a video the window chose, held by main and shown from the address it answers.
   holdLocalPreview(bytes: Uint8Array): Promise<string>

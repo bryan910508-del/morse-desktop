@@ -100,7 +100,9 @@ test('the chat list\'s row, the archive\'s row and the archive line read one ans
   assert.match(widget, /const storyBar = useStoryBar\(accountUid\)/)
   assert.match(widget, /<StoriesRow bar=\{storyBar\} \/>/)
   assert.match(widget, /archived && <StoriesRow bar=\{storyBar\} kind="archive" \/>/)
-  assert.match(widget, /stored\.length \|\| storedInquiries\.length \|\| hiddenStories/)
+  // B594: the archive line is worked out in archive-placement.ts, for the row and the main menu's item alike.
+  assert.match(widget, /const archive = archiveLine\(listed, inquiryRows, rowState, hiddenStories\)/)
+  assert.match(read('dialogs/archive-placement.ts'), /if \(!stored\.length && !storedInquiries\.length && !hiddenStories\) return null/)
   assert.match(row, /shown: people\.filter\(entry => !entry\.hidden\)/)
   assert.match(row, /hidden: people\.filter\(entry => entry\.hidden\)/)
   assert.match(row, /window\.morse\.setStoryPeerHidden\(bar\.accountUid, uid, to\)/)

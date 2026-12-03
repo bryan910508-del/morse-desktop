@@ -5,6 +5,8 @@ import { roundVideoFacts, roundVideoSendRequest, roundVideoSide } from '../share
 import type { CaptureMedia } from './platform/voice-captures'
 import { deviceAccess } from './platform/device-access'
 import { deviceSettingsAddress } from '../shared/device-access'
+import { channelFeedView } from '../shared/photo-sizes'
+import { channelPostBlur } from './media/channel-post-blur'
 import { recordRendererVoiceStep, recordVoiceStep, voiceErrorCode } from './platform/voice-diagnostics'
 import { recordBadgeStep } from './platform/badge-diagnostics'
 import { chatFolderInput, chatFolderOrder } from '../shared/chat-folders'
@@ -111,7 +113,7 @@ import { groupPhotoRequest, groupPhotoClear } from '../shared/group-photo'
 import { visibleDialogPhotos } from '../shared/dialog-avatars'
 import { channelPostsRequest } from '../shared/channel-posts'
 import { groupAnnouncementEdit } from '../shared/group-announcement'
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, protocol, screen, session, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, protocol, screen, session, shell, systemPreferences, utilityProcess } from 'electron'
 import { mkdir, readFile, rm, stat as fileStat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { release } from 'node:os'
@@ -126,6 +128,7 @@ import type { OpenedFileSystem } from './media/opened-files'
 import { LocalPreviews, localPreviewRoute } from './platform/local-previews'
 import { noteWindowInput, recordLostTap, recordTapStep } from './platform/tap-diagnostics'
 import { AccountRegistry } from './accounts/registry'
+import { ForgottenAccounts, fileStore } from './accounts/forgotten-accounts'
 import { AuthenticationDomain } from './auth/domain'
 import { CredentialVault } from './auth/credential-vault'
 import { BackupCodeRotations, type ProviderKind, type ProviderProof } from './auth/backup-code-rotation'
@@ -167,6 +170,7 @@ import { applicationMenuShown, composingKey, shortcutAccelerator, shortcutFor, s
 import { NativeContextMenus, type ContextMenuItem } from './platform/context-menus'
 import { WindowState } from './platform/window-state'
 import { activeForTrayClick, DesktopShell } from './platform/desktop-shell'
+import { NotificationState } from './platform/notification-state'
 import { autostartSkipped, launchedAtLogin, startHidden, toggleAutostart, type LaunchState } from './platform/autostart'
 import { toggledNotifications, type NotificationsMenu } from '../shared/notification-alerts'
 import { AppUpdates } from './platform/app-updates'
@@ -299,6 +303,13 @@ let touchIdAvailable = false
 let autoLockTimer: ReturnType<typeof setTimeout> | null = null
 let shouldLockAt = 0
 // B348: the Windows taskbar overlay goes on the main window; the window draws its picture (draw-app-badge → app-badge-drawn).
+// The Windows taskbar button and toasts belong to this id (app.setAppUserModelId), and Focus Assist's allowed list names it.
+const windowsAppUserModelId = 'com.morse.messenger.desktop'
+// B513: Windows' presentation, full-screen and Focus Assist state for the taskbar flash, read in a utility process that
+// starts once the app is ready (prepare below).
+const notificationState = process.platform === 'win32'
+  ? new NotificationState(() => utilityProcess.fork(join(__dirname, 'notification-state-worker.cjs'), [], { serviceName: 'Morse notification state' }), windowsAppUserModelId, recordBadgeStep)
+  : null
 const desktopShell = new DesktopShell(showWindow, () => app.quit(), () => {
   const window = mainWindow
   if (!window || window.isDestroyed()) return null
@@ -308,7 +319,7 @@ const desktopShell = new DesktopShell(showWindow, () => app.quit(), () => {
   // B374: a tray click hides a window that is shown and active and shows any other (activeForTrayClick).
   active: () => Boolean(mainWindow && !mainWindow.isDestroyed() && activeForTrayClick(mainWindow.isVisible() && !mainWindow.isMinimized(), mainWindow.isFocused(), windowBlurredAt, Date.now())),
   hide: () => { if (mainWindow && !mainWindow.isDestroyed()) hideToTray(mainWindow) }
-}, recordBadgeStep, from => toggleNotificationsFromMenu(from))
+}, recordBadgeStep, from => toggleNotificationsFromMenu(from), notificationState)
 // When the window last lost the focus: clicking the tray takes it just before the click arrives.
 let windowBlurredAt = 0
 // B378 ③: this run was started by Windows with «start minimized», so the window waits in the tray (startHidden).
@@ -345,6 +356,15 @@ function receiveSchemeLink(raw: string): void {
   if (!url) return
   pendingSchemeLink = url
   if (app.isReady() && settings) { showWindow(); emit({ type: 'open-link' }) }
+}
+// B594 덧: an account that leaves this Desktop for good — signed out, deleted, or its sign-in revoked by the server, the
+// closes that purge its stores (auth/controller.ts detach → AccountRegistry.close(uid, true)) — waits here until the
+// window takes it and forgets what it kept for it on this device, as tdesktop's Main::SessionSettings go with the session.
+// Self-review #6: the list is kept in a file until taken (an app that ended first lost it), and leaves it on a new sign-in.
+let forgottenAccounts: ForgottenAccounts | null = null
+function forgetAccountWindowValues(uid: string): void {
+  forgottenAccounts?.add(uid)
+  emit({ type: 'accounts-forgotten' })
 }
 // A picked video is compressed before it is staged, as iOS does before sending. The window reports whether power
 // saving's «업로드 자동 압축» applies, because only it sees the battery.
@@ -521,6 +541,7 @@ function registerIPC(): void {
   }
   handle('snapshot', rendererSnapshot)
   handle('take-open-link', () => { const url = pendingSchemeLink; pendingSchemeLink = null; return url })
+  handle('take-forgotten-accounts', () => forgottenAccounts?.take() ?? [])
   handle('take-crash-notice', () => takeCrashNotice())
   // F-ST-004 B (contract §7): the «문제 보고» box. The preview builds the file once and keeps it under a token; the send
   // takes only that token, so the bytes sent are the bytes shown. Three a day, counted on this device.
@@ -2054,9 +2075,9 @@ function registerIPC(): void {
     const session = accounts.requireActive(identifier(uid)), id = identifier(channelId)
     return session.channelStories.remove(id, identifier(storyId), () => session.ownsChannel(id))
   })
-  handle('open-channel-home', uid => {
+  handle('open-channel-home', (uid, view) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    accounts.requireActive(identifier(uid)).channelHome.open()
+    accounts.requireActive(identifier(uid)).channelHome.open(channelFeedView(view))
   })
   handle('close-channel-home', uid => { if (accounts.active?.profile.uid === identifier(uid)) accounts.active.channelHome.close() })
   handle('refresh-channel-home', uid => {
@@ -2273,7 +2294,7 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     if (photos !== undefined && (!Array.isArray(photos) || photos.length > maxPostPhotos)) throw new Error(tr('사진은 최대 10장까지 게시할 수 있습니다.'))
     const list = Array.isArray(photos) ? photos.map(postPhotoBytes) : []
-    return accounts.requireActive(identifier(uid)).postCreation.prepare(postCreationPrepare(raw, list.length), list)
+    return accounts.requireActive(identifier(uid)).postCreation.prepare(postCreationPrepare(raw, list.length), list, list.map(channelPostBlur))
   })
   handle('pick-channel-post-photos', async (uid, remaining) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -2345,8 +2366,8 @@ function registerIPC(): void {
   })
   handle('visible-contact-photos', (uid, ids) => {
     try {
-      if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
       const list = visibleDialogPhotos(ids)
+      if (screenLocked && list.length) throw new Error(tr('화면 잠금을 해제해 주세요.'))
       accounts.requireActive(identifier(uid)).contacts.listAvatars.setVisible(list)
       accounts.requireActive(identifier(uid)).presence.setPeers('contacts', list)
       recordAvatarStep('contacts', '', 'visible-request', list.length ? 'some' : 'none')
@@ -2432,8 +2453,10 @@ function registerIPC(): void {
   })
   handle('visible-dialog-photos', (uid, ids) => {
     try {
-      if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+      // B590 ②: the list the window lets go of as the lock covers it is empty — taken quietly, as visible-channel-photos
+      // takes it, so no refusal starts the window's 3-second resend while locked.
       const list = visibleDialogPhotos(ids)
+      if (screenLocked && list.length) throw new Error(tr('화면 잠금을 해제해 주세요.'))
       accounts.requireActive(identifier(uid)).dialogAvatars.setVisible(list)
       { const session = accounts.requireActive(identifier(uid)); session.presence.setPeers('dialogs', session.directPeers(list)) }
       recordAvatarStep('dialogs', '', 'visible-request', list.length ? 'some' : 'none')
@@ -2710,6 +2733,9 @@ function registerIPC(): void {
   })
   // The placeholder for a photo whose message carried none: fetched once, kept as a few hundred
   // bytes, and drawn blurred. Telegram fetches the small size here whatever the preference says.
+  handle('cancel-photo-preview', (uid, chatId, request) => {
+    if (accounts.active?.profile.uid === identifier(uid)) accounts.active.cancelPhotoPreview(identifier(chatId), mediaRequest(request))
+  })
   handle('photo-thumb', (uid, chatId, request) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).photoThumb(identifier(chatId), mediaRequest(request))
@@ -3035,8 +3061,16 @@ function updateScreenProtection(): void {
   updatePresence()
   // B288: unlocked — the window shows the list once the pictures it was drawing are back from the cache file (a short wait
   // at most), so the list does not come back blank.
-  if (wasLocked && !screenLocked) void Promise.race([Promise.all(accounts.all.map(session => session.restoreLockedPictures())), new Promise(resolve => setTimeout(resolve, 300))]).finally(() => { void publish() })
+  if (wasLocked && !screenLocked) void Promise.race([Promise.all(accounts.all.map(session => session.restoreLockedPictures())), new Promise(resolve => setTimeout(resolve, 300))]).finally(() => { recordUnlockRows(); void publish() })
   else void publish()
+}
+// B590: what the first list after an unlock draws — of the rows on screen with a picture, how many carry it ready
+// (counts only, avatar-check.log; an identical line is not written twice).
+function recordUnlockRows(): void {
+  const avatars = accounts.active?.dialogAvatars
+  if (!avatars) return
+  const shown = avatars.visibleIds().map(id => avatars.snapshot(id)).filter(value => value !== null)
+  recordAvatarStep('dialogs', '', 'unlock-first-list', `ready ${shown.filter(value => value.status === 'ready').length} of ${shown.length} pictured rows`)
 }
 function appLockSnapshot(): AppLockSnapshot {
   return appLock?.snapshot(touchIdAvailable) ?? { enabled: false, locked: false, autoLock: 3600, systemUnlock: 'none', systemUnlockEnabled: false, systemUnlockAllowed: false }
@@ -3576,6 +3610,7 @@ else {
     touchIdAvailable = process.platform === 'darwin' && systemPreferences.canPromptTouchID()
     refreshScreenLock(); screenLocked = screenIsLocked || appLock.locked
     credentialVault = new CredentialVault(join(app.getPath('userData'), 'credentials'))
+    forgottenAccounts = new ForgottenAccounts(fileStore(join(app.getPath('userData'), 'forgotten-accounts.json')))
     backupRotations = new BackupCodeRotations({
       read: uid => credentialVault.pendingRotation(uid), save: (uid, rotation) => credentialVault.savePendingRotation(uid, rotation),
       clear: uid => credentialVault.clearPendingRotation(uid), kept: uid => credentialVault.backupCode(uid), keep: (uid, code) => credentialVault.saveBackupCode(uid, code),
@@ -3587,6 +3622,7 @@ else {
     }, generateBackupCode)
     authentication = new AuthenticationDomain(productionAuthentication(), credentialVault, app.getVersion(), () => { void publish() }, {
         activated: (profile, credentials, makeActive) => {
+          forgottenAccounts?.signedIn(profile.uid)
           accounts.activate(profile, credentials, join(app.getPath('userData'), 'accounts'), makeActive)
           const session = accounts.get(profile.uid)
           session?.selfProfile.setLocked(screenLocked); session?.contacts.setLocked(screenLocked); session?.setLocked(screenLocked)
@@ -3601,11 +3637,12 @@ else {
         notificationHint: (uid, hint) => accounts.get(uid)?.notificationHint(hint),
         peerMessage: (uid, senderId, at) => accounts.get(uid)?.peerMessage(senderId, at),
         reactionUpdated: (uid, body) => accounts.get(uid)?.reactionUpdated(body),
-        closed: (uid, purge) => { accounts.close(uid, purge); updatePresence() },
+        closed: (uid, purge) => { accounts.close(uid, purge); if (purge) forgetAccountWindowValues(uid); updatePresence() },
         maxAccounts: () => maxAccounts(),
         activeUid: () => accounts.active?.profile.uid ?? null
       })
-    if (process.platform === 'win32') app.setAppUserModelId('com.morse.messenger.desktop')
+    if (process.platform === 'win32') app.setAppUserModelId(windowsAppUserModelId)
+    notificationState?.prepare()
     desktopShell.initialize()
     startedHidden = startHidden({ ...launch, passcodeLocked: appLock.locked, trayAvailable: desktopShell.status().trayAvailable })
     notifications.initialize()

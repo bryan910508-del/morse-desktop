@@ -27,6 +27,8 @@ import { showStickerPackSheet } from './sticker-pack-sheet'
 import { emojiOnlyFontSize, emojiOnlyText, LinkCard, linkCardFor, LinkedText } from './linked-text'
 import { PollCard } from './attachment-cards'
 import { locale, tr } from '../../../shared/i18n'
+import { coverEdge } from '../../../shared/photo-sizes'
+import { nextPhotoLoad, photoLoadAsks, photoLoadStart, photoLoadView, type PhotoLoadEvent } from './photo-load'
 import { systemNoticeShortcut } from '../../../shared/system-notices'
 import { showSessionsBox } from '../settings/security-boxes'
 import { showTwoStepBox } from '../settings/two-step-box'
@@ -34,6 +36,7 @@ import { albumPlaceholder } from '../../../shared/media-metadata'
 import { albumMosaic, singleMediaWidth } from './album-mosaic'
 import { fileKey, setFileState } from './file-states'
 import type { FileState } from '../../../shared/media'
+import { serverTimeNow } from '../app/server-time'
 
 export interface MessageLayout { date: boolean; unread: boolean; top: boolean; bottom: boolean; name: boolean; photo: boolean; gutter: boolean; roomOnly: boolean }
 
@@ -61,7 +64,7 @@ function StorySource({ source }: { source: MessageStorySource }) {
   if (source.status !== 'ready') return <div className="bubble-quote story"><strong><Camera size={13} />{' '}{tr('스토리')}</strong><span>{tr('스토리 정보를 확인하지 못했습니다')}</span></div>
   return <div className="bubble-quote story" title={source.expiresAt ? tr('만료 {0}', [new Date(source.expiresAt).toLocaleString(locale())]) : undefined}>
     <strong className="ellipsis"><Camera size={13} /> {source.ownerType === 'channel' ? tr('채널 스토리') : tr('스토리')} · {source.ownerName}</strong>
-    <span className="ellipsis">{source.expiresAt !== null && source.expiresAt < Date.now() ? tr('만료된 스토리에 대한 답장') : tr('스토리에 대한 답장')}</span>
+    <span className="ellipsis">{source.expiresAt !== null && source.expiresAt < serverTimeNow() ? tr('만료된 스토리에 대한 답장') : tr('스토리에 대한 답장')}</span>
   </div>
 }
 
@@ -202,9 +205,11 @@ function RoundVideo({ accountUid, chatId, message }: { accountUid: string; chatI
 
 // Telegram's automatic media download: a photo fills its tile as soon as it arrives, and a press
 // still opens the full-size view. Anything else, and a photo with the preference off, keeps the tile.
-export function MediaTile({ accountUid, chatId, message, part, label, single, ratio, shape = 'fixed', place, onOpen }: {
+export function MediaTile({ accountUid, chatId, message, part, label, single, ratio, shape = 'fixed', place, grid = false, onOpen }: {
   accountUid: string; chatId: string; message: ChatMessage; part: NonNullable<ChatMessage['attachments']>[number]
   label: string; single: boolean; ratio: number | null
+  // B364 §4-5 5: a cell of the shared-media grid, which may take a server copy a little under its size.
+  grid?: boolean
   // Its place in an album's mosaic, in hundredths of the group (albumMosaic).
   place?: { left: number; top: number; width: number; height: number }
   // 'natural': the shape given only holds the place; once the picture is there it keeps its own, as Telegram's does.
@@ -213,6 +218,8 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
 }) {
   const [preview, setPreview] = useState<string | null>(null)
   const [fetched, setFetched] = useState('')
+  const tile = useRef<HTMLButtonElement>(null)
+  const ownRatio = photoRatio(message.mediaMetadata, part.index, (message.attachments?.length ?? 1) > 1)
   // Telegram Desktop blurs a photo until its full size is there (Photo::prepareImageCacheWithLarge),
   // but a video only while its thumbnail is under 240px both ways (Gif, kUseNonBlurredThreshold): the
   // 320px thumbnail a Telegram client sends shows sharp, in its low resolution.
@@ -220,11 +227,13 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
   // Telegram draws a circled download arrow on a photo it has not fetched and a cancel with a radial
   // ring while it fetches (history_view_photo.cpp: historyFileThumbDownload / historyFileThumbCancel),
   // so a picture held back by the automatic download setting can be asked for where it is. Pressing it
-  // fetches it into the bubble; once it is there, pressing opens it.
-  const [asked, setAsked] = useState(false)
-  // The automatic attempt came back with nothing: the limit for this room's kind of peer is off, or the
-  // picture is over it (Data::AutoDownload). It is one press away.
-  const [held, setHeld] = useState(false)
+  // fetches it into the bubble; once it is there, pressing opens it. B573: asked · held · stopped move together
+  // (photo-load.ts) — a load that answers with nothing, pressed for or not, leaves the arrow, never a ring.
+  const [load, setLoad] = useState(photoLoadStart)
+  const step = (event: PhotoLoadEvent): void => setLoad(state => nextPhotoLoad(state, event))
+  const { asked, held, stopped, refused } = load
+  // B573 덧: the screen's protection lifting asks a refused picture again (photo-load.ts).
+  useDesktopEvent(event => { if (event.type === 'background-photo-availability' && event.available) step('available') })
   const showable = part.kind === 'image' && part.available && !part.blind
   // Telegram draws the tiny placeholder that came with the message, blurred, until the picture
   // itself is there. A message carrying none is the case Telegram answers by asking the server for
@@ -237,12 +246,19 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
   // Every photo is asked for once; main answers with nothing when this room's limit holds it back, and
   // the person's own press asks again without one.
   useEffect(() => {
-    if (!showable || preview) return
+    // B573: the automatic load is asked once; after it answered nothing only a press asks again.
+    if (!showable || preview || !photoLoadAsks({ asked, held, stopped, refused })) return
     let alive = true
-    void window.morse.photoPreview(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: part.index }, asked)
-      .then(next => { if (!alive) return; if (next) setPreview(next); else setHeld(true) }).catch(() => { if (alive) setHeld(true) })
+    // B364: the device pixels the picture must have to fill this tile (aspect-fill long side × devicePixelRatio, TA
+    // getClosestPhotoSizeWithSize · TI representationForDisplayAtSize); main picks the smallest server copy that
+    // covers it, else the original. A tile not laid out yet asks for the original.
+    const box = tile.current?.getBoundingClientRect()
+    const fit = box ? coverEdge(box.width, box.height, ownRatio, window.devicePixelRatio || 1) : 0
+    void window.morse.photoPreview(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: part.index,
+      ...(fit > 0 ? { fit } : {}), ...(grid ? { grid } : {}) }, asked)
+      .then(next => { if (!alive) return; if (next) setPreview(next); else step('answered-none') }).catch(() => { if (alive) step('refused') })
     return () => { alive = false }
-  }, [showable, asked, preview, accountUid, chatId, message.id, message.version, part.index])
+  }, [showable, asked, held, stopped, refused, preview, accountUid, chatId, message.id, message.version, part.index, ownRatio, grid])
   useEffect(() => {
     if (!wantedThumb || fetched) return
     let alive = true
@@ -253,26 +269,52 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
   const placeholder = preview || part.blind ? '' : carried || fetched
   // The picture is not here and was not asked for: the press fetches it, as Telegram's download button
   // does, instead of opening a viewer that would have to fetch it anyway.
-  const fetches = showable && !preview && held && !asked
+  const view = photoLoadView(load, showable, Boolean(preview), grid)
+  const fetches = view.fetches
+  // B558 (contracts/B558-photo-loading-placeholder.md §3): while the picture loads, a bubble draws tdesktop's circle —
+  // a cancel inside a turning ring (history_view_photo.cpp:445-456) — over its blurred placeholder, and a press
+  // cancels (:766-777, _cancell while loading). The shared-media grid draws nothing over it and opens on a press, as
+  // tdesktop's grid (overview_layout.cpp:481-485). Morse has no byte count for a preview, so the ring turns.
+  const { loading, cancels } = view
+  const cancel = (): void => {
+    void window.morse.cancelPhotoPreview(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: part.index }).catch(() => {})
+    step('pressed-cancel')
+  }
   // One photo keeps the shape it was taken in, the way Telegram shows it; an album stays a mosaic.
-  return <button type="button" data-part-index={part.index} className={`media-tile${preview ? ' previewed' : ''}${placeholder ? ' placeholder' : ''}${single ? ' single' : ''}`}
+  return <button ref={tile} type="button" data-part-index={part.index} className={`media-tile${preview ? ' previewed' : ''}${placeholder ? ' placeholder' : ''}${single ? ' single' : ''}`}
     // Telegram gives a photo its place from the size that came with the message, before any of it is
     // here (Photo::countOptimalSize reads the photo's own width and height), so the bubble does not
     // change shape when the picture arrives — and a picture waiting to be asked for keeps that shape
     // instead of collapsing to a band.
     disabled={!part.available} style={place ? { left: `${place.left}%`, top: `${place.top}%`, width: `${place.width}%`, height: `${place.height}%` }
       : single && ratio && (shape === 'fixed' || !preview) ? { aspectRatio: String(ratio) } : undefined}
-    aria-label={fetches ? tr('사진 내려받기') : label}
-    onClick={event => { event.stopPropagation(); if (fetches) setAsked(true); else onOpen(message, part.index) }}>
+    aria-label={fetches ? tr('사진 내려받기') : cancels ? tr('사진 받기 취소') : label}
+    onClick={event => { event.stopPropagation(); if (fetches) step('pressed-download'); else if (cancels) cancel(); else onOpen(message, part.index) }}>
     {placeholder && <img className={`media-thumb${sharpThumb ? ' sharp' : ''}`} src={`data:image/jpeg;base64,${placeholder}`} alt="" aria-hidden="true"
       onLoad={event => { const image = event.currentTarget; setSharpThumb(part.kind === 'video' && (image.naturalWidth >= 240 || image.naturalHeight >= 240)) }} />}
     {preview ? <img src={preview} alt={label} onError={() => setPreview(null)} />
       : part.blind ? <LockKeyhole size={26} /> : part.kind === 'video' ? <Play size={30} /> : part.kind === 'voice' ? <Mic size={26} />
-        : asked ? <span className="media-download" aria-hidden="true"><Spinner size={22} /></span>
-          : fetches ? <span className="media-download" aria-hidden="true"><Download size={22} /></span> : <ImageIcon size={26} />}
+        : cancels ? <span className="media-download media-loading" aria-hidden="true"><Spinner size={40} /><X size={20} /></span>
+          : loading ? null
+            : fetches ? <span className="media-download" aria-hidden="true"><Download size={22} /></span> : <ImageIcon size={26} />}
     {/* tdesktop draws no word on a photo; a video keeps its length, a hidden one says what it is. */}
     {(part.kind !== 'image' || part.blind) && <span>{label}</span>}
   </button>
+}
+
+// B569 (contracts/B569-discussion-mirror-thumb.md §2-2): a discussion card's place is its picture's own size when the copy
+// carries it, else the shape the post chose (aspectRatio), else 4:5 — as before.
+export function channelPostCardRatio(message: ChatMessage): number {
+  const width = message.mediaMetadata?.mediaWidthPx, height = message.mediaMetadata?.mediaHeightPx
+  return width && height ? width / height : message.channelPost?.ratio ?? 4 / 5
+}
+
+// B364: a photo's own width ÷ height as the message carries it — an album's photo its own (imageWidthsPx[i]), one
+// photo mediaWidthPx; null when the message says nothing.
+function photoRatio(metadata: ChatMessage['mediaMetadata'], index: number, album: boolean): number | null {
+  const width = album ? metadata?.imageWidthsPx?.[index] : metadata?.mediaWidthPx
+  const height = album ? metadata?.imageHeightsPx?.[index] : metadata?.mediaHeightPx
+  return width && height && width > 0 && height > 0 ? width / height : null
 }
 
 // iOS sticker message (MessageBubbleLayoutCalculator .sticker: 184pt square, no bubble): a PNG or GIF drawn as it
@@ -438,7 +480,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
         {/* ChannelPostMediaView.singleImage: the card is always the shape the post chose — 4:5 when it
             chose none — and the picture is fitted inside it, never cropped. Its place is the same before
             the picture is here and after, so the card does not change shape as it loads. */}
-        {part && <MediaTile accountUid={accountUid} chatId={chatId} message={message} part={part} label={tr('채널 게시물')} single ratio={card.ratio ?? 4 / 5} shape="fixed"
+        {part && <MediaTile accountUid={accountUid} chatId={chatId} message={message} part={part} label={tr('채널 게시물')} single ratio={channelPostCardRatio(message)} shape="fixed"
           onOpen={() => controller.openChannel(card.channelId, card.postId)} />}
         <button type="button" className="channel-post-card-body" onClick={() => controller.openChannel(card.channelId, card.postId)}>
           <strong className="ellipsis"><Megaphone size={14} />{card.channelName || tr('채널 게시물')}</strong>

@@ -449,7 +449,7 @@ export class AccountSession {
     this.channelDiscovery = new ChannelDiscovery(credentials, () => !this.closed && !this.locked, () => { if (!this.closed) events.changed() })
     this.personalChannels = new PersonalChannels(profile.uid, credentials, () => { if (!this.closed) events.changed() })
     this.channelHome = new ChannelHome(profile.uid, credentials, { items: () => this.channels.snapshot.items, status: () => this.channels.listStatus, document: id => this.channels.currentDocument(id) },
-      () => !this.closed && !this.locked, () => { if (!this.closed) events.changed() })
+      () => !this.closed && !this.locked, () => { if (!this.closed) events.changed() }, () => this.photoSizesSince())
     // B408 S2: followed channels' stories are in this account's feed (the stories row's), and its owner or admins read a
     // channel's own.
     this.channelStories = new ChannelStories(profile.uid, credentials, () => !this.closed && !this.locked, () => { if (!this.closed) events.changed() }, {
@@ -650,7 +650,8 @@ export class AccountSession {
       (requestId, loaded, total) => { if (!this.closed) events.mediaProgress(requestId, loaded, total) })
     this.files = new OpenedFiles(credentials, (chatId, request) => this.mediaResourceFor(chatId, request), join(directory, 'opened-files'),
       (chatId, messageId, index, state) => { if (!this.closed) events.fileState(chatId, messageId, index, state) }, events.files)
-    this.photoPreviews = new PhotoPreviews(credentials, (chatId, request) => this.mediaResourceFor(chatId, request), this.mediaFiles)
+    this.photoPreviews = new PhotoPreviews(credentials, (chatId, request) => this.mediaResourceFor(chatId, request), this.mediaFiles,
+      { since: () => this.photoSizesSince() })
     this.hiddenChats = new HiddenChats(<T,>(command: HiddenChatCommand) => this.delivery.hiddenChatState<T>(command),
       () => {
         if (this.closed) return
@@ -812,6 +813,11 @@ export class AccountSession {
   }
   setLocked(locked: boolean): void {
     if (this.locked === locked) return
+    // B590: what the list draws is taken before anything below runs — once `locked` is set, the rebuild's prune finds no
+    // source for a row (directAvatarSource and dialogAvatarSource refuse while locked) and drops its entry, so taken
+    // after it the list had nothing left to put back (the app check of 8000b06: «ready 0 of 3»).
+    const lockedDialogPictures = locked ? this.dialogAvatars.drawnPictures() : [], lockedRows = locked ? this.dialogAvatars.visibleIds() : []
+    const lockedChannelPictures = locked ? this.discussionAvatars.drawnPictures() : []
     this.locked = locked
     if (locked) this.keptHistories.clear()
     // A locked app holds no selection, not even one being sent (it is refused at its next check).
@@ -835,7 +841,7 @@ export class AccountSession {
     this.personalChannels.setLocked(locked)
     if (locked) this.photoPreviews.clear()
     if (this.chatsCurrent && this.pinsCurrent) this.rebuild()
-    if (locked) { this.lockedPictures = this.dialogAvatars.drawnPictures(); this.dialogAvatars.clear(); this.storyMedia.clear() }
+    if (locked) { this.lockedPictures = [...lockedDialogPictures, ...lockedChannelPictures]; this.lockedVisible = lockedRows; this.dialogAvatars.clear(); this.storyMedia.clear() }
     this.voiceDraftStorage.invalidate();this.backgroundStorage.invalidate()
     if (locked) { this.discussionJoin.pause(); this.commentCreation.pause(); this.postCreation.pause(); this.inquirySends.pause(); this.channelOperations.pause(); this.historyClears.pause(); this.hiddenUploads.pause(); this.channelCreation.pause(); this.noteCreation.pause(); this.noteTextSave.pause(); this.storyCaptionSave.pause(); this.noteRemoval.pause(); this.storyRemoval.pause(); this.storyPrivacyMove.pause(); this.storyHiddenChange.pause(); this.storyReplyDraft.pause(); this.storyPublication.pause(); this.storyVideoUpload.pause(); this.noteEditComparison.pause(); this.storyHiddenAudience.pause(); this.storyViewRecords.pause(); this.peerStories.pause(); this.peerStoryPhoto.pause(); this.peerStoryVideo.pause(); this.peerStoryPhotoAudio.pause(); this.groupName.pause(); this.groupAnnouncement.pause(); this.groupPhoto.clear(); this.groupPhotoEditor.pause(); this.groupPhotoUpload.pause(); this.channelPhotoUpload.pause(); this.channelAccess.pause(); this.channelJoinDecisions.pause() }
     if (locked) { this.ownStories.pause(); this.spaceNotes.pause(); this.channelPublicPreview.pause(); this.channelPublicPreview.comments.forget(); this.channelDiscovery.pause(); this.contactDiscovery.pause(); this.participantAdd.pause(); this.dialogPins.pause(); this.manualUnread.pause(); this.draftReply.clear(); this.cancelForwardPreparation() }
@@ -847,11 +853,18 @@ export class AccountSession {
   // so its list comes back as it was. Morse takes every picture out of memory while locked (userpic-images forgetImages)
   // and keeps only the addresses of those the list was drawing; unlocked, they are read back from this account's cache
   // file — only what is already there, nothing new is stored — so the rows draw them in their first frame.
+  // B590: the entries were dropped with the pictures, so putting the bytes back was not enough — the rows came back as
+  // initials until the window sent its rows again. The rows that were on screen are kept too and given their entries
+  // once the pictures are back, before the first list after the unlock (index.ts waits for this, 300 ms at most).
   private lockedPictures: string[] = []
+  private lockedVisible: string[] = []
   async restoreLockedPictures(): Promise<void> {
-    const raws = this.lockedPictures
-    this.lockedPictures = []
-    await restorePictures(raws, raw => this.userpics.read(raw, avatarDisplayLimits.maxBytes), () => !this.closed && !this.locked)
+    const raws = this.lockedPictures, visible = this.lockedVisible
+    this.lockedPictures = []; this.lockedVisible = []
+    try { await restorePictures(raws, raw => this.userpics.read(raw, avatarDisplayLimits.maxBytes), () => !this.closed && !this.locked) }
+    finally {
+      if (!this.closed && !this.locked) { this.dialogAvatars.restoreVisible(visible); this.discussionAvatars.resume() }
+    }
   }
   pendingDirects() { return this.delivery.pendingDirects() }
   // The account's default for new chats, as iOS reads it from users/{uid}/private/chatSettings and Telegram reads
@@ -932,6 +945,20 @@ export class AccountSession {
   async appConfig(name: string): Promise<{ fields?: unknown } | null> {
     if (this.closed || !this.reader) return null
     return this.reader.getDocument(`${documents}/app_config/${name}`, this.credentials.signal)
+  }
+  // B364 §4-5 1: app_config/photo_sizes.since, read once for this account — at the first photo that could use a copy,
+  // once the account reads. Messages before it have no server copies; a read that fails leaves every photo the original.
+  private photoSizesRead: Promise<number | null> | null = null
+  private photoSizesSince(): Promise<number | null> {
+    if (this.photoSizesRead) return this.photoSizesRead
+    if (this.closed || !this.reader) return Promise.resolve(null)
+    this.photoSizesRead = this.appConfig('photo_sizes').then(doc => {
+      const raw = (doc?.fields as Record<string, { timestampValue?: unknown }> | undefined)?.since?.timestampValue
+      if (raw === undefined) return null
+      const at = timestamp(raw, '')
+      return at.seconds * 1000 + Math.floor(at.nanoseconds / 1e6)
+    }).catch(() => null)
+    return this.photoSizesRead
   }
   discardDirectDraft(chatId: string) { return this.delivery.discardDirect(chatId) }
   private groupCreateSource(request: GroupCreateRequest): void {
@@ -2116,6 +2143,8 @@ export class AccountSession {
   // The placeholder kept from a picture this account already fetched, for a bubble whose preview has
   // since been evicted. It never fetches: a photo held back by the automatic download limit is not
   // fetched to be blurred either.
+  // B558: the bubble's cancel while its picture loads.
+  cancelPhotoPreview(chatId: string, request: MediaRequest): void { if (!this.closed) this.photoPreviews.cancel(chatId, request) }
   photoThumb(chatId: string, request: MediaRequest): Promise<string | null> {
     if (this.closed || this.locked) return Promise.resolve(null)
     return Promise.resolve(this.photoPreviews.thumb(chatId, request))

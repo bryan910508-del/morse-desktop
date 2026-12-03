@@ -150,3 +150,116 @@ test('a photo over the room’s limit is not fetched until it is asked for', asy
     previews.close()
   } finally { server.restore() }
 })
+
+// B364 (contract §4-5): a server copy that fills the cell is fetched in place of the original; one that is not there is
+// remembered for ten minutes and the original is fetched; a larger one already on this device is used first.
+const old = Date.UTC(2026, 10, 8, 12)
+const sized = (path = 'chat_media/chat1/m1.jpg'): MediaResource => ({ ...resource({ path }), photo: { longEdge: 1280, createdAt: old - 60_000 } })
+const fitted: MediaRequest = { ...request, fit: 300 }
+function routed(answer: (url: string) => number): { urls: string[]; restore: () => void } {
+  const original = globalThis.fetch, urls: string[] = []
+  globalThis.fetch = (async (input: string | URL) => {
+    const url = String(input); urls.push(url)
+    const status = answer(url)
+    return status === 200 ? new Response(new Uint8Array(png), { status, headers: { 'content-length': String(png.length) } }) : new Response(null, { status })
+  }) as typeof fetch
+  return { urls, restore: () => { globalThis.fetch = original } }
+}
+function memoryCache(held: Record<string, Buffer> = {}) {
+  const written: string[] = []
+  return { written, read: async (path: string) => held[path] ? Buffer.from(held[path]) : null, write: (path: string) => { written.push(path) } }
+}
+
+test('a cell the m copy covers fetches the m copy, by its own name, and keeps it under that name', async () => {
+  const server = routed(() => 200), cache = memoryCache()
+  try {
+    const previews = new PhotoPreviews(credentials(), () => sized(), cache, { since: async () => old - 86_400_000, now: () => old })
+    assert.match(await previews.load('chat1', fitted) ?? '', /^morse:\/\/app\/__photo-preview\//)
+    assert.deepEqual(server.urls.map(url => url.split('/o/')[1]), ['chat_media%2Fchat1%2Fm1%40m.jpg?alt=media'])
+    assert.deepEqual(cache.written, ['chat_media/chat1/m1@m.jpg'])
+    assert.ok(previews.url('chat1', fitted), 'reading finds the copy held')
+    previews.close()
+  } finally { server.restore() }
+})
+
+test('without since, for a fresh message, or with no measured cell: the original', async () => {
+  for (const [sizing, ask, photo] of [
+    [{ since: async () => null, now: () => old }, fitted, undefined],
+    [{ since: async () => old - 86_400_000, now: () => old - 50_000 }, fitted, undefined],
+    [{ since: async () => old - 86_400_000, now: () => old }, request, undefined],
+    [{ since: async () => old - 86_400_000, now: () => old }, fitted, { longEdge: 300, createdAt: old - 60_000 }],
+  ] as const) {
+    const server = routed(() => 200)
+    try {
+      const previews = new PhotoPreviews(credentials(), () => ({ ...sized(), ...(photo ? { photo } : {}) }), null, sizing)
+      assert.ok(await previews.load('chat1', ask))
+      assert.deepEqual(server.urls.map(url => url.split('/o/')[1]), ['chat_media%2Fchat1%2Fm1.jpg?alt=media'])
+      previews.close()
+    } finally { server.restore() }
+  }
+})
+
+test('a copy that is not there (403 or 404) draws the original, and is not asked for again for ten minutes', async () => {
+  for (const missing of [403, 404]) {
+    const server = routed(url => url.includes('%40') ? missing : 200)
+    let now = old
+    try {
+      const previews = new PhotoPreviews(credentials(), () => sized(), null, { since: async () => old - 86_400_000, now: () => now })
+      assert.ok(await previews.load('chat1', fitted), 'the original is drawn')
+      assert.deepEqual(server.urls.map(url => url.split('/o/')[1]), ['chat_media%2Fchat1%2Fm1%40m.jpg?alt=media', 'chat_media%2Fchat1%2Fm1.jpg?alt=media'])
+      previews.clear(); server.urls.length = 0
+      now = old + 9 * 60_000
+      assert.ok(await previews.load('chat1', fitted))
+      assert.deepEqual(server.urls.map(url => url.split('/o/')[1]), ['chat_media%2Fchat1%2Fm1.jpg?alt=media'], 'remembered: the copy is not asked')
+      previews.clear(); server.urls.length = 0
+      now = old + 11 * 60_000
+      await previews.load('chat1', fitted)
+      assert.equal(server.urls[0]?.split('/o/')[1], 'chat_media%2Fchat1%2Fm1%40m.jpg?alt=media', 'after ten minutes it is asked again')
+      previews.close()
+    } finally { server.restore() }
+  }
+})
+
+test('another failure of the copy is not remembered as «none»', async () => {
+  let fail = true
+  const server = routed(url => url.includes('%40') && fail ? 500 : 200)
+  try {
+    const previews = new PhotoPreviews(credentials(), () => sized(), null, { since: async () => old - 86_400_000, now: () => old })
+    assert.equal(await previews.load('chat1', fitted), null)
+    fail = false; server.urls.length = 0
+    assert.ok(await previews.load('chat1', fitted))
+    assert.deepEqual(server.urls.map(url => url.split('/o/')[1]), ['chat_media%2Fchat1%2Fm1%40m.jpg?alt=media'])
+    previews.close()
+  } finally { server.restore() }
+})
+
+test('a larger copy, or the original, already on this device is drawn without asking (§4-5 7)', async () => {
+  for (const [held, path] of [['chat_media/chat1/m1@x.jpg', 'x'], ['chat_media/chat1/m1.jpg', 'original']] as const) {
+    const server = routed(() => 200)
+    try {
+      const previews = new PhotoPreviews(credentials(), () => sized(), memoryCache({ [held]: png }), { since: async () => old - 86_400_000, now: () => old })
+      assert.ok(await previews.load('chat1', fitted), path)
+      assert.equal(server.urls.length, 0, `${path}: nothing fetched`)
+      previews.close()
+    } finally { server.restore() }
+  }
+  const server = routed(() => 200)
+  try {
+    // A smaller copy does not stand in for a larger cell.
+    const previews = new PhotoPreviews(credentials(), () => sized(), memoryCache({ 'chat_media/chat1/m1@m.jpg': png }), { since: async () => old - 86_400_000, now: () => old })
+    assert.ok(await previews.load('chat1', { ...request, fit: 700 }))
+    assert.deepEqual(server.urls.map(url => url.split('/o/')[1]), ['chat_media%2Fchat1%2Fm1%40x.jpg?alt=media'])
+    previews.close()
+  } finally { server.restore() }
+})
+
+test('a larger picture held in memory answers a smaller cell', async () => {
+  const server = routed(() => 200)
+  try {
+    const previews = new PhotoPreviews(credentials(), () => sized(), null, { since: async () => old - 86_400_000, now: () => old })
+    const large = await previews.load('chat1', request)
+    assert.equal(await previews.load('chat1', fitted), large)
+    assert.equal(server.urls.length, 1)
+    previews.close()
+  } finally { server.restore() }
+})

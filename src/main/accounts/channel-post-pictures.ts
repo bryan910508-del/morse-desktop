@@ -6,6 +6,8 @@ import { photoToken } from './userpic-cache'
 import { holdsImage, rememberedImage, rememberImage } from './userpic-images'
 import { autoDownloadFor } from './auto-download-limits'
 import { mediaCacheFor } from './media-cache'
+import { writeOnce } from '../media/shared-downloads'
+import { photoSizeMissMs, photoSizePath, photoSizesFrom, pickPhotoSize, type PhotoSizeName } from '../../shared/photo-sizes'
 
 // The pictures of channel posts: the first one of every post in the channel tab's feed, and the ones a post shows in
 // the channel itself. storage.rules reads of channel_posts and channel_video_thumbs are authorizedMediaRead, so every
@@ -15,10 +17,15 @@ import { mediaCacheFor } from './media-cache'
 // a channel opened again, or a restart draws it without fetching it a second time. Each picture has one address for
 // this run, so the window itself keeps drawing what it already has.
 // What a picture is: the object to read (the post's 480px preview when it carries one), and what to draw meanwhile.
-export interface PictureSource { path: string; video: boolean; postId: string; blur: string; width: number; height: number }
-interface ImageEntry { key: string; path: string; video: boolean; postId: string; blur: string; width: number; height: number; token: string; abort: AbortController; started: boolean; value: ChannelHomeImage }
-// A picture already shown: what its address stands for, so the window may draw it again at any time this run.
-interface DrawnPicture { path: string; mime: string; width: number; height: number }
+// B364 sizing: the device pixels the picture's place needs, the original's long side and when the post was made — a
+// server copy is taken when one fills the place (photo-sizes.ts); without it the original.
+export interface PictureSource { path: string; video: boolean; postId: string; blur: string; width: number; height: number
+  sizing?: { need: number; longEdge: number | null; createdAt: number | null } }
+interface ImageEntry { key: string; path: string; video: boolean; postId: string; blur: string; width: number; height: number; token: string; abort: AbortController; started: boolean; value: ChannelHomeImage
+  sizing?: PictureSource['sizing'] }
+// A picture already shown: what its address stands for, so the window may draw it again at any time this run. `object`
+// is the object its bytes are — the original's path, or a server copy's (B364).
+interface DrawnPicture { path: string; object: string; mime: string; width: number; height: number }
 const idleImage = (source: { video: boolean; blur?: string; width?: number; height?: number }): ChannelHomeImage =>
   ({ status: 'idle', url: null, width: source.width ?? 0, height: source.height ?? 0, video: source.video, blur: source.blur ?? '' })
 const maxImageBytes = 4 * 1024 * 1024, maxImagePixels = 50 * 1024 * 1024
@@ -33,8 +40,11 @@ export class ChannelPostPictures {
   private drawn = new Map<string, DrawnPicture>()
   private jobs = new Set<Promise<void>>()
   private closed = false
+  // B364 §4-5 6: a server copy that answered «none», by its object name, until when — memory only.
+  private readonly missing = new Map<string, number>()
   constructor(private readonly auth: ReadCredentials, private readonly source: (key: string) => PictureSource,
-    private readonly changed: () => void, private readonly route: '__channel-home-image' | '__channel-post-picture' = '__channel-home-image') {}
+    private readonly changed: () => void, private readonly route: '__channel-home-image' | '__channel-post-picture' = '__channel-home-image',
+    private readonly since: (() => Promise<number | null>) | null = null) {}
   snapshot(key: string): ChannelHomeImage | null {
     try {
       const source = this.source(key), entry = this.entries.get(key)
@@ -58,7 +68,7 @@ export class ChannelPostPictures {
       const entry: ImageEntry = { key, ...source, token, abort: new AbortController(), started: false, value: idleImage(source) }
       // PhotoMedia: a picture still in memory is drawn in the same frame, without a read of any kind.
       const shown = this.drawn.get(token)
-      if (shown && shown.path === source.path && holdsImage(source.path)) {
+      if (shown && shown.path === source.path && holdsImage(shown.object)) {
         entry.started = true
         entry.value = { status: 'ready', url: `morse://app/${this.route}/${token}`, width: shown.width, height: shown.height, video: source.video, blur: source.blur }
       }
@@ -85,11 +95,17 @@ export class ChannelPostPictures {
   // feed drew «첨부 N개» where the picture belongs.
   private async download(entry: ImageEntry): Promise<void> {
     this.validate(entry)
-    // FileLoader::tryLoadLocal(): what this account already has is never fetched again.
-    const cache = mediaCacheFor(this.auth), stored = await cache?.read(entry.path, maxImageBytes)
-    if (stored) {
+    const size = await this.choose(entry)
+    this.validate(entry)
+    // FileLoader::tryLoadLocal(): what this account already has is never fetched again — B364 §4-5 7: a larger server
+    // copy of the same picture, or the original, stands in for the copy chosen.
+    const cache = mediaCacheFor(this.auth)
+    for (const option of photoSizesFrom(size)) {
+      const object = option ? photoSizePath(entry.path, option) : entry.path
+      const stored = object ? await cache?.read(object, maxImageBytes) : null
+      if (!stored || !object) continue
       try { this.validate(entry) } catch (error) { stored.fill(0); throw error }
-      try { this.accept(entry, stored); return } catch { stored.fill(0) /* An unusable copy is fetched again. */ }
+      try { this.accept(entry, stored, object); return } catch { stored.fill(0) /* An unusable copy is fetched again. */ }
     }
     // B360: a channel's pictures follow the person's «채널» automatic download limit, as tdesktop's broadcast channels do
     // (SourceFromPeer → Source::Channel, data_auto_download.cpp:50-58). Off asks the server for nothing (the picture
@@ -98,20 +114,44 @@ export class ChannelPostPictures {
     const limit = autoDownloadFor(this.auth, 'channel', maxImageBytes)
     if (limit <= 0) { entry.value = idleImage(entry); return }
     const signal = AbortSignal.any([this.auth.signal, entry.abort.signal, AbortSignal.timeout(45000)])
-    const bytes = await downloadChannelPostMedia(this.auth, entry.path, entry.postId, signal, () => this.validate(entry), Math.min(limit, maxImageBytes), () => {}, limit < maxImageBytes)
+    // B364: the chosen server copy through the same grant (authorizeMorseMediaRead allows a copy of the post's own
+    // picture); one that is not there — or not given (403), or failing in any way but a cancel — is remembered for a while
+    // and the original is read instead (§4-5 6; review 11-30 01:0x: before, only MediaGone fell back).
+    const copy = size ? photoSizePath(entry.path, size) : null
+    let object = entry.path, bytes: Buffer | null = null
+    if (copy) {
+      try { bytes = await downloadChannelPostMedia(this.auth, copy, entry.postId, signal, () => this.validate(entry), Math.min(limit, maxImageBytes), () => {}, limit < maxImageBytes); object = copy }
+      catch {
+        // A cancel, or a picture no longer wanted, is not a missing copy.
+        signal.throwIfAborted(); this.validate(entry)
+        this.missing.set(copy, Date.now() + photoSizeMissMs)
+      }
+    }
+    bytes ??= await downloadChannelPostMedia(this.auth, entry.path, entry.postId, signal, () => this.validate(entry), Math.min(limit, maxImageBytes), () => {}, limit < maxImageBytes)
     try {
       signal.throwIfAborted(); this.validate(entry)
-      this.accept(entry, bytes)
-      cache?.write(entry.path, bytes)
+      this.accept(entry, bytes, object)
+      writeOnce(cache, object, bytes)
     } catch (error) { bytes.fill(0); throw error }
   }
+  // B364 §4-5: which server copy this picture draws (null: the original).
+  private async choose(entry: ImageEntry): Promise<PhotoSizeName | null> {
+    if (!this.since || !entry.sizing || entry.video) return null
+    const size = pickPhotoSize({ path: entry.path, need: entry.sizing.need, longEdge: entry.sizing.longEdge, createdAt: entry.sizing.createdAt,
+      since: await this.since(), now: Date.now() })
+    const copy = size ? photoSizePath(entry.path, size) : null
+    const until = copy ? this.missing.get(copy) : undefined
+    if (until !== undefined && until > Date.now()) return null
+    if (until !== undefined) this.missing.delete(copy!)
+    return size
+  }
   // The same size check whether the picture was downloaded or read from memory or from the cache file.
-  private accept(entry: ImageEntry, bytes: Buffer): void {
+  private accept(entry: ImageEntry, bytes: Buffer, object: string): void {
     const info = backgroundImageInfo(bytes)
     if (info.width * info.height > maxImagePixels) throw new Error('Post picture dimensions too large')
-    rememberImage(entry.path, bytes, info.type)
+    rememberImage(object, bytes, info.type)
     this.drawn.delete(entry.token)
-    this.drawn.set(entry.token, { path: entry.path, mime: info.type, width: info.width, height: info.height })
+    this.drawn.set(entry.token, { path: entry.path, object, mime: info.type, width: info.width, height: info.height })
     while (this.drawn.size > maxDrawnPictures) {
       const oldest = this.drawn.keys().next().value!
       if (oldest === entry.token) break
@@ -123,7 +163,7 @@ export class ChannelPostPictures {
     try {
       const shown = this.drawn.get(token)
       if (this.closed || !shown || !['GET', 'HEAD'].includes(request.method)) throw new Error('Unavailable post picture')
-      const held = rememberedImage(shown.path, displayLimits) ?? await this.stored(shown)
+      const held = rememberedImage(shown.object, displayLimits) ?? await this.stored(shown)
       if (!held) throw new Error('Unavailable post picture')
       return new Response(request.method === 'HEAD' ? null : new Uint8Array(held.bytes), { headers: {
         'Content-Type': held.mime, 'Content-Length': String(held.bytes.length), 'Cache-Control': 'no-store',
@@ -133,13 +173,13 @@ export class ChannelPostPictures {
   }
   // A picture the memory store had to give up is read back from the account's cache file, so its address keeps working.
   private async stored(shown: DrawnPicture): Promise<{ bytes: Buffer; mime: string } | null> {
-    const bytes = await mediaCacheFor(this.auth)?.read(shown.path, maxImageBytes)
+    const bytes = await mediaCacheFor(this.auth)?.read(shown.object, maxImageBytes)
     if (!bytes) return null
     if (this.closed || !this.drawn.has(photoToken('post-picture', shown.path))) { bytes.fill(0); return null }
     try {
       const info = backgroundImageInfo(bytes)
       if (info.width * info.height > maxImagePixels) throw new Error('Post picture dimensions too large')
-      rememberImage(shown.path, bytes, info.type)
+      rememberImage(shown.object, bytes, info.type)
       return { bytes, mime: info.type }
     } catch { bytes.fill(0); return null }
   }

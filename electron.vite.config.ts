@@ -26,7 +26,8 @@ export default defineConfig({
           boot: resolve('src/main/boot.ts'),
           index: resolve('src/main/index.ts'),
           'compression-worker': resolve('src/main/media/compression-worker.ts'),
-          'delivery-worker': resolve('src/main/storage/delivery-worker.ts')
+          'delivery-worker': resolve('src/main/storage/delivery-worker.ts'),
+          'notification-state-worker': resolve('src/main/platform/notification-state-worker.ts')
         },
         output: { entryFileNames: '[name].cjs', format: 'cjs' }
       }

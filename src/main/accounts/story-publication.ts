@@ -12,6 +12,7 @@ import type { BackgroundPhotoOwner } from '../platform/background-photos'
 import type { StoryPublicationCommand } from '../storage/story-publication-table'
 import { storyPublicationPrepare, type StoryPublicationPrepare, type PendingStoryPublication, type StoryPublicationSnapshot, type StoryPublicationAction } from '../../shared/story-publication'
 import { tr } from '../../shared/i18n'
+import { storyEnded, storyTimeLeft } from '../network/story-clock'
 export class StoryPublication {
   private closed = false
   private job: Promise<void> | null = null
@@ -27,7 +28,7 @@ export class StoryPublication {
     let canCheck = false
     if (pending && this.value.status === 'ready' && !this.value.busy && ['submitted', 'confirmed', 'rejected'].includes(pending.state)) { try { this.validate(); this.uploadAllowed(); canCheck = true } catch { /* Local records remain available offline. */ } }
     const now = Date.now(), current = this.observation
-    const observation = canCheck && current && now - current.observedAt < 30000 && (current.outcome === 'expired' || current.expiresAt === null || current.expiresAt > now) ? { ...current } : null
+    const observation = canCheck && current && now - current.observedAt < 30000 && (current.outcome === 'expired' || current.expiresAt === null || !storyEnded(current.expiresAt)) ? { ...current } : null
     return { ...this.value, canCheck, observation, pending: pending ? { ...pending, hiddenFrom: [...pending.hiddenFrom], time: pending.time ? { ...pending.time } : null, uploads: pending.uploads ? { ...pending.uploads } : null } : null }
   }
   private clearObservation(): void { this.observation = null; if (this.observationTimer) clearTimeout(this.observationTimer); this.observationTimer = null }
@@ -87,7 +88,7 @@ export class StoryPublication {
       catch { this.value.message = tr('계정 또는 조회 조건이 변경되어 관측 결과를 표시하지 않습니다.') }
     } finally { reader?.close() }
     if (this.observation) {
-      const current = this.observation, remaining = current.expiresAt !== null && current.outcome !== 'expired' ? Math.max(1, current.expiresAt - Date.now()) : 30000
+      const current = this.observation, remaining = current.expiresAt !== null && current.outcome !== 'expired' ? Math.max(1, storyTimeLeft(current.expiresAt)) : 30000
       this.observationTimer = setTimeout(() => { this.clearObservation(); this.publish() }, Math.min(30000, remaining))
     }
   }

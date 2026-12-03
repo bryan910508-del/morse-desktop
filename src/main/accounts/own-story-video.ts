@@ -3,23 +3,29 @@ import { downloadOwnStoryAudio } from '../network/own-story-audio'
 import { randomUUID } from 'node:crypto'
 import type { OwnStoryDetail } from '../../shared/own-stories'
 import type { OwnStoryVideoRequest, OwnStoryVideoSnapshot } from '../../shared/own-story-video'
-import { positionMilliseconds } from '../../shared/model'
 import { mediaType } from '../media/media-type'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { documents } from '../network/firestore-values'
 import { ownStoryCollections, ownStoryFromDocument } from '../network/own-story-document'
 import { ownStoryVideoPath } from '../media/own-story-video-document'
-import { downloadOwnStoryVideo } from '../network/own-story-video'
+import { downloadOwnStoryVideo, storyVideoKey, storyVideoTypes } from '../network/own-story-video'
+import { grantedRange } from '../network/granted-range'
+import { RangedVideo } from '../media/ranged-video'
+import { downloading } from '../media/shared-downloads'
 import { channelMediaResponse } from '../media/channel-media-response'
 import { storyMediaKey, type StoryMediaCache } from './story-media-cache'
 import { mediaCacheFor } from './media-cache'
 import { recordStoryStep } from '../platform/story-diagnostics'
 import { MediaGone } from '../network/granted-storage-read'
 import { tr } from '../../shared/i18n'
+import { storyEnded, storyTimeLeft } from '../network/story-clock'
 // B408 S2: someone else's video and its sound come only from the addresses its feed copy names.
 // `gone`: the server says the video is not there (B423) — the story was deleted. Its sound alone missing is not that.
-export interface PeerStoryVideoOptions { prefix: '__peer-story-video'; cache?: StoryMediaCache; address(request: OwnStoryVideoRequest): { path: string | null; audioPath: string | null }; gone?(): void }
-interface Selection { audioPath: string | null; audioBytes: Buffer | null; audioMime: string; request: OwnStoryVideoRequest; abort: AbortController; reader: FirestoreReader; token: string; path: string | null; watched: boolean; bytes: Buffer | null; mime: string; deadline: number }
+// whole: the preloader's viewer — it fetches the video whole for the memory cache, as before B371.
+export interface PeerStoryVideoOptions { prefix: '__peer-story-video'; cache?: StoryMediaCache; address(request: OwnStoryVideoRequest): { path: string | null; audioPath: string | null }; gone?(): void; whole?: boolean }
+interface Selection { audioPath: string | null; audioBytes: Buffer | null; audioMime: string; request: OwnStoryVideoRequest; abort: AbortController; reader: FirestoreReader; token: string; path: string | null; watched: boolean; bytes: Buffer | null; mime: string; deadline: number
+  // B371 2판: a story video playing while it downloads; its bytes come from here.
+  ranged: RangedVideo | null }
 export class OwnStoryVideo {
   private selected: Selection | null = null
   private value: OwnStoryVideoSnapshot | null = null
@@ -40,7 +46,8 @@ export class OwnStoryVideo {
   }
   clear(): void {
     const media = this.selected; this.selected = null
-    media?.abort.abort(); media?.reader.close(); media?.bytes?.fill(0); media?.audioBytes?.fill(0)
+    media?.abort.abort(); media?.reader.close(); media?.ranged?.close(); media?.bytes?.fill(0); media?.audioBytes?.fill(0)
+    if (media) media.ranged = null
     if (media) { media.audioBytes = null; media.audioPath = null; media.audioMime = ''; media.bytes = null; media.path = null; media.watched = false }
     if (this.timer) clearTimeout(this.timer); this.timer = null; this.value = null
   }
@@ -48,10 +55,10 @@ export class OwnStoryVideo {
   dismiss(selectionId: string): void { if (this.value?.selectionId === selectionId) { this.clear(); this.publish() } }
   load(request: OwnStoryVideoRequest): Promise<void> {
     if (this.closed || this.job) throw new Error(tr('진행 중인 영상 읽기를 마친 뒤 다시 선택해 주세요.'))
-    const source = this.source(request), lifetime = Math.min(10 * 60000, positionMilliseconds(source.expires) - Date.now())
+    const source = this.source(request), lifetime = Math.min(10 * 60000, storyTimeLeft(source.expires))
     if (source.mediaType !== 'video' || source.audio !== (request.mode === 'with-audio' ? 'attached' : 'none') || lifetime <= 0) throw new Error(tr('현재 만료되지 않은 영상 스토리를 선택해 주세요.'))
     this.clear()
-    const media: Selection = { audioPath: null, audioBytes: null, audioMime: '', request: { ...request }, abort: new AbortController(), reader: new FirestoreReader(this.auth), token: randomUUID(), path: null, watched: false, bytes: null, mime: '', deadline: performance.now() + lifetime }
+    const media: Selection = { audioPath: null, audioBytes: null, audioMime: '', request: { ...request }, abort: new AbortController(), reader: new FirestoreReader(this.auth), token: randomUUID(), path: null, watched: false, bytes: null, mime: '', deadline: performance.now() + lifetime, ranged: null }
     this.selected = media; this.value = { ...request, status: 'loading', audioUrl: null, url: null, loaded: 0, total: null, message: tr('현재 스토리와 영상 권한을 확인하고 있습니다.') }
     this.timer = setTimeout(() => { if (this.selected === media) { this.clear(); this.publish() } }, lifetime)
     const signal = AbortSignal.any([this.auth.signal, media.abort.signal, AbortSignal.timeout(45000)])
@@ -98,7 +105,7 @@ export class OwnStoryVideo {
             const doc = rows.get(path)
             if (rows.size !== 1 || !doc || doc.name !== path) throw new Error('Story is absent')
             const current = ownStoryFromDocument(doc, this.uid, source.privacy)
-            if (current.version !== media.request.version || current.mediaType !== 'video' || current.audio !== (media.request.mode === 'with-audio' ? 'attached' : 'none') || positionMilliseconds(current.expires) <= Date.now()) throw new Error('Story changed or expired')
+            if (current.version !== media.request.version || current.mediaType !== 'video' || current.audio !== (media.request.mode === 'with-audio' ? 'attached' : 'none') || storyEnded(current.expires)) throw new Error('Story changed or expired')
             const videoPath = ownStoryVideoPath(doc, this.uid), audioPath = media.request.mode === 'with-audio' ? ownStoryAudioPath(doc, this.uid) : null
             if (audioPath === videoPath || (media.path && media.path !== videoPath) || (media.audioPath && media.audioPath !== audioPath)) throw new Error('Story media sources changed')
             media.path = videoPath; media.audioPath = audioPath; media.watched = true; finish()
@@ -138,17 +145,39 @@ export class OwnStoryVideo {
     // the account's own cache file, with no grant, no metadata read and no download.
     const files = mediaCacheFor(this.auth), stored = await files?.read(path, 50 * 1024 * 1024 - 1)
     signal.throwIfAborted(); this.validate(media)
+    // B371 2판 (§7-6): not kept here, not preloaded whole at this moment, and not the preloader itself — the video plays
+    // while it downloads, through a grant renewed as it ages; the sound (if any) is still read whole beside it.
+    let ranged: RangedVideo | null = null
+    if (!stored && !this.options?.whole && path.startsWith(`stories/user/${this.uid}/`) && !downloading(this.auth, storyVideoKey(path, media.request.storyId))) {
+      const candidate = new RangedVideo(this.auth, path, grantedRange(this.auth, path, { label: 'Story video', custom: { storyId: media.request.storyId, ownerUid: this.uid }, contentTypes: storyVideoTypes }),
+        files, () => this.validate(media), storyVideoKey(path, media.request.storyId))
+      try { if (await candidate.start() === 'stream' && candidate.total < 50 * 1024 * 1024) ranged = candidate }
+      catch (error) { candidate.close(); if (error instanceof MediaGone) throw error }
+      if (ranged !== candidate) candidate.close()
+      signal.throwIfAborted(); this.validate(media)
+    }
     const [video, audio] = await Promise.allSettled([
-      stored ? Promise.resolve(stored) : downloadOwnStoryVideo(this.auth, path, media.request.storyId, this.uid, bounded, () => this.validate(media), 50 * 1024 * 1024 - 1, (loaded, total) => update('video', loaded, total)).then(bytes => { files?.write(path, bytes); return bytes }).catch(error => { abort.abort(); throw error }),
+      ranged ? Promise.resolve(Buffer.alloc(0)) : stored ? Promise.resolve(stored) : downloadOwnStoryVideo(this.auth, path, media.request.storyId, this.uid, bounded, () => this.validate(media), 50 * 1024 * 1024 - 1, (loaded, total) => update('video', loaded, total)).then(bytes => { files?.write(path, bytes); return bytes }).catch(error => { abort.abort(); throw error }),
       paired ? downloadOwnStoryAudio(this.auth, media.audioPath!, media.request.storyId, this.uid, bounded, () => this.validate(media), 15 * 1024 * 1024 - 1, (loaded, total) => update('audio', loaded, total)).catch(error => { abort.abort(); throw error }) : Promise.resolve(null)
     ] as const)
     if (video.status === 'rejected' || audio.status === 'rejected') {
+      ranged?.close()
       if (video.status === 'fulfilled') video.value.fill(0)
       if (audio.status === 'fulfilled') audio.value?.bytes.fill(0)
       if (video.status === 'rejected' && video.reason instanceof MediaGone) throw video.reason
       throw new Error('Story media preparation incomplete')
     }
     const downloaded = video.value, soundtrack = audio.value
+    if (ranged) {
+      try {
+        signal.throwIfAborted(); this.validate(media)
+        if (paired && !soundtrack) throw new Error('Unsupported story media')
+        media.ranged = ranged; media.mime = ranged.mime; media.audioBytes = soundtrack?.bytes ?? null; media.audioMime = soundtrack?.mime ?? ''
+        const total = ranged.total + (soundtrack?.bytes.length ?? 0)
+        this.value = { ...media.request, status: 'ready', url: `morse://app/${this.options?.prefix ?? '__own-story-video'}/${media.token}`, audioUrl: soundtrack ? `morse://app/${this.options?.prefix ?? '__own-story-video'}-audio/${media.token}` : null, loaded: total, total, message: '' }
+        return
+      } catch (error) { ranged.close(); media.ranged = null; soundtrack?.bytes.fill(0); throw error }
+    }
     try {
       signal.throwIfAborted(); this.validate(media)
       const type = mediaType(downloaded)
@@ -162,6 +191,7 @@ export class OwnStoryVideo {
   response(token: string, request: Request, audio = false): Response {
     const media = this.selected
     try {
+      if (!audio && media?.ranged && !media.bytes && media.token === token && this.value?.status === 'ready') { this.validate(media); return media.ranged.response(request) }
       const bytes = audio ? media?.audioBytes : media?.bytes
       if (!media || !bytes || media.token !== token || this.value?.status !== 'ready' || (audio && media.request.mode !== 'with-audio')) throw new Error('Unavailable story media')
       return channelMediaResponse(bytes, audio ? media.audioMime : media.mime, request, () => this.validate(media))

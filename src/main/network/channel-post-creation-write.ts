@@ -40,6 +40,13 @@ export async function writeChannelPostCreation(client: CommitClient, auth: Metad
   if (request.photos.length) {
     fields.mediaKeys = { arrayValue: { values: request.photos.map(photo => ({ stringValue: `gs://${storageBucket}/${channelPostPhotoPath(request.channelId, photo.id)}` })) } }
     fields.mediaTypes = { arrayValue: { values: request.photos.map(() => ({ stringValue: 'image' })) } }
+    // B561: as MorseChannelPostMediaFields.firestoreFields (MorseChannelOutbox.swift:114-128) — an array only when
+    // something in it is set, one entry for every picture in its order.
+    if (request.photos.some(photo => photo.blur)) fields.thumbDataBase64 = { arrayValue: { values: request.photos.map(photo => ({ stringValue: photo.blur ?? '' })) } }
+    if (request.photos.some(photo => (photo.width ?? 0) > 0)) {
+      fields.mediaWidthsPx = { arrayValue: { values: request.photos.map(photo => ({ integerValue: String(photo.width ?? 0) })) } }
+      fields.mediaHeightsPx = { arrayValue: { values: request.photos.map(photo => ({ integerValue: String(photo.height ?? 0) })) } }
+    }
   }
   await new Promise<void>((resolve, reject) => {
     let settled = false

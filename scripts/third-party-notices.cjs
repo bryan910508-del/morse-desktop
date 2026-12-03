@@ -14,6 +14,8 @@ const bundled = new Set(['@firebase/app', '@firebase/database', '@firebase/compo
 for (const [location, metadata] of Object.entries(lock.packages)) {
   if (!location || (metadata.dev && !bundled.has(location))) continue
   const directory = path.join(root, location)
+  // An optional package for another system (koffi's native part for Windows on a Mac) is not installed here.
+  if (metadata.optional && !fs.existsSync(path.join(directory, 'package.json'))) continue
   const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'))
   const names = fs.readdirSync(directory).filter(name => /^(licen[sc]e|copying|notice)([._-]|$)/i.test(name))
   const notices = names.filter(name => fs.statSync(path.join(directory, name)).isFile())
@@ -29,6 +31,13 @@ for (const [location, metadata] of Object.entries(lock.packages)) {
   // notice carries the MIT License text with the author the package names. Any other package without one stops here.
   if (!notices.length && location === 'node_modules/lazy-val' && manifest.license === 'MIT' && typeof manifest.author === 'string') {
     notices.push(`LICENSE (MIT, from package.json)\nCopyright (c) ${manifest.author}\n\n${mitLicense}`)
+  }
+  // B513: koffi's native part for each system (@koromix/koffi-<system>) ships without a license file; it is koffi's own,
+  // by the same author under the same MIT License, whose text koffi carries.
+  if (!notices.length && /^node_modules\/@koromix\/koffi-[a-z0-9-]+$/.test(location) && manifest.license === 'MIT') {
+    const koffi = fs.readFileSync(path.join(root, 'node_modules/koffi/LICENSE.txt'), 'utf8')
+    if (!koffi.includes('MIT License')) throw new Error('koffi MIT License text not found; review before packaging.')
+    notices.push(`LICENSE.txt (koffi's)\n${koffi}`)
   }
   if (!notices.length) throw new Error(`License text missing for ${manifest.name}; review before packaging.`)
   sections.push(`${manifest.name} ${manifest.version} — ${manifest.license ?? metadata.license ?? 'see notice'}\n\n${notices.join('\n\n')}`)

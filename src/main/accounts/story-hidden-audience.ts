@@ -5,6 +5,7 @@ import { documents } from '../network/firestore-values'
 import { ownStoryCollections, ownStoryFromDocument } from '../network/own-story-document'
 import { storyHiddenFrom } from '../network/story-hidden-audience'
 import { tr } from '../../shared/i18n'
+import { storyEnded } from '../network/story-clock'
 export class StoryHiddenAudience {
   private closed = false
   private owner: { id: string; abort: AbortController; reader: FirestoreReader } | null = null
@@ -27,7 +28,7 @@ export class StoryHiddenAudience {
         if (!doc) result = { outcome: 'absent', current: null, message: tr('이 공개 범위에서 현재 스토리 문서를 확인하지 못했습니다. 목록을 다시 불러와 주세요.') }
         else {
           const story = ownStoryFromDocument(doc, this.uid, request.privacy), expiresAt = positionMilliseconds(story.expires)
-          if (expiresAt <= Date.now()) result = { outcome: 'expired', current: null, message: tr('이 기기 시각 기준으로 스토리가 만료되었습니다.') }
+          if (storyEnded(expiresAt)) result = { outcome: 'expired', current: null, message: tr('스토리가 만료되었습니다.') }
           else if (story.version !== request.version) result = { outcome: 'changed', current: null, message: tr('스토리가 목록 조회 이후 바뀌었습니다. 목록을 다시 읽고 선택해 주세요.') }
           else result = { outcome: 'ready', current: { ...storyHiddenFrom(doc), expiresAt }, message: tr('조회 시점에 저장된 숨김 대상입니다. 이후 변경 여부를 실시간으로 확인하지 않습니다.') }
         }

@@ -9,7 +9,7 @@ import { positionMilliseconds, withinCutoff } from '../../shared/model'
 import { identifier, object } from '../../shared/validation'
 import { idleReadSync, outboxReadTill, readCursor } from '../../shared/read-receipts'
 import { mediaCaption, mediaResources } from '../media/media-document'
-import { messageMediaMetadata } from '../media/message-media-metadata'
+import { channelPostCardMetadata, messageMediaMetadata } from '../media/message-media-metadata'
 import { tr } from '../../shared/i18n'
 import { systemNoticeText, systemNoticeUid, type SystemNotice } from '../../shared/system-notices'
 
@@ -352,7 +352,8 @@ function messagePoll(f: Record<string, WireObject>): MessagePoll | undefined {
     kind: kind as ChatMessage['kind'], text: encrypted ? '' : member ? memberServiceText(member, uid => dialog.participantNames[uid] ?? '') : system ? autoDeleteNoticeText(autoDeleteNoticeFields(f), text) || tr('시스템 메시지') : notice ? systemNoticeText(notice, text) : ['image', 'video', 'voice', 'file', 'sticker'].includes(kind) ? '' : text,
     ...(card?.channelId && card.postId ? { channelPost: card } : {}),
     ...(member ? { memberService: member.kind } : {}),
-    attachments, mediaMetadata: encrypted || system ? null : messageMediaMetadata(doc, kind, attachments.length, circular),
+    // B569: a channel post's card keeps its picture's blur and size (channelPostCardMetadata); any other system line none.
+    attachments, mediaMetadata: encrypted ? null : card ? (attachments.length ? channelPostCardMetadata(doc) : null) : system ? null : messageMediaMetadata(doc, kind, attachments.length, circular),
     caption: encrypted || system ? '' : mediaCaption(doc, kind),
     position, serverConfirmed: true, encrypted, silent: messageFlag(f, 'isSilent'), circular, state: 'sent', edited: messageFlag(f, 'isEdited'),
     // B467b's server mark of a message it sent at the time set for it (talky-scheduled-online-messages.js wasScheduled).

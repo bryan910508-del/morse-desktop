@@ -36,6 +36,7 @@ import { rowSendState, type RowSendState } from '../../../shared/row-send-state'
 import { loadChatFolders, receiveChatFolders, saveChatFolder, toggleChatPinnedInFolder, useChatFolders } from '../app/chat-folders'
 import { removeChatFolder, showFolderEditBox, showFolderPickerBox, showFoldersBox } from '../boxes/chat-folder-boxes'
 import { StoriesRow, useStoryBar } from '../stories/stories-row'
+import { archiveLine, publishArchiveLine, setArchiveInMainMenu, useArchiveInMainMenu } from './archive-placement'
 import { tr } from '../../../shared/i18n'
 import { linkLabel, useShownConnection } from '../app/connection'
 import { useListTyping } from '../app/typing'
@@ -241,16 +242,19 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   // B482: the chat list's story row, the archive's row of hidden stories and the archive line read one answer.
   const storyBar = useStoryBar(accountUid)
   const hiddenStories = storyBar.hidden.length
+  // B594: the archive's line, for the row here and for the main menu's item once it is moved there.
+  const archive = archiveLine(listed, inquiryRows, rowState, hiddenStories)
+  const inMainMenu = useArchiveInMainMenu(accountUid)
+  useEffect(() => { publishArchiveLine(accountUid, archive) }, [accountUid, archive?.count, archive?.unread, archive === null]) // eslint-disable-line react-hooks/exhaustive-deps
   const { rows, pinnedRange } = useMemo<{ rows: Row[]; pinnedRange: PinnedRange | null }>(() => {
     const needle = searchFold(query)
     const matches = (title: string): boolean => !needle || searchFold(title).includes(needle)
     const result: Row[] = []
     if (!archived && !needle && folder === 'all') {
-      const stored = listed.filter(dialog => dialog.archived)
-      const storedInquiries = inquiryRows.filter(row => rowState(row.id).archived)
       // B482: hidden stories alone keep the archive line, as Telegram's archive shows its stories row (TA :12336-12345).
-      if (stored.length || storedInquiries.length || hiddenStories) result.push({ kind: 'archive', count: stored.length + storedInquiries.length,
-        unread: stored.filter(dialog => effectiveUnreadCount(dialog) > 0).length + storedInquiries.filter(row => row.unread > 0 || rowState(row.id).unread).length })
+      // B594: moved to the main menu, it is no row at all — a new archived message changes only the menu's number
+      // (tdesktop dialogs_inner_widget.cpp:666-678 skips the archive with no unread condition).
+      if (archive && !inMainMenu) result.push({ kind: 'archive', count: archive.count, unread: archive.unread })
       for (const item of pending) result.push({ kind: 'pending', pending: item })
     } else if (needle && !archived) for (const item of pending) if (matches(item.displayName)) result.push({ kind: 'pending', pending: item })
     const context = { uid: accountUid, contacts: contactSet }, inCustom = custom && !archived && !needle ? custom : null
@@ -311,7 +315,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       pinnedRange = { start: 0, end: result.filter(row => key(row) !== Infinity).length }
     }
     return { rows: result, pinnedRange }
-  }, [listed, pending, inquiryRows, rowState, query, folder, archived, overridesVersion, custom, contactSet, accountUid, unlistedDirects, contactItems, hiddenStories, notes])
+  }, [listed, pending, inquiryRows, rowState, query, folder, archived, overridesVersion, custom, contactSet, accountUid, unlistedDirects, contactItems, archive?.count, archive?.unread, inMainMenu, notes])
 
   // B49: a person found without a row opens as their 1:1 — the room that left the list, else a new chat with the contact.
   async function openPerson(person: NoChatPerson): Promise<void> {
@@ -376,6 +380,16 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     await deleteInquiryRoom(accountUid, inquiry.inquiryId, inquiry.title)
   }
 
+  // B594: the archive row's menu has tdesktop's «Move to main menu» (window_peer_menu.cpp:2059-2076) — the one item of it
+  // this build takes; the toast tells the way back, as tdesktop's does (lng_context_archive_to_menu_info).
+  function openArchiveMenu(point: { x: number; y: number }): void {
+    popupMenu.open(point, [
+      { label: tr('메인 메뉴로 옮기기'), icon: <Menu size={18} />, onSelect: () => {
+        if (!setArchiveInMainMenu(accountUid, true)) { controller.toast(tr('설정을 저장하지 못했습니다.'), 'error'); return }
+        controller.toast(tr('보관함을 메인 메뉴로 옮겼습니다. 메뉴의 보관함을 오른쪽 클릭하면 채팅 목록으로 되돌릴 수 있습니다.'))
+      } }
+    ])
+  }
   // B503: the notes row's menu, as Telegram's Saved Messages row has one (tdesktop Filler::fillContextMenuActions,
   // window_peer_menu.cpp:1906-; addTogglePin :544-): open it, pin or unpin it — never archive it (CanArchive :4674-4676).
   function openNotesMenu(point: { x: number; y: number }): void {
@@ -565,7 +579,9 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
                   {notes.pinned && <Pin size={14} className="dialog-row-status" aria-label={tr('고정됨')} />}</span>
               </span>
             </button>
-            return <button key={item.key} type="button" className="dialog-row" style={style} data-row={item.index} onClick={() => controller.setArchived(true)}>
+            return <button key={item.key} type="button" className="dialog-row" style={style} data-row={item.index} onClick={() => controller.setArchived(true)}
+              onContextMenu={event => { event.preventDefault(); openArchiveMenu(pointFor(event, event.currentTarget)) }}
+              onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); openArchiveMenu(pointFor(null, event.currentTarget)) } }}>
               <span className="avatar avatar-archive" style={{ width: 46, height: 46 }}><Archive size={22} /></span>
               <span className="dialog-row-body">
                 <span className="dialog-row-line"><span className="dialog-row-name ellipsis">{tr('보관함')}</span></span>
