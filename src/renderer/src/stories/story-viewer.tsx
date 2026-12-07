@@ -18,6 +18,7 @@ import { Spinner } from '../ui/controls'
 import { UserAvatar } from '../ui/user-avatar'
 import { tr } from '../../../shared/i18n'
 import { serverTimeNow } from '../app/server-time'
+import { viewerPlayKey } from '../media/viewer-keys'
 
 export interface StoryMediaState { status: 'loading' | 'ready' | 'error'; url: string | null; audioUrl: string | null; loaded: number; total: number | null; message: string }
 export type StoryKind = 'photo' | 'photo-audio' | 'poster' | 'video' | 'none'
@@ -333,14 +334,14 @@ function StoryViewer({ accountUid, peers, startIndex, close }: { accountUid: str
   }
 
   const name = contact?.displayName ?? chatName
-  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={tr('스토리')} tabIndex={-1}
+  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={tr('스토리')} tabIndex={-1} data-autofocus
     onKeyDown={event => {
       if (event.key === 'ArrowLeft') previous()
       else if (event.key === 'ArrowRight') next()
-      else if (event.key === ' ') { event.preventDefault(); setPaused(value => !value) }
+      else if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); setPaused(value => !value) }
     }}
     onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
-    <button className="media-viewer-button story-close" aria-label={tr('닫기')} data-autofocus onClick={close}><X size={22} /></button>
+    <button className="media-viewer-button story-close" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
     <button className={`story-nav${peerIndex > 0 || itemIndex > 0 ? '' : ' hidden'}`} aria-label={tr('이전 스토리')} onClick={previous}><ChevronLeft size={32} /></button>
     <div className="story-frame">
       {peer && <div className="story-progress">{peer.items.map((story, index) => <span key={story.id}><i style={{ width: `${index < itemIndex ? 100 : index === itemIndex ? progress * 100 : 0}%` }} /></span>)}</div>}

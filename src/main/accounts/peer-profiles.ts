@@ -28,7 +28,8 @@ export const officialKind = (value: string): OfficialKind | null => value === 's
 // photo: the picture for a person on this account's contact list (`mutual` says whether they put this account on
 // theirs). photoEveryone (B180): the picture for a person who is not on it — only what they show to everyone, since
 // «they put me on their list» alone is not mutual.
-export interface PeerProfile { name: string; photo: string; mutual: boolean; official: OfficialKind | null; photoEveryone: string }
+// userId (⑥): the person's Morse ID, for the chat list's search.
+export interface PeerProfile { name: string; photo: string; mutual: boolean; official: OfficialKind | null; photoEveryone: string; userId: string }
 // B153: the person's rule for their picture, written by the server into the public profile (privacy.photo).
 export function photoPrivacyOf(fields: Record<string, WireObject>): string { return stringField(mapField(fields, 'privacy'), 'photo', 32) }
 export function decodePeerProfile(doc: FirestoreDocument | undefined, mutual: boolean): PeerProfile | null {
@@ -38,7 +39,7 @@ export function decodePeerProfile(doc: FirestoreDocument | undefined, mutual: bo
   const privacy = photoPrivacyOf(doc.fields), photoURL = stringField(doc.fields, 'photoURL', 10000)
   const shown = photoVisible({ deleted: false, privacy, mutual })
   return { name, photo: shown ? photoURL : '', mutual, official: officialKind(stringField(doc.fields, 'official', 32)),
-    photoEveryone: photoVisible({ deleted: false, privacy, mutual: false }) ? photoURL : '' }
+    photoEveryone: photoVisible({ deleted: false, privacy, mutual: false }) ? photoURL : '', userId: stringField(doc.fields, 'userId', 160).trim() }
 }
 // The name on this device's alias first, then the person's current name, then the copy in the contact document.
 export function contactNames(item: ContactSummary, label: string | undefined, current: string): { displayName: string; originalName: string } {
@@ -95,6 +96,7 @@ export class PeerProfiles {
   // Whether the read for this person has answered at all: until it has, a row draws the picture last confirmed.
   hasAnswer(uid: string): boolean { return !this.closed && this.answered.has(uid) }
   name(uid: string): string { return this.profile(uid)?.name ?? '' }
+  userId(uid: string): string { return this.profile(uid)?.userId ?? '' }
   // The person's public profile says the account was deleted.
   withdrawn(uid: string): boolean { return !this.closed && this.gone.has(uid) }
   photo(uid: string): string { return this.profile(uid)?.photo ?? '' }

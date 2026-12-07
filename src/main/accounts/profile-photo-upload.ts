@@ -6,6 +6,7 @@ import { uploadProfilePhoto } from '../network/profile-photo-upload-api'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { ProfileDisplayWriteFailure } from '../network/profile-display-write'
 import { tr } from '../../shared/i18n'
+import { foreignError } from '../platform/foreign-error'
 
 interface Owner {
   validate(version?: string): void
@@ -146,7 +147,11 @@ export class ProfilePhotoUpload {
     const task = Promise.resolve().then(work)
     this.job = task; this.message = ''; this.owner.changed()
     try { await task }
-    catch (error) { this.message = error instanceof Error ? error.message : tr('사진 작업을 완료하지 못했습니다.'); throw error }
+    // Review 11-21 21:4x #1: a dropped line, a timeout or a stop says the upload stopped, as a part refused does (…-upload-api.ts).
+    catch (error) {
+      const failure = foreignError(error) ? new Error(tr('사진 업로드가 중단되었습니다. 업로드 계속을 선택하면 서버 위치부터 확인합니다.')) : error instanceof Error ? error : new Error(tr('사진 작업을 완료하지 못했습니다.'))
+      this.message = failure.message; throw failure
+    }
     finally { if (this.job === task) this.job = null; this.owner.changed() }
   }
   pause(): void { this.abort?.abort(); this.token = randomUUID() }

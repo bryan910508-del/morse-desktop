@@ -15,8 +15,9 @@ import type { PendingDirect } from '../../../shared/delivery'
 import { effectiveUnreadCount } from '../../../shared/manual-unread'
 import { searchFold } from '../../../shared/search'
 import { useDesktop } from '../app/store'
+import { useShortcut } from '../app/shortcuts'
 import { controller, ui, useUi, type Folder } from '../app/ui'
-import { dialogTime, errorText, positionTime } from '../app/format'
+import { dialogTime, errorText, positionTime, unreadCounterText } from '../app/format'
 import { setChatFlag } from '../app/chat-flags'
 import { Avatar, PeerAvatar } from '../ui/avatar'
 import { Spinner } from '../ui/controls'
@@ -40,7 +41,7 @@ import { archiveLine, publishArchiveLine, setArchiveInMainMenu, useArchiveInMain
 import { tr } from '../../../shared/i18n'
 import { linkLabel, useShownConnection } from '../app/connection'
 import { useListTyping } from '../app/typing'
-import { peopleWithoutRows, type NoChatPerson, type UnlistedDirect } from '../../../shared/dialog-search'
+import { peerSearchWords, peopleWithoutRows, type NoChatPerson, type UnlistedDirect } from '../../../shared/dialog-search'
 import { openContactChat } from '../app/contacts'
 
 const noDialogs: DialogSummary[] = []
@@ -48,6 +49,8 @@ const noPending: PendingDirect[] = []
 // dialogs.style defaultDialogRow height; the list places every row on it.
 const rowHeight = 62
 const noContacts: ContactSummary[] = []
+// A text field (or an editable area) has the focus: its own keys come first.
+const editableFocused = (): boolean => Boolean(document.activeElement?.closest('input, textarea, [contenteditable="true"]'))
 const noInquiryRows: InquiryRow[] = []
 const noUnlisted: UnlistedDirect[] = []
 export const folders: { id: Folder; label: string }[] = [
@@ -118,7 +121,7 @@ function InquiryDialogRow({ accountUid, inquiry, style, index, onMenu }: { accou
       </span>
       <span className="dialog-row-line">
         <span className="dialog-row-preview ellipsis">{inquiry.preview || tr('메시지 없음')}</span>
-        {inquiry.unread > 0 ? <span className={`dialog-row-badge${local.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [inquiry.unread])}>{inquiry.unread > 999 ? '999+' : inquiry.unread}</span>
+        {inquiry.unread > 0 ? <span className={`dialog-row-badge${local.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [inquiry.unread])}>{unreadCounterText(inquiry.unread)}</span>
           : local.unread ? <span className={`dialog-row-badge mark${local.muted ? ' muted' : ''}`} aria-label={tr('읽지 않음 표시')} />
             : local.pinned ? <Pin size={14} className="dialog-row-status" aria-label={tr('고정됨')} /> : null}
       </span>
@@ -170,10 +173,10 @@ const DialogRow = memo(function DialogRow({ dialog, active, style, index, flags,
       <span className="dialog-row-line">
         {typing ? <span className="dialog-row-preview typing ellipsis">{typing}</span>
           : draft ? <span className="dialog-row-preview draft ellipsis"><b>{tr('작성 중')}: </b>{draft}</span>
-            : <span className="dialog-row-preview ellipsis">{secret ? tr('이 기기에서는 열 수 없는 비밀 대화') : dialog.preview || emptyRowLine(dialog)}</span>}
+            : <span className="dialog-row-preview ellipsis">{secret ? tr('이 기기에서는 열 수 없는 비밀 대화') : dialog.preview ? <>{dialog.topSender && <span className="dialog-row-from">{dialog.topSender}: </span>}{dialog.preview}</> : emptyRowLine(dialog)}</span>}
         {/* iOS latestReactionEmoji: someone's newest reaction to my message, before the unread count. */}
         {!secret && dialog.unseenReaction && <span className="dialog-row-reaction" aria-label={tr('새 반응 {0}', [dialog.unseenReaction.emoji])}>{dialog.unseenReaction.emoji}</span>}
-        {flags.unread > 0 ? <span className={`dialog-row-badge${dialog.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [flags.unread])}>{flags.unread > 999 ? '999+' : flags.unread}</span>
+        {flags.unread > 0 ? <span className={`dialog-row-badge${dialog.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [flags.unread])}>{unreadCounterText(flags.unread)}</span>
           : flags.marked ? <span className={`dialog-row-badge mark${dialog.muted ? ' muted' : ''}`} aria-label={tr('읽지 않음 표시')} />
             : flags.pinned ? <Pin size={14} className="dialog-row-status" aria-label={tr('고정됨')} /> : null}
       </span>
@@ -211,6 +214,17 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   const search = useRef<HTMLInputElement>(null), scroll = useRef<HTMLDivElement>(null)
 
   useEffect(() => { if (searchFocus) { search.current?.focus(); search.current?.select() } }, [searchFocus])
+  // P2 gaps-4 #7: tdesktop's FolderNext / FolderPrevious (core/shortcuts.cpp:531-532) — the tab after or before, «전체» and the
+  // built-in tabs first, then this account's folders; not past either end. In a text field the keys stay the field's
+  // (⌘⇧↑/↓ choose to its start or end there).
+  useShortcut(5, command => {
+    if ((command !== 'next-folder' && command !== 'previous-folder') || editableFocused()) return false
+    const tabs: Folder[] = [...folders.map(tab => tab.id), ...customFolders.map(item => `folder:${item.id}` as Folder)]
+    const at = Math.max(0, tabs.indexOf(ui().folder))
+    const next = tabs[Math.min(tabs.length - 1, Math.max(0, at + (command === 'next-folder' ? 1 : -1)))]
+    if (next && next !== ui().folder) { controller.setArchived(false); controller.setFolder(next) }
+    return true
+  })
   useEffect(() => { reconcileDialogs(dialogs) }, [dialogs])
   useEffect(() => { reconcilePin(accountUid, pinState) }, [accountUid, pinState])
   useEffect(() => { reconcileUnread(accountUid, unreadState) }, [accountUid, unreadState])
@@ -249,6 +263,9 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   const { rows, pinnedRange } = useMemo<{ rows: Row[]; pinnedRange: PinnedRange | null }>(() => {
     const needle = searchFold(query)
     const matches = (title: string): boolean => !needle || searchFold(title).includes(needle)
+    // ⑥: a 1:1 row is found by its person's own name and Morse ID too (peerSearchWords).
+    const contactsByUid = new Map(contactItems.map(item => [item.uid, item]))
+    const directContact = (dialog: DialogSummary) => dialog.kind === 'direct' && needle ? contactsByUid.get(dialog.participantUids.find(uid => uid !== accountUid) ?? '') : undefined
     const result: Row[] = []
     if (!archived && !needle && folder === 'all') {
       // B482: hidden stories alone keep the archive line, as Telegram's archive shows its stories row (TA :12336-12345).
@@ -269,7 +286,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
           at: positionTime(dialog.top), ...(dialog.topCleared ? { cleared: true as const } : {}), unread: effectiveUnreadCount(dialog) })
         continue
       }
-      if (!matches(dialog.title)) continue
+      if (!peerSearchWords(dialog.title, directContact(dialog)).some(matches)) continue
       if (inCustom) { if (!folderContains(dialog, inCustom, context, effectiveUnreadCount(dialog))) continue }
       else if (!needle && (dialog.archived !== archived || !inFolder(dialog, folder))) continue
       ;(!inCustom && dialogFlags(dialog).pinned ? pinnedChats : timedChats).push({ kind: 'dialog', dialog })
@@ -304,7 +321,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     if (needle && !archived && !inCustom) {
       for (const dialog of listed) if (dialog.kind === 'direct') for (const uid of dialog.participantUids) if (uid !== accountUid) listedPeers.add(uid)
       const people = peopleWithoutRows({ matches, listedPeers, pendingPeers: new Set(pending.map(item => item.peerUid)), unlisted: unlistedDirects,
-        contacts: contactItems.map(item => ({ uid: item.uid, name: item.displayName, official: item.official })), self: accountUid })
+        contacts: contactItems.map(item => ({ uid: item.uid, name: item.displayName, originalName: item.originalName, userId: item.userId, official: item.official })), self: accountUid })
       for (const person of people) result.push({ kind: 'person', person })
     }
     // Chats pinned inside the folder come first, in their pinned order.

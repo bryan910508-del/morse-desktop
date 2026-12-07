@@ -2,14 +2,15 @@ import { useSyncExternalStore } from 'react'
 import { Pause, Play, X } from 'lucide-react'
 import { duration as formatDuration } from '../app/format'
 import { tr } from '../../../shared/i18n'
+import { keepPlaybackRate, nextPlaybackRate, readPlaybackRate } from './playback-rate'
 
 // One player for voice messages and round videos (Telegram's Media::Player, iOS MorseChatPlaybackCoordinator):
 // starting one pauses the other, and the chat shows a bar with play/pause, the position, the speed and close.
 export interface Playback { chatId: string; messageId: string; kind: 'voice' | 'round'; element: HTMLMediaElement }
 
-const rates = [1, 1.5, 2]
 let current: Playback | null = null
-let rate = 1
+// ⑧: the speed last set in the bar (playback-rate.ts), for every voice message and round video after it.
+let rate = readPlaybackRate()
 let version = 0
 const listeners = new Set<() => void>()
 const notify = (): void => { version++; for (const listener of [...listeners]) listener() }
@@ -36,6 +37,9 @@ export function endPlayback(element: HTMLMediaElement | null): void {
   current = null
   notify()
 }
+
+// ⑨: whether this element is the voice message or round video now in the player (playing, or paused there).
+export function isCurrentPlayback(element: HTMLMediaElement): boolean { return current?.element === element }
 
 function usePlaybackVersion(): number {
   return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener) } }, () => version)
@@ -64,7 +68,8 @@ export function PlaybackBar({ chatId }: { chatId: string }) {
       </div>
     </div>
     <button type="button" className="playback-bar-rate" aria-label={tr('재생 속도')} onClick={() => {
-      rate = rates[(rates.indexOf(rate) + 1) % rates.length]!
+      rate = nextPlaybackRate(rate)
+      keepPlaybackRate(rate)
       element.defaultPlaybackRate = rate; element.playbackRate = rate
       notify()
     }}>{rate === 1.5 ? '1.5×' : rate === 2 ? '2×' : '1×'}</button>

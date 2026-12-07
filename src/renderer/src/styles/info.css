@@ -141,6 +141,8 @@ button.info-row:hover { background: var(--card-pressed) }
 .video-editor-qualities button.selected { background: #fff; color: #000 }
 
 .media-viewer { position: fixed; inset: 0; z-index: 110; display: flex; flex-direction: column; background: rgb(0 0 0 / .92); color: #fff; animation: morse-fade-in .15s ease-out }
+/* The viewer itself takes the keyboard when it opens (viewer-keys viewerPlayKey); no ring around the whole window. */
+.media-viewer:focus-visible { outline: none }
 .media-viewer:focus-visible { outline: none }
 /* A profile picture opens as it is, whole: OverlayWidget fits the photo to the window without cropping it. */
 .photo-viewer .media-viewer-stage img { max-width: min(92vw, 720px); max-height: 84vh; border-radius: 12px; object-fit: contain }
@@ -149,6 +151,10 @@ button.info-row:hover { background: var(--card-pressed) }
 .media-viewer-meta { flex: 1; min-width: 0; display: grid; gap: 2px }
 .media-viewer-meta strong { font-size: var(--t-body) }
 .media-viewer-meta span { font-size: 12px; opacity: .7 }
+/* P2 gaps-4 #5: the meta is the «Show in chat» button. */
+button.media-viewer-meta { padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer }
+button.media-viewer-meta:hover:not(:disabled) strong { text-decoration: underline }
+button.media-viewer-meta:disabled { cursor: default }
 .media-viewer-button { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; color: #fff }
 .media-viewer-button:hover:not(:disabled) { background: rgb(255 255 255 / .12) }
 /* The whole picture is shown, letterboxed, however tall or wide it is: a percentage max-height is

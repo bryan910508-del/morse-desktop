@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useViewerWindow } from '../media/viewer-window'
 import { ViewerFullScreenButton } from '../media/viewer-full-screen-button'
-import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, videoFullScreenKey } from '../media/viewer-keys'
+import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, toggleViewerPlayback, videoFullScreenKey, viewerPlayKey } from '../media/viewer-keys'
 import { ZoomImage, type ZoomImageHandle } from '../media/zoom-image'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import type { ChannelPostMediaItem } from '../../../shared/channel-post-media'
 import { positionMilliseconds, type MessagePosition } from '../../../shared/model'
 import { useDesktop } from '../app/store'
+import { channelContentProtected } from '../../../shared/copy-protection'
 import { controller } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
 import { bytes, errorText, fullTime } from '../app/format'
@@ -22,6 +23,8 @@ function ChannelMediaViewer({ accountUid, channelId, requestId, post, initialInd
   accountUid: string; channelId: string; requestId: string; post: MediaPost; initialIndex: number; title: string; surface: ChannelSurface; close(): void
 }) {
   const items = post.media.filter(item => item.available)
+  // Backlog #80: a channel that is not public has its post's words not copied here either; the public preview is public.
+  const copyProtected = useDesktop(state => surface !== 'public-preview' && channelContentProtected(state?.channels?.items.find(item => item.id === channelId)?.type))
   const [index, setIndex] = useState(initialIndex)
   const [selectionId, setSelectionId] = useState(() => crypto.randomUUID())
   const [error, setError] = useState(''), [failed, setFailed] = useState(false)
@@ -63,18 +66,19 @@ function ChannelMediaViewer({ accountUid, channelId, requestId, post, initialInd
   const url = media?.status === 'ready' && media.url && !failed ? media.url : null
   const problem = error || (media?.status === 'error' ? media.message : '') || (failed ? tr('미디어를 표시하지 못했습니다. 다시 열어 주세요.') : '')
   const percent = media?.total ? Math.round(100 * media.loaded / Math.max(1, media.total)) : null
-  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}`} role="dialog" aria-modal="true" aria-label={tr('게시물 미디어')} tabIndex={-1}
+  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}`} data-copy-protected={copyProtected || undefined} role="dialog" aria-modal="true" aria-label={tr('게시물 미디어')} tabIndex={-1} data-autofocus
     onKeyDown={event => {
       if (leaveFullScreenOnEscape(event.key)) { event.preventDefault(); event.stopPropagation(); return }
       if (zoom.current?.key(event)) return
       if (media?.presentation === 'video' && videoFullScreenKey(event)) { event.preventDefault(); event.stopPropagation(); toggleVideoFullScreen(player.current); return }
+      if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); toggleViewerPlayback(player.current); return }
       if (event.key === 'ArrowLeft') go(-1); else if (event.key === 'ArrowRight') go(1)
     }}
     onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
     <header className="media-viewer-top">
       <div className="media-viewer-meta"><strong className="ellipsis">{title}</strong><span>{fullTime(positionMilliseconds(post.position))}{items.length > 1 ? ` · ${position + 1} / ${items.length}` : ''}</span></div>
       <ViewerFullScreenButton fullScreen={viewerWindow.fullScreen} onToggle={viewerWindow.toggleFullScreen} />
-      <button className="media-viewer-button" aria-label={tr('닫기')} data-autofocus onClick={close}><X size={22} /></button>
+      <button className="media-viewer-button" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
     </header>
     <div className="media-viewer-stage" onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
       {!url && !problem && <div className="media-viewer-loading" role="status"><Spinner size={34} /><span>{percent !== null ? `${percent}%` : media?.loaded ? bytes(media.loaded) : tr('불러오는 중')}</span></div>}

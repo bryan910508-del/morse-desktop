@@ -5,21 +5,29 @@ import { documents, documentVersion, type FirestoreDocument, type WireObject } f
 // with kind «dialogPreference» (Android AccountDialogPreferenceSync, iOS MorseDialogMuteSync, which listens to
 // this same query). Telegram keeps peer notification settings on the account and each client follows
 // updateNotifySettings, so a chat muted on the phone is muted here too.
-export interface DialogPreference { chatId: string; muted: boolean; archived: boolean | null; operationId: string | null; version: string }
+export interface DialogPreference { chatId: string; muted: boolean; archived: boolean | null; operationId: string | null; version: string; muteUntil: number | null }
 export const maxDialogPreferences = 5000
 // This device's own write that has not come back yet. Another device may overwrite it before it is seen,
 // so the wait ends after a while and the account document is followed again.
 const pendingLifetime = 60000
 
-export function dialogPreferences(uid: string, rows: Iterable<FirestoreDocument>): Map<string, DialogPreference> {
+// Backlog #82: read as the phones and the server read it (iOS MorseNotifySettings.dialog :155-166, morse-notify-settings.js
+// dialogSettingsFor): muteUntil (seconds, a number) decides — muted while it is in the future; a document without it, from
+// an older build, has isMuted for ever.
+function muteUntilOf(value: WireObject | undefined): number | null {
+  const raw = (value as { integerValue?: unknown; doubleValue?: unknown } | undefined)
+  const number = raw?.integerValue !== undefined ? Number(raw.integerValue) : typeof raw?.doubleValue === 'number' ? raw.doubleValue : NaN
+  return Number.isFinite(number) ? Math.max(0, Math.min(0x7fffffff, Math.floor(number))) : null
+}
+export function dialogPreferences(uid: string, rows: Iterable<FirestoreDocument>, nowSeconds = Math.floor(Date.now() / 1000)): Map<string, DialogPreference> {
   const result = new Map<string, DialogPreference>()
   for (const doc of rows) {
     const f = doc.fields, chatId = f.chatId?.stringValue
     if (typeof chatId !== 'string' || !chatId || chatId.length > 256 || f.kind?.stringValue !== 'dialogPreference') continue
     if (doc.name !== `${documents}/users/${uid}/settings/dialog_${chatId}`) continue
-    const archived = f.isArchived?.booleanValue
-    result.set(chatId, { chatId, muted: f.isMuted?.booleanValue === true, archived: typeof archived === 'boolean' ? archived : null,
-      operationId: typeof f.operationId?.stringValue === 'string' ? f.operationId.stringValue : null, version: documentVersion(doc) })
+    const archived = f.isArchived?.booleanValue, muteUntil = muteUntilOf(f.muteUntil)
+    result.set(chatId, { chatId, muted: muteUntil !== null ? muteUntil > nowSeconds : f.isMuted?.booleanValue === true, archived: typeof archived === 'boolean' ? archived : null,
+      operationId: typeof f.operationId?.stringValue === 'string' ? f.operationId.stringValue : null, version: documentVersion(doc), muteUntil })
   }
   return result
 }
@@ -33,13 +41,18 @@ export function dialogPreferenceTarget(uid: string): WireObject {
 export class DialogPreferenceWatch {
   private reader: FirestoreReader | null = null
   private stop: (() => void) | null = null
-  private readonly applied = new Map<string, string>()
+  // The document version applied for each chat, and whether it was muted then (a timed mute ends with no new version).
+  private readonly applied = new Map<string, { version: string; muted: boolean }>()
   private readonly pending = new Map<string, { operationId: string; at: number }>()
   private locked = false
   private closed = false
+  // Backlog #82: a timed mute ends by itself (Telegram's mute_until): the last rows are read again when the soonest one ends.
+  private rows: FirestoreDocument[] = []
+  private expiry: (() => void) | null = null
 
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void,
-    private readonly apply: (chatId: string, patch: { muted: boolean; archived?: boolean }) => void, private readonly now = Date.now) {}
+    private readonly apply: (chatId: string, patch: { muted: boolean; archived?: boolean }) => void, private readonly now = Date.now,
+    private readonly timer: (run: () => void, ms: number) => () => void = (run, ms) => { const id = setTimeout(run, ms); return () => clearTimeout(id) }) {}
 
   resume(): void {
     if (this.closed || this.locked || this.stop) return
@@ -55,12 +68,16 @@ export class DialogPreferenceWatch {
     this.stop?.(); this.stop = null
     this.reader?.close(); this.reader = null
   }
+  // 0.241.55 delta-3 review: nothing of a locked account is applied, the end of a timed mute neither; once it is open
+  // again, the rows it holds are read once more (a mute that ended meanwhile ends then), and the listener follows.
   setLocked(locked: boolean): void {
     if (this.locked === locked) return
     this.locked = locked
-    if (locked) this.pause(); else this.resume()
+    if (locked) { this.expiry?.(); this.expiry = null; this.pause(); return }
+    if (!this.closed && this.rows.length) this.receive(this.rows)
+    this.resume()
   }
-  close(): void { this.closed = true; this.pause(); this.applied.clear(); this.pending.clear() }
+  close(): void { this.closed = true; this.pause(); this.expiry?.(); this.expiry = null; this.rows = []; this.applied.clear(); this.pending.clear() }
 
   // A change made here is already in the list; until the account document shows it, older snapshots
   // must not take it back.
@@ -68,16 +85,38 @@ export class DialogPreferenceWatch {
   writeFailed(chatId: string, operationId: string): void { if (this.pending.get(chatId)?.operationId === operationId) this.pending.delete(chatId) }
 
   private receive(rows: Iterable<FirestoreDocument>): void {
-    for (const preference of dialogPreferences(this.uid, rows).values()) {
+    this.rows = [...rows]
+    const nowSeconds = Math.floor(this.now() / 1000)
+    const preferences = dialogPreferences(this.uid, this.rows, nowSeconds)
+    for (const preference of preferences.values()) {
       const waiting = this.pending.get(preference.chatId)
       if (waiting && this.now() - waiting.at > pendingLifetime) this.pending.delete(preference.chatId)
       else if (waiting) {
         if (preference.operationId !== waiting.operationId) continue
-        this.pending.delete(preference.chatId); this.applied.set(preference.chatId, preference.version); continue
+        this.pending.delete(preference.chatId); this.applied.set(preference.chatId, { version: preference.version, muted: preference.muted }); continue
       }
-      if (this.applied.get(preference.chatId) === preference.version) continue
-      this.applied.set(preference.chatId, preference.version)
+      const seen = this.applied.get(preference.chatId)
+      if (seen?.version === preference.version) {
+        // 0.241.55 delta-3 review: the same document, only time has passed — a timed mute that ended ends the mute alone
+        // (tdesktop data_notify_settings.cpp:476-487 unmuteByFinished → history->setMuted). Its isArchived is not applied
+        // again: a local archive whose write failed stays this device's choice (session.ts syncDialogPreference).
+        if (seen.muted !== preference.muted) { seen.muted = preference.muted; this.apply(preference.chatId, { muted: preference.muted }) }
+        continue
+      }
+      this.applied.set(preference.chatId, { version: preference.version, muted: preference.muted })
       this.apply(preference.chatId, { muted: preference.muted, ...(preference.archived === null ? {} : { archived: preference.archived }) })
     }
+    this.scheduleExpiry(preferences, nowSeconds)
+  }
+  private scheduleExpiry(preferences: Map<string, DialogPreference>, nowSeconds: number): void {
+    this.expiry?.(); this.expiry = null
+    const timed = [...preferences.values()].filter(item => item.muteUntil !== null && item.muteUntil > nowSeconds && item.muteUntil < 0x7fffffff)
+    if (!timed.length || this.closed || this.locked) return
+    const soonest = Math.min(...timed.map(item => item.muteUntil!))
+    this.expiry = this.timer(() => {
+      this.expiry = null
+      if (this.closed || this.locked) return
+      this.receive(this.rows)
+    }, Math.min(2147483647, Math.max(1000, (soonest - nowSeconds) * 1000 + 1000)))
   }
 }

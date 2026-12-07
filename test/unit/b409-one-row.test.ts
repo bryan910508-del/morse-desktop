@@ -61,7 +61,8 @@ test('B409: the history and the inquiry room draw both rows with MessageView, in
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.doesNotMatch(history, /LocalMessageView/)
   assert.match(history, /: <MessageView accountUid=\{accountUid\} chatId=\{chatId\} message=\{localChatMessage\(entry\.item, accountUid/)
-  assert.match(history, /outgoing=\{\{ item: entry\.item, onMenu: openLocalMenu \}\}/)
+  // P2 gaps 11-27 #7: the ring's ✕ beside the menu (upload-ring-cancel.test.ts).
+  assert.match(history, /outgoing=\{\{ item: entry\.item, onMenu: openLocalMenu, onCancel: cancelUpload \}\}/)
   const inquiry = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')
   assert.doesNotMatch(inquiry, /LocalMessageView/)
   // One order for both, the chat's (B409-4: a failed one keeps its place, those on their way are last).

@@ -10,11 +10,12 @@ import { setMessagePollVote } from '../network/attachment-api'
 import type { AccountAuthorization } from './outbox'
 import { recordRetry } from '../platform/connection-diagnostics'
 import { tr } from '../../shared/i18n'
+import { forwardedCopy } from '../../shared/forward'
 
 interface Context { ready: boolean; reader: FirestoreReader | null; dialogs: Map<string, ReadDialog> }
 export function canApplyAction(request: Pick<MessageActionRequest, 'kind'>, message: ChatMessage, dialog: ReadDialog): boolean {
   if (!message.version || message.encrypted || message.system || !message.serverConfirmed || (!historyReadable(dialog) || dialog.summary.kind === 'secret')) return false
-  if (request.kind === 'edit') return message.kind === 'text' && message.senderId === dialog.accountUid
+  if (request.kind === 'edit') return message.kind === 'text' && message.senderId === dialog.accountUid && !forwardedCopy(message)
   // A vote goes into a poll that is still open. Telegram lets anyone in the room vote, the sender too
   // (TelegramMediaPoll: only `isClosed` closes it), and the server draws the same line.
   if (request.kind === 'poll-vote') return message.kind === 'poll' && Boolean(message.poll) && !message.poll!.closed

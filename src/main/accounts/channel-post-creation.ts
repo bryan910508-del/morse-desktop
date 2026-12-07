@@ -10,6 +10,7 @@ import type { PostCreationCommand, PostPhotoRecord } from '../storage/channel-po
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { ChannelPostCreationFailure, postCreationContext, validatePostCreationSource, type PostCreationSource } from '../network/channel-post-creation-write'
 import { tr } from '../../shared/i18n'
+import { foreignError } from '../platform/foreign-error'
 import { backgroundImageInfo } from '../../shared/background-photo-bytes'
 import { recordConnectionStep, recordRetry } from '../platform/connection-diagnostics'
 
@@ -69,7 +70,9 @@ export class ChannelPostCreation {
     this.clearObservation(); this.unschedule()
     const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
     const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => {
-      this.value.status = 'error'; this.value.message = tr('글 게시 기록을 다시 읽어 주세요. 저장 응답이 불확실한 동안 새 게시를 준비하지 않습니다.'); throw error
+      // Review 11-21 21:4x #6: a pause's abort (or a dropped line) is said in these words, not the abort's English.
+      this.value.status = 'error'; this.value.message = tr('글 게시 기록을 다시 읽어 주세요. 저장 응답이 불확실한 동안 새 게시를 준비하지 않습니다.')
+      throw foreignError(error) ? new Error(this.value.message) : error
     }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
     this.job = task; this.publish(); return task
   }

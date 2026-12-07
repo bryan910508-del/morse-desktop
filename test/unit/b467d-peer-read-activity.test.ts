@@ -75,5 +75,8 @@ test('the session tells it each chats snapshot after the list is rebuilt, the fi
   // A listen started again goes through reconnecting or loading before its first snapshot, and both leave chatsCurrent false.
   assert.match(session, /reconnecting: \(\) => \{\s*if \(!active\(\)\) return\s*if \(kind === 'chats'\) this\.chatsCurrent = false/)
   const rpc = readFileSync('src/main/network/firestore-rpc.ts', 'utf8')
-  assert.match(rpc, /try \{\s*relisten\(\)\s*const authorization = await this\.auth\.authorize/, 'each listen cycle says so before it starts')
+  // 12-01 14:5x: every listen cycle says so before it starts but the planned renewal, which resumes quietly from the last
+  // live snapshot (make-before-break) — its first snapshot carries only what changed since, so it is live, not a catch-up.
+  assert.match(rpc, /try \{\s*if \(!quiet\) relisten\(\)\s*const authorization = await this\.auth\.authorize/, 'each listen cycle says so before it starts')
+  assert.match(rpc, /const quiet = planned && !seed && Boolean\(lastConsistent\) && stream !== null/)
 })

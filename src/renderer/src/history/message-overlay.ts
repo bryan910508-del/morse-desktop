@@ -8,8 +8,8 @@ import { errorText } from '../app/format'
 import { tr } from '../../../shared/i18n'
 
 // HistoryItem local state: an edit, delete or reaction is shown immediately.
-// The durable action queue in main applies it; a failed edit, reaction or vote restores the item, a failed delete does
-// not (B165, below).
+// The durable action queue in main applies it; a failed edit, reaction, vote or delete restores the item (a delete since
+// review 11-30 15:3x, below).
 type Change = { id: string; kind: 'edit'; text: string; version: string } | { id: string; kind: 'delete'; version: string } | { id: string; kind: 'reaction'; reactions: ReactionSummary[]; version: string }
   | { id: string; kind: 'poll-vote'; poll: MessagePoll; version: string }
 const changes = new Map<string, Change>()
@@ -23,10 +23,10 @@ const key = (chatId: string, messageId: string): string => `${chatId}/${messageI
 // B101 (§34): a message deleted for everyone is gone from this device at once and stays gone — whatever else changes
 // on the server copy meanwhile (a reaction, a read mark) — until the delete lands (the copy disappears). tdesktop
 // destroys the item in the same pass as the request (data/data_histories.cpp:1019-1030) and its request's fail is
-// only `finish` (:797-801, nothing put back), so a delete the queue reports as failed is said in a toast and stays
-// gone from this window too (B165) until the app is opened again, as tdesktop's destroyed item stays gone until its
-// history is read from the server again. Only a delete the queue never took
-// (mutate below) comes back, since nothing was asked. An edit or a reaction still gives way to a newer copy.
+// only `finish` (:797-801, nothing put back). Review 11-30 15:3x (security map): a delete the queue reports as failed —
+// the server refused it (a member of a group deleting someone else's message, 2-02) — is said in a toast and the message
+// comes back, as an edit does, with the list line it moved (session.ts, ChatListTops.forget); B165 kept it gone until
+// the app was opened again. An edit or a reaction still gives way to a newer copy.
 export function overlayMessage(message: ChatMessage): ChatMessage | null {
   const change = changes.get(key(message.chatId, message.id))
   if (!change) return message
@@ -67,7 +67,7 @@ export function reconcileActions(accountUid: string, chatId: string, snapshot: M
     }
     if (item.state !== 'failed') continue
     const id = key(chatId, item.messageId), change = changes.get(id)
-    if (change?.id === item.id && change.kind !== 'delete') { changes.delete(id); touch() }
+    if (change?.id === item.id) { changes.delete(id); touch() }
     controller.toast(item.reason || tr('메시지 변경을 적용하지 못했습니다.'), 'error')
     void window.morse.dismissMessageAction(accountUid, chatId, item.id).catch(() => {})
   }

@@ -267,6 +267,12 @@ export class InquiryRows {
   setMine(clears: Map<string, MyHistoryClear>): void {
     this.mine = new Map([...clears].map(([id, value]) => [id, { cutoff: positionMilliseconds(value.cutoff), removeRow: value.removeRow }]))
   }
+  // Review 18:1x ③: the room document the list holds (as a subscriber or as an owner), for a room whose own read met no
+  // network; it may be behind the room, so what it says of reading is not used (channel-inquiries.ts startThread).
+  room(inquiryId: string): FirestoreDocument | null {
+    const name = `${documents}/channelInquiries/${inquiryId}`
+    return this.subscriber.get(name) ?? this.owner.get(name) ?? null
+  }
   snapshot(): InquiryRow[] {
     if (this.closed || this.locked) return []
     // A fault here must not break the whole snapshot; the rows simply stay away until the next one.
@@ -291,7 +297,7 @@ export class InquiryRows {
         : channelName(f)
       notices.push({ inquiryId: id, channelId, title, preview: preview(f), at: time(f, 'lastMessageAt') ?? 0,
         unread: Math.max(0, Math.trunc(numberField(f, role === 'owner' ? 'unreadForOwner' : 'unreadForSubscriber'))),
-        fromMe: stringField(f, 'lastSenderId', 160) === this.uid })
+        fromMe: stringField(f, 'lastSenderId', 160) === this.uid, silent: boolField(f, 'lastMessageIsSilent') })
     }
     try {
       for (const doc of this.subscriber.values()) add(doc, 'subscriber')

@@ -10,24 +10,31 @@ import { mediaResources } from '../media/media-document'
 import { originalPreview, replyOriginal, ReplyContext } from './reply-context'
 import { ExpiredMessages } from './expired-messages'
 import { recordHistoryStep } from '../platform/history-diagnostics'
+import { RowGroups } from './row-groups'
 import { ReactionUpdates } from './reaction-updates'
 import { PollVotes } from './poll-votes'
 import { tr } from '../../shared/i18n'
 import type { ReadCursor } from '../../shared/read-receipts'
 import { unreadCandidate } from '../../shared/unread-entry'
 
-// B546: one document watch over older rows. `names` is what it listens to; `owned` the rows it still answers for. An open
-// (not sealed) group takes in the rows that leave the live page until it holds a page.
-interface RowGroup { names: string[]; owned: Set<string>; sealed: boolean; alive: boolean; stop(): void }
+// B597 / B598 gap 2: why a jump read nothing new — the network (or a read cancelled on the way), or no such message to
+// show. The window, its rows, its place and its live tail are the ones on screen still; a notice's jump waits on
+// 'network' (entry-wait.ts).
+export class JumpFailure extends Error {
+  constructor(readonly code: 'network' | 'missing', message: string) { super(message) }
+}
+
+// B606 덧 #3: the read around the first unread looks at most this many pages of this many rows after the read position.
+const unreadPages = 3, unreadPageRows = 20
+// B606: how long a stale kept page waits for the live listen before it is shown anyway (as an entry jump waits, B534).
+const keptHoldMs = 15000
 
 export class HistoryReader {
   private readonly abort = new AbortController()
   private rows = new Map<string, FirestoreDocument>()
   private top: FirestoreDocument[] = []
-  // B546: the older rows' document watches, each over the names it was started with; `owner` says which group answers
-  // for a row. A group that no row is left to stays until none is, and one row is never answered for by two.
-  private groups: RowGroup[] = []
-  private owner = new Map<string, RowGroup>()
+  // B546: the older rows' document watches (row-groups.ts).
+  private readonly rowGroups: RowGroups
   // B546 ②: the latest server time each document, exactly as held, was known to be current at — a page query's read time
   // or a snapshot's. A group over rows that all have one listens from the oldest of them (only what changed after it)
   // instead of reading every row again. Kept by the document itself, so a newer copy of a row starts with none.
@@ -40,15 +47,49 @@ export class HistoryReader {
   // tdesktop's loadedAtBottom, where new messages go on being added below.
   private attached = false
   private paging: Promise<HistorySnapshot> | null = null
+  // Self-review 16 F4: the jump on its way, told apart from a page read up or down.
+  private jumpTask: Promise<HistorySnapshot> | null = null
   private pageAbort: AbortController | null = null
   private epoch = 0
   // B534: the live listen has answered «current» once. The listen cancels pages as it starts (cancelPage on its
   // reconnect or loading), so a jump made on the page kept from the last visit came back without its message; entry
   // jumps wait for this, as tdesktop moves to a message only in a history it has loaded.
   private liveWaiters: Array<() => void> | null = []
-  whenLive(): Promise<void> { return this.liveWaiters ? new Promise(done => this.liveWaiters!.push(done)) : Promise.resolve() }
-  private markLive(): void { const waiters = this.liveWaiters ?? []; this.liveWaiters = null; for (const done of waiters) done() }
+  // B598 gap 2 (나-2, reports/desktop/2026-11-12-b598-gap2-plan.md §3): a listen resumed from a kept page that has since
+  // ended with an error (reconnecting with a reason, firestore-rpc.ts relisten) is not about to be current — the
+  // network is away. Entry jumps stop waiting for it then, instead of 15 s of an empty room. A reconnecting without a
+  // reason is the listen starting (B534), which still waits.
+  private down = false
+  whenLive(): Promise<void> { return this.liveWaiters && !this.down ? new Promise(done => this.liveWaiters!.push(done)) : Promise.resolve() }
+  private markLive(): void { const waiters = this.liveWaiters ?? []; this.liveWaiters = null; this.down = false; for (const done of waiters) done() }
+  private listenDown(): void {
+    if (!this.liveWaiters || this.down) return
+    const waiters = this.liveWaiters
+    this.down = true; this.liveWaiters = []
+    for (const done of waiters) done()
+  }
+  // B598 gap 2: the next time the live listen is current (each server snapshot says so), or the history fails or closes —
+  // a notice's jump that met no network tries once more then (entry-wait.ts).
+  private nextLiveWaiters: Array<() => void> = []
+  // B606 덧 #5: a page being read (older · newer) holds the window; a notice's jump waiting for the network waits for it.
+  idle(): Promise<void> { return this.paging ? this.paging.then(() => {}, () => {}) : Promise.resolve() }
+  nextLive(): Promise<void> { return this.closed || this.failed ? Promise.resolve() : new Promise(done => this.nextLiveWaiters.push(done)) }
+  private releaseNextLive(): void { const waiters = this.nextLiveWaiters; this.nextLiveWaiters = []; for (const done of waiters) done() }
+  // B598 gap 2 (나-4): the person's own moves in this history (a jump, the newest again); a notice's jump waiting for the
+  // network does not move a room that has gone elsewhere.
+  private moveCount = 0
+  get moves(): number { return this.moveCount }
   private failed = false
+  // B606: a stale kept page waiting for the listen's first current snapshot, and the time it waits at most.
+  private keptHeld = false
+  private keptTimer?: ReturnType<typeof setTimeout>
+  private showKept(): void {
+    if (!this.keptHeld || this.closed || this.failed) return
+    this.keptHeld = false; clearTimeout(this.keptTimer)
+    this.value.status = 'ready'; this.value.message = ''; this.value.kept = true
+    recordHistoryStep('history-kept', `${this.top.length} shown`)
+    this.publish()
+  }
   private expiryTimer?: ReturnType<typeof setTimeout>
   private readonly replies: ReplyContext
   private readonly reactionUpdates = new ReactionUpdates()
@@ -70,6 +111,9 @@ export class HistoryReader {
     // B87: what this chat showed when it was last open (KeptHistories), drawn before the server answers.
     private readonly kept: (query: string) => KeptHistory | null = () => null) {
     this.replies = new ReplyContext(dialog, reader, this.abort.signal, () => this.publish())
+    this.rowGroups = new RowGroups({ reader, signal: this.abort.signal, pageSize,
+      rows: () => this.rows, readTime: doc => this.readAt.get(doc), stamp: (docs, readTime) => this.stamp(docs, readTime),
+      active: () => !this.closed && !this.failed, publish: () => this.publish(), fail: error => this.fail(error) })
     this.pollVotes = new PollVotes(async messageId => {
       const doc = await reader.getDocument(`${documents}/chats/${dialog.summary.id}/messages/${messageId}/pollVotes/${dialog.accountUid}`, this.abort.signal)
       if (!doc) return null
@@ -153,15 +197,29 @@ export class HistoryReader {
       this.rows = new Map(this.top.slice(0, pageSize).map(doc => [doc.name, doc]))
       this.value.before = this.top[Math.min(pageSize, this.top.length) - 1] ? rawPosition(this.top[Math.min(pageSize, this.top.length) - 1]!, this.dialog.summary.id) : null
       this.value.hasMore = this.top.length > pageSize
-      this.value.status = 'ready'; this.value.message = ''
-      recordHistoryStep('history-kept', String(this.top.length))
-      this.publish()
+      // B606 (reports/desktop/2026-11-12-1217-self-review.md #1): a kept page older than the room's newest message
+      // (summary.top) misses what came while the chat was closed; shown, the window decided where the unread start on
+      // it — every row read, so the bottom with no divider. tdesktop's History keeps taking updates while closed
+      // (isReadyFor sees the new ones). Such a page is held: the window waits for the first current snapshot, as it
+      // waits for the page around the first unread (B598), and shows the kept page only if the listen does not come.
+      const newest = this.top[0], top = this.dialog.summary.top
+      if (newest && top && comparePosition(top, rawPosition(newest, this.dialog.summary.id)) > 0) {
+        this.keptHeld = true
+        recordHistoryStep('history-kept', `${this.top.length} held`)
+        this.keptTimer = setTimeout(() => this.showKept(), keptHoldMs)
+        this.keptTimer.unref?.()
+      } else {
+        this.value.status = 'ready'; this.value.message = ''; this.value.kept = true
+        recordHistoryStep('history-kept', String(this.top.length))
+        this.publish()
+      }
     }
     this.stopTail = this.reader.watch({ query: { parent: `${documents}/chats/${this.dialog.summary.id}`, structuredQuery } },
       this.abort.signal, {
         resumeToken: token => { if (!this.closed && !this.failed) this.token = token },
         snapshot: (entries, readTime) => {
           if (this.closed || this.failed) return
+          this.keptHeld = false; clearTimeout(this.keptTimer); this.value.kept = undefined
           this.stamp(entries.values(), readTime)
           this.top = this.sorted(entries.values())
           if (this.following) {
@@ -189,10 +247,10 @@ export class HistoryReader {
           this.value.status = 'ready'; this.value.message = ''; this.observeRows(); this.publish()
         },
         // HistoryWidget keeps its messages while the stream reconnects; the next snapshot replaces the page.
-        reconnecting: () => { if (!this.closed && !this.failed) this.cancelPage() },
+        reconnecting: reason => { if (!this.closed && !this.failed) { this.cancelPage(); if (reason) { this.listenDown(); this.showKept() } } },
         state: (state, error) => {
           if (this.closed || this.failed) return
-          if (state === 'ready') this.markLive()
+          if (state === 'ready') { this.markLive(); this.releaseNextLive() }
           else if (state === 'error') this.fail(error!)
           else if (state === 'loading') {
             // B184 (Phase1 10-07): the live page a window joins on reaching the newest is a new listen, which says
@@ -201,18 +259,22 @@ export class HistoryReader {
             // the newest 80 rows and cut the scroll to 0 — tdesktop adds the rows read down and keeps the view
             // (history_widget.cpp addMessagesToBack → updateHistoryGeometry(false, true, ScrollChangeNoJumpToBottom)).
             if (this.attached) return
+            this.keptHeld = false; clearTimeout(this.keptTimer); this.value.kept = undefined
             this.cancelPage()
             // Reconnect discards rows whose server authorization is not current.
             this.rows.clear(); this.top = []; this.token = null; this.stopGroups()
-            this.value.status = 'loading'; this.value.message = error?.message ?? ''; this.value.before = null; this.value.hasMore = false; this.value.newerAvailable = false; this.value.focusMessageId = undefined; this.following = true; this.attached = false; this.publish()
+            this.value.status = 'loading'; this.value.message = error?.message ?? ''; this.value.before = null; this.value.hasMore = false; this.value.newerAvailable = false; this.value.focusMessageId = undefined; this.value.focusSeq = undefined; this.value.entry = undefined; this.following = true; this.attached = false; this.publish()
           }
         },
       }, pageSize + 1, undefined, kept ? { token: kept.token, documents: new Map(kept.documents.map(doc => [doc.name, doc])) } : undefined)
   }
   // B87: what to keep when this chat closes — the latest messages as the server last confirmed them, with the token to
-  // resume from. Nothing while it is failed, still loading or has no token yet.
+  // resume from. Nothing while it is failed, still loading or has no token yet — nor when no latest page is held: a
+  // jump's window (the first unread's, a search result's) stops the tail and empties `top` (jump below), and keeping
+  // that kept an empty page with the stopped tail's token, so the room opened again as a ready page of 0 rows and its
+  // listen resumed from a token whose documents were not kept (isolated run b5d, review 23:3x).
   keep(): KeptHistory | null {
-    if (this.closed || this.failed || this.value.status !== 'ready' || !this.token || !this.query) return null
+    if (this.closed || this.failed || this.value.status !== 'ready' || !this.token || !this.query || !this.top.length) return null
     return { query: this.query, documents: [...this.top], token: this.token }
   }
   private sorted(rows: Iterable<FirestoreDocument>): FirestoreDocument[] {
@@ -225,92 +287,28 @@ export class HistoryReader {
       if (!known || compareReadTime(known, readTime) < 0) this.readAt.set(doc, readTime)
     }
   }
-  private stopGroups(): void {
-    const groups = this.groups
-    this.groups = []; this.owner.clear()
-    for (const group of groups) { group.alive = false; group.stop() }
-  }
-  // B546 (inbox B546, reports/desktop/2026-11-04-b546-plan.md): the older rows stay live as they were, but a change to
-  // which rows the window holds only starts watches for the rows no group has and ends the groups no row is left to.
-  // Before, every change ended them all and read every older row again — up to 320 documents for each page read while
-  // scrolling, and for each new message while older pages were held. tdesktop keeps no watch per message at all
-  // (edits and deletions come with the account's updates, api_updates.cpp:1462-1464, :1906-1910); here a document
-  // watch is the only way an older row hears of its edit or deletion, so every held row keeps one.
+  private stopGroups(): void { this.rowGroups.stop() }
   private observeRows(): void {
     if (this.following) { this.stopGroups(); return }
     const live = this.attached ? new Set(this.top.slice(0, pageSize).map(doc => doc.name)) : new Set<string>()
-    const wanted = new Set([...this.rows.keys()].filter(name => !live.has(name)))
-    for (const [name, group] of this.owner) if (!wanted.has(name)) { this.owner.delete(name); group.owned.delete(name) }
-    for (const group of this.groups.filter(group => !group.owned.size)) this.endGroup(group)
-    const fresh = [...wanted].filter(name => !this.owner.has(name)).sort()
-    if (!fresh.length) return
-    // Rows that leave the live page one by one (a new message below) join the one open group until it holds a page, so a
-    // message costs at most that group's documents read again, not every older row.
-    const open = this.groups.find(group => !group.sealed)
-    if (open && open.owned.size + fresh.length <= pageSize) {
-      const names = [...open.owned, ...fresh].sort()
-      this.endGroup(open)
-      this.startGroup(names, names.length >= pageSize)
-    } else {
-      if (open) open.sealed = true
-      for (let offset = 0; offset < fresh.length; offset += pageSize) {
-        const names = fresh.slice(offset, offset + pageSize)
-        this.startGroup(names, names.length >= pageSize)
-      }
-    }
-    // The ledger must answer for every held older row exactly once; if it does not, start over the way it always did.
-    if ([...wanted].some(name => !this.owner.get(name)?.owned.has(name)) || this.owner.size !== wanted.size) {
-      recordHistoryStep('rows-regrouped')
-      this.stopGroups()
-      const names = [...wanted].sort()
-      for (let offset = 0; offset < names.length; offset += pageSize) this.startGroup(names.slice(offset, offset + pageSize), true)
-    }
-  }
-  private endGroup(group: RowGroup): void {
-    group.alive = false; group.stop()
-    this.groups = this.groups.filter(item => item !== group)
-    for (const name of group.owned) if (this.owner.get(name) === group) this.owner.delete(name)
-  }
-  // Small document targets keep loaded older rows live without an unbounded history query. Their absence at CURRENT is
-  // authority for this exact set — for the rows this group still answers for; a row the window let go is left alone.
-  private startGroup(names: string[], sealed: boolean): void {
-    const group: RowGroup = { names, owned: new Set(names), sealed, alive: true, stop: () => {} }
-    this.groups.push(group)
-    for (const name of names) this.owner.set(name, group)
-    let current = false
-    // B546 ②: rows that all came with a read time listen from the oldest of them, starting from what they hold.
-    const held = names.map(name => this.rows.get(name))
-    const times = held.map(doc => doc ? this.readAt.get(doc) : undefined)
-    const from = times.every(time => time) ? (times as WatchReadTime[]).reduce((oldest, time) => compareReadTime(time, oldest) < 0 ? time : oldest) : null
-    group.stop = this.reader.watch({ documents: { documents: names } }, this.abort.signal, {
-      snapshot: (entries, readTime) => {
-        if (this.closed || this.failed || !group.alive) return
-        current = true
-        this.stamp(entries.values(), readTime)
-        for (const name of names) {
-          if (!group.owned.has(name)) continue
-          if (entries.has(name)) this.rows.set(name, entries.get(name)!)
-          else this.rows.delete(name)
-        }
-        this.publish()
-      },
-      // A stream renewal or network retry re-reads the same documents; the rows stay until then.
-      reconnecting: () => { if (!this.closed && !this.failed && group.alive && current) recordHistoryStep('rows-reconnecting') },
-      readTimeRefused: reason => { if (!this.closed && !this.failed && group.alive) recordHistoryStep('rows-readtime-refused', reason.code) },
-      state: (state, error) => {
-        if (!this.closed && !this.failed && group.alive &&
-            (state === 'error' || error || (state === 'loading' && current))) { recordHistoryStep('rows-failed', `${state}:${error?.code ?? ''}`); this.fail(error ?? new ReadFailure('network')) }
-      },
-    }, names.length, undefined, from ? { readTime: from, documents: new Map(held.map(doc => [doc!.name, doc!])) } : undefined)
+    this.rowGroups.observe(new Set([...this.rows.keys()].filter(name => !live.has(name))))
   }
   private fail(error: ReadFailure): void {
     if (this.closed || this.failed) return
     this.markLive()
     recordHistoryStep('history-failed', error.code)
+    this.releaseNextLive()
     this.failed = true; this.attached = false; this.cancelPage(); this.stopTail?.(); this.stopGroups(); this.replies.clear()
     this.value.status = 'error'; this.value.message = error.message
     this.rows.clear(); this.top = []; this.value.before = null; this.value.hasMore = false; this.value.newerAvailable = false
     this.publish()
+  }
+  // Self-review 3 M1 (entry-wait.ts WaitingHistory.unreadWaiting): the window hears whether this room's unread wait is armed.
+  unreadWaiting(waiting: boolean): void {
+    if (Boolean(this.value.unreadWait) === waiting) return
+    this.value = { ...this.value, unreadWait: waiting || undefined }
+    // Self-review 4 S5: a failed history too — its error snapshot went out with the mark on (fail publishes then).
+    if (!this.closed) this.publish()
   }
   // This device's messages on their way changed: their quotes are read again with the rest.
   localRepliesChanged(): void { if (!this.closed && !this.failed) this.publish() }
@@ -370,6 +368,7 @@ export class HistoryReader {
   }
   latest(): HistorySnapshot {
     if (this.value.status !== 'ready') return this.snapshot
+    this.moveCount++
     this.cancelPage()
     // A fresh CURRENT boundary avoids restoring a cached tail older than a
     // loaded document's edit/deletion snapshot on another stream.
@@ -407,12 +406,23 @@ export class HistoryReader {
     if (this.closed || this.failed || this.paging || this.value.status !== 'ready' || !Number.isSafeInteger(cursor.at) || cursor.at < 0) throw new Error(tr('기록을 불러온 뒤 다시 선택해 주세요.'))
     const start = positionAt(cursor.at, '')
     const from = this.dialog.cutoff && comparePosition(this.dialog.cutoff, start) > 0 ? this.dialog.cutoff : start
-    const query = { from: [{ collectionId: 'messages' }], where: { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'GREATER_THAN_OR_EQUAL', value: positionValue(from) } },
-      orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'ASCENDING' }, { field: { fieldPath: '__name__' }, direction: 'ASCENDING' }], limit: { value: 20 } }
-    const rows = await this.reader.query(`${documents}/chats/${this.dialog.summary.id}`, query, this.abort.signal)
-    for (const doc of this.sorted(rows).reverse()) {
-      const message = decodeMessage(doc, this.dialog)
-      if (message && !this.hidden(message.id) && unreadCandidate(message, cursor, self)) return message.position
+    const chat = this.dialog.summary.id
+    // B606 덧 (self-review #3): rows that are not candidates (post copies read in the channel, my own) can fill the
+    // first 20 after the read position; the next 20 are read then, up to unreadPages pages, before «nothing to go to».
+    let after: FirestoreDocument | null = null
+    for (let page = 0; page < unreadPages; page++) {
+      const query = { from: [{ collectionId: 'messages' }], where: { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'GREATER_THAN_OR_EQUAL', value: positionValue(from) } },
+        orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'ASCENDING' }, { field: { fieldPath: '__name__' }, direction: 'ASCENDING' }], limit: { value: unreadPageRows },
+        ...(after ? { startAt: { before: false, values: [positionValue(rawPosition(after, chat)), { referenceValue: after.name }] } } : {}) }
+      const rows = await this.reader.query(`${documents}/chats/${chat}`, query, this.abort.signal)
+      if (this.closed || this.failed) return null
+      const ascending = this.sorted(rows).reverse()
+      for (const doc of ascending) {
+        const message = decodeMessage(doc, this.dialog)
+        if (message && !this.hidden(message.id) && unreadCandidate(message, cursor, self, this.dialog.summary.postReadMark)) return message.position
+      }
+      if (ascending.length < unreadPageRows) return null
+      after = ascending.at(-1)!
     }
     return null
   }
@@ -421,11 +431,20 @@ export class HistoryReader {
   // half after, never more of one side for less of the other. With nothing more after, the window reaches the newest
   // and stays live (attached); otherwise reading down goes on with newer(). The rows on screen stay until the new ones
   // are here, so the chat does not go blank in between.
-  async jump(target: MessagePosition): Promise<HistorySnapshot> {
+  async jump(target: MessagePosition, entry?: 'unread' | 'read'): Promise<HistorySnapshot> {
     if (this.closed || this.failed || this.paging || this.value.status !== 'ready') throw new Error(tr('기록을 불러온 뒤 다시 선택해 주세요.'))
-    this.cancelPage()
-    const epoch = this.epoch, pageAbort = new AbortController()
+    this.cancelPage(); this.moveCount++
+    const epoch = this.epoch, move = this.moveCount, pageAbort = new AbortController()
+    // B606 덧 #7: cut short by the listen starting again (cancelPage) rather than by the person's own move (moves),
+    // the jump says what B597 says for a read that met no network, instead of ending with nothing on screen or said.
+    const cut = (): HistorySnapshot => {
+      if (!this.closed && !this.failed && this.moveCount === move) throw new JumpFailure('network', tr('메시지로 이동하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.'))
+      return this.snapshot
+    }
     this.pageAbort = pageAbort
+    // B597: until the window is replaced (moved) a failed jump has changed nothing on screen; missing: the server has no
+    // such message to show (gone, or not one this account can read).
+    let moved = false, missing = false
     const task = (async (): Promise<HistorySnapshot> => {
       try {
         const half = Math.floor(pageSize / 2), chat = this.dialog.summary.id, signal = AbortSignal.any([this.abort.signal, pageAbort.signal])
@@ -436,35 +455,55 @@ export class HistoryReader {
         const [olderRows, newerRows] = await Promise.all([
           this.reader.query(`${documents}/chats/${chat}`, earlier, signal, time => { olderTime = time }),
           this.reader.query(`${documents}/chats/${chat}`, newerMessagesQuery(this.dialog, target, half + 1), signal, time => { newerTime = time })])
-        if (this.closed || this.failed || epoch !== this.epoch) return this.snapshot
+        if (this.closed || this.failed) return this.snapshot
+        if (epoch !== this.epoch) return cut()
         this.stamp(olderRows, olderTime); this.stamp(newerRows, newerTime)
         const before = this.sorted(olderRows), after = this.sorted(newerRows).reverse()
         const selected = before.find(doc => rawPosition(doc, chat).id === target.id)
         const reason = before.some(doc => comparePosition(rawPosition(doc, chat), target) > 0) || after.some(doc => comparePosition(rawPosition(doc, chat), target) <= 0) ? 'cursor'
           : !selected ? 'target-missing' : !decodeMessage(selected, this.dialog) ? 'target-hidden' : ''
-        if (reason) { recordHistoryStep('jump-check', `${reason} rows=${before.length}+${after.length}`); throw new ReadFailure('data') }
+        if (reason) { recordHistoryStep('jump-check', `${reason} rows=${before.length}+${after.length}`); missing = reason !== 'cursor'; throw new ReadFailure('data') }
         const olderPage = before.slice(0, half), newerPage = after.slice(0, half), atNewest = after.length <= half
+        moved = true
         this.stopTail?.(); this.stopTail = null; this.stopGroups()
         this.following = false; this.attached = atNewest; this.top = []
         this.rows = new Map([...newerPage, ...olderPage].map(doc => [doc.name, doc]))
         this.value.before = olderPage.length ? rawPosition(olderPage.at(-1)!, chat) : null
         this.value.hasMore = before.length > half; this.value.newerAvailable = !atNewest
-        this.value.status = 'ready'; this.value.message = ''; this.value.focusMessageId = target.id
+        this.value.status = 'ready'; this.value.message = ''; this.value.focusMessageId = target.id; this.value.focusSeq = move; this.value.kept = undefined; this.value.entry = entry
         if (atNewest) this.start(false)
         this.observeRows(); this.publish()
       } catch (error) {
-        if (this.closed || this.failed || epoch !== this.epoch) return this.snapshot
-        // Telegram shows a notice when it cannot reach a message; the chat itself stays. Return to the latest page.
-        recordHistoryStep('jump-failed', error instanceof ReadFailure ? error.code : error instanceof Error ? error.name : 'unknown')
+        if (error instanceof JumpFailure) throw error
+        if (this.closed || this.failed) return this.snapshot
+        if (epoch !== this.epoch) return cut()
+        const code = error instanceof ReadFailure ? error.code : null
+        recordHistoryStep('jump-failed', code ?? (error instanceof Error ? error.name : 'unknown'))
+        // B597 (contract B597-jump-failure §①·②): tdesktop keeps the history on screen when the request around a message
+        // fails (messagesFailed → _delayedShowAtRequest = 0, history_widget.cpp:4804-4805) and says «Message doesn't
+        // exist» when it is not there (:8452-8457). Read before anything moved, the window, its rows, its place and its live
+        // tail are still the ones on screen: they stay, and only the notice is said. Emptying it to listen again from the
+        // newest left an offline room blank under a notice that it had reloaded.
+        if (!moved && (code === 'network' || code === 'cancelled')) throw new JumpFailure('network', tr('메시지로 이동하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.'))
+        if (!moved && missing) throw new JumpFailure('missing', tr('메시지를 찾을 수 없습니다.'))
+        // Anything else (a read that did not line up, a refusal): the latest page again, as before.
         this.cancelPage(); this.stopTail?.(); this.stopTail = null; this.stopGroups(); this.following = true; this.attached = false
-        this.value = { ...this.value, status: 'loading', message: '', focusMessageId: undefined, newerAvailable: false }
+        this.value = { ...this.value, status: 'loading', message: '', focusMessageId: undefined, focusSeq: undefined, entry: undefined, newerAvailable: false }
         this.publish(); this.start()
         throw new Error(tr('메시지로 이동하지 못했습니다. 최신 메시지를 다시 불러왔어요.'))
       }
       return this.snapshot
     })()
-    this.paging = task
-    try { return await task } finally { if (this.paging === task) this.paging = null; if (this.pageAbort === pageAbort) this.pageAbort = null }
+    this.paging = task; this.jumpTask = task
+    try { return await task } finally { if (this.paging === task) this.paging = null; if (this.jumpTask === task) this.jumpTask = null; if (this.pageAbort === pageAbort) this.pageAbort = null }
+  }
+  // Self-review 16 F4 (review 21:5x ②): a wait's late jump (EntryWait) the person's own move overtook — their scroll or a send
+  // in the window, said by its release — is cut as ↓ cuts it (latest): a move counted and the page cancelled, so the jump
+  // ends with nothing put in (cut) instead of taking the room elsewhere after them. Only a jump: a page read up or down stays.
+  letEntryGo(): void {
+    if (this.closed || !this.paging || this.paging !== this.jumpTask) return
+    this.moveCount++
+    this.cancelPage()
   }
   // B184: reading down from a window that does not reach the newest message — tdesktop loadMessagesDown
   // (history_widget.cpp:4990-5001) on the scroll's preload (:5203-5208). The page after the window's newest row is
@@ -472,7 +511,7 @@ export class HistoryReader {
   async newer(after: MessagePosition): Promise<HistorySnapshot> {
     if (this.paging) return this.paging
     if (this.closed || this.failed || this.value.status !== 'ready' || !this.value.newerAvailable || !this.value.after || comparePosition(after, this.value.after) !== 0) return this.snapshot
-    this.value.focusMessageId = undefined
+    this.value.focusMessageId = undefined; this.value.focusSeq = undefined; this.value.entry = undefined
     const epoch = this.epoch, pageAbort = new AbortController()
     this.pageAbort = pageAbort
     const task = (async (): Promise<HistorySnapshot> => {
@@ -509,7 +548,7 @@ export class HistoryReader {
   async older(before: MessagePosition): Promise<HistorySnapshot> {
     if (this.paging) return this.paging
     if (this.closed || this.value.status !== 'ready' || !this.value.hasMore || !this.value.before || comparePosition(before, this.value.before) !== 0) return this.snapshot
-    this.value.focusMessageId = undefined
+    this.value.focusMessageId = undefined; this.value.focusSeq = undefined; this.value.entry = undefined
     const epoch = this.epoch, pageAbort = new AbortController()
     this.pageAbort = pageAbort
     // Freeze the raw page boundary while the older server query is in flight. A window that reaches the newest stays
@@ -549,7 +588,7 @@ export class HistoryReader {
   private cancelPage(): void { this.epoch++; this.pageAbort?.abort(); this.pageAbort = null; this.paging = null }
   close(): void {
     if (this.closed) return
-    this.closed = true; this.markLive(); this.cancelPage(); this.abort.abort(); this.stopTail?.(); this.stopGroups(); this.replies.clear(); this.expired.close(); this.pollVotes.close(); clearTimeout(this.expiryTimer)
+    this.closed = true; this.keptHeld = false; clearTimeout(this.keptTimer); this.markLive(); this.releaseNextLive(); this.cancelPage(); this.abort.abort(); this.stopTail?.(); this.stopGroups(); this.replies.clear(); this.expired.close(); this.pollVotes.close(); clearTimeout(this.expiryTimer)
     this.rows.clear(); this.top = []
   }
 }

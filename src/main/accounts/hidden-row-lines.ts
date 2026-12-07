@@ -5,7 +5,7 @@ import type { DialogSummary, MessagePosition } from '../../shared/model'
 // document carries only its newest message, so the line comes from the open history when its newest page is read,
 // else from one read of the room's newest messages for each (newest message, hidden count); until that read answers
 // the row shows no line — never the message deleted for me.
-export interface HiddenRowLine { preview: string; position: MessagePosition; fromMe: boolean; messageId: string; expiresAt?: number | null }
+export interface HiddenRowLine { preview: string; position: MessagePosition; fromMe: boolean; messageId: string; senderId?: string; expiresAt?: number | null }
 export interface OpenRowLines { ready: boolean; newerAvailable: boolean; hasMore: boolean; count: number; line(index: number): HiddenRowLine }
 
 export class HiddenRowLines {
@@ -33,11 +33,14 @@ export class HiddenRowLines {
       summary.top = { ...line.position, id: summary.top?.id ?? summary.id }
       if (line.fromMe) summary.topFromMe = true; else delete summary.topFromMe
       summary.topMessageId = line.messageId
+      // Backlog #60: the line's writer goes with it.
+      if (line.senderId) summary.topSenderId = line.senderId; else delete summary.topSenderId
     } else {
       // Nothing left, or not known yet: no line. The row keeps its place (tdesktop leaves the chat where it was).
       summary.preview = ''
       delete summary.topFromMe
       delete summary.topMessageId
+      delete summary.topSenderId
     }
     return true
   }
@@ -87,6 +90,7 @@ export class ExpiredRowLines {
     summary.top = { ...line.position, id: summary.top?.id ?? summary.id }
     if (line.fromMe) summary.topFromMe = true; else delete summary.topFromMe
     summary.topMessageId = line.messageId
+    if (line.senderId) summary.topSenderId = line.senderId; else delete summary.topSenderId
     return line.expiresAt ?? null
   }
   prune(keep: (chatId: string) => boolean): void { for (const id of [...this.known.keys()]) if (!keep(id)) this.known.delete(id) }

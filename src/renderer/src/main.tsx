@@ -23,6 +23,7 @@ import { drawAppBadge } from './app/app-badge-image'
 import { showProblemReportBox } from './settings/problem-report-box'
 import { accountSettled, CrashNotice, crashNoticeWait } from './app/crash-notice'
 import { takeForgottenAccounts } from './app/account-window-values'
+import { listenReadingInput, readingResumed, setReadingIdle } from './app/reading-window'
 
 function takeOpenLink(): void {
   void window.morse.takeOpenLink().then(url => {
@@ -33,8 +34,8 @@ function takeOpenLink(): void {
 
 // A notification of another account opens its chat or inquiry room after the window switches to that account.
 let pendingNotification: PendingNotification | null = null
-function openNotificationTarget(target: NotificationTarget | null): void {
-  if (target?.kind === 'chat') { if (target.messageId) controller.openChatAt(target.chatId, target.messageId); else controller.openChat(target.chatId) }
+function openNotificationTarget(target: NotificationTarget | null, accountUid: string | null): void {
+  if (target?.kind === 'chat') { if (target.messageId && accountUid) controller.openChatAt(accountUid, target.chatId, target.messageId); else controller.openChat(target.chatId) }
   else if (target?.kind === 'inquiry') controller.openInquiryRoom(target.channelId, target.inquiryId)
   else if (target?.kind === 'channel') controller.openChannel(target.channelId)
 }
@@ -72,10 +73,12 @@ function App() {
   useEffect(() => {
     controller.resetAccount()
     const next = accountShown(pendingNotification, account, Date.now())
-    pendingNotification = next.pending; openNotificationTarget(next.open)
+    pendingNotification = next.pending; openNotificationTarget(next.open, account)
   }, [account])
-  // A morse:// or talky:// link opens like the same link pressed in a message, once an account is open.
-  useEffect(() => { if (ready && account) takeOpenLink() }, [ready, account])
+  // A morse:// or talky:// link opens like the same link pressed in a message, once an account is open — and not while the
+  // local passcode lock is up: main keeps it, and it opens once the lock goes (review 11:4x, tdesktop checkStartUrls).
+  const locked = useDesktop(snapshot => snapshot?.appLock.locked ?? false)
+  useEffect(() => { if (ready && account && !locked) takeOpenLink() }, [ready, account, locked])
   // B594 덧: accounts that left for good while this window was not listening (a fresh window, a reload).
   useEffect(() => { if (ready) takeForgottenAccounts() }, [ready])
   // 0.241.36: the last run ended without quitting — said once, with the logs folder for an inquiry (tdesktop asks at
@@ -98,7 +101,9 @@ function App() {
       void flushDrafts().then(() => true, () => false).then(ok => window.morse.completeClose(event.requestId, ok)).catch(() => {})
     } else if (event.type === 'error') controller.toast(event.message, 'error')
     else if (event.type === 'attachment-preparing' && event.active) controller.toast(tr('동영상을 압축하고 있어요…'))
-    else if (event.type === 'open-link' && desktop.value?.activeAccountUid) takeOpenLink()
+    else if (event.type === 'reading-idle') setReadingIdle(event.idle)
+    else if (event.type === 'reading-resumed') readingResumed()
+    else if (event.type === 'open-link' && desktop.value?.activeAccountUid && !desktop.value.appLock.locked) takeOpenLink()
     else if (event.type === 'accounts-forgotten') takeForgottenAccounts()
     else if (event.type === 'full-screen') document.documentElement.dataset.fullScreen = String(event.value)
     // B348: the Windows taskbar overlay is drawn here and handed back to the main process.
@@ -111,7 +116,7 @@ function App() {
         : event.type === 'open-notification-channel' ? { kind: 'channel', channelId: event.channelId } : { kind: 'inquiry', channelId: event.channelId, inquiryId: event.inquiryId }
       const next = notificationArrived(desktop.value?.activeAccountUid ?? null, event.accountUid, target, Date.now())
       if (next.pending) pendingNotification = next.pending
-      openNotificationTarget(next.open)
+      openNotificationTarget(next.open, desktop.value?.activeAccountUid ?? null)
     }
   }), [])
   if (!ready) return <div className="boot"><img src="/morse.png" alt="" />{failure ? <p>{failure}</p> : <span className="spinner" style={{ width: 22, height: 22 }} />}</div>
@@ -122,4 +127,5 @@ preventFileDropNavigation()
 installTapRecorder(lost => { void window.morse.recordLostTap(lost).catch(() => {}) })
 desktop.start()
 document.documentElement.lang = language()
+listenReadingInput(window)
 createRoot(document.getElementById('root')!).render(<ErrorBoundary><App /></ErrorBoundary>)

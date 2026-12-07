@@ -6,11 +6,13 @@ import type { ChatMessage } from './model'
 // What can be done with the chosen messages, written once for the selection bar and the menu on a chosen message.
 export interface SelectionActions { copy: boolean; forward: boolean; delete: boolean }
 // `removable`: whether the room lets a message be deleted at all (B327b — not someone else's in a discussion room).
-export function selectionActions(messages: ChatMessage[], removable: (message: ChatMessage) => boolean = () => true): SelectionActions {
+// `contentAllowed`: false in a protected room, which neither copies nor forwards (backlog #80, tdesktop
+// hasCopyRestrictionForSelected, history_inner_widget.cpp:3946, and its forward's !allowsForwarding()).
+export function selectionActions(messages: ChatMessage[], removable: (message: ChatMessage) => boolean = () => true, contentAllowed = true): SelectionActions {
   const some = messages.length > 0
   return {
-    copy: some && selectedMessagesText(messages, () => '') !== '',
-    forward: some && messages.length <= maxForwardMessages && messages.every(canForwardMessage),
+    copy: some && contentAllowed && selectedMessagesText(messages, () => '') !== '',
+    forward: some && messages.length <= maxForwardMessages && messages.every(message => canForwardMessage(message, !contentAllowed)),
     delete: some && messages.length <= 100 && messages.every(message => Boolean(message.version) && removable(message))
   }
 }

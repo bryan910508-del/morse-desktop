@@ -34,7 +34,8 @@ test('an unwritten room is left out unless this device keeps it: pinned, open, s
   const value = decodeDialog(room('d1', 'direct', { lastMessage: { stringValue: '' } }), 'me')
   assert.equal(unwrittenDirect(value, 'memo_me', none), true)
   for (const key of ['pinned', 'open', 'sending', 'draft'] as const) assert.equal(unwrittenDirect(value, 'memo_me', { ...none, [key]: true }), false, key)
-  const memo = decodeDialog(room('memo_me', 'direct', { lastMessage: { stringValue: '' } }), 'me')
+  // #176 (review 12-02 21:1x): Saved Messages is memo_{me} with me alone — a memo_ room of two is left out (b0107-memo-room-guard).
+  const memo = decodeDialog(room('memo_me', 'direct', { lastMessage: { stringValue: '' }, participantUids: { arrayValue: { values: [{ stringValue: 'me' }] } } }), 'me')
   assert.equal(unwrittenDirect(memo, 'memo_me', none), false, 'the memo space is never hidden by this rule')
   const written = decodeDialog(room('d4', 'direct', { lastMessage: { stringValue: 'hi' }, lastMessageId: { stringValue: 'm1' } }), 'me')
   assert.equal(unwrittenDirect(written, 'memo_me', none), false)

@@ -23,19 +23,23 @@ function fakeReader(rows: FirestoreDocument[]) {
 }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
-test('a jump that cannot find its message returns to the latest page instead of an error', async () => {
+// B597 (contract B597-jump-failure §②, tdesktop «Message doesn't exist», history_widget.cpp:8452-8457): a message the server
+// does not have is said so, and the history on screen stays — it is neither wiped to an error nor read again.
+test('a jump that cannot find its message says so and keeps the history it shows', async () => {
   const { reader, watches } = fakeReader([])
   const published: HistorySnapshot[] = []
   let revision = 0
   const history = new HistoryReader(dialog, reader, snapshot => published.push(snapshot), () => ++revision)
   history.start(); await tick()
   assert.equal(history.snapshot.status, 'ready')
+  const before = history.snapshot.revision
   const target = { seconds: 1_750_000_000, nanoseconds: 0, id: 'missing' }
-  await assert.rejects(history.jump(target), /메시지로 이동하지 못했습니다/)
+  await assert.rejects(history.jump(target), /^Error: 메시지를 찾을 수 없습니다\.$/)
   await tick()
   assert.notEqual(history.snapshot.status, 'error', 'history must not be wiped to an error')
-  assert.equal(watches.length, 2, 'the latest page is watched again')
+  assert.equal(watches.length, 1, 'the live page it had is kept, not listened to again')
   assert.equal(history.snapshot.status, 'ready')
+  assert.equal(history.snapshot.revision, before, 'nothing on screen changed')
 })
 
 test('a loaded-row watch re-listen keeps the chat', async () => {

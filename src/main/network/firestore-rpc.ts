@@ -84,6 +84,7 @@ import { join } from 'node:path'
 import { database, document, documents, positionValue, timestamp, ReadFailure, type FirestoreDocument, type WireObject } from './firestore-values'
 import { object } from '../../shared/validation'
 import { MessageMutationFailure, NotEmitted } from './contracts'
+import { AuthenticationFailure } from '../auth/contracts'
 import type { PublicContact } from './contact-lookup'
 import { createParticipantContact, type ContactCreateFields } from './participant-contact-write'
 import type { DialogPinOrderRequest, DialogPinRequest } from '../../shared/dialog-pins'
@@ -154,6 +155,23 @@ export function readTimeOf(value: unknown): WatchReadTime | null {
 export function compareReadTime(a: WatchReadTime, b: WatchReadTime): number {
   const left = BigInt(a.seconds) * 1000000000n + BigInt(a.nanos ?? 0), right = BigInt(b.seconds) * 1000000000n + BigInt(b.nanos ?? 0)
   return left < right ? -1 : left > right ? 1 : 0
+}
+// B612 (reports/desktop/2026-11-13-b612-read.md, review 09:3x): a one-time read renews its token first (an hour asleep
+// or away); with no network that renewal fails as AuthenticationFailure('network'), or as the app check's wait after a
+// failed attempt (ProofWaiting). That is the network failing — the history waits for it (#5-D), keeps the room on a jump
+// (B597) and goes to a notice's message later (B598) — as the Firestore SDKs on iOS and Android treat the token step and
+// as tdesktop's requests wait for their connection. A refusal (revoked, invalid, refused proof) stays what it is: the
+// account's own handling (tokenFailureEffect) answers it.
+// Self-review 3 M3 · L1 · self-review 4 S2: the app check's own failure is 'app-proof-refused' for a refusal (page-error
+// with 403) and the wait after one, and 'app-proof' for everything else (web-app-proof.ts proofFailureCode): a page or an
+// exchange that did not answer (the first attempt with no network, load-failed, timeout) — and also one that answered
+// wrongly (invalid-response, renderer-gone, page-error with another status), and the wait after any of them (ProofWaiting,
+// same code). The history reads 'app-proof' as the network: it waits for it and tries once more when live, and a proof that
+// stays wrong ends that wait as 'failed'. What failed is kept (origin, S1): the sign-in answers with it.
+export function readAuthorizationFailure(error: unknown): unknown {
+  if (error instanceof AuthenticationFailure && (error.code === 'network' || error.code === 'app-proof')) return new ReadFailure('network', 'auth', error)
+  if (error instanceof AuthenticationFailure && error.code === 'cancelled') return new ReadFailure('cancelled', 'auth', error)
+  return error
 }
 function failure(error: unknown): ReadFailure {
   if (error instanceof ReadFailure) return error
@@ -274,19 +292,35 @@ export class FirestoreReader {
   }
   get paused(): boolean { return this.resting && !this.closed }
   private bounded(signal: AbortSignal): AbortSignal { return AbortSignal.any([signal, this.abort.signal, this.auth.signal]) }
+  // B612: the token step of a one-time read (getDocument, query), its network failure read as the network's.
+  private async readAuthorization(bounded: AbortSignal, force = false): Promise<ReadAuthorization> {
+    try { return await this.auth.authorize(bounded, force) } catch (error) { throw readAuthorizationFailure(error) }
+  }
+  // Review 17:4x ① (reports/desktop/2026-11-16-idle-wait-auth.md §3): the server refusing a one-time read's token
+  // (UNAUTHENTICATED — the clock set back after the last answer, a token revoked) takes the token anew and reads once
+  // more, as a watch listens again with a renewed token (watch `force`) and a download's second try renews
+  // (download-media.ts). The second refusal is the refusal ('permission'); a renewal with no network is the network (B612).
+  private async readOnce<T>(bounded: AbortSignal, before: () => void, read: (authorization: ReadAuthorization) => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      bounded.throwIfAborted(); before()
+      const authorization = await this.readAuthorization(bounded, attempt > 0)
+      bounded.throwIfAborted(); before()
+      try { return await read(authorization) } catch (error) {
+        if (attempt === 0 && !(error instanceof ReadFailure) && (error as { code?: number } | null)?.code === status.UNAUTHENTICATED) continue
+        throw failure(error)
+      }
+    }
+  }
   async getDocument(path: string, signal: AbortSignal, validate: () => void = () => {}): Promise<FirestoreDocument | null> {
     if (!path.startsWith(`${documents}/`)) throw new ReadFailure('data')
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(35000)])
-    bounded.throwIfAborted(); validate()
-    const authorization = await this.auth.authorize(bounded, false)
-    bounded.throwIfAborted(); validate()
-    return new Promise((resolve, reject) => {
+    return this.readOnce(bounded, validate, authorization => new Promise((resolve, reject) => {
       let settled = false
       const finish = (error: unknown, value: FirestoreDocument | null = null): void => {
         if (settled) return
         settled = true; bounded.removeEventListener('abort', cancel)
         if (!error) { try { validate() } catch (scopeError) { error = scopeError } }
-        if (error) reject(failure(error)); else resolve(value)
+        if (error) reject(error); else resolve(value)
       }
       const cancel = (): void => { call.cancel(); finish(new ReadFailure('cancelled')) }
       const call = this.client.getDocument({ name: path }, metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
@@ -297,7 +331,7 @@ export class FirestoreReader {
         catch (error) { finish(error) }
       })
       bounded.addEventListener('abort', cancel, { once: true }); if (bounded.aborted) cancel()
-    })
+    }))
   }
   async applyUploadedGroupPhoto(request: { id: string; chatId: string; version: string; url: string }, signal: AbortSignal,
     source: () => FirestoreDocument, beforeCommit: () => Promise<void>): Promise<void> {
@@ -1084,10 +1118,7 @@ export class FirestoreReader {
   // not ask for it.
   async query(parent: string, structuredQuery: WireObject, signal: AbortSignal, readAt?: (readTime: WatchReadTime) => void): Promise<FirestoreDocument[]> {
     const bounded = this.bounded(signal)
-    bounded.throwIfAborted()
-    const authorization = await this.auth.authorize(bounded, false)
-    bounded.throwIfAborted()
-    return new Promise((resolve, reject) => {
+    return this.readOnce(bounded, () => {}, authorization => new Promise((resolve, reject) => {
       const rows: FirestoreDocument[] = []
       let bytes = 0, settled = false, readTime: WatchReadTime | null = null
       const stream = this.client.runQuery({ parent, structuredQuery }, metadata(authorization), { deadline: new Date(Date.now() + 30000) })
@@ -1095,7 +1126,7 @@ export class FirestoreReader {
         if (settled) return
         settled = true
         bounded.removeEventListener('abort', cancel)
-        if (error) { stream.cancel(); reject(failure(error)) }
+        if (error) { stream.cancel(); reject(error) }
         else { if (readAt && readTime) readAt(readTime); resolve(rows) }
       }
       const cancel = (): void => done(new ReadFailure('cancelled'))
@@ -1114,7 +1145,7 @@ export class FirestoreReader {
       stream.on('error', done)
       stream.on('end', () => done())
       if (bounded.aborted) cancel()
-    })
+    }))
   }
 
   watch(target: WireObject, signal: AbortSignal, events: WatchEvents, maxDocuments: number, maxBytes = 32 * 1024 * 1024, resume?: WatchResume): () => void {
@@ -1128,12 +1159,19 @@ export class FirestoreReader {
     // after it starts again from nothing.
     let generation = 0, attempt = 0, force = false, everCurrent = Boolean(resume), woken = false
     let seed = resume
+    // Review 12-01 14:5x (user «연결 중 칸이 중간중간 뜨는데 왜그래?»): the last consistent snapshot — its resume token and the
+    // documents it had — so the planned renewal below resumes from it instead of reading everything again.
+    let lastConsistent: WatchResume | undefined
+    // The stream a planned renewal is handing over from: open until the new one is current, closed with any stop.
+    let outgoing: ClientDuplexStream<WireObject, WireObject> | null = null
+    const letGo = (): void => { outgoing?.cancel(); outgoing = null }
     const relisten = (reason?: ReadFailure): void => { if (everCurrent && events.reconnecting) events.reconnecting(reason); else events.state('loading', reason) }
     const stopCycle = (): void => {
       generation++
       clearTimeout(timeout)
       clearTimeout(renewal)
       stream?.cancel(); stream = null
+      letGo()
     }
     let waker: (() => void) | undefined
     // Resting (pause): no stream, no retry, nothing told to the watcher until the reader resumes.
@@ -1145,19 +1183,26 @@ export class FirestoreReader {
     this.watches.add(control)
     const cancel = (): void => { clearTimeout(retry); if (waker) this.waiting.delete(waker); this.watches.delete(control); stopCycle() }
     bounded.addEventListener('abort', cancel, { once: true })
-    const run = async (): Promise<void> => {
+    // planned: the renewal before the sign-in runs out. Telegram shows «Connecting» only while its main connection is
+    // really down (tdesktop window_connecting_widget.cpp:307-345), not when it changes it on its own; so a planned renewal
+    // is make-before-break — a new stream resumes from the last consistent snapshot while the old one stays open and
+    // nothing is told to the watcher (no «reconnecting»: the list, its sends and reads go on); once the new one is current
+    // the old one closes. If the new one fails or is not current within 45 s, it is the usual way (end: reconnecting, retry).
+    const run = async (planned = false): Promise<void> => {
       if (bounded.aborted || this.closed) return
       if (this.resting) { control.hold(); return }
-      stopCycle()
+      const quiet = planned && !seed && Boolean(lastConsistent) && stream !== null
+      if (quiet) { letGo(); outgoing = stream; generation++; clearTimeout(timeout); clearTimeout(renewal); stream = null } else stopCycle()
       const cycle = generation
       const active = (): boolean => !bounded.aborted && cycle === generation && !this.closed
-      const from = seed; seed = undefined
+      const from = seed ?? (quiet ? lastConsistent : undefined); seed = undefined
       const received = new Map<string, FirestoreDocument>(from?.documents ?? [])
       const sizes = new Map<string, number>([...received].map(([name, item]) => [name, JSON.stringify(item).length]))
       let current = false, ended = false, dirty = true, totalBytes = [...sizes.values()].reduce((sum, size) => sum + size, 0)
       const end = (error: unknown): void => {
         if (!active() || ended) return
         ended = true
+        letGo()
         const reason = failure(error)
         if ((error as { code?: number } | null)?.code === status.UNAUTHENTICATED && !force) force = true
         else if (from?.readTime && !current) {
@@ -1178,14 +1223,14 @@ export class FirestoreReader {
         retry = setTimeout(() => { if (waker === wake) waker = undefined; this.waiting.delete(wake); void run() }, wait)
       }
       try {
-        relisten()
+        if (!quiet) relisten()
         const authorization = await this.auth.authorize(bounded, force)
         if (!active()) return
         const lifetime = authorization.expiresAt - serverNow() - 30000
         if (lifetime < 1000) throw new ReadFailure('permission')
         const renewAfter = Math.min(lifetime, 45 * 60000)
         stream = this.client.listen(metadata(authorization), { deadline: new Date(Date.now() + renewAfter + 30000) })
-        renewal = setTimeout(() => { void run() }, renewAfter)
+        renewal = setTimeout(() => { void run(true) }, renewAfter)
         const currentStream = stream
         timeout = setTimeout(() => end(new ReadFailure('network')), 45000)
         currentStream.on('data', (raw: WireObject) => {
@@ -1231,6 +1276,8 @@ export class FirestoreReader {
                 if (received.size > maxDocuments) throw new ReadFailure('data')
                 if (dirty) { events.snapshot(new Map(received), readTimeOf(change.readTime) ?? undefined); dirty = false }
                 if (!active()) return
+                letGo()
+                if (change.resumeToken) lastConsistent = { token: change.resumeToken as WatchResumeToken, documents: new Map(received) }
                 if (attempt || woken) recordWatch(null, undefined, this.where())
                 woken = false
                 reachability.reached('firestore')

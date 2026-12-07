@@ -21,21 +21,20 @@ export async function writeChannelPostVisibility(client: CommitClient, auth: Met
   if (signal.aborted) throw new ChannelPostVisibilityFailure(false)
   validatePostVisibility(uid, request, source)
   const { channel, post } = source
+  // #77 (review 11-27 20:5x): who sees the post changes, not what it says — no `editedAt`, so it does not read «수정됨»
+  // (Telegram marks an edit of the words or media, history_view_bottom_info.cpp:486-500, and has no audience to change).
   await new Promise<void>((resolve, reject) => {
     let settled = false
     const finish = (error?: ChannelPostVisibilityFailure): void => { if (settled) return; settled = true; signal.removeEventListener('abort', cancel); if (error) reject(error); else resolve() }
     const cancel = (): void => { call.cancel(); finish(new ChannelPostVisibilityFailure(true)) }
     const call = client.commit({ database, writes: [
-      { update: { name: post.name, fields: { visibility: { stringValue: request.next } } }, updateMask: { fieldPaths: ['visibility'] }, updateTransforms: [{ fieldPath: 'editedAt', setToServerValue: 'REQUEST_TIME' }], currentDocument: { updateTime: post.updateTime } },
+      { update: { name: post.name, fields: { visibility: { stringValue: request.next } } }, updateMask: { fieldPaths: ['visibility'] }, currentDocument: { updateTime: post.updateTime } },
       { update: { name: channel.name, fields: { isPublic: channel.fields.isPublic } }, updateMask: { fieldPaths: ['isPublic'] }, currentDocument: { updateTime: channel.updateTime } }
     ] }, auth, { deadline: new Date(Date.now() + 30000) }, (error, response) => {
       if (error) { finish(new ChannelPostVisibilityFailure(![status.ABORTED, status.ALREADY_EXISTS, status.FAILED_PRECONDITION, status.INVALID_ARGUMENT, status.NOT_FOUND, status.PERMISSION_DENIED, status.UNAUTHENTICATED].includes(error.code))); return }
       try {
         if (!Array.isArray(response.writeResults) || response.writeResults.length !== 2 || !response.commitTime) throw new Error('Incomplete visibility commit')
-        timestamp(response.commitTime, ''); for (const result of response.writeResults) timestamp(object(object(result).updateTime), '')
-        const transforms = object(response.writeResults[0]).transformResults
-        if (!Array.isArray(transforms) || transforms.length !== 1) throw new Error('Visibility edit timestamp missing')
-        timestamp(object(object(transforms[0]).timestampValue), ''); finish()
+        timestamp(response.commitTime, ''); for (const result of response.writeResults) timestamp(object(object(result).updateTime), ''); finish()
       } catch { finish(new ChannelPostVisibilityFailure(true)) }
     })
     signal.addEventListener('abort', cancel, { once: true }); if (signal.aborted) cancel()

@@ -46,8 +46,37 @@ export interface InquiryThreadSnapshot {
   scheduled: import('./deferred-send').DeferredItem[]
   // How far the other side has read what this account sent (a chat's outboxRead).
   outboxRead: import('./read-receipts').ReadCursor | null
+  // Review 14:2x: this account's unread count of the room (the room document's unreadForOwner or unreadForSubscriber, as
+  // the server counts it again on each read), for the ↓ button — tdesktop's sublist unreadCountValue.
+  unread: number
+  // Review 16:1x: this account's own read position in the room (lastReadAt · lastReadMessageId), for where the room opens.
+  readTill: import('./read-receipts').ReadCursor | null
   // B493: the room was there and is gone (deleted by either side, here or elsewhere).
   gone?: true
+  // Plan 2026-11-15-inquiry-older-pages: the room's window (inquiry-history.ts) — there may be older messages than it
+  // holds; it does not reach the newest (new messages are not added, «최근 메시지로 이동» goes back to them).
+  hasMore: boolean; newerAvailable: boolean
+  // S2: the room's first unread is older than its first page — the window waits for the page around it (nothing shown or
+  // read meanwhile); or it could not be read, and the room opens at its end with no bar.
+  entryWait?: true; entryEnd?: true
+  // Review 08:1x (reports/desktop/2026-11-16-around-fail.md §3): opened at its end because its first unread could not be
+  // read, the room reads nothing — the unread above the window were never shown — until the person goes down to its end
+  // or sends (a chat's B617 hold). 'network': the read met no network, and it is read again once the room is live again
+  // (a chat's #5-D EntryWait); the room says so. 'other': not found, or let go — no retry, nothing said.
+  // Review 11:1x ②: 'waiting' — the read around the first unread is still under way after inquiryEntryHoldMs; the room
+  // shows its end meanwhile, its reading held, saying nothing (a chat's 15 s tail, history-widget.tsx:316).
+  // Review 10:5x D-2: 'failed' — the read was refused for another reason (data, permission, index); the room says the unread
+  // could not be loaded and does not read around again.
+  entryHeld?: 'network' | 'failed' | 'other' | 'waiting'
+  // Review 08:1x: the first unread that read found once the room was live again — the room stands at it under its bar
+  // (seq: each finding).
+  // Review 12:1x P2: `read` — no message from the other side was found after the read position (this side's own fill the
+  // pages read); the room stands at its read position, with no bar, as tdesktop's sublist opens around its inbox read till.
+  entryFound?: { id: string; seq: number; read?: true }
+  // Review 14:4x: the room's own search, and the message a result opened (seq: each opening, so the same one again
+  // stands there again).
+  search?: import('./search').SearchSnapshot
+  focus?: { id: string; seq: number }
 }
 export interface ChannelInquiriesSnapshot { list: InquiryListSnapshot | null; thread: InquiryThreadSnapshot | null }
 export interface InquiryListRequest { requestId: string; channelId: string }
@@ -75,6 +104,16 @@ export function inquiryListRequest(raw: unknown): InquiryListRequest {
 export function inquiryThreadRequest(raw: unknown): InquiryThreadRequest {
   const value = object(raw); keys(value, ['requestId', 'inquiryId'])
   return { requestId: backgroundPhotoId(value.requestId), inquiryId: inquiryIdentifier(value.inquiryId) }
+}
+// B618: what an open inquiry room's window shows — the lowest message from the other side on screen in the focused window
+// (null: none) and whether the room is at its end. The room is read to that message, and to the newest only at its end.
+// Review 08:1x: `person` — said for the person's own input (wheel, key, drag) while the room holds its reading
+// (entryHeld): at its end it lets the hold go; elsewhere the room has moved, and its first unread is not read again.
+export interface InquiryReadView { seenId: string | null; atBottom: boolean; person?: true }
+export function inquiryReadView(raw: unknown): InquiryReadView {
+  const value = object(raw); keys(value, ['seenId', 'atBottom', 'person'])
+  if (typeof value.atBottom !== 'boolean' || (value.person !== undefined && value.person !== true)) throw new Error(tr('문의 화면 상태를 확인할 수 없습니다.'))
+  return { seenId: value.seenId === null ? null : identifier(value.seenId), atBottom: value.atBottom, ...(value.person ? { person: true as const } : {}) }
 }
 export function inquiryTargetRequest(raw: unknown): InquiryTargetRequest {
   const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId'])

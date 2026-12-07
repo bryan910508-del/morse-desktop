@@ -4,48 +4,85 @@ import type { SearchSnapshot } from '../../../shared/search'
 import { positionMilliseconds } from '../../../shared/model'
 import { searchQuery } from '../../../shared/search'
 import { controller } from '../app/ui'
-import { useDesktopEvent } from '../app/store'
+import { useDesktop, useDesktopEvent } from '../app/store'
 import { dialogTime, errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
 import { tr } from '../../../shared/i18n'
 import { messageKindLabel } from '../../../shared/message-kinds'
 
 
+// Where a room's search goes: a chat's, or an open inquiry room's (review 14:4x — the same panel and the same search,
+// over that room's messages). `pushed` is the search's latest snapshot as main sends it.
+interface SearchSource {
+  search(id: string, text: string): Promise<SearchSnapshot>
+  more(id: string): Promise<SearchSnapshot>
+  jump(id: string, messageId: string): Promise<unknown>
+  close(id: string): Promise<void>
+}
+
 // Search in chat: results listed beside the history; selecting jumps there.
 export function ChatSearchPanel({ accountUid, chatId }: { accountUid: string; chatId: string }) {
+  const [pushed, setPushed] = useState<SearchSnapshot | null>(null)
+  useDesktopEvent(event => { if (event.type === 'search-changed' && event.accountUid === accountUid && event.chatId === chatId) setPushed(event.search) })
+  const source: SearchSource = {
+    search: (id, text) => window.morse.searchMessages(accountUid, chatId, id, text), more: id => window.morse.moreSearch(accountUid, chatId, id),
+    jump: (id, messageId) => window.morse.jumpSearch(accountUid, chatId, id, messageId), close: id => window.morse.closeSearch(accountUid, chatId, id) }
+  return <SearchPanel room={`${accountUid}:${chatId}`} source={source} pushed={pushed} />
+}
+
+// Review 14:4x (the user's decision: results, not a filtered list; a result opens its message): the open inquiry room's
+// search, beside the room as a chat's is — tdesktop gives a channel's direct-message sublist the chat's own search
+// (history_view_chat_section.cpp:6174-6206). A result opens the room at that message, read around it when the room's
+// window does not hold it.
+export function InquirySearchPanel({ accountUid, inquiryId }: { accountUid: string; inquiryId: string }) {
+  const thread = useDesktop(state => { const value = state?.channelInquiries?.thread; return value?.inquiryId === inquiryId ? value : null })
+  const requestId = thread?.requestId ?? null, pushed = thread?.search ?? null
+  const request = (): { requestId: string; inquiryId: string } => {
+    if (!requestId) throw new Error(tr('문의를 다시 열어 주세요.'))
+    return { requestId, inquiryId }
+  }
+  const source: SearchSource = {
+    search: async (id, text) => window.morse.searchInquiry(accountUid, request(), id, text), more: async id => window.morse.moreInquirySearch(accountUid, request(), id),
+    jump: async (id, messageId) => window.morse.jumpInquirySearch(accountUid, request(), id, messageId),
+    close: async id => { if (requestId) await window.morse.closeInquirySearch(accountUid, { requestId, inquiryId }, id) } }
+  return <SearchPanel room={`${accountUid}:${inquiryId}:${requestId ?? ''}`} source={source} pushed={pushed} />
+}
+
+function SearchPanel({ room, source, pushed }: { room: string; source: SearchSource; pushed: SearchSnapshot | null }) {
   const [query, setQuery] = useState('')
   const [value, setValue] = useState<SearchSnapshot | null>(null)
   const [error, setError] = useState('')
   const [jumping, setJumping] = useState<string | null>(null)
   const active = useRef<string | null>(null), revision = useRef(-1), input = useRef<HTMLInputElement>(null)
+  const sourceNow = useRef(source); sourceNow.current = source
   const apply = (next: SearchSnapshot): void => { if (next.id === active.current && next.revision > revision.current) { revision.current = next.revision; setValue(next) } }
-  useDesktopEvent(event => { if (event.type === 'search-changed' && event.accountUid === accountUid && event.chatId === chatId) apply(event.search) })
+  useEffect(() => { if (pushed) apply(pushed) }, [pushed])
   const cancel = (): void => {
     const id = active.current; active.current = null; revision.current = -1
-    if (id) void window.morse.closeSearch(accountUid, chatId, id).catch(() => {})
+    if (id) void sourceNow.current.close(id).catch(() => {})
   }
-  useEffect(() => { input.current?.focus(); return cancel }, [accountUid, chatId])
+  useEffect(() => { input.current?.focus(); return cancel }, [room])
   async function start(): Promise<void> {
     let text: string
     try { text = searchQuery(query) } catch { return }
     cancel(); setError('')
     const id = crypto.randomUUID(); active.current = id
     setValue({ id, query: text, revision: -1, status: 'loading', hits: [], scanned: 0, hasMore: true, limited: false, message: '' })
-    try { apply(await window.morse.searchMessages(accountUid, chatId, id, text)) }
+    try { apply(await source.search(id, text)) }
     catch (reason) { if (active.current === id) { setValue(null); setError(errorText(reason, tr('검색하지 못했습니다.'))) } }
   }
   async function more(): Promise<void> {
     const id = active.current
     if (!id || value?.status !== 'ready') return
     setValue(current => current && { ...current, status: 'loading' })
-    try { apply(await window.morse.moreSearch(accountUid, chatId, id)) }
+    try { apply(await source.more(id)) }
     catch (reason) { if (active.current === id) setError(errorText(reason, tr('검색을 이어가지 못했습니다.'))) }
   }
   async function jump(messageId: string): Promise<void> {
     const id = active.current
     if (!id || jumping) return
     setJumping(messageId)
-    try { await window.morse.jumpSearch(accountUid, chatId, id, messageId) }
+    try { await source.jump(id, messageId) }
     catch (reason) { controller.toast(errorText(reason, tr('메시지로 이동하지 못했습니다.')), 'error') }
     finally { setJumping(null) }
   }

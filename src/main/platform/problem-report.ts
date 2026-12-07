@@ -72,9 +72,12 @@ export function maskReportText(text: string, numbers: MaskNumbers = maskNumbers(
 
 // One recorded problem: what kind, its class, and only the stack's frame lines (§2-1).
 export interface ProblemEntry { at: string; version: string; kind: string; name: string; frames: string[] }
+// A path may hold brackets itself (C:\Program Files (x86)\…, an eval frame's «eval at fn (…)»): what ends the line decides.
+const v8Frame = /^at\s(?:.*\(.*(?::\d+:\d+|native|<anonymous>|index \d+)\)|[^()]+:\d+:\d+)$/
 export function stackFrames(stack: string | undefined, limit = 30): string[] {
   if (!stack) return []
-  return stack.split('\n').map(line => line.trim()).filter(line => /^at\s/.test(line)).slice(0, limit)
+  // Release security pass 12-01 P3: V8's frame shapes only — a message line that happens to begin «at » is the message's.
+  return stack.split('\n').map(line => line.trim()).filter(line => v8Frame.test(line)).slice(0, limit)
 }
 
 // §2-1: 1 MB, 7 days, 10 reports, in the app's own data folder.

@@ -69,6 +69,7 @@
 .channel-post-comment-action { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 8px; border-radius: 16px; color: var(--text-medium); font-size: 13px; font-weight: 500 }
 .channel-post-comment-action:hover { background: var(--card-pressed) }
 .channel-post-meta { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; color: var(--text-weak) }
+.channel-post-edited { white-space: nowrap }
 .channel-post-comments { display: flex; align-items: center; gap: 8px; margin-top: 2px; padding: 10px 14px; border-top: 1px solid var(--divider); color: var(--text-weak); font-size: var(--t-caption); font-weight: 500; text-align: left }
 .channel-post-comments:hover { background: var(--card-pressed); color: var(--accent) }
 .channel-post-comments span { flex: 1 }
@@ -177,7 +178,7 @@
 .inquiry-row-line time { flex: none; font-size: 12px; color: var(--text-weak) }
 .inquiry-row-preview { flex: 1; min-width: 0; font-size: var(--t-caption); color: var(--text-medium) }
 .inquiry-row-badge { flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center }
-.inquiry-messages { display: flex; flex-direction: column; padding: 8px 0 }
+.inquiry-messages { display: flex; flex-direction: column; padding: 8px 0; outline: none }
 /* An inquiry room uses the chat's message rows, stacked in order rather than placed by a virtual list. The name is
    its own: inquiry-row is the channel's inquiry list row, a centred flex line that squeezed the messages inward. */
 .inquiry-messages .history-row.inquiry-thread-row { position: static; width: auto }

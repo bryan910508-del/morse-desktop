@@ -10,6 +10,7 @@ import { Spinner } from '../ui/controls'
 import { confirmBox } from '../ui/layers'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { reloadNotes, useNotesRequest } from './notes-state'
+import { NoteReadView } from './note-read-view'
 import '../styles/notes.css'
 import { tr } from '../../../shared/i18n'
 
@@ -28,6 +29,23 @@ export function NoteEditor({ accountUid, noteId, oneColumn, leftmost }: { accoun
   const chain = useRef<Promise<unknown>>(Promise.resolve())
   const noteRef = useRef(note), requestRef = useRef(requestId)
   noteRef.current = note; requestRef.current = requestId
+  // B588 (D2): the body is a read view with pressable links until it is clicked; then the textarea, with the caret
+  // where the click fell and the read view's scroll, until focus leaves it for something else in the window.
+  const [editing, setEditing] = useState(false)
+  const reading = useRef<HTMLDivElement>(null), field = useRef<HTMLTextAreaElement>(null)
+  const pending = useRef<{ offset: number; scroll: number } | null>(null)
+  useEffect(() => {
+    const textarea = field.current, start = pending.current
+    if (!editing || !textarea || !start) return
+    pending.current = null
+    textarea.focus({ preventScroll: true })
+    textarea.setSelectionRange(start.offset, start.offset)
+    textarea.scrollTop = start.scroll
+  }, [editing])
+  function startEditing(offset: number): void {
+    pending.current = { offset, scroll: reading.current?.scrollTop ?? 0 }
+    setEditing(true)
+  }
 
   const queue = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
     const task = chain.current.then(work, work)
@@ -218,7 +236,12 @@ export function NoteEditor({ accountUid, noteId, oneColumn, leftmost }: { accoun
         : !note || loaded !== note.version ? <div className="empty-main"><Spinner size={24} /></div>
           : <div className="note-editor-body">
             <input className="note-editor-title" value={title} maxLength={200} placeholder={tr('제목')} aria-label={tr('노트 제목')} onChange={event => change({ title: event.target.value })} />
-            <textarea className="note-editor-text" value={body} maxLength={120000} placeholder={tr('내용을 입력하세요')} aria-label={tr('노트 내용')} onChange={event => change({ body: event.target.value })} />
+            {/* An empty body has nothing to read: the textarea shows with its placeholder. A window losing focus keeps
+                the textarea (the caret stays when the user comes back). */}
+            {editing || !body
+              ? <textarea ref={field} className="note-editor-text" value={body} maxLength={120000} placeholder={tr('내용을 입력하세요')} aria-label={tr('노트 내용')}
+                onChange={event => change({ body: event.target.value })} onFocus={() => setEditing(true)} onBlur={() => { if (document.hasFocus()) setEditing(false) }} />
+              : <NoteReadView ref={reading} accountUid={accountUid} text={body} onEdit={startEditing} />}
             {note.created && <p className="note-editor-meta">{tr('{0} 작성', [fullTime(positionTime(note.created) ?? 0)])}</p>}
           </div>}
   </section>

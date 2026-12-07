@@ -1,23 +1,27 @@
 import { useEffect, useRef, useState } from 'react'
 import { useViewerWindow } from './viewer-window'
 import { ViewerFullScreenButton } from './viewer-full-screen-button'
-import { ChevronLeft, ChevronRight, Copy, Download, File as FileIcon, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Copy, Download, File as FileIcon, Forward, X } from 'lucide-react'
 import type { ChatMessage } from '../../../shared/model'
 import type { MediaReady } from '../../../shared/media'
 import { positionMilliseconds } from '../../../shared/model'
 import { controller } from '../app/ui'
-import { useDesktopEvent } from '../app/store'
+import { dialogById, useDesktop, useDesktopEvent } from '../app/store'
 import { useShortcut } from '../app/shortcuts'
 import { bytes, errorText, fullTime } from '../app/format'
 import { Spinner } from '../ui/controls'
 import { copyImage } from '../app/copy-image'
-import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, videoFullScreenKey } from './viewer-keys'
+import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, toggleViewerPlayback, videoFullScreenKey, viewerPlayKey } from './viewer-keys'
 import { ZoomImage, type ZoomImageHandle } from './zoom-image'
 import { tr } from '../../../shared/i18n'
+import { canForwardMessage } from '../../../shared/forward'
+import { showShareBox } from '../boxes/share-box'
 
 // Media::View::OverlayWidget: full-window viewer with save and album paging.
 function MediaViewer({ accountUid, chatId, message, initialIndex, senderName, close }: { accountUid: string; chatId: string; message: ChatMessage; initialIndex: number; senderName: string; close(): void }) {
   const available = (message.attachments ?? []).filter(item => item.available)
+  // Backlog #80: a protected room's caption is not copied here either (shared/copy-protection.ts).
+  const copyProtected = useDesktop(snapshot => dialogById(snapshot, chatId)?.contentProtected === true)
   const [index, setIndex] = useState(initialIndex)
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
   const [ready, setReady] = useState<MediaReady | null>(null)
@@ -57,7 +61,7 @@ function MediaViewer({ accountUid, chatId, message, initialIndex, senderName, cl
     return false
   })
   async function save(): Promise<void> {
-    if (!ready || saving) return
+    if (!ready || saving || copyProtected) return
     setSaving(true)
     try { if (await window.morse.saveMedia(accountUid, requestId)) controller.toast(tr('파일을 저장했습니다.')) }
     catch (reason) { controller.toast(errorText(reason, tr('파일을 저장하지 못했습니다.')), 'error') }
@@ -71,21 +75,30 @@ function MediaViewer({ accountUid, chatId, message, initialIndex, senderName, cl
     else void copyImage(ready.url)
   }
   const percent = progress.total ? Math.round(100 * progress.loaded / Math.max(1, progress.total)) : null
-  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}`} role="dialog" aria-modal="true" aria-label={tr('첨부 보기')} tabIndex={-1}
+  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}`} data-copy-protected={copyProtected || undefined} role="dialog" aria-modal="true" aria-label={tr('첨부 보기')} tabIndex={-1} data-autofocus
     onKeyDown={event => {
       if (leaveFullScreenOnEscape(event.key)) { event.preventDefault(); event.stopPropagation(); return }
       if (zoom.current?.key(event)) return
       if (ready?.presentation === 'video' && videoFullScreenKey(event)) { event.preventDefault(); event.stopPropagation(); toggleVideoFullScreen(player.current); return }
+      if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); toggleViewerPlayback(player.current); return }
       if (event.key === 'ArrowLeft') go(-1); else if (event.key === 'ArrowRight') go(1)
       else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && !window.getSelection()?.toString()) { event.preventDefault(); copy() }
+      // P2 gaps-4 #2: tdesktop's viewer saves on ⌘/Ctrl+S (media_view_overlay_widget.cpp:7411-7412) — the «저장» button's own.
+      else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 's') { event.preventDefault(); void save() }
     }}
     onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
     <header className="media-viewer-top">
-      <div className="media-viewer-meta"><strong className="ellipsis">{senderName}</strong><span>{fullTime(positionMilliseconds(message.position))}{available.length > 1 ? ` · ${position + 1} / ${available.length}` : ''}</span></div>
+      {/* P2 gaps-4 #5: tdesktop's «Show in chat» (media_view_overlay_widget.cpp:2255-2259) — the sender and time open the chat at the message. */}
+      <button type="button" className="media-viewer-meta" disabled={!message.serverConfirmed} title={tr('대화에서 보기')} aria-label={tr('대화에서 보기')}
+        onClick={() => { close(); controller.openChatAt(accountUid, chatId, message.id) }}><strong className="ellipsis">{senderName}</strong><span>{fullTime(positionMilliseconds(message.position))}{available.length > 1 ? ` · ${position + 1} / ${available.length}` : ''}</span></button>
       {copyable && <button className="media-viewer-button" aria-label={ready?.presentation === 'video' ? tr('프레임 복사') : tr('복사')} title={ready?.presentation === 'video' ? tr('프레임 복사') : tr('복사')} onClick={copy}><Copy size={20} /></button>}
-      <button className="media-viewer-button" aria-label={tr('저장')} disabled={!ready || saving} onClick={() => { void save() }}>{saving ? <Spinner size={18} /> : <Download size={20} />}</button>
+      {/* P2 gaps-4 #9: tdesktop's viewer «Forward» (media_view_overlay_widget.cpp:2326-2330) — the chat's share box, the chat's rule
+          (#80: a protected room's message is not forwarded from its viewer either, as from its menu). */}
+      {canForwardMessage(message, copyProtected) && <button className="media-viewer-button" aria-label={tr('전달')} title={tr('전달')}
+        onClick={() => { close(); showShareBox(accountUid, [message]) }}><Forward size={20} /></button>}
+      {!copyProtected && <button className="media-viewer-button" aria-label={tr('저장')} disabled={!ready || saving} onClick={() => { void save() }}>{saving ? <Spinner size={18} /> : <Download size={20} />}</button>}
       <ViewerFullScreenButton fullScreen={viewerWindow.fullScreen} onToggle={viewerWindow.toggleFullScreen} />
-      <button className="media-viewer-button" aria-label={tr('닫기')} data-autofocus onClick={close}><X size={22} /></button>
+      <button className="media-viewer-button" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
     </header>
     <div className="media-viewer-stage" onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
       {!ready && !error && <div className="media-viewer-loading" role="status"><Spinner size={34} /><span>{percent !== null ? `${percent}%` : progress.loaded ? bytes(progress.loaded) : tr('불러오는 중')}</span></div>}
@@ -93,7 +106,7 @@ function MediaViewer({ accountUid, chatId, message, initialIndex, senderName, cl
       {ready?.url && ready.presentation === 'image' && <ZoomImage ref={zoom} key={ready.url} src={ready.url} alt={message.caption || attachment?.name || tr('사진')} onBackground={close} />}
       {ready?.url && ready.presentation === 'video' && <video ref={element => { player.current = element }} src={ready.url} controls autoPlay controlsList="nodownload noremoteplayback" disablePictureInPicture onError={() => setError(tr('이 동영상 형식은 재생할 수 없습니다. 저장해서 확인해 주세요.'))} />}
       {ready?.url && ready.presentation === 'audio' && <audio ref={element => { player.current = element }} src={ready.url} controls autoPlay controlsList="nodownload noremoteplayback" />}
-      {ready?.presentation === 'file' && <div className="media-viewer-file"><FileIcon size={48} /><strong>{ready.name}</strong><span>{bytes(ready.size)}</span><button className="button primary" disabled={saving} onClick={() => { void save() }}>{tr('저장')}</button></div>}
+      {ready?.presentation === 'file' && <div className="media-viewer-file"><FileIcon size={48} /><strong>{ready.name}</strong><span>{bytes(ready.size)}</span>{!copyProtected && <button className="button primary" disabled={saving} onClick={() => { void save() }}>{tr('저장')}</button>}</div>}
     </div>
     {position > 0 && <button className="media-viewer-nav previous" aria-label={tr('이전')} onClick={() => go(-1)}><ChevronLeft size={32} /></button>}
     {position >= 0 && position < available.length - 1 && <button className="media-viewer-nav next" aria-label={tr('다음')} onClick={() => go(1)}><ChevronRight size={32} /></button>}

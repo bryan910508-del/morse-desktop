@@ -12,10 +12,16 @@ import { tr } from '../../../shared/i18n'
 
 const noStates: AccountAuthState[] = []
 
+// #183 (marketing onboarding-copy-check §2 3a · 3b): the limit says the way that works — log out of a saved account first
+// (Android accounts_limit); no promise of more accounts with Premium, which cannot be bought (iOS hides it too).
+export function accountLimitText(max: number): string {
+  return max === 2 ? tr('한 기기에 계정은 두 개까지예요. 더 넣으려면 저장된 계정 하나를 먼저 로그아웃해 주세요.')
+    : tr('한 기기에 계정은 {0}개까지예요. 더 넣으려면 저장된 계정 하나를 먼저 로그아웃해 주세요.', [max])
+}
 // boxes/premium_limits_box AccountsLimitBox with Morse's limits (iOS settings.accountLimit).
 function AccountsLimitBox({ max, close }: { max: number; close(): void }) {
   return <Box title={tr('계정 한도에 도달했어요')} width={360} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('확인')}</button>}>
-    {max < 4 && <p className="box-text">{tr('프리미엄에서 계정 4개까지 사용할 수 있어요')}</p>}
+    <p className="box-text">{accountLimitText(max)}</p>
   </Box>
 }
 export function showAccountsLimit(max: number): void { controller.showLayer(close => <AccountsLimitBox max={max} close={close} />) }

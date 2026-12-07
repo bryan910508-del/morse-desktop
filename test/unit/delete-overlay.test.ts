@@ -41,7 +41,9 @@ test('B101: a delete the device could not hand over puts the bubble back', async
   ui.controller.toast = toast
 })
 
-test('B165: a delete the queue reports as failed stays gone, as in tdesktop; a failed reaction comes back', async () => {
+// Review 11-30 15:3x (security map): B165 kept a failed delete gone until the app opened again; a refused delete now comes
+// back, as a failed reaction does (b0121-security ①-b).
+test('a delete the queue reports as failed comes back, as a failed reaction does', async () => {
   const dismissed: string[] = [], sent: { id: string; messageId: string; kind: string }[] = []
   ;(globalThis as unknown as { window: { morse: object } }).window.morse = {
     mutateMessage: async (_uid: string, _chat: string, request: { id: string; messageId: string; kind: string }) => { sent.push(request) },
@@ -57,7 +59,7 @@ test('B165: a delete the queue reports as failed stays gone, as in tdesktop; a f
   assert.equal(overlayMessage(liked)?.reactions.length, 1, 'the reaction shows at once')
   const items = sent.map(request => ({ id: request.id, messageId: request.messageId, kind: request.kind as 'delete', preview: '', state: 'failed' as const, reason: 'refused', busy: false }))
   reconcileActions('me', 'chat1', { revision: 1, ready: true, message: '', items })
-  assert.equal(overlayMessage(gone), null, 'the deleted bubble does not come back')
+  assert.equal(overlayMessage(gone), gone, 'the refused delete gives the bubble back')
   assert.deepEqual(overlayMessage(liked)?.reactions, [], 'the reaction gives way to the server copy')
   assert.equal(toasts.length, 2, 'both failures are said')
   assert.equal(dismissed.length, 2)

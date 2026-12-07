@@ -17,5 +17,5 @@ test('Ctrl+F on Windows (and ⌘F on macOS) is the one search command, named «�
 
 test('with a chat open it opens the chat\'s search; with none it goes to the chat list\'s search field', () => {
   const source = readFileSync('src/renderer/src/window/main-window.tsx', 'utf8')
-  assert.match(source, /case 'find-message': if \(state\.chatId\) controller\.setRight\('search'\); else \{ if \(oneColumn && state\.channelId\) controller\.closeChat\(\); controller\.focusSearch\(\) \} return true/)
+  assert.match(source, /case 'find-message': if \(state\.chatId\) controller\.setRight\('search'\); else if \(state\.inquiry\?\.thread && \(state\.channelId === null \|\| state\.right === 'inquiry'\)\) controller\.searchInquiry\(state\.inquiry\.channelId, state\.inquiry\.thread\); else \{ if \(oneColumn && state\.channelId\) controller\.closeChat\(\); controller\.focusSearch\(\) \} return true/)
 })

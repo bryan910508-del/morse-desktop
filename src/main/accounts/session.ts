@@ -14,6 +14,7 @@ import { autoDownloadFor } from './auto-download-limits'
 import { downloadOwnStoryPhoto } from '../network/own-story-photo'
 import { recordStoryStep } from '../platform/story-diagnostics'
 import { memberServiceText } from '../../shared/member-service'
+import { defaultMemberLimits, memberLimitsFrom, type MemberLimits } from '../../shared/member-limits'
 import { StoryVideoUpload } from './story-video-upload'
 import { StoryPublication } from './story-publication'
 import type { StoryComposerPhotoTarget, StoryComposerPhotoWrite, StoryComposerPhotoReference, StoryComposerPhotoRecord } from '../../shared/story-composer-photo'
@@ -56,8 +57,11 @@ import type { ChannelPhotoBinding } from '../../shared/channel-photo-upload'
 import type { AccountProfile, ConnectionState, DialogSummary, HistorySnapshot, LinkState, MessagePosition, ReadStatus } from '../../shared/model'
 import { linkState, listRetryDelay } from './link-state'
 import { comparePosition, positionMilliseconds, withinCutoff } from '../../shared/model'
+import { noReadPosition } from '../../shared/read-receipts'
 import type { ChatBackgroundEdit, ChatBackgroundRecord } from '../../shared/chat-background'
 import { BackgroundStorage } from './background-storage'
+import type { BackgroundStorageRecord } from '../../shared/background-storage'
+import { isPatternBackground } from '../platform/pattern-background'
 import { GroupPhoto } from './group-photo'
 import { DialogAvatars } from './dialog-avatars'
 import { GroupPhotoUpload } from './group-photo-upload'
@@ -94,7 +98,8 @@ import { boolField, childId, decodeDialog, decodeMessage, expiry, messagesQuery,
 import { decodeHiddenMessages } from './hidden-messages'
 import { HiddenMessageUploads, type HideAnswer, type HideRoute } from './hidden-message-uploads'
 import { ExpiredRowLines, HiddenRowLines, type HiddenRowLine, type OpenRowLines } from './hidden-row-lines'
-import { HistoryReader } from './history-reader'
+import { HistoryReader, JumpFailure } from './history-reader'
+import { EntryWait, entryNetworkFailure } from './entry-wait'
 import { OutboxPump, type AccountAuthorization } from '../messaging/outbox'
 import type { OutgoingSnapshot } from '../../shared/delivery'
 import { ReadSync } from '../messaging/read-sync'
@@ -115,6 +120,7 @@ import type { SearchSnapshot, SharedMediaFilter } from '../../shared/search'
 import { SelfProfileSession } from './self-profile'
 import { ContactsSession } from './contacts'
 import { ChannelsSession, channelDocumentType } from './channels'
+import { channelContentProtected } from '../../shared/copy-protection'
 import { ContactDiscovery } from './contact-discovery'
 import { ReplyDraft } from './reply-draft'
 import { AccountPresence } from './presence'
@@ -149,7 +155,7 @@ import { StickerPacks } from './sticker-packs'
 import { stickerPackItemURL } from '../../shared/sticker-packs'
 import { StickerLibrary } from './sticker-library'
 import { ServerTranslator } from '../messaging/server-translation'
-import { menuTranslatable, translationRoom, type TranslationResult } from '../../shared/translation'
+import { menuTranslatable, translationRoom, translationText, type TranslationResult } from '../../shared/translation'
 import { featureAccessPath, featureOn } from '../api/feature-switch'
 import { downloadMedia } from '../media/download-media'
 import { ContactFlags } from './contact-flags'
@@ -160,7 +166,7 @@ import type { ContactFlagCommand } from '../storage/contact-flag-table'
 import { generalCategoryId, type ForumCategory } from '../../shared/forum'
 import { deleteTopicMessages, TopicDeletions, TopicDeletionStop } from './forum-topic-deletion'
 import { ChatListTops, expiredTop } from './chat-list-tops'
-import { messageListPreview } from '../../shared/chat-list-preview'
+import { messageListPreview, rowSender } from '../../shared/chat-list-preview'
 import { ChannelReadMarks } from './channel-read-marks'
 import type { ChatFlagCommand } from '../storage/chat-flag-table'
 import { maxHiddenMessagesPerCall, type HiddenMessageCommand } from '../storage/hidden-message-table'
@@ -180,6 +186,7 @@ import { prepareForwardMedia, type ForwardMediaSource } from '../media/forward-m
 import { inquiryIdentifier, inquiryOfQueueChatId, inquiryQueueChatId, type InquiryContactRequest, type InquiryForwardRequest, type InquiryForwardRoom, forwardWireSource } from '../../shared/channel-inquiries'
 import { outgoingText, trimChatInput } from '../../shared/validation'
 import { tr } from '../../shared/i18n'
+import type { DialogPreferenceChange } from '../network/dialog-preference-write'
 import type { VideoEdit } from '../media/attachment-staging'
 import { restorePictures } from './userpic-images'
 import { avatarDisplayLimits } from './profile-photo'
@@ -204,6 +211,8 @@ export function unreadJumpTime(ms: number): string { return ms < 500 ? '<0.5s' :
 export interface AccountEvents {
   storyStealth(): boolean
   canRead(): boolean
+  // Self-review 4 S3: the window really left (blurred, hidden, minimized, screen locked, another account) — not a menu over it.
+  windowAway?(): boolean
   // The banner host, plus the way a 1:1 inquiry room is opened from one (a chat opens by its id).
   notifications: Omit<NotificationHost, 'foreground'> & { openInquiry(channelId: string, inquiryId: string): void; openChannel(channelId: string): void }
   changed(): void
@@ -230,7 +239,8 @@ export interface AccountEvents {
 // Authentication alone owns Socket.IO registration. Server history remains
 // separate from the durable local send-intent ledger.
 // B534: an entry jump waits for the chat's live listen (HistoryReader.whenLive), but not for ever — a listen that does
-// not answer within 15 s leaves the jump to try with the page there is.
+// not answer within 15 s leaves the jump to try with the page there is. B598 gap 2 (나-2): nor when that listen has
+// ended with an error since it resumed (whenLive answers at once then).
 function liveOrLater(history: { whenLive(): Promise<void> }): Promise<void> {
   return Promise.race([history.whenLive(), new Promise<void>(done => { setTimeout(done, 15000).unref?.() })])
 }
@@ -264,6 +274,8 @@ export class AccountSession {
   // message left, still opens from the contact as an empty chat and returns to the list with its next message.
   private unlistedOpen: string | null = null
   private selected: HistoryReader | null = null
+  // B598 gap 2: a notice's message not reached for the network, gone to once the room is live again (entry-wait.ts).
+  private readonly entryWait = new EntryWait(() => this.selected)
   // B87: the last messages of the chats opened last, shown again at once when one opens (kept-histories.ts).
   private readonly keptHistories = new KeptHistories()
   private search: MessageSearch | null = null
@@ -372,6 +384,9 @@ export class AccountSession {
   // B545: the unseen reactions' notices (null while reactionNoticesEnabled is off) and users/{uid}/settings/notify.reactions.
   private readonly reactionNotices: ReactionNotices | null
   private reactionSettings: ReactionSettings = defaultReactionSettings
+  // Release security pass 12-01 P3: until the account's own choice is read once (the watch's first snapshot — sent even when
+  // the document is missing), a reaction notice says only that one came: the defaults would name who reacted and quote it.
+  private reactionSettingsRead = false
   private reactionSettingsWatch: { reader: FirestoreReader; stop(): void } | null = null
   readonly media: MediaSession
   readonly files: OpenedFiles
@@ -519,6 +534,8 @@ export class AccountSession {
         return dialog && dialog.kind !== 'secret' && dialog.participantUids.includes(this.profile.uid) ? dialog.title : null
       } }
     })
+    // The user's decision 12-06 18:2x (review 18:4x (나)): a chat background once chosen from «Morse 패턴» goes back, as the account opens.
+    void this.resetPatternBackgrounds().catch(() => {})
     this.channelJoinDecisions = new ChannelJoinDecisions(profile.uid, credentials, () => {
       if (this.closed || this.locked || this.connection !== 'ready') throw new Error(tr('계정 연결과 화면 잠금을 확인해 주세요.'))
     }, request => this.channels.joinDecisionSource(request), channelId => { this.channels.uploadSource(channelId) }, (command, validate) => this.delivery.channelJoinDecisionState(command, validate), () => { if (!this.closed) events.changed() })
@@ -626,7 +643,7 @@ export class AccountSession {
     const claim = (command: NotificationCommand) => this.delivery.notificationState<boolean>(command)
     // B545: reaction notices from the list's unseen reactions, off until the three apps turn them on together.
     const reactions = reactionNoticesEnabled ? new ReactionNotifications(profile.uid, credentials.signal,
-      () => ({ ready: this.status === 'ready' && !this.closed, reader: this.reader, dialogs: this.index, reactions: this.reactionSettings }), host, claim) : undefined
+      () => ({ ready: this.status === 'ready' && !this.closed, reader: this.reader, dialogs: this.index, reactions: this.reactionSettingsRead ? this.reactionSettings : { ...this.reactionSettings, showSender: false } }), host, claim) : undefined
     this.reactionNotices = reactions ? new ReactionNotices(hint => reactions.receive(hint)) : null
     this.notifications = new AccountNotifications(profile.uid, credentials.signal,
       () => ({ ready: this.status === 'ready' && !this.closed, reader: this.reader, dialogs: this.index }), host, claim, reactions)
@@ -645,9 +662,15 @@ export class AccountSession {
       (chatId, signal, operation) => this.reads.withManualChange(chatId, signal, operation), () => { if (!this.closed) events.changed() })
     this.actions = new MessageActions(profile.uid, credentials, command => this.delivery.actionState(command),
       () => ({ ready: this.status === 'ready' && !this.closed, reader: this.reader, dialogs: this.index }),
-      (chatId, snapshot) => { if (!this.closed) events.actions(chatId, snapshot) })
+      (chatId, snapshot) => {
+        if (this.closed) return
+        // Review 11-30 15:3x: a refused delete brings the message back (message-overlay.ts) and the list line it moved.
+        if (snapshot.items.some(item => item.kind === 'delete' && item.state === 'failed') && this.chatListTops.forget(chatId) && this.chatsCurrent && this.pinsCurrent) { this.rebuild(); events.changed() }
+        events.actions(chatId, snapshot)
+      })
     this.media = new MediaSession(credentials, (chatId, request) => this.mediaResourceFor(chatId, request),
-      (requestId, loaded, total) => { if (!this.closed) events.mediaProgress(requestId, loaded, total) })
+      (requestId, loaded, total) => { if (!this.closed) events.mediaProgress(requestId, loaded, total) },
+      chatId => { const dialog = this.index.get(chatId)?.summary; return !dialog || !this.roomContentProtected(dialog) })
     this.files = new OpenedFiles(credentials, (chatId, request) => this.mediaResourceFor(chatId, request), join(directory, 'opened-files'),
       (chatId, messageId, index, state) => { if (!this.closed) events.fileState(chatId, messageId, index, state) }, events.files)
     this.photoPreviews = new PhotoPreviews(credentials, (chatId, request) => this.mediaResourceFor(chatId, request), this.mediaFiles,
@@ -754,7 +777,10 @@ export class AccountSession {
     })
     this.channelInquiries = new ChannelInquiries(profile.uid, credentials, connected, () => this.selfProfile.commentAuthor(), () => events.canRead(), () => { if (!this.closed) events.changed() },
       request => this.inquirySends.enqueue(request), inquiryId => this.inquirySends.forgetRoom(inquiryId),
-      (inquiryId, messageId) => this.hiddenMessages.has(inquiryQueueChatId(inquiryId), messageId), request => this.historyClears.enqueue(request))
+      (inquiryId, messageId) => this.hiddenMessages.has(inquiryQueueChatId(inquiryId), messageId), request => this.historyClears.enqueue(request),
+      () => events.windowAway?.() ?? !events.canRead(),
+      // Review 18:1x ③: the list's copy of a room whose own read met no network (made just below; asked only later).
+      inquiryId => this.inquiryRows?.room(inquiryId) ?? null)
     this.inquiryNotifications = new InquiryNotifications({ ...events.notifications,
       foreground: inquiryId => events.canRead() && this.channelInquiries.openThreadId === inquiryId,
       open: (channelId, inquiryId) => events.notifications.openInquiry(channelId, inquiryId) })
@@ -945,6 +971,16 @@ export class AccountSession {
   async appConfig(name: string): Promise<{ fields?: unknown } | null> {
     if (this.closed || !this.reader) return null
     return this.reader.getDocument(`${documents}/app_config/${name}`, this.credentials.signal)
+  }
+  // B581 (contract §1 · §7-4): app_config/limits, read each time a group box opens so a changed cap shows at once. A
+  // read that fails or times out keeps the last value read, else the defaults (a group 100, a discussion no cap) — as
+  // Android's MemberLimitsGate does; the server's refusal stays the last word either way.
+  private memberLimitsValue: MemberLimits = defaultMemberLimits
+  async memberLimits(): Promise<MemberLimits> {
+    if (this.closed || !this.reader) return this.memberLimitsValue
+    try { this.memberLimitsValue = memberLimitsFrom(await this.reader.getDocument(`${documents}/app_config/limits`, AbortSignal.any([this.credentials.signal, AbortSignal.timeout(10000)]))) }
+    catch { /* The last value read stands. */ }
+    return this.memberLimitsValue
   }
   // B364 §4-5 1: app_config/photo_sizes.since, read once for this account — at the first photo that could use a copy,
   // once the account reads. Messages before it have no server copies; a read that fails leaves every photo the original.
@@ -1201,6 +1237,14 @@ export class AccountSession {
     validate()
     return this.discussionLeaveWork(request.target)
   }
+  // Backlog #80: a discussion group of a channel that is not public — or not yet known to be — is protected: left out of
+  // screenshots, its words not copied, its messages not forwarded and its media not saved, as tdesktop decides all of them
+  // with one !allowsForwarding() (shared/copy-protection.ts).
+  private roomContentProtected(dialog: DialogSummary): boolean {
+    if (!dialog.discussion || !dialog.channelId) return false
+    const channel = this.channels.currentDocument(dialog.channelId) ?? this.discussionAvatars.document(dialog.channelId)
+    try { return !channel || channelContentProtected(channelDocumentType(channel.fields)) } catch { return true /* An unreadable type protects, as a failed read does on iOS. */ }
+  }
   dialogs(): DialogSummary[] {
     return this.list.map(dialog => {
       // A discussion group whose copied address is missing falls back to the channel's own picture.
@@ -1209,9 +1253,7 @@ export class AccountSession {
       const sends = this.delivery.chatSendState(dialog.id, dialog.top ? positionMilliseconds(dialog.top) : null)
       const draft = this.delivery.chatDraft(dialog.id)
       if (!dialog.discussion || !dialog.channelId) return { ...dialog, readSync: this.reads.state(dialog.id), avatar, sends, draft }
-      const channel = this.channels.currentDocument(dialog.channelId) ?? this.discussionAvatars.document(dialog.channelId)
-      let contentProtected = true
-      try { contentProtected = !channel || channelDocumentType(channel.fields) !== 'public' } catch { /* An unreadable type protects, as a failed read does on iOS. */ }
+      const contentProtected = this.roomContentProtected(dialog)
       return { ...dialog, readSync: this.reads.state(dialog.id), avatar, contentProtected, sends, draft }
     })
   }
@@ -1426,6 +1468,11 @@ export class AccountSession {
       const name = this.contacts.personName(uid)
       if (name) value.participantNames[uid] = name
     }
+    // Backlog #60: a group's line after its writer's name — «나», else the name above (saved, profile, the room's copy),
+    // else a contact's for one no longer in the room; none when the row has no line (tdesktop dialogs_message_view.cpp:612).
+    const sender = summary.kind === 'group' && summary.preview ? summary.topSenderId : undefined
+    const from = !sender ? '' : sender === this.profile.uid ? tr('나') : value.participantNames[sender] || this.contacts.personName(sender) || ''
+    if (from) summary.topSender = from; else delete summary.topSender
     // B440a: a member service line in the row is drawn again with these names — and a contact's name for one no longer
     // in the room (removed, left), before the copy the line carries.
     if (value.memberEvent) value.summary.preview = memberServiceText(value.memberEvent, uid => value.participantNames[uid] || this.contacts.personName(uid) || '').slice(0, 300)
@@ -1662,10 +1709,22 @@ export class AccountSession {
     const dialog = this.index.get(chatId)
     if (this.closed || this.status !== 'ready' || !dialog || !this.reader) return this.empty(this.status === 'ready' ? 'error' : this.status, this.message || new ReadFailure('permission').message)
     if (this.selected?.dialog.summary.id !== chatId || this.selected.snapshot.status === 'error') return this.openHistory(dialog).snapshot
+    // Self-review 4 S6: the person moved to the newest — the unread entry's wait goes, as tdesktop's new show clears the
+    // delayed one (HistoryWidget::showHistory → clearDelayedShowAt, history_widget.cpp:3274-3280).
+    this.entryWait.drop(this.selected)
     return this.selected.latest()
   }
   // B87: another account came to the window — what this one kept is not shown again later from memory.
   forgetKeptHistories(): void { this.keptHistories.clear() }
+  // B607 (reports/desktop/2026-11-12-1217-self-review.md #2): this account leaves the window. Its open chat closes as a
+  // chat left in the ordinary way does — the window's own close comes after the switch and is refused for an account no
+  // longer active — so no listen of it goes on unseen, and a notice's message waiting for the network (EntryWait) does
+  // not move that chat to be found there on coming back. What it kept goes too (B87).
+  leaveWindow(): void {
+    this.entryWait.drop()
+    if (this.selected) this.clearHistory()
+    this.keptHistories.clear()
+  }
   // B184d: the window says where the room was left (null at its bottom); kept beside the chat's kept history.
   closeHistory(chatId: string, place: LeftPlace | null = null): void { this.leavePlace(chatId, place); if (this.selected?.dialog.summary.id === chatId) this.clearHistory(); this.delivery.forget(chatId); this.actions.forget(chatId); this.relistUnwritten() }
   private leavePlace(chatId: string, place: LeftPlace | null): void { if (!this.closed && !this.locked && this.index.has(chatId)) this.keptHistories.leave(chatId, place) }
@@ -1708,6 +1767,22 @@ export class AccountSession {
     const result = await this.delivery.backgroundState<Uint8Array | null>({ kind: 'chat-background-photo', chatId, photoId }, validate)
     try { validate(); return result }
     catch (error) { result?.fill(0); throw error }
+  }
+  // The user's decision 12-06 18:2x, the review's 18:4x (나): a chat whose background is a copy of the removed «Morse 패턴»
+  // picture (platform/pattern-background.ts) goes back to the default — for a chat, the device's («기기 기본 배경 사용») — and the
+  // copy leaves this account's table. Once as the account opens; a failure leaves it as it was.
+  private async resetPatternBackgrounds(): Promise<void> {
+    const validate = (): void => { if (this.closed || this.credentials.signal.aborted) throw new Error(tr('계정 연결과 대화 목록을 확인해 주세요.')) }
+    const rows = await this.delivery.backgroundState<BackgroundStorageRecord[]>({ kind: 'background-storage-list' }, validate)
+    for (const row of rows) {
+      const bytes = await this.delivery.backgroundState<Uint8Array | null>({ kind: 'chat-background-photo', chatId: row.chatId, photoId: row.photoId }, validate)
+      if (!bytes) continue
+      let match = false
+      try { match = isPatternBackground(bytes) } finally { bytes.fill(0) }
+      if (!match) continue
+      await this.backgroundStorage.write(() => this.delivery.backgroundState<ChatBackgroundRecord>({ kind: 'chat-background-save', chatId: row.chatId,
+        edit: { operationId: randomUUID(), expectedVersion: row.version, value: null } }, validate))
+    }
   }
   async chatBackground(chatId: string, edit?: ChatBackgroundEdit, photo?: Uint8Array): Promise<ChatBackgroundRecord> {
     const source = this.backgroundSource(chatId)
@@ -1758,38 +1833,82 @@ export class AccountSession {
   }
   // F-MB-003: a room whose first page does not reach its read position opens around the first unread message after it,
   // as tdesktop's first load reads around loadAroundId. null: nothing unread to go to, the room stays where it is.
-  async jumpUnread(chatId: string): Promise<HistorySnapshot | null> {
+  async jumpUnread(chatId: string): Promise<HistorySnapshot | null | 'wait'> {
     const history = this.selected
     if (this.closed || this.connection !== 'ready' || this.status !== 'ready' || !this.index.has(chatId) || history?.dialog.summary.id !== chatId) throw new Error(tr('대화를 다시 선택해 주세요.'))
-    const cursor = this.index.get(chatId)!.summary.readPositions[this.profile.uid]
-    if (!cursor) return null
+    // B602: no read position → before the room's first message (noReadPosition), never «nothing to go to».
+    const cursor = this.index.get(chatId)!.summary.readPositions[this.profile.uid] ?? noReadPosition
+    const stillUnread = (): boolean => (this.index.get(chatId)?.summary.unreadCount ?? 0) > 0
     // A3 (0.241.51 Phase1: the «unread» bar 2.1 s after the first rows, not reproduced 11-05): when the first page did not
     // reach the first unread message the window waits for this round trip before it places the bar. Codes only: the way
     // it ended and how long it took, once per pair a run (history-check.log).
     const started = Date.now()
     const done = (how: string): void => recordHistoryStep('unread-jump', `${how} ${unreadJumpTime(Date.now() - started)}`)
+    // A new entry takes the place of one waiting for the network.
+    this.entryWait.drop()
     try {
       await liveOrLater(history)
       if (this.selected !== history) { done('left'); throw new Error(tr('대화를 다시 선택해 주세요.')) }
       const target = await history.unreadTarget(cursor, this.profile.uid)
       if (this.selected !== history) { done('left'); throw new Error(tr('대화를 다시 선택해 주세요.')) }
+      // B606 #3 (review 19:3x ②, as an inquiry room's P2): no first unread in the pages after the read position — this
+      // account's own messages fill them, which a send does not move the read position past (the server, talky
+      // morse-message-authority.js:429) — while the server still counts the room unread: the room opens around its read
+      // position and stands there, read down from it, as tdesktop's sublist opens at its inbox read till (RepliesList
+      // loadAround(computeInboxReadTillFull()), data_replies_list.cpp:366-382 · :528-545) — not at its end.
+      // Self-review 15 F2 · F3: by the read position's time (the message itself may be gone), and the page says so itself
+      // (entry 'read') rather than the window matching ids.
+      // Self-review 16 F5: also with no read position (B602, noReadPosition) — the room's start, as the network wait goes
+      // there (EntryWait.armUnread); the end's bottom read read the unread above it, never shown.
+      if (!target && stillUnread()) {
+        const read = await history.dateTarget(cursor.at)
+        if (this.selected !== history) { done('left'); throw new Error(tr('대화를 다시 선택해 주세요.')) }
+        if (read) { const around = await history.jump(read, 'read'); done('read'); return around }
+      }
       const result = target ? await history.jump(target) : null
       done(result ? 'found' : 'none')
       return result
     } catch (error) {
+      // #5-D: no network for the read around — 'wait': the window waits, and the history reads it once when live again.
+      if (this.selected === history && entryNetworkFailure(error)) { done('wait'); this.entryWait.armUnread(history, cursor, this.profile.uid, stillUnread); return 'wait' }
       if (this.selected === history) done('failed')
       throw error
     }
   }
-  async jumpMessage(chatId: string, messageId: string): Promise<HistorySnapshot> {
+  async jumpMessage(chatId: string, messageId: string): Promise<HistorySnapshot | 'missing'> {
     const history = this.selected
     if (this.closed || this.connection !== 'ready' || this.status !== 'ready' || !this.index.has(chatId) || history?.dialog.summary.id !== chatId) throw new Error(tr('대화를 다시 선택해 주세요.'))
+    // A new notice's message takes the place of one waiting for the network.
+    this.entryWait.drop()
     await liveOrLater(history)
     if (this.selected !== history) throw new Error(tr('대화를 다시 선택해 주세요.'))
-    const target = await history.messageTarget(messageId)
+    let target: MessagePosition | null
+    try { target = await history.messageTarget(messageId) } catch (error) {
+      // B598 gap 2: no network for the message — the room shows what it has, and goes there once it is live again.
+      if (this.selected === history && entryNetworkFailure(error)) throw this.entryWait.arm(history, messageId)
+      throw error
+    }
     if (this.selected !== history) throw new Error(tr('대화를 다시 선택해 주세요.'))
-    if (!target) throw new Error(tr('메시지를 찾을 수 없습니다.'))
-    return history.jump(target)
+    // Review 23:1x (contract R15): not on the server — an answer, as jumpUnread's 'wait' is: the window says so and opens
+    // the room as an ordinary unread entry (TA after MessageNotFound, B597 contract), or keeps an open room as it is.
+    if (!target) return 'missing'
+    const moves = history.moves
+    let next: HistorySnapshot
+    try { next = await history.jump(target) } catch (error) {
+      if (this.selected === history && entryNetworkFailure(error)) throw this.entryWait.arm(history, messageId)
+      // B597: read around, the message was gone after all (the window as it was).
+      if (error instanceof JumpFailure && error.code === 'missing') return 'missing'
+      throw error
+    }
+    // The listen reconnecting midway cancels the read around (cancelPage): the jump comes back with the window as it was.
+    // Not moved by the person meanwhile (one move: this jump), that is the network too.
+    if (next.focusMessageId !== target.id && this.selected === history && history.moves === moves + 1) throw this.entryWait.arm(history, messageId)
+    return next
+  }
+  // B598 gap 2 (나-4): the person moved in the room on screen (their own scrolling) — a notice's message waiting for the
+  // network no longer takes the room there.
+  dropEntryWait(chatId: string): void {
+    if (this.selected?.dialog.summary.id === chatId) this.entryWait.drop(this.selected)
   }
   jumpReply(chatId: string, messageId: string, version: string): Promise<HistorySnapshot> {
     if (this.closed || this.connection !== 'ready' || this.status !== 'ready' || !this.index.has(chatId) || this.selected?.dialog.summary.id !== chatId) throw new Error(tr('대화를 다시 선택해 주세요.'))
@@ -1814,7 +1933,7 @@ export class AccountSession {
     const message = this.selected.actionMessage(messageId, version)
     if (!message || message.encrypted || !message.serverConfirmed) return null
     // B113: a notice of the official notice chat is not forwarded (A13-5 §3-2).
-    return { message, forward: !this.locked && !dialog.summary.service && canForwardMessage(message), reply: !this.locked && dialog.summary.composeAccess !== false && canReply(message), edit: canApplyAction({ kind: 'edit' }, message, dialog),
+    return { message, forward: !this.locked && !dialog.summary.service && canForwardMessage(message, this.roomContentProtected(dialog.summary)), reply: !this.locked && dialog.summary.composeAccess !== false && canReply(message), edit: canApplyAction({ kind: 'edit' }, message, dialog),
       delete: canApplyAction({ kind: 'delete' }, message, dialog), reaction: canApplyAction({ kind: 'reaction' }, message, dialog) }
   }
   // B282: every room this account may send to is a target, the message's own room too — tdesktop's recipient list skips
@@ -2558,7 +2677,8 @@ export class AccountSession {
     const forum = this.index.get(chatId)!.summary.forum
     if (patch.category && !forum?.categories.some(category => category.id === patch.category)) throw new Error(tr('카테고리를 다시 선택해 주세요.'))
     await this.chatFlags.set(chatId, patch)
-    if (patch.muted !== undefined || patch.archived !== undefined) this.syncDialogPreference(chatId)
+    const changed = [...(patch.archived !== undefined ? ['archived' as const] : []), ...(patch.muted !== undefined ? ['muted' as const] : [])]
+    if (changed.length) this.syncDialogPreference(chatId, changed)
     return 'done'
   }
   // The open history's copy, for a row whose message expired (B163 ④): only with its newest page read.
@@ -2567,7 +2687,7 @@ export class AccountSession {
     if (!history || history.dialog.summary.id !== chatId) return null
     const snapshot = history.snapshot
     return { messages: snapshot.messages, newerAvailable: snapshot.newerAvailable, ready: snapshot.status === 'ready', preview: index => messageListPreview(snapshot.messages[index]!),
-      mine: index => snapshot.messages[index]!.senderId === this.profile.uid }
+      mine: index => snapshot.messages[index]!.senderId === this.profile.uid, sender: index => rowSender(snapshot.messages[index]!) }
   }
   // One timer for the account: the list is drawn again just after the soonest row's message expires — a second after,
   // so the open history has dropped it from its own copy first (history-reader.ts publish).
@@ -2583,7 +2703,7 @@ export class AccountSession {
   private unarchiveNotices(chatId: string): void {
     if (this.closed || this.locked || this.unarchivedNotices.has(chatId)) return
     this.unarchivedNotices.add(chatId)
-    void this.chatFlags.set(chatId, { archived: false }).then(() => this.syncDialogPreference(chatId)).catch(() => {})
+    void this.chatFlags.set(chatId, { archived: false }).then(() => this.syncDialogPreference(chatId, ['archived'])).catch(() => {})
   }
   // Only the channel's owner posts or removes its stories (firestore.rules isChannelOwner).
   // B408 S2: whether this account owns or administers a channel, from the channel document it holds.
@@ -2601,12 +2721,14 @@ export class AccountSession {
   // (users/{uid}/settings/dialog_{chatId}, the one iOS and Android write), so the push functions stop
   // notifying this account on every device. The local choice stays the list's truth; a failed write is
   // retried by the next change, never by itself, and the shared room document is never written.
-  private syncDialogPreference(chatId: string): void {
+  // Backlog #82: only what this device changed is written (dialog-preference-write.ts updateMask) — isMuted and muteUntil
+  // with a mute change, isArchived with an archive change; a phone's muteUntil, sound and showPreviews stay otherwise.
+  private syncDialogPreference(chatId: string, changed: readonly DialogPreferenceChange[]): void {
     const reader = this.reader
     if (!reader || this.closed || this.locked) return
     const flags = this.chatFlags.current(chatId), operationId = randomUUID()
     this.dialogPreferences.wrote(chatId, operationId)
-    void reader.writeDialogPreference(this.profile.uid, { chatId, muted: flags.muted, archived: flags.archived, operationId }, this.credentials.signal,
+    void reader.writeDialogPreference(this.profile.uid, { chatId, muted: flags.muted, archived: flags.archived, operationId, changed }, this.credentials.signal,
       () => { if (this.closed || this.locked) throw new Error('Account changed before the preference write') }).catch(() => { this.dialogPreferences.writeFailed(chatId, operationId) })
   }
   // AppState.setGroupForumEnabled / createGroupCategory: only the group's creator changes its topics, and the
@@ -2727,14 +2849,14 @@ export class AccountSession {
     const docs = await reader.query(`${documents}/chats/${chatId}`, messagesQuery(dialog), this.credentials.signal)
     return docs.flatMap(doc => { const message = decodeMessage(doc, dialog); return message ? [{ message, expiresAt: expiry(doc) }] : [] })
       .sort((a, b) => comparePosition(b.message.position, a.message.position))
-      .map(({ message, expiresAt }) => ({ preview: messageListPreview(message), position: message.position, fromMe: message.senderId === this.profile.uid, messageId: message.id, expiresAt }))
+      .map(({ message, expiresAt }) => ({ preview: messageListPreview(message), position: message.position, fromMe: message.senderId === this.profile.uid, messageId: message.id, senderId: rowSender(message), expiresAt }))
   }
   private openRowLines(chatId: string): OpenRowLines | null {
     const history = this.selected
     if (!history || history.dialog.summary.id !== chatId) return null
     const snapshot = history.snapshot, messages = snapshot.messages
     return { ready: snapshot.status === 'ready', newerAvailable: snapshot.newerAvailable, hasMore: snapshot.hasMore, count: messages.length,
-      line: index => ({ preview: messageListPreview(messages[index]!), position: messages[index]!.position, fromMe: messages[index]!.senderId === this.profile.uid, messageId: messages[index]!.id }) }
+      line: index => ({ preview: messageListPreview(messages[index]!), position: messages[index]!.position, fromMe: messages[index]!.senderId === this.profile.uid, messageId: messages[index]!.id, senderId: rowSender(messages[index]!) }) }
   }
   async restoreChat(chatId: string): Promise<'done'> {
     if (this.closed || this.locked) throw new Error(tr('계정이 변경되었습니다.'))
@@ -2892,7 +3014,7 @@ export class AccountSession {
     if (last?.id !== messageId) return
     const next = messages[messages.length - 2]
     if (!next && snapshot.hasMore) return
-    if (!this.chatListTops.replace(chatId, next ? { preview: messageListPreview(next), position: next.position, fromMe: next.senderId === this.profile.uid, messageId: next.id } : null)) return
+    if (!this.chatListTops.replace(chatId, next ? { preview: messageListPreview(next), position: next.position, fromMe: next.senderId === this.profile.uid, messageId: next.id, senderId: rowSender(next) } : null)) return
     if (this.chatsCurrent && this.pinsCurrent) { this.rebuild(); this.events.changed() }
   }
   checkMessageAction(chatId: string, id: string) { return this.actions.inspect(chatId, id) }
@@ -2913,7 +3035,9 @@ export class AccountSession {
     return target ? this.reads.observe(chatId, target) : Promise.resolve(false)
   }
   readingActivityChanged(): void {
-    if (this.events.canRead()) this.reads.resume(); else this.reads.pause()
+    // Review 19:3x ①: a window that stops reading decides nothing new (ReadSync.observe), but what it decided goes on being
+    // sent — the send under way is not cut, as tdesktop's read requests are not; reading again only asks for a look now.
+    if (this.events.canRead()) this.reads.resume()
     this.syncPresence()
     this.notifications.resume('focus')
     this.channelInquiries.activity()
@@ -2945,7 +3069,7 @@ export class AccountSession {
     if (!reader || this.closed) return
     const name = `${documents}/users/${this.profile.uid}/settings/notify`
     const stop = reader.watch({ documents: { documents: [name] } }, this.credentials.signal, {
-      snapshot: rows => { this.reactionSettings = reactionSettingsOf(rows.get(name)) },
+      snapshot: rows => { this.reactionSettings = reactionSettingsOf(rows.get(name)); this.reactionSettingsRead = true },
       state: () => {}
     }, 1)
     this.reactionSettingsWatch = { reader, stop }
@@ -3304,15 +3428,17 @@ export class AccountSession {
     // B343b: a 1:1 inquiry room's message (its key is inquiryQueueChatId), as a chat's — the same rule (menuTranslatable).
     const room = translationRoom(chatId)
     if (room.kind === 'inquiry') {
-      const item = this.closed || this.locked ? null : this.channelInquiries.openMessage(room.roomId, messageId)
+      let item: (NonNullable<ReturnType<ChannelInquiries['openMessage']>> & { caption?: string }) | null = this.closed || this.locked ? null : this.channelInquiries.openMessage(room.roomId, messageId)
+      // Caption translation: an inquiry room's item carries its caption as its text (inquiryMediaCaption), as its screen shows it.
+      if (item) item = item.kind === 'image' || item.kind === 'video' ? { ...item, caption: item.text } : item
       if (!item || !menuTranslatable(item, 'inquiry')) throw new Error(tr('번역할 수 있는 메시지가 아닙니다.'))
-      return item.text
+      return translationText(item, 'inquiry')
     }
     const history = this.selected
     if (this.closed || this.locked || !history || history.dialog.summary.id !== chatId || history.dialog.summary.kind === 'secret') throw new Error(tr('대화를 다시 선택해 주세요.'))
     const message = history.snapshot.messages.find(item => item.id === messageId)
     if (!message || !menuTranslatable(message, history.dialog.summary.kind)) throw new Error(tr('번역할 수 있는 메시지가 아닙니다.'))
-    return message.text
+    return translationText(message, history.dialog.summary.kind)
   }
   selectReply(chatId: string, messageId: string, version: string): Promise<void> {
     if (!this.contextMessage(chatId, messageId, version)?.reply) throw new Error(tr('답장할 최신 메시지를 다시 선택해 주세요.'))

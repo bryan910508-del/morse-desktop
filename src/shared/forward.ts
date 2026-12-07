@@ -37,7 +37,9 @@ export function canForwardMedia(message: ChatMessage): boolean {
     !message.encrypted && !message.system && Boolean(message.version) && Boolean(parts?.length && parts.length <= maxAlbumPhotos &&
     (message.kind === 'image' || parts.length === 1) && parts.every((part, index) => part.index === index && part.kind === message.kind && part.available))
 }
-export const canForwardMessage = (message: ChatMessage): boolean => canForwardText(message) || canForwardMedia(message)
+// `roomProtected`: a discussion group of a channel that is not public forwards nothing (backlog #80, shared/copy-protection.ts),
+// as tdesktop's forward follows the same !allowsForwarding() that keeps its words from being copied (data_peer.cpp:1739-1748).
+export const canForwardMessage = (message: ChatMessage, roomProtected = false): boolean => !roomProtected && (canForwardText(message) || canForwardMedia(message))
 
 // Saved Messages leads the forward list. Telegram's list always holds it: it is the account's own peer,
 // so ChatsListBoxController::rebuildRows adds `history(session().user())` with nothing to check, and
@@ -53,6 +55,12 @@ export function savedMessagesFirst(targets: readonly ForwardTarget[], savedId: s
   if (roomExists) return rest
   return [{ chatId: savedId, title: tr('저장한 메시지'), kind: 'direct', preview: '' }, ...rest]
 }
+// #149 (review 12-01 17:5x): a forwarded message is not edited — tdesktop HistoryItem::canBeEdited is false for one with
+// HistoryMessageForwarded (history_item.cpp:3408-3415 @42f8a36d4), as Telegram-Android canEditMessage is for
+// isForwardedMessage (MessageObject.java:11671). A copy sent without the names carries no forwardInfo and stays editable.
+// The server will refuse such an edit too (reports/server/2026-12-01-0105-security-review.md P2-2), once this is the
+// oldest version out.
+export function forwardedCopy(message: { forward?: ForwardInfo | null }): boolean { return Boolean(message.forward) }
 // B263 §2-2: a message's forwardInfo, read the same from a Firestore document (its fields made plain, the date in ms), the
 // socket's newMessage and an inquiry room. Version 1 only; a malformed one is no header — never a made-up name.
 const forwardIdShape = /^[A-Za-z0-9_-]{1,160}$/

@@ -15,8 +15,9 @@ const domain = new RegExp(String.raw`(?<![${word}\$\-_%=\.])(?:([a-zA-Z]+):\/\/)
 const explicitDomain = new RegExp(String.raw`(?<![${word}\$\-_%=\.])(?:([a-zA-Z]+):\/\/)((?:${label}){0,10}(${top})(:\p{Nd}+)?)`, 'gu')
 const mailNameAtEnd = /[a-zA-Z\-_.0-9]{1,256}$/
 
-// text_entity.cpp CreateValidProtocols, without tg:// which Morse does not own.
-const validProtocols = new Set(['itmss', 'http', 'https', 'ftp'])
+// text_entity.cpp CreateValidProtocols (lib_ui 24310a31 :176-187): itmss, http, https, ftp and tg «local urls». Morse's
+// own schemes morse:// and iOS's talky:// stand where tg:// stands (B588 §8, review 19:4x).
+const validProtocols = new Set(['itmss', 'http', 'https', 'ftp', 'morse', 'talky'])
 const validTopDomains = new Set([
   'ac', 'ad', 'ae', 'af', 'ag', 'ai', 'al', 'am', 'an', 'ao', 'aq', 'ar', 'as', 'at', 'au', 'aw', 'ax', 'az', 'ba',
   'bb', 'bd', 'be', 'bf', 'bg', 'bh', 'bi', 'bj', 'bm', 'bn', 'bo', 'br', 'bs', 'bt', 'bv', 'bw', 'by', 'bz', 'ca',
@@ -107,9 +108,12 @@ export function findTextLinks(text: string): TextLink[] {
   return result
 }
 
-// basic_click_handlers.cpp UrlClickHandler::EncodeForOpening: a link written without a protocol opens as https.
+// basic_click_handlers.cpp UrlClickHandler::EncodeForOpening: a link written without a protocol opens as https. A
+// morse:// or talky:// link opens as its web address, so openLink takes it inside the app as tdesktop takes tg:// links
+// (one schemeLinkTarget does not know stays as written, and the browser side refuses it).
 export function linkTarget(link: TextLink): string {
   if (link.kind === 'email') return `mailto:${link.text}`
+  if (/^(morse|talky):/i.test(link.text)) return schemeLinkTarget(link.text) ?? link.text
   return /^[a-zA-Z]+:/.test(link.text) ? link.text : `https://${link.text}`
 }
 
@@ -123,6 +127,10 @@ export function suspiciousLink(url: string): boolean {
 }
 
 export const morseWebHost = 'talky-a38c3.web.app'
+// Backlog #180 (review 12-05 22:5x): Morse's links are read at the new free address as at the old one; the links this app makes
+// stay on morseWebHost until all three apps read both. Only these two hosts — a look-alike stays a web page.
+export const morseWebHosts: readonly string[] = [morseWebHost, 'morsemessenger.web.app']
+export const isMorseWebHost = (host: string): boolean => morseWebHosts.includes(host.toLowerCase())
 
 export type MorseLink =
   | { kind: 'channel'; url: string; channelId: string }
@@ -147,7 +155,7 @@ export function classifyLink(url: string): MorseLink {
     const web = parsed.hostname === 'user' ? schemeLinkTarget(url) : null
     if (web) return classifyLink(web)
   }
-  const morse = (parsed.protocol === 'https:' && parsed.hostname === morseWebHost) || parsed.protocol === 'talky:'
+  const morse = (parsed.protocol === 'https:' && isMorseWebHost(parsed.hostname)) || parsed.protocol === 'talky:'
   const profile = morse && parsed.protocol === 'https:' && parts[0] === 'u' && parts.length === 2 && !parsed.search && !parsed.hash ? profileId(parts[1]) : null
   if (profile) return { kind: 'profile', url: `https://${morseWebHost}/u/${profile}`, morseId: profile }
   if (morse && parsed.protocol === 'https:' && parts[0] === 'i' && parts[1]?.length === 16) return { kind: 'invite', url }
@@ -183,9 +191,10 @@ export interface ChannelShareCard { channelId: string; channelName: string; url:
 export function channelShareCard(text: string): ChannelShareCard | null {
   const trimmed = text.trim()
   if (!trimmed.startsWith('📢')) return null
-  const prefix = `https://${morseWebHost}/channel/`
-  const at = trimmed.toLowerCase().indexOf(prefix)
-  if (at < 0) return null
+  // Backlog #180: the address at either of Morse's hosts, the first one written.
+  const lower = trimmed.toLowerCase()
+  const at = Math.min(...morseWebHosts.map(host => lower.indexOf(`https://${host}/channel/`)).map(index => index < 0 ? Infinity : index))
+  if (!Number.isFinite(at)) return null
   const rest = trimmed.slice(at), stop = rest.search(/\s/)
   const url = stop < 0 ? rest : rest.slice(0, stop)
   const target = classifyLink(url)

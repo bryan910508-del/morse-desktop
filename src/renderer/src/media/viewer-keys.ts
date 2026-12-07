@@ -46,3 +46,23 @@ export function leaveFullScreenOnEscape(key: string, doc: Pick<Document, 'fullsc
   if (doc.fullscreenElement) { void doc.exitFullscreen().catch(() => {}); return true }
   return now - leftAt < escapeAfterFullScreenMs
 }
+// tdesktop OverlayWidget::handleKeyPress (media_view_overlay_widget.cpp:7417-7424): Enter, Return and Space pause or
+// resume the playing video, and never close the viewer. The keyboard starts on the viewer itself (data-autofocus on its
+// root), and a button a click left focused («다음») does not take the key either; one reached with Tab still does, and a
+// text field (a story's reply) keeps its own keys. Ctrl/⌘/Alt+Enter is the full screen (videoFullScreenKey).
+interface PlayTarget { tagName?: string; isContentEditable?: boolean; matches?(selector: string): boolean }
+export function viewerPlayKey(event: Key & { isComposing?: boolean; target: unknown }): boolean {
+  if (event.key !== ' ' && event.key !== 'Enter') return false
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return false
+  const target = event.target as PlayTarget | null
+  const tag = target?.tagName?.toUpperCase() ?? ''
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return false
+  if ((tag === 'BUTTON' || tag === 'A') && target?.matches?.(':focus-visible')) return false
+  return true
+}
+// OverlayWidget::playbackPauseResume: a paused (or ended) video plays, a playing one pauses.
+export function toggleViewerPlayback(player: Pick<HTMLMediaElement, 'paused' | 'play' | 'pause'> | null): void {
+  if (!player) return
+  if (player.paused) void player.play().catch(() => {})
+  else player.pause()
+}

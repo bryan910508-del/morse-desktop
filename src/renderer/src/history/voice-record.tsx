@@ -3,6 +3,7 @@ import { Lock, Pause, Play, Save, Send, Square, Trash2, X } from 'lucide-react'
 import type { LocalOutgoing } from '../../../shared/delivery'
 import type { ReplyBinding, ReplyDraftSnapshot } from '../../../shared/reply-draft'
 import { maxVoiceCaptureBytes, voiceCaptureMime, type VoiceCapturePreview, type VoiceCaptureTarget } from '../../../shared/voice-capture'
+import { startVoiceRecorder, voiceAudioConstraints } from './voice-capture-format'
 import type { VoiceDraftRecord, VoiceDraftWrite } from '../../../shared/voice-draft'
 import type { VoiceQueueView } from '../../../shared/voice-queue-preview'
 import type { VoiceSendRequest } from '../../../shared/voice-send'
@@ -196,31 +197,33 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
     document.addEventListener('visibilitychange', hidden); window.addEventListener('blur', blur)
     void (async () => {
       try {
-        const report = (step: string, reason?: unknown): void => { window.morse.recordVoiceStep({ surface: 'chat', step, ...(reason instanceof Error ? { name: reason.name } : {}) }) }
+        const report = (step: string, reason?: unknown, detail?: string): void => { window.morse.recordVoiceStep({ surface: 'chat', step, ...(reason instanceof Error ? { name: reason.name } : {}), ...(detail ? { detail } : {}) }) }
         if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported(voiceCaptureMime)) { report('recorder-unsupported'); throw new Error(tr('이 환경에서는 Morse 음성 형식(AAC)으로 녹음할 수 없습니다.')) }
         try { await window.morse.beginVoiceCapture(accountUid, target.current) } catch (reason) { report('begin-failed', reason); throw reason }
         if (finished.current) return
         let input: MediaStream
-        try { input = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 }, video: false }) }
+        // Review 11-30 19:3x ①: the raw input, as tdesktop records it (voice-capture-format.ts).
+        try { input = await navigator.mediaDevices.getUserMedia({ audio: voiceAudioConstraints, video: false }) }
         catch (reason) { report('mic-open-failed', reason); throw reason }
         if (finished.current) { input.getTracks().forEach(track => track.stop()); return }
         stream.current = input
         if (input.getAudioTracks().length !== 1) throw new Error(tr('하나의 마이크 입력을 확인해 주세요.'))
         try { await window.morse.activateVoiceCapture(accountUid, target.current) } catch (reason) { report('activate-failed', reason); throw reason }
-        // No bitrate is set: Chromium's AAC encoder refuses 24 kbps at 16 and 48 kHz (EncodingError right after
-        // start, depending on the microphone), and only its own choice works for every input.
-        const next = new MediaRecorder(input, { mimeType: voiceCaptureMime })
-        next.ondataavailable = event => {
-          if (!event.data.size) return
-          size.current += event.data.size
-          if (size.current >= maxVoiceCaptureBytes || chunks.current.length >= 256) { cancel(tr('녹음 크기 한도를 넘었습니다.')); return }
-          chunks.current.push(event.data)
-        }
-        next.onerror = () => { report('recorder-error'); cancel(tr('마이크 녹음 중 오류가 발생했습니다.')) }
         input.getAudioTracks()[0]!.addEventListener('ended', () => { if (phaseRef.current === 'recording') cancel(tr('마이크 입력이 중단되었습니다.')) }, { once: true })
-        recorder.current = next
         started.current = performance.now()
-        next.start(1000); setPhase('recording'); report('recording-started')
+        // Review 11-30 19:3x ①: 64 kbps, or the encoder's own choice where it refuses that at start (voice-capture-format.ts).
+        startVoiceRecorder(input, voiceCaptureMime, {
+          use: next => { recorder.current = next },
+          data: event => {
+            if (!event.data.size) return
+            size.current += event.data.size
+            if (size.current >= maxVoiceCaptureBytes || chunks.current.length >= 256) { cancel(tr('녹음 크기 한도를 넘었습니다.')); return }
+            chunks.current.push(event.data)
+          },
+          error: () => { report('recorder-error'); cancel(tr('마이크 녹음 중 오류가 발생했습니다.')) },
+          step: (step, detail) => report(step, undefined, detail)
+        })
+        setPhase('recording'); report('recording-started')
         timer = setTimeout(() => stop('send'), 60000)
         const context = new AudioContext(), analyser = context.createAnalyser(), samples = new Float32Array(1024)
         analyser.fftSize = samples.length

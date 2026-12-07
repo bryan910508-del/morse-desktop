@@ -2,6 +2,7 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import type { StoryReplyWireFields } from './story-reply-send'
 import type { DiscussionJoinRequest, DiscussionJoinAction, DiscussionJoinSnapshot } from './channel-discussion-join'
+import type { MemberLimits } from './member-limits'
 import type { ChannelJoinDecisionRequest, ChannelJoinDecisionAction, ChannelJoinDecisionSnapshot } from './channel-join-decisions'
 import type { ChannelAccessRequest, ChannelAccessAction, ChannelAccessEditSnapshot } from './channel-access-edit'
 import type { ChannelPhotoBinding, ChannelPhotoUploadRequest, ChannelPhotoUploadAction, ChannelPhotoUploadSnapshot } from './channel-photo-upload'
@@ -10,7 +11,7 @@ import type { Language } from './i18n'
 import type { LeftPlace } from './left-place'
 import type { AuthenticationBridge, AuthenticationSnapshot } from './auth'
 import type { OutgoingSnapshot, PendingDirect } from './delivery'
-import type { ReadCursor, ReadSyncState } from './read-receipts'
+import type { PostReadMark, ReadCursor, ReadSyncState } from './read-receipts'
 import type { MessageActionRequest, MessageActionsSnapshot, ReactionSummary } from './message-actions'
 import type { AttachmentSummary, MediaReady, MediaRequest } from './media'
 import type { AttachmentDraft, AttachmentMode, AttachmentDropMode } from './uploads'
@@ -169,6 +170,10 @@ export interface DialogSummary {
   unreadCount: number
   markedUnread: boolean
   readPositions: Record<string, ReadCursor>
+  // B604 덧 #1: in a channel's discussion room, the channel post read mark this account's unread count reflects
+  // (chats/{id}.channelPostReadAt.{uid} · channelPostReadPostId.{uid}, talky-shared morse-channel-post-read.js
+  // appliedChannelPostReadMark): post copies at or before it were read in the channel and are not unread here.
+  postReadMark?: PostReadMark
   // How far the other people have read what this account sent (outboxReadTill).
   outboxRead: ReadCursor | null
   // A message of mine in this room that did not go, and whether the newest one of mine is still on its way.
@@ -216,6 +221,11 @@ export interface DialogSummary {
   // (row-send-state.ts). Absent on a line the server wrote before it kept them.
   topFromMe?: true
   topMessageId?: string
+  // Backlog #60: who wrote a group's newest message (lastSenderId, which the server writes with every line), and
+  // the name the row puts before the line (session applyNames: «나», the name this account saved, the room's copy), as
+  // tdesktop's HistoryItem::toPreview does for any chat that is not a user's (history_item.cpp:5017-5023).
+  topSenderId?: string
+  topSender?: string
 }
 
 export type MessageKind = 'text' | 'image' | 'video' | 'voice' | 'file' | 'sticker' | 'channelPost' | 'location' | 'event'
@@ -351,6 +361,20 @@ export interface HistorySnapshot extends HistoryPage {
   // B184: the newest message of the window (raw cursor) — where reading further down starts while newerAvailable.
   after?: MessagePosition | null
   focusMessageId?: string
+  // Review 11-25 12:0x: which jump set focusMessageId (HistoryReader's move count) — the same message pressed again is a
+  // new jump the window centres and marks again, as the inquiry room's focus {id, seq} says (channel-inquiries.ts).
+  focusSeq?: number
+  // B610-D: the page is the one kept from this chat's last open (B87), not yet a current snapshot of the listen.
+  kept?: boolean
+  // Self-review 2 #2: this window is the one an unread entry that waited for the network read around its first unread
+  // (#5-D, entry-wait.ts armUnread) — the window opens it under the divider. Any other focus (a search result, a pinned
+  // message, a date, a reply, a notice) has none and is centred and marked.
+  // Review 19:3x ② (B606 #3): 'read' — the page around the read position itself (no first unread in the pages after it);
+  // the room stands there with no divider.
+  entry?: 'unread' | 'read'
+  // Self-review 3 M1: main waits to read around this room's first unread for an unread entry that met no network
+  // (entry-wait.ts armUnread). The window holds reading meanwhile (B617) and lets go once this is gone, however it ended.
+  unreadWait?: true
   // The quotes of the messages still on their way from this device, by the id they answer: read the same way as a
   // sent message's quote, so the bubble shows the same quote before and after the server has it (B46).
   replyQuotes?: Record<string, ReplyPreview>
@@ -471,6 +495,10 @@ export type DesktopEvent =
   | {type:'voice-capture-revoked';id:string}
   | { type: 'background-photo-availability'; available: boolean }
   | { type: 'scroll-phase'; phase: 'momentum' }
+  // Review 11:1x ①: the person went away from the computer or came back (main's reading-idle.ts); reads wait meanwhile.
+  | { type: 'reading-idle'; idle: boolean }
+  // Self-review 6 F6: a menu over the window closed; what reads looks again.
+  | { type: 'reading-resumed' }
   | { type: 'chat-background-changed'; accountUid: string; chatId: string; background: ChatBackgroundRecord }
   | { type: 'forward-progress'; accountUid: string; progress: ForwardProgress }
   // B277 ②: the stories row as main listens to it.
@@ -528,7 +556,8 @@ export interface DesktopBridge {
   removeGroupMember(accountUid: string, request: GroupRemovalRequest): Promise<'done' | 'unconfirmed'>
   closeFriendList(accountUid: string): Promise<string[]>
   setCloseFriend(accountUid: string, peerUid: string, add: boolean): Promise<void>
-  joinChannel(accountUid: string, channelId: string): Promise<'joined' | 'pending' | 'unconfirmed'>
+  memberLimits(accountUid: string): Promise<MemberLimits>
+  joinChannel(accountUid: string, channelId: string): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'unconfirmed'>
   leaveChannel(accountUid: string, channelId: string): Promise<'done' | 'unconfirmed'>
   deleteChannel(accountUid: string, channelId: string): Promise<'done' | 'unconfirmed'>
   storyBar(accountUid: string, peers: string[], force: boolean): Promise<import('./story-bar').StoryBarResult>
@@ -589,6 +618,16 @@ export interface DesktopBridge {
   closeInquiryList(accountUid: string, requestId: string): Promise<void>
   openInquiryThread(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest): Promise<void>
   closeInquiryThread(accountUid: string, requestId: string): Promise<void>
+  inquiryReadView(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest, view: import('./channel-inquiries').InquiryReadView): Promise<void>
+  // Plan 2026-11-15-inquiry-older-pages: the page before the open room's oldest message; its live page again.
+  inquiryOlder(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest): Promise<void>
+  inquiryLatest(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest): Promise<void>
+  inquiryNewer(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest): Promise<void>
+  // Review 14:4x: the open inquiry room's search, as a chat's.
+  searchInquiry(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest, searchId: string, query: string): Promise<SearchSnapshot>
+  moreInquirySearch(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest, searchId: string): Promise<SearchSnapshot>
+  jumpInquirySearch(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest, searchId: string, messageId: string): Promise<void>
+  closeInquirySearch(accountUid: string, request: import('./channel-inquiries').InquiryThreadRequest, searchId: string): Promise<void>
   sendInquiryMessage(accountUid: string, request: import('./channel-inquiries').InquiryTextRequest & { replyToId?: string }): Promise<'queued'>
   pickInquiryPhoto(accountUid: string): Promise<Uint8Array | null>
   sendInquiryPhoto(accountUid: string, request: import('./channel-inquiries').InquiryPhotoRequest, bytes: Uint8Array): Promise<'queued'>
@@ -605,7 +644,7 @@ export interface DesktopBridge {
   sendInquiryVoice(accountUid: string, request: import('./channel-inquiries').InquiryVoiceRequest): Promise<'queued'>
   beginInquiryVoice(accountUid: string, target: import('./channel-inquiries').InquiryVoiceTarget): Promise<import('./voice-capture').VoiceCaptureGrant>
   // A recording step for voice-check.log: a fixed step name and, for a failure, the error's name only.
-  recordVoiceStep(step: { surface: 'chat' | 'inquiry'; step: string; name?: string }): void
+  recordVoiceStep(step: { surface: 'chat' | 'inquiry'; step: string; name?: string; detail?: string }): void
   // A video message: the grant covers the camera too; activation uses the voice grant's own call.
   beginRoundVideo(accountUid: string, target: import('./voice-capture').VoiceCaptureTarget): Promise<import('./voice-capture').VoiceCaptureGrant>
   sendRoundVideo(accountUid: string, request: import('./round-video').RoundVideoSendRequest, bytes: Uint8Array): Promise<void>
@@ -640,7 +679,6 @@ export interface DesktopBridge {
   prepareDiscussionJoin(accountUid: string, request: DiscussionJoinRequest): Promise<void>
   discussionJoinAction(accountUid: string, action: DiscussionJoinAction): Promise<void>
   pickBackgroundPhoto(scope: BackgroundPhotoScope): Promise<{ id: string; bytes: Uint8Array } | null>
-  pickBuiltinBackgroundPhoto(scope: BackgroundPhotoScope): Promise<{ id: string; bytes: Uint8Array } | null>
   prepareBackgroundPhoto(id: string, bytes: Uint8Array): Promise<void>
   releaseBackgroundPhoto(id: string): Promise<void>
   backgroundPhotoURL(scope: BackgroundPhotoScope, id: string): Promise<string>
@@ -951,6 +989,8 @@ export interface DesktopBridge {
   newerHistory(accountUid: string, chatId: string, after: MessagePosition): Promise<HistorySnapshot>
   latestHistory(accountUid: string, chatId: string): Promise<HistorySnapshot>
   closeHistory(accountUid: string, chatId: string, place?: LeftPlace | null): Promise<void>
+  // B598 gap 2 (나-4): the person moved in the room; a notice's message waiting for the network is not gone to.
+  dropEntryWait(accountUid: string, chatId: string): Promise<void>
   leftPlace(accountUid: string, chatId: string): Promise<LeftPlace | null>
   searchMessages(accountUid: string, chatId: string, searchId: string, query: string): Promise<SearchSnapshot>
   moreSearch(accountUid: string, chatId: string, searchId: string): Promise<SearchSnapshot>
@@ -959,8 +999,10 @@ export interface DesktopBridge {
   jumpSearch(accountUid: string, chatId: string, searchId: string, messageId: string): Promise<HistorySnapshot>
   jumpReply(accountUid: string, chatId: string, messageId: string, version: string): Promise<HistorySnapshot>
   jumpDate(accountUid: string, chatId: string, at: number): Promise<HistorySnapshot>
-  jumpUnread(accountUid: string, chatId: string): Promise<HistorySnapshot | null>
-  jumpMessage(accountUid: string, chatId: string, messageId: string): Promise<HistorySnapshot>
+  jumpUnread(accountUid: string, chatId: string): Promise<HistorySnapshot | null | 'wait'>
+  // Review 23:1x (contract R15): 'missing' — the server has no such message; the window says so and enters as it would
+  // with none (an ordinary unread entry), or keeps its screen when the room was open already (B597).
+  jumpMessage(accountUid: string, chatId: string, messageId: string): Promise<HistorySnapshot | 'missing'>
   refreshDialogs(accountUid: string): Promise<void>
   markVisibleRead(accountUid: string, chatId: string, revision: number, messageId: string): Promise<boolean>
   markReactionVisible(accountUid: string, chatId: string, messageId: string): Promise<boolean>
@@ -1084,6 +1126,11 @@ export function positionAt(milliseconds: number, id: string): MessagePosition {
 }
 export function positionMilliseconds(position: MessagePosition): number {
   return position.seconds * 1000 + position.nanoseconds / 1_000_000
+}
+// Self-review 4 D2: the server's millisecond of a position — Timestamp.toMillis() floors the nanoseconds — taken from the
+// parts (the fractional sum rounds 999.999999 ms up into the next millisecond). Read positions are compared in it.
+export function wholeMilliseconds(position: MessagePosition): number {
+  return position.seconds * 1000 + Math.floor(position.nanoseconds / 1_000_000)
 }
 // A document version is its update time, «seconds:nanoseconds» (firestore-values.ts documentVersion); '' is none.
 export function versionNewer(a: string, b: string): boolean {

@@ -51,6 +51,9 @@
    the «Draft:» word apart from the text (lng_dialogs_text_from_wrapped). */
 .dialog-row-preview.draft b { font-weight: 500; color: var(--accent) }
 .dialog-row-preview.typing { color: var(--accent) }
+/* Backlog #60: a group line's «{from}: », in the colour tdesktop gives it (Ui::Text::Colorized, dialogs_message_view.cpp:612). */
+.dialog-row-from { color: var(--accent) }
+.dialog-row.active .dialog-row-from { color: #fff }
 .dialog-row-status { flex: none; display: inline-flex; color: var(--icon-muted) }
 /* iOS failedRed exclamationmark.circle.fill left of the date (B300); the sending clock in the weak text colour. */
 .dialog-row-failed { flex: none; color: var(--danger) }

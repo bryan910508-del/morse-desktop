@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Image as ImageIcon, Sparkles } from 'lucide-react'
+import { Check, Image as ImageIcon } from 'lucide-react'
 import { backgroundPresets, defaultChatBackground, sameBackground, type BackgroundPhotoScope, type ChatBackground } from '../../../shared/chat-background'
 import { desktop, useDesktop } from '../app/store'
 import { controller } from '../app/ui'
@@ -13,7 +13,8 @@ import { tr } from '../../../shared/i18n'
 
 const deviceScope: BackgroundPhotoScope = { kind: 'device' }
 
-// Morse chat background: presets, a device photo or the built-in pattern, with brightness.
+// Morse chat background: presets or a device photo, with brightness. The built-in «Morse 패턴» picture left the app (the
+// user's decision 12-06 18:2x: no maker or rights record).
 // chatId null edits the device default used by chats without their own background.
 function ChatBackgroundBox({ accountUid, chatId, close }: { accountUid: string; chatId: string | null; close(): void }) {
   const device = useDesktop(state => state?.preferences.chatBackground ?? defaultChatBackground)
@@ -33,12 +34,12 @@ function ChatBackgroundBox({ accountUid, chatId, close }: { accountUid: string; 
   const preview = value ?? device
   const photo = value?.preset === 'photo' ? value : null
 
-  async function pick(builtin: boolean): Promise<void> {
+  async function pick(): Promise<void> {
     if (busy) return
     setBusy('photo'); setError('')
     let id: string | null = null, raw: Uint8Array | null = null, bytes: Uint8Array | null = null
     try {
-      const picked = await (builtin ? window.morse.pickBuiltinBackgroundPhoto(scope) : window.morse.pickBackgroundPhoto(scope))
+      const picked = await window.morse.pickBackgroundPhoto(scope)
       if (!picked) return
       id = picked.id; raw = picked.bytes
       bytes = await prepareBackgroundPhoto(raw, new AbortController().signal)
@@ -78,8 +79,7 @@ function ChatBackgroundBox({ accountUid, chatId, close }: { accountUid: string; 
     {chatId && <button type="button" className={`background-inherit${value === null ? ' active' : ''}`} aria-pressed={value === null} disabled={Boolean(busy)} onClick={() => setValue(null)}>
       {value === null && <Check size={16} />}{tr('기기 기본 배경 사용')}</button>}
     <div className="background-photo-actions">
-      <button className="button secondary" disabled={Boolean(busy)} onClick={() => { void pick(false) }}>{busy === 'photo' ? <Spinner size={14} /> : <ImageIcon size={16} />}{tr('내 사진')}</button>
-      <button className="button secondary" disabled={Boolean(busy)} onClick={() => { void pick(true) }}><Sparkles size={16} />{tr('Morse 패턴')}</button>
+      <button className="button secondary" disabled={Boolean(busy)} onClick={() => { void pick() }}>{busy === 'photo' ? <Spinner size={14} /> : <ImageIcon size={16} />}{tr('내 사진')}</button>
     </div>
     {photo && (['positionX', 'positionY'] as const).map(axis => <label key={axis} className="background-slider">
       <span>{axis === 'positionX' ? tr('가로 위치') : tr('세로 위치')}</span>

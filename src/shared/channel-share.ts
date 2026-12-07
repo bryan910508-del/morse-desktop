@@ -1,5 +1,6 @@
 import { identifier, object } from './validation'
 import { tr } from './i18n'
+import { isMorseWebHost } from './text-links'
 export interface ChannelShareRequest { requestId: string; channelId: string; channelVersion: string; post?: { id: string; revision: string } }
 export function channelShareRequest(raw: unknown): ChannelShareRequest {
   const v = object(raw)
@@ -23,11 +24,12 @@ export function publicChannelLinkTarget(raw: unknown): { channelId: string; post
   const text = raw.trim()
   let url: URL
   try { url = new URL(text) } catch { throw new Error(tr('채널 공유 HTTPS 주소를 입력해 주세요.')) }
-  if (url.protocol !== 'https:' || url.hostname !== 'talky-a38c3.web.app' || url.username || url.password || url.port || url.search || url.hash) throw new Error(tr('기존 채널 공유 HTTPS 주소만 열 수 있습니다.'))
+  // Backlog #180: read at either of Morse's hosts; the address made from it stays on the old one (channelShareURL).
+  if (url.protocol !== 'https:' || !isMorseWebHost(url.hostname) || url.username || url.password || url.port || url.search || url.hash) throw new Error(tr('기존 채널 공유 HTTPS 주소만 열 수 있습니다.'))
   const parts = url.pathname.split('/')
   if (parts[1] !== 'channel' || !(parts.length === 3 || (parts.length === 5 && parts[3] === 'post'))) throw new Error(tr('채널 또는 게시물 공유 주소를 입력해 주세요.'))
   const id = identifier(parts[2]), postId = parts.length === 5 ? identifier(parts[4]) : null
-  if (channelShareURL(id, postId ?? undefined) !== text) throw new Error(tr('채널 공유 주소를 변경 없이 입력해 주세요.'))
+  if (channelShareURL(id, postId ?? undefined).replace('https://talky-a38c3.web.app/', `https://${url.hostname}/`) !== text.replace(/^https:\/\/[^/]+\//i, `https://${url.hostname}/`)) throw new Error(tr('채널 공유 주소를 변경 없이 입력해 주세요.'))
   return { channelId: id, postId }
 }
 export function publicChannelLinkRequest(raw: unknown): PublicChannelLinkRequest {
@@ -42,7 +44,7 @@ export function publicSharingLinks(text: string): { urls: string[]; limited: boo
   const urls = new Set<string>()
   if (!text || text.length > 30000) return { urls: [], limited: Boolean(text) }
   let examined = 0
-  for (const match of text.matchAll(/(?:^|\s)(https:\/\/talky-a38c3\.web\.app\/channel\/[^\s]+)/g)) {
+  for (const match of text.matchAll(/(?:^|\s)(https:\/\/(?:talky-a38c3|morsemessenger)\.web\.app\/channel\/[^\s]+)/gi)) {
     if (++examined > 20) return { urls: [...urls], limited: true }
     try { const target = publicChannelLinkTarget(match[1]); urls.add(channelShareURL(target.channelId, target.postId ?? undefined)) } catch { /* Preserve the original body without guessing corrected URLs. */ }
   }

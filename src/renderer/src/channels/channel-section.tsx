@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { takeJoinApprovedLine } from './join-approved-line'
 import { AlignLeft, ArrowLeft, ChevronLeft, ChevronRight, Copy, Film, Globe, Heart, Image as ImageIcon, Images, Info, Layers, Link, Lock, MessageCircle, Pencil, Pin, PinOff, Plus, Send, ShieldOff, Trash2, Users, X, Flag } from 'lucide-react'
 import type { ChannelSummary } from '../../../shared/channels'
+import { channelContentProtected } from '../../../shared/copy-protection'
 import type { ChannelPostsSnapshot, ChannelPostText } from '../../../shared/channel-posts'
 import type { PostDraftRecord, PostDraftVisibility } from '../../../shared/channel-post-drafts'
 import { composingKey } from '../../../shared/shortcuts'
@@ -38,6 +39,7 @@ import { commentCountFor, editView, enqueueChannelOperation, likeView, removedPo
 import type { ChannelOperationItem } from '../../../shared/channel-operations'
 import { roomRestrictedNotice } from '../../../shared/sanctions'
 import { ChannelStoryRing } from './channel-stories'
+import { LinkedText } from '../history/linked-text'
 
 type Result = { outcome: 'saved' | 'rejected' | 'uncertain'; message: string }
 // ChannelDetailView.ViewMode: the pictures as a grid, the writing as cards.
@@ -176,8 +178,8 @@ function showComposeBox(accountUid: string, channelId: string, name: string): vo
   </Box>)
 }
 
-function PostView({ post, comments, name, likes, edit, pinned, onLike, onLikers, onMedia, onComments, onMenu, onEditAgain, onEditDrop }: {
-  post: ChannelPostText; comments: number | null; name: string; likes: { selected: boolean | null; count: number | null }; edit: ChannelOperationItem | null; pinned: boolean
+function PostView({ accountUid, post, comments, name, likes, edit, pinned, onLike, onLikers, onMedia, onComments, onMenu, onEditAgain, onEditDrop }: {
+  accountUid: string; post: ChannelPostText; comments: number | null; name: string; likes: { selected: boolean | null; count: number | null }; edit: ChannelOperationItem | null; pinned: boolean
   onLike(): void; onLikers?(): void; onMedia(index: number): void; onComments(): void; onMenu(point: { x: number; y: number }): void
   onEditAgain?(): void; onEditDrop?(id: string): void
 }) {
@@ -190,6 +192,8 @@ function PostView({ post, comments, name, likes, edit, pinned, onLike, onLikers,
       <span className="channel-post-meta">
         {pinned && <Pin size={12} aria-label={tr('고정됨')} />}
         {post.visibility === 'subscribers' && <Lock size={12} aria-label={tr('구독자 공개')} />}
+        {/* tdesktop history_view_bottom_info.cpp:486-500: «edited» before the time of a changed message. */}
+        {post.edited && <span className="channel-post-edited">{tr('수정됨')}</span>}
         {time !== null && <time dateTime={new Date(time).toISOString()}>{messageTime(time)}</time>}
       </span>
     </div>
@@ -224,7 +228,7 @@ function PostView({ post, comments, name, likes, edit, pinned, onLike, onLikers,
         <MessageCircle size={18} />{comments ? comments.toLocaleString(locale()) : ''}
       </button>
     </div>
-    {text && <p className="channel-post-text selectable">{text}</p>}
+    {text && <p className="channel-post-text selectable"><LinkedText accountUid={accountUid} text={text} /></p>}
     {edit?.state === 'pending' && <p className="channel-post-edit">{tr('수정 중…')}</p>}
     {edit?.state === 'failed' && <p className="channel-post-edit failed" role="alert">
       <span>{tr('수정을 반영하지 못했습니다.')}</span>
@@ -339,6 +343,8 @@ export function ChannelSection({ accountUid, channelId, oneColumn, leftmost }: {
   // MorseChannelPostReadMarks: a post on screen here is read in this channel.
   usePostReads(accountUid, scroller, Boolean(posts?.length))
   const name = channel?.status === 'ready' ? channel.name : tr('채널')
+  // Backlog #80: a channel that is not public is left out of screenshots and its words are not copied (shared/copy-protection.ts).
+  const copyProtected = channelContentProtected(channel?.type)
   // B515: the first time this device opens a channel joined by an approved request, its line shows once (join-approved-line.ts).
   const [approvedLine, setApprovedLine] = useState<string | null>(null)
   const joinedByRequest = channel?.joinedByRequest === true
@@ -427,7 +433,7 @@ export function ChannelSection({ accountUid, channelId, oneColumn, leftmost }: {
     }
     popupMenu.open(point, [
       { label: tr('댓글 보기'), icon: <MessageCircle size={18} />, onSelect: () => openComments(channelId, post.id) },
-      post.text ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(post.text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
+      !copyProtected && post.text ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(post.text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
       sharing && post.visibility === 'public' ? { label: tr('링크 복사'), icon: <Link size={18} />, onSelect: () => {
         void window.morse.copyListedChannelLink(accountUid, { requestId, channelId, channelVersion: sharing.version, post: { id: post.id, revision: post.revision } })
           .then(() => controller.toast(tr('게시물 링크를 복사했습니다.'))).catch(reason => controller.toast(errorText(reason, tr('링크를 복사하지 못했습니다.')), 'error'))
@@ -447,7 +453,7 @@ export function ChannelSection({ accountUid, channelId, oneColumn, leftmost }: {
     ])
   }
 
-  const postCard = (post: ChannelPostText): ReactNode => <PostView post={post} comments={commentCountFor(accountUid, channelId, post.id, post.commentCount)} name={name} likes={likeState(post)} edit={editView(operations, post.id)} pinned={post.id === pinnedId}
+  const postCard = (post: ChannelPostText): ReactNode => <PostView accountUid={accountUid} post={post} comments={commentCountFor(accountUid, channelId, post.id, post.commentCount)} name={name} likes={likeState(post)} edit={editView(operations, post.id)} pinned={post.id === pinnedId}
     onEditAgain={() => editPost(post)} onEditDrop={id => { void window.morse.discardChannelOperation(accountUid, id).catch(() => {}) }}
     onLike={() => toggleLike(post)} onLikers={() => showPostLikers(accountUid, channelId, post.id)} onMedia={index => showChannelMedia(accountUid, channelId, requestId, post, index, name)}
     onComments={() => openComments(channelId, post.id)} onMenu={point => { if (snapshot) openPostMenu(snapshot, post, point) }} />
@@ -474,7 +480,7 @@ export function ChannelSection({ accountUid, channelId, oneColumn, leftmost }: {
     void window.morse.setChannelStoryScreen(accountUid, channelId).catch(() => {})
     return () => { void window.morse.setChannelStoryScreen(accountUid, null).catch(() => {}) }
   }, [accountUid, channelId])
-  return <AvatarScope accountUid={accountUid} enabled surface="channels"><section className="channel-section" aria-label={name}>
+  return <AvatarScope accountUid={accountUid} enabled surface="channels"><section className="channel-section" aria-label={name} data-copy-protected={copyProtected || undefined}>
     <header className={`top-bar${leftmost ? ' leftmost' : ''}`}>
       {oneColumn && <button className="icon-button" aria-label={tr('뒤로')} onClick={() => controller.closeChat()}><ArrowLeft size={20} /></button>}
       {/* B408 S2 (tdesktop: the top bar's userpic shows a peer's stories and opens them): a channel with stories now has its

@@ -23,7 +23,8 @@ test('reaction seen: only the open chat, in a window that may read, for the mess
 })
 
 test('reaction seen: the window asks once the reacted message\'s reactions are on screen and the window has focus', () => {
-  assert.match(visible, /document\.visibilityState === 'visible' && document\.hasFocus\(\)/)
+  // Review 11:1x ①: visible, focused and the person not away (app/reading-window.ts).
+  assert.match(visible, /committed\.current\.history\.status === 'ready' && windowReading\(\)/)
   const body = visible.slice(visible.indexOf('const seeReaction ='), visible.indexOf('// Once per newest message'))
   assert.match(body, /querySelector<HTMLElement>\('\.bubble-reactions'\)/)
   assert.match(body, /reactionPlaceShown\(bounds, visible/)
@@ -46,7 +47,9 @@ test('reaction seen: a covered, hidden or locked window reads nothing', () => {
   assert.equal(reactionSeenAllowed({ ...open, closed: true }), false)
   assert.equal(reactionSeenAllowed({ ...open, ready: false }), false)
   const index = readFileSync('src/main/index.ts', 'utf8')
-  assert.match(index.slice(index.indexOf('function canReadWindow'), index.indexOf('function canReadWindow') + 400), /!screenLocked[\s\S]*isVisible\(\) && mainWindow\.isFocused\(\) && !mainWindow\.isMinimized\(\)/)
+  // Self-review 4 S3: the window's own conditions live in windowInFront; canReadWindow adds «no menu over it».
+  assert.match(index.slice(index.indexOf('function windowInFront'), index.indexOf('function windowInFront') + 400), /!screenLocked[\s\S]*isVisible\(\) && mainWindow\.isFocused\(\) && !mainWindow\.isMinimized\(\)/)
+  assert.match(index, /function canReadWindow\(\): boolean \{\n {2}return markingAsRead\(\{ inFront: windowInFront\(\), menuOpen: contextMenus\.open, idleMs: powerMonitor\.getSystemIdleTime\(\) \* 1000 \}\)\n\}/)
 })
 test('reaction seen: a message off screen, laid over, or not the unseen one reads nothing', () => {
   const visible = { top: 100, bottom: 600, left: 0, right: 800 }, mine = () => true

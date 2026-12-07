@@ -42,9 +42,12 @@ export interface SavedCredential {
   // How this device signed in, for the server's session list (iOS sends the Firebase provider ID).
   provider?: 'apple.com' | 'google.com' | 'qr'
 }
-export type AuthFailureCode = 'unavailable' | 'update-required' | 'app-proof' | 'app-proof-refused' | 'invalid-code' | 'rate-limited' | 'invalid-credential' | 'revoked' | 'network' | 'storage' | 'protocol' | 'cancelled' | 'id-taken' | 'account-limit' | 'saved-account' | 'already-added' | 'device-limit' | 'apple' | 'google' | 'account-exists' | 'stale-identity' | 'banned' | 'qr-disabled' | 'qr-expired' | 'password-needed'
+export type AuthFailureCode = 'unavailable' | 'busy' | 'signing-out' | 'update-required' | 'app-proof' | 'app-proof-refused' | 'invalid-code' | 'rate-limited' | 'invalid-credential' | 'revoked' | 'network' | 'storage' | 'protocol' | 'cancelled' | 'id-taken' | 'account-limit' | 'saved-account' | 'already-added' | 'device-limit' | 'apple' | 'google' | 'account-exists' | 'stale-identity' | 'banned' | 'qr-disabled' | 'qr-expired' | 'password-needed'
 const messages: Record<AuthFailureCode, string> = {
   unavailable: tr('현재 이 버전에서는 계정을 연결할 수 없습니다.'),
+  // Review 11-21 21:4x #3: this account is busy with other sign-in work, or signing out — said as it is.
+  busy: tr('계정 작업이 진행 중이에요. 끝난 뒤 다시 시도해 주세요.'),
+  'signing-out': tr('로그아웃하는 중이에요. 끝난 뒤 다시 시도해 주세요.'),
   // The server needs a newer Morse. What was waiting to go is still here, and goes once it is updated.
   'update-required': tr('최신 버전의 Morse로 업데이트해야 연결할 수 있습니다. 보내지 않은 메시지와 초안은 그대로 있습니다.'),
   'app-proof': tr('보안 확인을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.'),

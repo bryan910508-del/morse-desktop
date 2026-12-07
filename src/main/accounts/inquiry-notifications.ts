@@ -10,7 +10,8 @@ import { alerting, notificationAlerts } from '../../shared/notification-alerts'
 //
 // Only what arrives while the window is running is announced. What was already waiting when the account opened is
 // the unread badge's business, exactly as Data::Session does not re-announce history on connect.
-export interface InquiryNotice { inquiryId: string; channelId: string; title: string; preview: string; at: number; unread: number; fromMe: boolean }
+// silent: the room's newest message was sent silently (the server's `lastMessageIsSilent`; a room without it rings).
+export interface InquiryNotice { inquiryId: string; channelId: string; title: string; preview: string; at: number; unread: number; fromMe: boolean; silent?: boolean }
 export interface InquiryNotificationHost {
   preferences(): Preferences
   locked(): boolean
@@ -78,7 +79,9 @@ export class InquiryNotifications {
     if (!preferences.inAppNotifications && this.host.appActive()) return
     if (this.host.foreground(room.inquiryId)) return
     const alerts = notificationAlerts(preferences)
-    if (alerts.flash) this.host.alert?.()
+    // Review 11:1x D2: a silent message alerts with neither flash nor sound, its banner still shows — as a chat's (D1,
+    // notifications.ts; tdesktop notifications_manager.cpp:458-461).
+    if (alerts.flash && room.silent !== true) this.host.alert?.()
     if (!alerts.show) return
     this.withdraw(room.inquiryId)
     if (this.shown.size >= maxShown) this.withdraw(this.shown.keys().next().value!)
@@ -89,7 +92,7 @@ export class InquiryNotifications {
       chatId: room.inquiryId,
       title: preview ? clean(room.title || tr('1:1 문의'), 80) : 'Morse',
       body: preview ? clean(room.preview || tr('새 메시지가 도착했습니다.'), 240) : tr('새 메시지가 도착했습니다.'),
-      silent: !preferences.notificationSound
+      silent: room.silent === true || !preferences.notificationSound
     }, () => {
       if (this.shown.get(room.inquiryId) !== entry || this.closed || this.dropped()) return
       this.withdraw(room.inquiryId)

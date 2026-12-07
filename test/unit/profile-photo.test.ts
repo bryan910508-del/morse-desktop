@@ -25,7 +25,7 @@ const official = (photo: string, extra: Record<string, unknown> = {}) => profile
   official: { stringValue: 'support' }, ...(photo ? { privacy: { mapValue: { fields: { photo: { stringValue: photo } } } } } : {}), ...extra })
 
 test('the list, the chat header and every avatar show an official account\'s picture to someone who is not its contact', () => {
-  assert.deepEqual(decodePeerProfile(official('everyone'), false), { name: 'Morse', photo: 'gs://morse', mutual: false, official: 'support', photoEveryone: 'gs://morse' })
+  assert.deepEqual(decodePeerProfile(official('everyone'), false), { name: 'Morse', photo: 'gs://morse', mutual: false, official: 'support', photoEveryone: 'gs://morse', userId: '' })
   assert.equal(decodePeerProfile(official(''), false)?.photo, '', 'no rule written: the mutual-contacts rule, as before')
   assert.equal(decodePeerProfile(official('nobody'), true)?.photo, '', 'nobody: hidden even from a mutual contact')
   assert.equal(decodePeerProfile(official('everyone', { accountDeleted: { booleanValue: true } }), false), null, 'a gone account shows nothing')

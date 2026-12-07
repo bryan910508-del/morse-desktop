@@ -7,14 +7,16 @@ export class ChannelMembershipFailure extends Error { constructor(readonly uncer
 // joinMorseChannel / leaveMorseChannel (morse-release-authority.js channelMembership):
 // both run as one transaction keyed by the caller and the channel, so a repeated
 // call observes the same membership instead of adding a second one.
-export async function callChannelMembership(auth: ReadCredentials, name: 'joinMorseChannel' | 'leaveMorseChannel', channelId: string, signal: AbortSignal, validate: () => void): Promise<'joined' | 'pending' | 'left'> {
+// B581 §2 ①: a subscription always goes through; when the channel's discussion is at its cap the answer adds
+// discussion: 'full' — subscribed, but not a member of the discussion ('joined-discussion-full').
+export async function callChannelMembership(auth: ReadCredentials, name: 'joinMorseChannel' | 'leaveMorseChannel', channelId: string, signal: AbortSignal, validate: () => void): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'left'> {
   let result: Record<string, unknown>
   // Only an outcome the request may have caused is uncertain: one that never left, or that the server refused, is not.
   try { result = await callMorseFunction(auth, name, { channelId }, signal, { validate, limit: 64 * 1024 }) }
   catch (error) { throw new ChannelMembershipFailure(error instanceof MorseCallableFailure && error.uncertain) }
   if (result.ok !== true || result.channelId !== channelId) throw new ChannelMembershipFailure(true)
   if (name === 'leaveMorseChannel') return 'left'
-  if (result.status === 'joined') return 'joined'
+  if (result.status === 'joined') return result.discussion === 'full' ? 'joined-discussion-full' : 'joined'
   if (result.status === 'pending') return 'pending'
   throw new ChannelMembershipFailure(true)
 }

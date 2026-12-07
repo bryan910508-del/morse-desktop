@@ -8,6 +8,8 @@ export interface ChannelPostText {
   pinFlag: import('./channel-post-pins').ChannelPostPinFlag
   own: boolean
   editableText: string | null
+  // The post was changed after it went out (its `editedAt`), written «수정됨» beside its time as Telegram writes «edited».
+  edited: boolean
   likes: import('./channel-post-like').ChannelPostLikes
   visibility: 'public' | 'subscribers'; id: string; revision: string; mediaCount: number; media: ChannelPostMediaItem[]; position: MessagePosition; text: string; hasMedia: boolean; pinned: boolean; likeCount: number | null; commentCount: number | null
 }

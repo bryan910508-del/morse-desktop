@@ -1,7 +1,7 @@
 import { createElement, useSyncExternalStore } from 'react'
 import { Languages } from 'lucide-react'
 import type { ChatMessage } from '../../../shared/model'
-import { menuTranslatable, serverTranslationBatch, translationAvailable, translationMessage, type TranslationResult, type TranslationRoute } from '../../../shared/translation'
+import { menuTranslatable, serverTranslationBatch, translationAvailable, translationMessage, translationText, type TranslationResult, type TranslationRoute } from '../../../shared/translation'
 import type { MenuEntry } from '../ui/popup-menu'
 import { controller } from './ui'
 import { tr } from '../../../shared/i18n'
@@ -56,7 +56,7 @@ function settle(key: string, source: string, result: TranslationResult): { manua
 }
 
 async function run(accountUid: string, chatId: string, message: ChatMessage, manual: boolean): Promise<void> {
-  const key = keyOf(accountUid, chatId, message.id), source = message.text
+  const key = keyOf(accountUid, chatId, message.id), source = translationText(message)
   const previous = states.get(key)
   if (previous && previous.source === source) {
     if (manual && !previous.manual) { states.set(key, { ...previous, manual: true }); emit() }
@@ -74,7 +74,7 @@ async function run(accountUid: string, chatId: string, message: ChatMessage, man
 // Message menu «번역»: translate, or show the original again when the translation is on screen.
 export function toggleTranslation(accountUid: string, chatId: string, message: ChatMessage, auto: boolean): Promise<void> {
   const key = keyOf(accountUid, chatId, message.id)
-  if (translationShown(accountUid, chatId, message.id, message.text, auto)) {
+  if (translationShown(accountUid, chatId, message.id, translationText(message), auto)) {
     states.delete(key); dismissed.add(key); emit()
     return Promise.resolve()
   }
@@ -93,7 +93,7 @@ export function toggleTranslation(accountUid: string, chatId: string, message: C
 export function translationMenuEntry(accountUid: string, room: string, message: ChatMessage, roomKind: string | undefined,
   route: TranslationRoute | undefined, auto: boolean): MenuEntry {
   if (!menuTranslatable(message, roomKind) || !translationAvailable(route)) return null
-  const shown = translationShown(accountUid, room, message.id, message.text, auto)
+  const shown = translationShown(accountUid, room, message.id, translationText(message), auto)
   if (!shown && !translationOffered(accountUid, room, message, route)) return null
   return { label: shown ? tr('원문 보기') : tr('번역'), icon: createElement(Languages, { size: 18 }), onSelect: () => { void toggleTranslation(accountUid, room, message, auto) } }
 }
@@ -103,7 +103,7 @@ const maxGateAnswers = 2000
 function translationOffered(accountUid: string, room: string, message: ChatMessage, route: TranslationRoute | undefined): boolean {
   if (route === 'server') return true
   const answer = gateAnswers.get(keyOf(accountUid, room, message.id))
-  if (answer?.source === message.text) return answer.differs
+  if (answer?.source === translationText(message)) return answer.differs
   learnTranslationGates(accountUid, room, [message], undefined, route)
   return false
 }
@@ -112,7 +112,7 @@ export function learnTranslationGates(accountUid: string, room: string, messages
   if (route !== 'device') return
   for (const message of messages) {
     if (!menuTranslatable(message, roomKind)) continue
-    const key = keyOf(accountUid, room, message.id), source = message.text
+    const key = keyOf(accountUid, room, message.id), source = translationText(message)
     if (gateAnswers.get(key)?.source === source || gateAsking.has(key)) continue
     gateAsking.add(key)
     queue.push(async () => {
@@ -141,7 +141,7 @@ export function autoTranslate(accountUid: string, chatId: string, messages: Chat
   if (server) { autoTranslateOnServer(accountUid, chatId, messages); return }
   for (const message of messages) {
     const key = keyOf(accountUid, chatId, message.id)
-    if (dismissed.has(key) || skipped.has(key) || queued.has(key) || states.get(key)?.source === message.text) continue
+    if (dismissed.has(key) || skipped.has(key) || queued.has(key) || states.get(key)?.source === translationText(message)) continue
     queued.add(key)
     queue.push(async () => {
       try {
@@ -158,10 +158,10 @@ function autoTranslateOnServer(accountUid: string, chatId: string, messages: Cha
   if (limitedRooms.has(room)) return
   const fresh = messages.filter(message => {
     const key = keyOf(accountUid, chatId, message.id)
-    return !dismissed.has(key) && !skipped.has(key) && !queued.has(key) && states.get(key)?.source !== message.text
+    return !dismissed.has(key) && !skipped.has(key) && !queued.has(key) && states.get(key)?.source !== translationText(message)
   })
   for (let start = 0; start < fresh.length; start += serverTranslationBatch) {
-    const batch = fresh.slice(start, start + serverTranslationBatch).map(message => ({ id: message.id, key: keyOf(accountUid, chatId, message.id), source: message.text }))
+    const batch = fresh.slice(start, start + serverTranslationBatch).map(message => ({ id: message.id, key: keyOf(accountUid, chatId, message.id), source: translationText(message) }))
     for (const item of batch) { queued.add(item.key); states.set(item.key, { status: 'loading', manual: false, source: item.source }) }
     emit()
     queue.push(async () => {

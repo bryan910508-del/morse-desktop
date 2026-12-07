@@ -1,18 +1,20 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fieldHeight } from '../history/field-height'
 import { EndFollower } from '../history/keep-bottom'
-import { ArrowDown, ArrowLeft, CheckCheck, CircleAlert, Clock, Clock3, Copy, Download, EllipsisVertical, File as FileIcon, Film, Flag, Forward, Image as ImageIcon, Mic, Pencil, Pin, PinOff, Plus, Reply, RotateCcw, Send, Smile, Star, Timer, Trash2, UserPlus, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, CheckCheck, CircleAlert, Clock, Clock3, Copy, Download, EllipsisVertical, File as FileIcon, Film, Flag, Forward, Image as ImageIcon, Mic, Pencil, Pin, PinOff, Plus, Reply, RotateCcw, Search, Send, Smile, Star, Timer, Trash2, UserPlus, X } from 'lucide-react'
 import { inquiryChatMessage, inquiryQueueChatId, maxInquiryText, ownedChannelDiscussion, type InquiryMessageItem } from '../../../shared/channel-inquiries'
 import type { ChatMessage } from '../../../shared/model'
-import { readCovers, readCursor } from '../../../shared/read-receipts'
-import { canForwardMessage } from '../../../shared/forward'
+import { readCovers, readCursor, type ReadCursor } from '../../../shared/read-receipts'
+import { inquiryBarAfterOpen, inquiryBarAtEntry, inquiryFirstUnread, inquiryNewestPlace, type InquiryBar } from './inquiry-entry'
+import { placeOnTop, placeShift, type KeptPlace } from './inquiry-place'
+import { canForwardMessage, forwardedCopy } from '../../../shared/forward'
 import { maxForwardMessages } from '../../../shared/forward-batch'
 import { showShareBox } from '../boxes/share-box'
 import { prepareChannelPostPhoto } from '../photos/prepare-channel-post-photo'
 import { composingKey } from '../../../shared/shortcuts'
 import { useDesktop } from '../app/store'
-import { controller } from '../app/ui'
-import { dialogTime, errorText, messageTime, positionTime, sameDay, serviceDate } from '../app/format'
+import { controller, useUi } from '../app/ui'
+import { dialogTime, errorText, messageTime, positionTime, sameDay, serviceDate, unreadCounterText } from '../app/format'
 import { copyText } from '../app/clipboard'
 import { trackWrite } from '../app/drafts'
 import { Spinner, TextField } from '../ui/controls'
@@ -43,6 +45,7 @@ import { showsRecordButton } from '../history/record-availability'
 import { RoundVideoRecorder, type RoundVideoTarget } from '../history/round-video-record'
 import { useInquiryPending, useInquirySendState, type PendingEntry } from './inquiry-sends'
 import { tr } from '../../../shared/i18n'
+import { windowReading } from '../app/reading-window'
 const noScheduled: DeferredItem[] = []
 
 function InquiryList({ accountUid, channelId }: { accountUid: string; channelId: string }) {
@@ -60,7 +63,7 @@ function InquiryList({ accountUid, channelId }: { accountUid: string; channelId:
     <span className="inquiry-row-body">
       <span className="inquiry-row-line"><strong className="ellipsis">{tr('토론방')}</strong><time>{discussion.topCleared ? '' : dialogTime(positionTime(discussion.top))}</time></span>
       <span className="inquiry-row-line"><span className="inquiry-row-preview ellipsis">{discussion.preview || tr('메시지 없음')}</span>
-        {discussion.unreadCount > 0 && <span className="inquiry-row-badge">{discussion.unreadCount > 999 ? '999+' : discussion.unreadCount}</span>}</span>
+        {discussion.unreadCount > 0 && <span className="inquiry-row-badge">{unreadCounterText(discussion.unreadCount)}</span>}</span>
     </span>
   </button> : null
   if (!list || (list.status === 'loading' && !list.items.length)) return room ? <div className="inquiry-list">{room}</div> : <div className="empty-state"><Spinner size={22} /></div>
@@ -82,7 +85,7 @@ function InquiryListRow({ accountUid, channelId, item }: { accountUid: string; c
         {sends.failed && <CircleAlert size={14} className="dialog-row-failed" aria-label={tr('보내지 못한 메시지가 있습니다')} />}<time>{item.cleared ? '' : dialogTime(item.lastMessageAt)}</time></span>
       <span className="inquiry-row-line"><span className="inquiry-row-preview ellipsis">{item.lastMessage || tr('메시지')}</span>
         {sends.sending && <Clock3 size={12} className="dialog-row-sending" aria-label={tr('보내는 중')} />}
-        {item.unread > 0 && <span className="inquiry-row-badge">{item.unread > 999 ? '999+' : item.unread}</span>}</span>
+        {item.unread > 0 && <span className="inquiry-row-badge">{unreadCounterText(item.unread)}</span>}</span>
     </span>
   </button>
 }
@@ -154,9 +157,174 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   // place with «최근 메시지로 이동». The newest message is watched rather than the count: the room keeps its newest 300
   // (channel-inquiries.ts), so past that a new message leaves the count as it was.
   const follower = useRef(new EndFollower()).current
+  follower.reaches(!thread?.newerAvailable)
   const [away, setAway] = useState(false)
   const newest = items.at(-1)?.id ?? null, shown = items.length > 0 || waiting.length > 0
+  // Review 16:1x (inquiry-entry.ts): decided once, on the first page of this open — the first unread under its bar, or
+  // the end. Before the follower below, so the room stands there and the follower knows it is not at its end.
+  const entry = useRef<{ id: string | null; placed: boolean } | null>(null)
+  // Self-review 6 F5: decided on the first ready page even when it is empty — a message that comes while the room is open
+  // is not its entry.
+  // Plan 2026-11-15-inquiry-older-pages S2: a room waiting for the page around its first unread decides on that page;
+  // one whose first unread could not be read opens at its end.
+  const shownReady = ready && !thread?.entryWait
+  if (entry.current === null && shownReady && thread) entry.current = { id: !thread.entryEnd && thread.unread > 0 && items.length ? inquiryFirstUnread(items, thread.readTill, thread.unread, !thread.newerAvailable) : null, placed: false }
+  // Review 08:1x (reports/desktop/2026-11-16-around-fail.md §3): a room that opened at its end because its first unread
+  // could not be read finds it once it is live again (main entryFound) — it stands there under its bar, as an unread entry
+  // opens (a chat's #5-D late openAt).
+  const foundSeq = useRef(0)
+  let refound = false
+  if (thread?.entryFound && thread.entryFound.seq !== foundSeq.current && shownReady) {
+    foundSeq.current = thread.entryFound.seq
+    entry.current = { id: thread.entryFound.id, placed: false }
+    refound = true
+  }
+  const unreadEntryId = entry.current?.id ?? null
+  // Review 22:4x (inquiry-entry.ts inquiryBarAfterOpen): after that, a room with no bar puts one over the first message that
+  // comes while it is not read — the window behind or under a layer, or the list away from its end — as tdesktop's sublist
+  // does; one read at its end in front gets none. The window's place is the follower's before this change is laid out.
+  // B621 L6: a layer over the room (a viewer, a dialog) — tdesktop marks nothing read while one is shown (MainWindow::
+  // markingAsRead, !_layer), as a chat does (visibleReadEnabled layers).
+  const layers = useUi(state => state.layers.length)
+  // Self-review 9 F1: what is new comes after the room's newest at its open — the first ready page (the live page) even
+  // when the room then waits for the page around its first unread, whose own newest is older.
+  const openedAt = useRef<ReadCursor | null | undefined>(undefined)
+  if (openedAt.current === undefined && ready && thread) openedAt.current = inquiryNewestPlace(items)
+  const bar = useRef<InquiryBar | null>(null)
+  // Review 12:1x P2: a room stood at its read position (entryFound read) has no bar there; what comes after its open may get one.
+  if (refound) bar.current = thread?.entryFound?.read ? inquiryBarAtEntry(null, items, openedAt.current ?? null) : null
+  if (bar.current === null && entry.current) bar.current = inquiryBarAtEntry(entry.current.id, items, openedAt.current ?? null)
+  // Self-review 16 F3: not while main still decides where the room's first unread is (its end shown, held 'waiting' or
+  // 'network') — a bar put over a message that came meanwhile moved to the first unread once found, or went and came back
+  // with the read position's entry. The first bar of the visit is the found one.
+  const deciding = thread?.entryHeld === 'waiting' || thread?.entryHeld === 'network'
+  if (bar.current && shownReady && thread && !deciding) {
+    // Review 11:1x ①: a person away from the computer is not reading (markingAsRead's !isIdle) — what comes meanwhile is
+    // under the bar. The view below is still given while away, as under a menu: main keeps it and reads with it once back.
+    const reading = follower.following && !thread.newerAvailable && layers === 0 && windowReading()
+    bar.current = inquiryBarAfterOpen(bar.current, items, thread.readTill, reading, !thread.newerAvailable)
+  }
+  const barId = bar.current?.id ?? null
+  useLayoutEffect(() => {
+    const element = list.current, at = entry.current
+    if (!element || !at || at.placed || !at.id) return
+    const row = [...element.querySelectorAll<HTMLElement>('[data-inquiry-message]')].find(item => item.dataset.inquiryMessage === at.id)
+    if (!row) return
+    at.placed = true
+    element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top
+    setAway(follower.scrolled(element) > 480)
+  }, [newest, unreadEntryId])
+  // Self-review 6 F2 (inquiry-place.ts): the place the room is read at, kept while its rows are away (a lock, a user
+  // switch, a failed watch) and stood at again when they return — before the follower below.
+  const rowsShown = Boolean(thread) && !(thread!.status === 'loading' && !items.length) && thread!.status !== 'error' && !thread!.entryWait && shown
+  const rowsShownNow = useRef(rowsShown); rowsShownNow.current = rowsShown
+  const keptPlace = useRef<KeptPlace | null>(null), rowsWere = useRef(false), rowsLost = useRef(false)
+  useLayoutEffect(() => {
+    const element = list.current
+    if (!rowsShown) { if (rowsWere.current) rowsLost.current = true; rowsWere.current = false; return }
+    rowsWere.current = true
+    if (!element || !rowsLost.current) return
+    rowsLost.current = false
+    const place = keptPlace.current
+    // Kept at its end, it goes back there with the follower.
+    const row = place && [...element.querySelectorAll<HTMLElement>('[data-inquiry-message]')].find(item => item.dataset.inquiryMessage === place.id)
+    if (!place || !row) return
+    element.scrollTop += placeShift(place, row.getBoundingClientRect().top, element.getBoundingClientRect().top)
+    setAway(follower.scrolled(element) > 480)
+  }, [rowsShown])
+  // Plan 2026-11-15-inquiry-older-pages S1: the page before the room's oldest message, read within 400 px of the top as a
+  // chat reads up (history-widget.tsx loadOlder; tdesktop ListWidget::checkMoveToOtherViewer preloads within two screens).
+  // The rows that come in above leave the top row where it was (tdesktop refreshRows → saveScrollState ·
+  // restoreScrollState, history_view_list_widget.cpp:815-829 · :1383-1406).
+  const onTop = useRef<KeptPlace | null>(null), paging = useRef(false), prepending = useRef(false)
+  // S2: the page after the room's newest message in a window that does not reach it, read within a screen of its bottom
+  // (tdesktop loadAfter; a chat's loadNewer). It is added below with the view kept where it is.
+  const loadNewer = (): void => {
+    if (paging.current || !thread?.newerAvailable || thread.status !== 'ready' || thread.entryWait) return
+    paging.current = true
+    void window.morse.inquiryNewer(accountUid, { requestId, inquiryId })
+      .catch(reason => controller.toast(errorText(reason, tr('다음 메시지를 불러오지 못했습니다.')), 'error'))
+      .finally(() => { paging.current = false })
+  }
+  const loadOlder = (): void => {
+    if (paging.current || !thread?.hasMore || thread.status !== 'ready' || thread.entryWait) return
+    paging.current = true; prepending.current = true
+    void window.morse.inquiryOlder(accountUid, { requestId, inquiryId })
+      .catch(reason => { prepending.current = false; controller.toast(errorText(reason, tr('이전 메시지를 불러오지 못했습니다.')), 'error') })
+      .finally(() => { paging.current = false })
+  }
+  const oldest = items[0]?.id ?? null
+  useLayoutEffect(() => {
+    const element = list.current, above = onTop.current
+    if (!element || !prepending.current) return
+    prepending.current = false
+    const row = above && [...element.querySelectorAll<HTMLElement>('[data-inquiry-message]')].find(item => item.dataset.inquiryMessage === above.id)
+    if (!above || !row) return
+    element.scrollTop += placeShift(above, row.getBoundingClientRect().top, element.getBoundingClientRect().top)
+  }, [oldest])
+  const onListScroll = (): void => {
+    const element = list.current
+    // No rows on screen (the spinner, a notice): the scroll clamping to 0 is not where the room is read.
+    if (!element || !rowsShownNow.current) return
+    const distance = follower.scrolled(element)
+    setAway(distance > 480)
+    const place = placeOnTop([...element.querySelectorAll<HTMLElement>('[data-inquiry-message]')].map(row => {
+      const box = row.getBoundingClientRect()
+      return { id: row.dataset.inquiryMessage ?? '', top: box.top, bottom: box.bottom }
+    }), element.getBoundingClientRect().top)
+    keptPlace.current = distance < 80 ? null : place
+    onTop.current = place
+    if (element.scrollTop < 400) void loadOlder()
+    else if (distance < element.clientHeight) void loadNewer()
+  }
   useLayoutEffect(() => { const element = list.current; if (element) follower.changed(element, waiting.length) }, [newest, waiting.length])
+  // Self-review 9 P3 (review 17:4x ④): read down to the room's newest (newer()), the end is reached with no scroll — where the
+  // list is read is looked at again, so a message that comes next to a room read at its end follows it without a bar.
+  const reachedEnd = !thread?.newerAvailable
+  useLayoutEffect(() => { const element = list.current; if (element && reachedEnd && rowsShownNow.current) setAway(follower.scrolled(element) > 480) }, [reachedEnd])
+  // Review 14:4x: a search result opened here (main read around it if the window did not hold it) stands in the middle of
+  // the list and is marked for a moment, as a chat's search result is (focusMessageId); after the follower, so a window
+  // that reached the newest is not taken back to its end.
+  const [focused, setFocused] = useState<string | null>(null)
+  const focus = thread?.focus
+  useLayoutEffect(() => {
+    const element = list.current
+    if (!element || !focus) return
+    const row = [...element.querySelectorAll<HTMLElement>('[data-inquiry-message]')].find(item => item.dataset.inquiryMessage === focus.id)
+    if (!row) return
+    if (entry.current) entry.current.placed = true
+    row.scrollIntoView({ block: 'center' })
+    setAway(follower.scrolled(element) > 480)
+    setFocused(focus.id)
+    const timer = setTimeout(() => setFocused(current => current === focus.id ? null : current), 1600)
+    return () => clearTimeout(timer)
+  }, [focus?.seq])
+  // S2: a message sent from a window that does not reach the newest takes the room to its end, where it goes (tdesktop
+  // showAtEnd on a send).
+  const sentCount = useRef(waiting.length)
+  useEffect(() => {
+    if (waiting.length > sentCount.current && thread?.newerAvailable) toLatest()
+    sentCount.current = waiting.length
+  }, [waiting.length])
+  // Self-review 7 R2 (review 15:3x): «최근 메시지로 이동» or a send from such a window goes to the room's end — once the
+  // live page is here, the room stands at its bottom (tdesktop showAtEnd: around the end, read again, then at the end).
+  // The view's own scroll in between is not «at the end» (followsBottom with newerAvailable), so the room keeps the request.
+  const toEnd = useRef(false)
+  // Review 08:4x (as Android's ↓): ↓ is the person choosing the room's end — a room holding its reading lets it go (main
+  // latest; at the live page already, said as the person's input at its end).
+  const goDown = (): void => {
+    const element = list.current
+    if (thread?.newerAvailable) toLatest()
+    else if (thread?.entryHeld) void window.morse.inquiryReadView(accountUid, { requestId, inquiryId }, { seenId: null, atBottom: true, person: true }).catch(() => {})
+    if (element) follower.toBottom(element)
+  }
+  const toLatest = (): void => { toEnd.current = true; void window.morse.inquiryLatest(accountUid, { requestId, inquiryId }).catch(() => { toEnd.current = false }) }
+  useLayoutEffect(() => {
+    const element = list.current
+    if (!toEnd.current || thread?.newerAvailable || !element) return
+    toEnd.current = false
+    follower.toBottom(element); setAway(false)
+  }, [thread?.newerAvailable, newest])
   useLayoutEffect(() => {
     const element = list.current, inner = element?.querySelector<HTMLElement>('.inquiry-inner')
     if (!element || !inner) return
@@ -164,6 +332,99 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     observer.observe(inner)
     return () => observer.disconnect()
   }, [shown])
+  // B618 (reports/desktop/2026-11-13-b615-crosscheck.md F2): the room says what it shows — the lowest message from the
+  // other side whose bubble bottom is on screen in the focused window, and whether it is at its end — and main reads it to
+  // that (inquiryReadTarget), as a chat's visible-read does. Read further up, a message that arrives is not read.
+  const shownItems = useRef(items); shownItems.current = items
+  const newerNow = useRef(false); newerNow.current = Boolean(thread?.newerAvailable)
+  // Review 08:1x (Q1): while main holds the room's reading (entryHeld), the person's own input is said — going down at its
+  // end (a wheel, a key or a drag that ends there, or one more step down while there) lets the hold go; any other move
+  // means the room is not taken to its first unread again. Once each.
+  const readHeld = thread?.entryHeld ?? null
+  useEffect(() => {
+    const element = list.current
+    if (!element || !readHeld || !shownReady) return
+    let input = 0, pressing = false, released = false, moved = readHeld === 'other'
+    const atEnd = (): boolean => !newerNow.current && element.scrollHeight - element.scrollTop - element.clientHeight <= 80
+    const say = (end: boolean): void => {
+      if (end ? released : moved) return
+      // Self-review 10 F1: letting go reads — main drops it from a window not in front, so it is not spent there.
+      if (end && (!document.hasFocus() || document.visibilityState !== 'visible')) return
+      if (end) released = true; else moved = true
+      void window.morse.inquiryReadView(accountUid, { requestId, inquiryId }, { seenId: null, atBottom: end, person: true }).catch(() => { if (end) released = false; else moved = false })
+    }
+    const wheel = (event: WheelEvent): void => { input = performance.now(); if (event.deltaY > 0 && atEnd()) say(true); else if (event.deltaY < 0) say(false) }
+    const key = (event: KeyboardEvent): void => {
+      input = performance.now()
+      if (['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) && atEnd()) say(true)
+      else if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) say(false)
+    }
+    // A press on the list itself is on its scroll bar (rows cover the rest); a touch drags it. Self-review 10 F5: the drag
+    // counts for as long as it is held, however long.
+    const press = (event: Event): void => { if (event.type === 'touchstart' || event.target === element) { input = performance.now(); pressing = true } }
+    const lift = (): void => { if (pressing) { pressing = false; input = performance.now() } }
+    const scroll = (): void => { if (pressing || performance.now() - input < 500) say(atEnd()) }
+    element.addEventListener('wheel', wheel, { passive: true }); element.addEventListener('keydown', key)
+    element.addEventListener('pointerdown', press, { passive: true }); element.addEventListener('touchstart', press, { passive: true })
+    element.addEventListener('scroll', scroll, { passive: true })
+    window.addEventListener('pointerup', lift); window.addEventListener('pointercancel', lift); window.addEventListener('touchend', lift); window.addEventListener('touchcancel', lift)
+    return () => {
+      element.removeEventListener('wheel', wheel); element.removeEventListener('keydown', key)
+      element.removeEventListener('pointerdown', press); element.removeEventListener('touchstart', press)
+      element.removeEventListener('scroll', scroll)
+      window.removeEventListener('pointerup', lift); window.removeEventListener('pointercancel', lift); window.removeEventListener('touchend', lift); window.removeEventListener('touchcancel', lift)
+    }
+  }, [accountUid, requestId, inquiryId, readHeld, shownReady])
+  // B621 L6: `layers` (above) — nothing is read under a layer.
+  useEffect(() => {
+    const element = list.current
+    if (!element || !shownReady) return
+    let sent = '', frame = 0
+    const look = (): void => {
+      // Self-review 3 M2: main lets the view go when the window stops being one to read in; it is given again on focus.
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) sent = ''
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        if (document.visibilityState !== 'visible' || !document.hasFocus() || element.clientHeight <= 0) return
+        const box = element.getBoundingClientRect(), top = Math.max(0, box.top), bottom = Math.min(window.innerHeight, box.bottom)
+        if (bottom <= top) return
+        const byId = new Map(shownItems.current.map(item => [item.id, item]))
+        // B621 L6: under a layer the room shows nothing — no message seen, not at its end.
+        const covered = layers > 0
+        let seen: InquiryMessageItem | null = null
+        if (!covered) for (const row of element.querySelectorAll<HTMLElement>('[data-inquiry-message]')) {
+          const item = byId.get(row.dataset.inquiryMessage ?? ''), bubble = row.querySelector<HTMLElement>('.bubble')
+          // Review 18:1x (가): this side's own messages too (main inquiryReadTarget); a row on its way is not in `items`.
+          if (!item || item.system || !bubble) continue
+          const bounds = bubble.getBoundingClientRect()
+          if (bounds.height <= 0 || bounds.bottom > bottom || bounds.bottom <= top + 1) continue
+          const left = Math.max(box.left, bounds.left, 0), right = Math.min(box.right, bounds.right, window.innerWidth)
+          if (right <= left) continue
+          const hit = document.elementFromPoint((left + right) / 2, bounds.bottom - 2)
+          if (!hit || !bubble.contains(hit)) continue
+          // Self-review 4 D2: the server's order — whole milliseconds, then the id (the room's rows are in it).
+          if (!seen || Math.floor(item.createdAt ?? 0) >= Math.floor(seen.createdAt ?? 0)) seen = item
+        }
+        // S2: a window that does not reach the newest is not at the room's end.
+        const atBottom = !covered && !newerNow.current && element.scrollHeight - element.scrollTop - element.clientHeight <= 80
+        const key = `${seen?.id ?? ''}|${atBottom}`
+        if (key === sent) return
+        sent = key
+        void window.morse.inquiryReadView(accountUid, { requestId, inquiryId }, { seenId: seen?.id ?? null, atBottom }).catch(() => { sent = '' })
+      })
+    }
+    const resize = new ResizeObserver(look)
+    resize.observe(element)
+    element.addEventListener('scroll', look, { passive: true })
+    const forget = (): void => { sent = '' }
+    window.addEventListener('focus', look); window.addEventListener('blur', forget); document.addEventListener('visibilitychange', look)
+    look()
+    return () => {
+      cancelAnimationFrame(frame); resize.disconnect(); element.removeEventListener('scroll', look)
+      window.removeEventListener('focus', look); window.removeEventListener('blur', forget); document.removeEventListener('visibilitychange', look)
+    }
+    // B621 L5 · L6: a message gone (the one seen may be) or a layer opened or closed — look again at once.
+  }, [accountUid, requestId, inquiryId, shownReady, newest, items.length, layers])
   useLayoutEffect(() => {
     const element = field.current
     if (!element) return
@@ -403,7 +664,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
       ready && canForwardMessage(message) ? { label: tr('전달'), icon: <Forward size={18} />, onSelect: () => showShareBox(accountUid, [message], { kind: 'inquiry', inquiryId }) } : null,
       !item.system && ready ? { label: tr('답장'), icon: <Reply size={18} />, onSelect: () => beginReply(item) } : null,
       !item.system && ready ? { label: tr('선택'), icon: <CheckCheck size={18} />, onSelect: () => toggleSelected(item) } : null,
-      item.own && item.kind === 'text' && ready ? { label: tr('수정'), icon: <Pencil size={18} />, onSelect: () => edit(item) } : null,
+      item.own && item.kind === 'text' && !forwardedCopy(item) && ready ? { label: tr('수정'), icon: <Pencil size={18} />, onSelect: () => edit(item) } : null,
       !item.system && ready ? 'separator' : null,
       !item.system && ready ? { label: tr('삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void remove([item]) } } : null
     ], { header: !item.system && ready ? <ReactionStrip accountUid={accountUid} mine={(reacting[item.id]?.reactions ?? item.reactions ?? []).filter(entry => entry.selected).map(entry => entry.emoji)}
@@ -445,6 +706,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
           <span className="top-bar-title"><strong className="ellipsis">{thread?.title || tr('1:1 문의')}</strong><span className="ellipsis">{tr('채널 정보')}</span></span>
         </button>}
       <button className="icon-button" aria-label={tr('더 보기')} disabled={!ready} onClick={event => popupMenu.open(pointFor(event, event.currentTarget), [
+        // Review 14:4x: the room's own search, beside it as a chat's (history-widget.tsx «대화 안 검색»).
+        { label: tr('대화 안 검색'), icon: <Search size={18} />, onSelect: () => controller.searchInquiry(channelId, inquiryId) },
         { label: thread?.autoDeleteSeconds ? autoDeleteSummary(thread.autoDeleteSeconds) : tr('자동 삭제'), icon: <Timer size={18} />,
           onSelect: () => showInquiryAutoDeleteBox(accountUid, { requestId, inquiryId }, { seconds: thread?.autoDeleteSeconds ?? 0 }) },
         'separator',
@@ -464,8 +727,10 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
       </span>
     </button>}
     <div className="inquiry-list-area">
-    <div ref={list} className="channel-comments-list inquiry-messages" onScroll={() => { const element = list.current; if (element) setAway(follower.scrolled(element) > 480) }}>
-      {!thread || (thread.status === 'loading' && !items.length) ? <div className="empty-state"><Spinner size={22} /></div>
+    {/* Self-review 10 P1 (review 19:0x ②): focusable as a chat's list is (history-scroll), so a key that moves it reaches the
+        room's own input (PageDown · End · arrows), as tdesktop's keys scroll the history (history_widget.cpp:9263-9270). */}
+    <div ref={list} className="channel-comments-list inquiry-messages" onScroll={onListScroll} tabIndex={-1}>
+      {!thread || (thread.status === 'loading' && !items.length) || thread.entryWait ? <div className="empty-state"><Spinner size={22} /></div>
         : thread.status === 'error' ? <div className="empty-state">{thread.message || tr('문의를 열지 못했습니다.')}</div>
           : !items.length && !waiting.length ? <div className="empty-state">{thread.role === 'subscriber' ? tr('채널 운영자에게 궁금한 점을 남겨 보세요.') : tr('아직 메시지가 없습니다.')}</div>
             : <div className="inquiry-inner">
@@ -474,8 +739,9 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
                   (historyEntries — B409-4: one that failed keeps its place, those on their way are last). */}
               {ordered.map(entry => { if (entry.kind === 'message') { const { item, message, layout } = rowById.get(entry.key)!; return <div key={item.id} className="history-row inquiry-thread-row" data-inquiry-message={item.id}>
                 {layout.date && <div className="history-date"><span className="service-pill">{serviceDate(item.createdAt ?? 0)}</span></div>}
+                {barId === item.id && <div className="history-unread-bar">{tr('읽지 않은 메시지')}</div>}
                 <MessageView accountUid={accountUid} chatId={inquiryId} message={message} own={item.own} layout={layout} read={item.own && message.readEligible && !item.system && readCovers(thread.outboxRead, readCursor(message.position)) ? 'read' : 'sent'}
-                  selecting={selection !== null} selected={selection?.includes(item.id) === true} highlighted={false}
+                  selecting={selection !== null} selected={selection?.includes(item.id) === true} highlighted={focused === item.id}
                   autoTranslate={false} translationRoom={inquiryQueueChatId(inquiryId)} onMenu={(_message, point) => openMenu(item, point)} onReply={() => beginReply(item)} onJumpReply={() => showMessage(item.replyToId)}
                   onToggle={() => toggleSelected(item)} onReaction={(_message, emoji) => react(item, emoji)}
                   onOpenMedia={(opened, index) => showMediaViewer(accountUid, inquiryId, opened, index, item.own ? tr('나') : thread?.title ?? '')} />
@@ -490,7 +756,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
               </div> })}
             </div>}
     </div>
-    {away && <button className="history-down" aria-label={tr('최근 메시지로 이동')} onClick={() => { const element = list.current; if (element) follower.toBottom(element) }}><ArrowDown size={22} /></button>}
+    {away && <button className="history-down" aria-label={tr('최근 메시지로 이동')} onClick={goDown}><ArrowDown size={22} />{(thread?.unread ?? 0) > 0 && <span>{thread!.unread > 99 ? '99+' : thread!.unread}</span>}</button>}
     </div>
     <div className="compose" ref={composeArea}>
       {replyTo && <div className="compose-bar">
@@ -499,6 +765,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
           <span className="ellipsis">{replyTo.text || replyTo.label || tr('메시지')}</span></div>
         <button className="icon-button small" aria-label={tr('답장 해제')} onClick={() => setReplyTo(null)}><X size={18} /></button>
       </div>}
+      {thread?.entryHeld === 'network' && <p className="compose-hint" role="status">{tr('안 읽은 메시지를 불러오지 못했습니다. 연결되면 다시 찾습니다.')}</p>}
+      {thread?.entryHeld === 'failed' && <p className="compose-hint" role="status">{tr('안 읽은 메시지를 불러오지 못했습니다.')}</p>}
       {thread?.role === 'owner' && thread.channelName && <p className="compose-hint">{tr('[{0}] 이름으로 답장해요', [thread.channelName])}</p>}
       {recording === 'voice' ? <InquiryVoiceBar accountUid={accountUid} requestId={requestId} inquiryId={inquiryId} held={held.current} onSend={sendVoice} onClose={endRecording} />
         : recording === 'video' ? <RoundVideoRecorder target={roundVideo} held={held.current} onClose={endRecording} /> : <div className="compose-row">

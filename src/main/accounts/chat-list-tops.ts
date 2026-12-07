@@ -11,15 +11,17 @@ import { comparePosition } from '../../shared/model'
 // it comes — the line it had when the message went is what says it has not written yet — so nothing is taken away
 // twice (contract B163 §3-2).
 // B291: whose it is and its id come with it, so the row's send state follows the line it shows.
-export interface ChatListTop { preview: string; top: MessagePosition | null; fromMe?: boolean; messageId?: string }
+// Backlog #60: and who wrote it, for a group's «{from}: » (rowSender: none for a notice or a channel post's mirror).
+export interface ChatListTop { preview: string; top: MessagePosition | null; fromMe?: boolean; messageId?: string; senderId?: string }
 type Server = { preview: string; top: MessagePosition | null }
 
 const samePosition = (a: MessagePosition | null, b: MessagePosition | null): boolean =>
   a === null || b === null ? a === b : comparePosition(a, b) === 0
 
-function setTopSender(summary: DialogSummary, fromMe: boolean | undefined, messageId?: string): void {
+function setTopSender(summary: DialogSummary, fromMe: boolean | undefined, messageId?: string, senderId?: string): void {
   if (fromMe) summary.topFromMe = true; else delete summary.topFromMe
   if (messageId) summary.topMessageId = messageId; else delete summary.topMessageId
+  if (senderId) summary.topSenderId = senderId; else delete summary.topSenderId
 }
 
 export class ChatListTops {
@@ -36,18 +38,20 @@ export class ChatListTops {
     if (local.from.preview !== server.preview || !samePosition(local.from.top, server.top)) { this.local.delete(summary.id); return false }
     summary.preview = local.next.preview
     summary.top = local.next.top
-    setTopSender(summary, local.next.fromMe, local.next.messageId)
+    setTopSender(summary, local.next.fromMe, local.next.messageId, local.next.senderId)
     return true
   }
   // The row's message went from this device: `next` is the newest one it still holds, or null when the room has none.
-  replace(chatId: string, next: { preview: string; position: MessagePosition; fromMe: boolean; messageId: string } | null): boolean {
+  replace(chatId: string, next: { preview: string; position: MessagePosition; fromMe: boolean; messageId: string; senderId?: string } | null): boolean {
     const server = this.server.get(chatId)
     if (!server) return false
     // A row without a message keeps its place in the list (tdesktop leaves the chat where it was until it knows more).
-    this.local.set(chatId, { from: server, next: next ? { preview: next.preview, top: { ...next.position, id: server.top?.id ?? chatId }, fromMe: next.fromMe, messageId: next.messageId }
+    this.local.set(chatId, { from: server, next: next ? { preview: next.preview, top: { ...next.position, id: server.top?.id ?? chatId }, fromMe: next.fromMe, messageId: next.messageId, senderId: next.senderId }
       : { preview: '', top: server.top, fromMe: false } })
     return true
   }
+  // Review 11-30 15:3x: the delete that moved the row's line was refused — the room document's line stands again.
+  forget(chatId: string): boolean { return this.local.delete(chatId) }
   // Rooms no longer in the list keep nothing.
   prune(keep: (chatId: string) => boolean): void {
     for (const id of [...this.server.keys()]) if (!keep(id)) { this.server.delete(id); this.local.delete(id) }
@@ -59,14 +63,14 @@ export class ChatListTops {
 // history with its newest page read (its copy has already dropped what expired); otherwise the row shows no line until
 // the server writes the room again. tdesktop asks the server for that row then (requestChatListMessage) — Desktop waits.
 export function expiredTop(summary: DialogSummary, expiresAt: number | undefined, now: number,
-  open: { messages: readonly { position: MessagePosition; text: string }[]; newerAvailable: boolean; ready: boolean; preview(index: number): string; mine(index: number): boolean } | null): boolean {
+  open: { messages: readonly { position: MessagePosition; text: string }[]; newerAvailable: boolean; ready: boolean; preview(index: number): string; mine(index: number): boolean; sender?(index: number): string | undefined } | null): boolean {
   if (expiresAt === undefined || expiresAt > now) return false
   const last = open && open.ready && !open.newerAvailable ? open.messages.length - 1 : -1
   const next = last >= 0 ? open!.messages[last]! : null
   if (next && summary.top && comparePosition({ ...next.position, id: summary.top.id }, summary.top) < 0) {
     summary.preview = open!.preview(last)
     summary.top = { ...next.position, id: summary.top.id }
-    setTopSender(summary, open!.mine(last), next.position.id)
+    setTopSender(summary, open!.mine(last), next.position.id, open!.sender?.(last))
   } else { summary.preview = ''; setTopSender(summary, false) }
   return true
 }

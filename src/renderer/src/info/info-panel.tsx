@@ -15,7 +15,7 @@ import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { deleteContact, onContactProfileReleased } from '../app/contacts'
 import { changeGroupPhoto } from '../app/photos'
-import { showAddMembersBox } from '../boxes/group-boxes'
+import { showAddMembersBox, useGroupMembersMax } from '../boxes/group-boxes'
 import { showTextEditBox } from '../boxes/text-edit-box'
 import { Avatar, PeerAvatar } from '../ui/avatar'
 import { showPhotoViewer } from '../ui/photo-viewer'
@@ -217,6 +217,8 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
   const current = snapshot?.requestId === requestId && snapshot.chatId === dialog.id ? snapshot : null
   const ready = current?.status === 'ready'
   const [photoBusy, setPhotoBusy] = useState(false)
+  // B581: the group cap (app_config/limits, 100 by default), read before any early return as hooks must be.
+  const groupCap = useGroupMembersMax(accountUid)
   useEffect(() => {
     void window.morse.openParticipants(accountUid, dialog.id, requestId).catch(reason => controller.toast(errorText(reason, tr('참여자를 불러오지 못했습니다.')), 'error'))
     return () => { void window.morse.closeParticipants(accountUid, requestId).catch(() => {}) }
@@ -237,7 +239,8 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
   const cover = photo?.status === 'ready' ? photo.url : current.discussion ? roomPhoto : null
   const self = members.find(member => member.self && !member.withdrawn)
   const owner = Boolean(self?.owner), plain = !current.discussion
-  const capacity = Math.max(0, 100 - dialog.participantUids.length)
+  // B581: the «참여자 추가» row shows while the group is under its cap.
+  const capacity = Math.max(0, groupCap - dialog.participantUids.length)
   const editName = (): void => showTextEditBox({ title: tr('그룹 이름'), label: tr('이름'), initial: current.groupName ?? dialog.title, maxLength: maxChatTitle, clamp: clampChatTitle,
     save: name => window.morse.saveGroupName(accountUid, { id: crypto.randomUUID(), requestId, chatId: dialog.id, version, name }) })
   const editAnnouncement = (): void => showTextEditBox({ title: tr('그룹 소개'), label: tr('소개'), initial: current.groupAnnouncement ?? '', maxLength: groupAnnouncementLimit, multiline: true,

@@ -86,7 +86,7 @@ test('the listen target and the preference write serialize through the Firestore
   assert.equal(sent.addTarget.query.structuredQuery.where.fieldFilter.value.stringValue, 'dialogPreference')
   let request: unknown = null
   const client = { commit: (value: unknown, _auth: unknown, _options: unknown, callback: (error: null, response: unknown) => void) => { request = value; callback(null, {}); return { cancel() {} } } }
-  await writeDialogPreference(client as never, {} as never, uid, { chatId: 'chat1', muted: true, archived: false, operationId: 'op-1' }, new AbortController().signal, () => {})
+  await writeDialogPreference(client as never, {} as never, uid, { chatId: 'chat1', muted: true, archived: false, operationId: 'op-1', changed: ['muted'] }, new AbortController().signal, () => {})
   const written = method('commit').requestDeserialize(method('commit').requestSerialize(request)).writes[0]
   assert.equal(written.update.fields.operationId.stringValue, 'op-1')
   assert.equal(written.update.fields.isMuted.booleanValue, true)

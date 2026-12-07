@@ -89,7 +89,7 @@ test('authors are not contacts: no contact document, the picture they show to ev
   const authors = new PeerProfiles(uid, credentials, credentials.signal, () => {}, (person) => { seen.push(person) }, 'authors')
   authors.bind(reader, ['a1'])
   assert.deepEqual(targets, [[publicProfilePath('a1')]])
-  assert.deepEqual(authors.profile('a1'), { name: '민지', photo: '', mutual: false, official: null, photoEveryone: '' }, 'B153: not mutual, default rule')
+  assert.deepEqual(authors.profile('a1'), { name: '민지', photo: '', mutual: false, official: null, photoEveryone: '', userId: '' }, 'B153: not mutual, default rule')
   assert.equal(authors.withdrawn('a1'), false)
   assert.deepEqual(seen, [], 'an author\'s picture is not kept as a contact\'s')
   authors.close()

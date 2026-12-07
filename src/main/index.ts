@@ -4,15 +4,18 @@ import { autoDeleteMonthOptions, blockTarget, inviteToken, privacyKey, privacyRu
 import { roundVideoFacts, roundVideoSendRequest, roundVideoSide } from '../shared/round-video'
 import type { CaptureMedia } from './platform/voice-captures'
 import { deviceAccess } from './platform/device-access'
+import { foreignError } from './platform/foreign-error'
+import { IdleWatch, markingAsRead, offlineIdleTimeout, systemIdle } from './platform/reading-idle'
 import { deviceSettingsAddress } from '../shared/device-access'
 import { channelFeedView } from '../shared/photo-sizes'
 import { channelPostBlur } from './media/channel-post-blur'
 import { recordRendererVoiceStep, recordVoiceStep, voiceErrorCode } from './platform/voice-diagnostics'
 import { recordBadgeStep } from './platform/badge-diagnostics'
+import { takeHeldLink } from './platform/scheme-link-hold'
 import { chatFolderInput, chatFolderOrder } from '../shared/chat-folders'
 import { autoDeleteSecondsValue, canChangeAutoDelete } from '../shared/chat-auto-delete'
 import { recordContactStep } from './platform/contact-diagnostics'
-import { inquiryAttachmentRequest, inquiryAutoDeleteRequest, inquiryContactRequest, inquiryForwardRequest, inquiryIdentifier, inquiryReplyTo, inquiryScheduleRequest, inquiryVoiceRequest, inquiryVoiceTarget, inquiryEditRequest, inquiryListRequest, inquiryPhotoRequest, inquiryPinRequest, inquiryReactionRequest, inquirySendRequest, inquiryTargetRequest, inquiryThreadRequest } from '../shared/channel-inquiries'
+import { inquiryAttachmentRequest, inquiryAutoDeleteRequest, inquiryContactRequest, inquiryForwardRequest, inquiryIdentifier, inquiryReplyTo, inquiryScheduleRequest, inquiryVoiceRequest, inquiryVoiceTarget, inquiryEditRequest, inquiryListRequest, inquiryPhotoRequest, inquiryPinRequest, inquiryReactionRequest, inquirySendRequest, inquiryTargetRequest, inquiryThreadRequest, inquiryReadView } from '../shared/channel-inquiries'
 import { goneCheckLimit } from './accounts/inquiry-rows'
 import { voiceDraftStorageNavigation, voiceDraftStorageRemoval } from '../shared/voice-draft-storage'
 import { ownStoriesPageRequest } from '../shared/own-stories'
@@ -124,6 +127,7 @@ import { randomUUID } from 'node:crypto'
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron'
 import { extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { SettingsStore } from './platform/settings'
+import { resetPatternDeviceBackground } from './platform/pattern-background'
 import type { OpenedFileSystem } from './media/opened-files'
 import { LocalPreviews, localPreviewRoute } from './platform/local-previews'
 import { noteWindowInput, recordLostTap, recordTapStep } from './platform/tap-diagnostics'
@@ -232,6 +236,7 @@ const openedFileSystem: OpenedFileSystem = {
 const accounts = new AccountRegistry(uid => ({
   storyStealth: () => settings.preferences.storyStealth,
   canRead: () => accountMayRead(canReadWindow(), accounts.active?.profile.uid, uid),
+  windowAway: () => !accountMayRead(windowInFront(), accounts.active?.profile.uid, uid),
   notifications: {
     preferences: () => settings.preferences,
     locked: () => screenLocked || shutdown !== 'running',
@@ -397,7 +402,10 @@ const voiceCaptures=new VoiceCaptures(id=>emit({type:'voice-capture-revoked',id}
 const backgroundPhotos = new BackgroundPhotos()
 const localPreviews = new LocalPreviews()
 const publisher = new DataPublisher()
-const contextMenus = new NativeContextMenus(() => accounts.active?.readingActivityChanged())
+// Self-review 6 F6 (review 17:4x ④): a menu closing lets the window read again — it is told, as coming back from away is,
+// so a read refused under the menu (the chat's bottom read, a channel post) is asked once more (tdesktop: the window active
+// again → checkActivation, window_controller.cpp:189-194).
+const contextMenus = new NativeContextMenus(() => { accounts.active?.readingActivityChanged(); if (!contextMenus.open) emit({ type: 'reading-resumed' }) })
 const developmentURL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
 const entryURL = developmentURL || 'morse://app/index.html'
 
@@ -423,9 +431,16 @@ function guard(event: IpcMainInvokeEvent, duringClose = false): void {
     throw new Error(tr('허용되지 않은 요청입니다.'))
   }
 }
-function canReadWindow(): boolean {
-  return shutdown === 'running' && !screenLocked && !contextMenus.open && Boolean(mainWindow && !mainWindow.isDestroyed() &&
+// The window in front and shown — what reading needs besides no menu over it. Self-review 4 S3 (Phase1 17:09:48): a native
+// popup menu does not blur the window on macOS, so a menu is told apart from the window really being left.
+function windowInFront(): boolean {
+  return shutdown === 'running' && !screenLocked && Boolean(mainWindow && !mainWindow.isDestroyed() &&
     mainWindow.isVisible() && mainWindow.isFocused() && !mainWindow.isMinimized() && !mainWindow.webContents.isCrashed())
+}
+// Review 11:1x ①: the person away from the computer (no input for the presence's idle limit) closes it as a menu does —
+// tdesktop's markingAsRead needs !isIdle (mainwindow.cpp:605-606; src/main/platform/reading-idle.ts).
+function canReadWindow(): boolean {
+  return markingAsRead({ inFront: windowInFront(), menuOpen: contextMenus.open, idleMs: powerMonitor.getSystemIdleTime() * 1000 })
 }
 // B58 (Telegram base_haptic_mac.mm:23-31 IsSwipeBackEnabled): «Swipe between pages» in the Mac's trackpad settings, read
 // once; no value means on. Read as a string so a missing value ('') is told apart from off ('0').
@@ -540,12 +555,15 @@ function registerIPC(): void {
     ipcMain.handle(`morse:${channel}`, (event, ...args: unknown[]) => { guard(event, duringClose); return action(...args) })
   }
   handle('snapshot', rendererSnapshot)
-  handle('take-open-link', () => { const url = pendingSchemeLink; pendingSchemeLink = null; return url })
+  // Review 11:4x: not while the local passcode lock is up — the link stays held until the window takes it unlocked.
+  handle('take-open-link', () => { const next = takeHeldLink(pendingSchemeLink, Boolean(appLock?.locked)); pendingSchemeLink = next.held; return next.taken })
   handle('take-forgotten-accounts', () => forgottenAccounts?.take() ?? [])
   handle('take-crash-notice', () => takeCrashNotice())
   // F-ST-004 B (contract §7): the «문제 보고» box. The preview builds the file once and keeps it under a token; the send
   // takes only that token, so the bytes sent are the bytes shown. Three a day, counted on this device.
   handle('problem-report-preview', async (uid, includeAccount) => {
+    // Release security pass 12-01 P3: nothing of the report while the app is locked, as its send (below).
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 다시 시도해 주세요.'))
     const session = accounts.requireActive(identifier(uid))
     const morseId = session.morseId()
     const entries = await readProblems()
@@ -636,6 +654,8 @@ function registerIPC(): void {
     if (typeof add !== 'boolean') throw new Error(tr('친한 친구 변경을 다시 선택해 주세요.'))
     return accounts.requireActive(identifier(uid)).closeFriendsApi.set(identifier(peerUid), add)
   })
+  // B581: app_config/limits for the group boxes' cap (a read that fails gives the last value read, or the defaults).
+  handle('member-limits', uid => accounts.requireActive(identifier(uid)).memberLimits())
   handle('join-channel', (uid, channelId) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).channelMembershipApi.join(identifier(channelId))
@@ -886,6 +906,15 @@ function registerIPC(): void {
   handle('close-inquiry-list', (uid, requestId) => { openInquiries(uid)?.closeList(identifier(requestId)) })
   handle('open-inquiry-thread', (uid, raw) => inquiries(uid).openThread(inquiryThreadRequest(raw)))
   handle('close-inquiry-thread', (uid, requestId) => { openInquiries(uid)?.closeThread(identifier(requestId)) })
+  handle('inquiry-read-view', (uid, raw, view) => { openInquiries(uid)?.readView(inquiryThreadRequest(raw), inquiryReadView(view)) })
+  handle('inquiry-older', (uid, raw) => inquiries(uid).older(inquiryThreadRequest(raw)))
+  handle('inquiry-latest', (uid, raw) => { inquiries(uid).latest(inquiryThreadRequest(raw)) })
+  handle('inquiry-newer', (uid, raw) => inquiries(uid).newer(inquiryThreadRequest(raw)))
+  // Review 14:4x: the open room's own search, as a chat's (search-messages · more-search · jump-search · close-search).
+  handle('search-inquiry', (uid, raw, id, query) => inquiries(uid).searchMessages(inquiryThreadRequest(raw), identifier(id), searchQuery(query)))
+  handle('more-inquiry-search', (uid, raw, id) => inquiries(uid).moreSearch(inquiryThreadRequest(raw), identifier(id)))
+  handle('jump-inquiry-search', (uid, raw, id, messageId) => inquiries(uid).jumpSearch(inquiryThreadRequest(raw), identifier(id), identifier(messageId)))
+  handle('close-inquiry-search', (uid, raw, id) => { openInquiries(uid)?.closeSearch(inquiryThreadRequest(raw), identifier(id)) })
   handle('send-inquiry-message', (uid, raw) => inquiries(uid).send(inquirySendRequest(raw)))
   handle('edit-inquiry-message', (uid, raw) => inquiries(uid).edit(inquiryEditRequest(raw)))
   handle('delete-inquiry-message', (uid, raw) => inquiries(uid).remove(inquiryTargetRequest(raw)))
@@ -908,9 +937,13 @@ function registerIPC(): void {
     const result = await dialog.showOpenDialog(mainWindow, { title: tr('사진 선택'), properties: ['openFile'], filters: [{ name: tr('사진 (JPEG·PNG)'), extensions: ['jpg', 'jpeg', 'png'] }] })
     const path = result.canceled ? '' : result.filePaths[0] ?? ''
     if (!path) return null
-    const info = await fileStat(path)
-    if (!info.isFile() || info.size > maxBackgroundInputBytes) throw new Error(tr('원본 20 MB 이하의 JPEG 또는 PNG 사진을 선택해 주세요.'))
-    const bytes = new Uint8Array(await readFile(path))
+    // Review 11-21 21:4x #9: a file that cannot be read (EPERM …) says the send's words, not the file system's.
+    let bytes: Uint8Array
+    try {
+      const info = await fileStat(path)
+      if (!info.isFile() || info.size > maxBackgroundInputBytes) throw new Error(tr('원본 20 MB 이하의 JPEG 또는 PNG 사진을 선택해 주세요.'))
+      bytes = new Uint8Array(await readFile(path))
+    } catch (error) { if (foreignError(error)) throw new Error(tr('사진을 보내지 못했습니다.')); throw error }
     backgroundImageInfo(bytes)
     if (screenLocked || accounts.active !== account) { bytes.fill(0); throw new Error(tr('계정이 변경되었습니다.')) }
     return bytes
@@ -1154,8 +1187,6 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).discussionJoin.action(discussionJoinAction(raw))
   })
-  handle('pick-builtin-background-photo', scope => backgroundPhotos.pick(backgroundPhotoOwner(backgroundPhotoScope(scope)),
-    () => readFile(join(app.getAppPath(), 'out/renderer/backgrounds/chat_bg_9.jpg'))))
   handle('pick-background-photo', async scope => {
     const owner = backgroundPhotoOwner(backgroundPhotoScope(scope))
     return backgroundPhotos.pick(owner, async () => {
@@ -2697,6 +2728,10 @@ function registerIPC(): void {
   handle('close-search', (uid, chatId, id) => {
     if (accounts.active?.profile.uid === identifier(uid)) accounts.active.closeSearch(identifier(chatId), identifier(id))
   })
+  // B598 gap 2 (나-4): the person scrolled the room a notice's message is waiting for the network in.
+  handle('drop-entry-wait', (uid, chatId) => {
+    if (accounts.active?.profile.uid === identifier(uid)) accounts.active.dropEntryWait(identifier(chatId))
+  })
   handle('close-history', (uid, chatId, place) => {
     const accountUid = identifier(uid), id = identifier(chatId)
     if (accounts.active?.profile.uid === accountUid) accounts.active.closeHistory(id, leftPlaceOf(place))
@@ -2968,15 +3003,23 @@ function registerIPC(): void {
 // Api::Updates::updateOnline (Telegram Desktop, mtproto_config defaults): the account shown in a
 // focused, visible window is online until the user is idle for offlineIdleTimeout; after the window
 // loses focus it stays online for offlineBlurTimeout. Other accounts on this device are offline.
-const offlineIdleTimeout = 30000, offlineBlurTimeout = 5000, onlineUpdatePeriod = 120000
+const offlineBlurTimeout = 5000, onlineUpdatePeriod = 120000
 let presenceTimer: ReturnType<typeof setTimeout> | null = null, presenceBlurUntil = 0
+// Review 11:1x ①: the same look at the idle time tells the reads when the person went away or came back — tdesktop's
+// isIdle is set by updateOnline and ended by checkIdleFinish (api_updates.cpp:1005-1012 · :1064-1074), and coming back
+// the window reads what it shows (window_controller.cpp:189-194).
+const readingIdle = new IdleWatch()
 function updatePresence(): void {
   if (presenceTimer) clearTimeout(presenceTimer)
   presenceTimer = null
   const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
   const shown = shutdown === 'running' && !screenLocked && !systemSuspended && Boolean(window?.isVisible() && !window.isMinimized())
   const focused = Boolean(window?.isFocused()), now = Date.now(), idle = powerMonitor.getSystemIdleTime() * 1000
-  const online = shown && (focused || now < presenceBlurUntil) && idle < offlineIdleTimeout
+  const online = shown && (focused || now < presenceBlurUntil) && !systemIdle(idle)
+  if (readingIdle.changed(idle)) {
+    for (const session of accounts.all) session.readingActivityChanged()
+    emit({ type: 'reading-idle', idle: readingIdle.value })
+  }
   const activeUid = accounts.active?.profile.uid
   for (const session of accounts.all) session.presence.setOnline(online && session.profile.uid === activeUid)
   if (shown) accounts.active?.presence.prepare()
@@ -3257,7 +3300,8 @@ function createWindow(): void {
   // tray, the count's pictures and tooltip go again (tdesktop showFromTray, main_window.cpp:621-628).
   window.on('page-title-updated', event => event.preventDefault())
   window.on('show', () => desktopShell.refresh())
-  window.webContents.on('did-finish-load', () => { emit({ type: 'full-screen', value: window.isFullScreen() }); desktopShell.windowReset(); updateDesktopShell() })
+  // Self-review 11 F1: a page that loads while the person is away hears it too — the presence says only a change.
+  window.webContents.on('did-finish-load', () => { emit({ type: 'full-screen', value: window.isFullScreen() }); emit({ type: 'reading-idle', idle: readingIdle.value }); desktopShell.windowReset(); updateDesktopShell() })
   // B58: the page's wheel events carry no phases. Chromium's gestureScrollBegin/End mark a whole scroll sequence (a
   // phase-less wheel makes one per tick — measured 10-02 on Electron 44), not the fingers lifting, so only a fling, if
   // one is reported, is passed on: like Telegram's ScrollMomentum it ends the swipe and its coasting is not a new one.
@@ -3589,6 +3633,8 @@ else {
     if (!['darwin', 'win32'].includes(process.platform)) throw new Error(tr('macOS와 Windows에서 사용할 수 있습니다.'))
     settings = new SettingsStore(app.getPath('userData'))
     await settings.load()
+    // The user's decision 12-06 18:2x (review 18:4x (나)): a device background once chosen from «Morse 패턴» goes back to the default.
+    await resetPatternDeviceBackground(settings).catch(() => false)
     const launch: LaunchState = { platform: process.platform, atLogin: launchedAtLogin(process.argv), autoStart: settings.preferences.autoStart,
       startMinimized: settings.preferences.startMinimized, passcodeLocked: false, trayAvailable: false }
     if (autostartSkipped(launch)) { toggleAutostart(false); app.exit(0); return }
@@ -3682,7 +3728,8 @@ else {
     powerMonitor.on('user-did-resign-active', () => { userInactive = true; updateScreenProtection() })
     powerMonitor.on('user-did-become-active', () => { userInactive = false; refreshScreenLock(); updateScreenProtection() })
   }).catch(error => {
-    dialog.showErrorBox(tr('Morse를 열 수 없습니다'), error instanceof Error ? error.message : tr('앱 초기화에 실패했습니다.'))
+    // Review 11-21 21:4x #8: a file system's English (EACCES …) is not shown; its code stays in the crash log.
+    dialog.showErrorBox(tr('Morse를 열 수 없습니다'), error instanceof Error && !foreignError(error) ? error.message : tr('앱 초기화에 실패했습니다.'))
     app.quit()
   })
 }

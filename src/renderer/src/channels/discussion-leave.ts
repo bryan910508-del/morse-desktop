@@ -12,12 +12,15 @@ export async function leaveDiscussionRoom(accountUid: string, selection: Channel
     const target = await window.morse.resolveDiscussionDeparture(accountUid, selection)
     const work = await window.morse.discussionLeaveWork(accountUid, selection).catch(() => null)
     const waiting = work ? work.outgoing + work.actions : 0
+    // B591: the same title and two texts as iOS and Android (contract ⑥) — the owner keeps the channel and comes back
+    // by opening the room again; no line for an owner who is the room's only member. This device's own lines follow.
     const text = [
-      target.owner ? tr('채널 구독과 소유권은 그대로 유지됩니다. 이후 소유자 동기화로 다시 참여 목록에 포함될 수 있습니다.') : tr('채널 구독은 그대로 유지됩니다. 다시 들어오려면 토론방 참여를 다시 해야 합니다.'),
+      target.owner ? tr('채팅 목록에서 사라지고 새 댓글 알림도 오지 않아요. 채널과 관리 권한은 그대로이고, 채널에서 토론방을 열면 다시 들어와요.')
+        : tr('채팅 목록에서 사라지고 새 댓글 알림도 오지 않아요. 채널 구독은 그대로이고, 채널에서 토론방을 열면 다시 들어올 수 있어요.'),
       waiting ? tr('이 토론방에 보내지 않은 메시지 작업 {0}건이 남아 있습니다.', [waiting]) : '',
       work?.selectedAttachment ? tr('선택 중인 첨부가 있으면 먼저 보내거나 취소해야 합니다.') : ''
     ].filter(Boolean).join(' ')
-    if (!await confirmBox({ title: tr('토론방 나가기'), text, confirm: tr('나가기'), danger: true })) return
+    if (!await confirmBox({ title: tr('채널 토론방에서 나갈까요?'), text, confirm: tr('나가기'), danger: true })) return
     const result = await trackWrite(window.morse.leaveGroup(accountUid, { id: crypto.randomUUID(), ...target }))
     controller.toast(result === 'done' ? tr('토론방에서 나갔습니다.') : tr('나가기 결과를 아직 확인하지 못했습니다. 잠시 후 대화 목록을 확인해 주세요.'))
   } catch (reason) { controller.toast(errorText(reason, tr('토론방에서 나가지 못했습니다.')), 'error') }

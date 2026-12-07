@@ -22,6 +22,7 @@ import { popupMenu, pointFor } from '../ui/popup-menu'
 import { storyAgo, storyKind, StoryMediaView, usePageHidden, useStoryProgress, type StoryKind, type StoryMediaSource } from './story-viewer'
 import { UserAvatar } from '../ui/user-avatar'
 import { locale, tr } from '../../../shared/i18n'
+import { viewerPlayKey } from '../media/viewer-keys'
 
 const privacies: StoryPrivacy[] = ['everyone', 'contacts']
 const privacyIcons: Record<StoryPrivacy, ReactNode> = { everyone: <Globe size={16} />, contacts: <Users size={16} />, closeFriends: <Star size={16} /> }
@@ -379,14 +380,14 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
 
   const name = profile?.profile?.displayName || tr('내 스토리')
   const avatarUrl = profile?.photo.status === 'ready' ? profile.photo.url : null
-  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={tr('내 스토리')} tabIndex={-1}
+  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={tr('내 스토리')} tabIndex={-1} data-autofocus
     onKeyDown={event => {
       if (event.key === 'ArrowLeft') previous()
       else if (event.key === 'ArrowRight') next()
-      else if (event.key === ' ') { event.preventDefault(); setPaused(value => !value) }
+      else if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); setPaused(value => !value) }
     }}
     onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
-    <button className="media-viewer-button story-close" aria-label={tr('닫기')} data-autofocus onClick={close}><X size={22} /></button>
+    <button className="media-viewer-button story-close" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
     <button className={`story-nav${index > 0 ? '' : ' hidden'}`} aria-label={tr('이전 스토리')} onClick={previous}><ChevronLeft size={32} /></button>
     <div className="story-frame">
       {rows && <div className="story-progress">{rows.map((story, position) => <span key={`${story.privacy}:${story.id}`}><i style={{ width: `${position < index ? 100 : position === index ? progress * 100 : 0}%` }} /></span>)}</div>}

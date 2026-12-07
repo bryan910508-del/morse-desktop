@@ -6,6 +6,7 @@ import type { ChatMessage, ReplyPreview } from '../../../shared/model'
 import { StickerVideo } from './sticker-video'
 import { learnStickerId } from './sticker-favourite'
 import { deliveryFailed, type LocalOutgoing } from '../../../shared/delivery'
+import { translationText } from '../../../shared/translation'
 import type { MessageStorySource } from '../../../shared/message-story-source'
 import { positionMilliseconds } from '../../../shared/model'
 import { decodeMemoNote } from '../../../shared/memo-note'
@@ -20,7 +21,8 @@ import { UserAvatar } from '../ui/user-avatar'
 import { useTranslation } from '../app/translations'
 import { useDesktop, useDesktopEvent } from '../app/store'
 import { controller } from '../app/ui'
-import { endPlayback, startPlayback } from './playback-bar'
+import { endPlayback, isCurrentPlayback, startPlayback } from './playback-bar'
+import { waveSeekFraction } from './voice-seek'
 import { onMessageText } from './text-point'
 import { showReactionPeople } from './reaction-people'
 import { showStickerPackSheet } from './sticker-pack-sheet'
@@ -71,6 +73,8 @@ function StorySource({ source }: { source: MessageStorySource }) {
 function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string; chatId: string; message: ChatMessage; own: boolean }) {
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'paused' | 'error'>('idle')
   const [progress, setProgress] = useState(0)
+  // ⑨: the point a press on the waveform is at, while it is held (tdesktop setSeekingCurrent).
+  const [seeking, setSeeking] = useState<number | null>(null)
   const audio = useRef<HTMLAudioElement | null>(null), request = useRef<string | null>(null)
   const samples = message.mediaMetadata?.voiceWaveform ?? [], seconds = message.mediaMetadata?.voiceDuration
   const bars = Array.from({ length: 36 }, (_, index) => {
@@ -102,6 +106,10 @@ function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string;
     } catch { if (request.current === id) setState('error') }
   }
   const transcript = useTranscript(accountUid, chatId, message)
+  // ⑨ (tdesktop history_view_document.cpp:1391-1407): the waveform seeks only the voice message in the player, played
+  // or paused there, not one ended or closed.
+  const seekable = Boolean(audio.current && isCurrentPlayback(audio.current) && !audio.current.ended)
+  const shown = seeking ?? progress
   // B51: voice to text is a Mac helper; where there is none the button is left out.
   const canTranscribe = useDesktop(snapshot => snapshot?.onDevice.voiceToText ?? false)
   return <div className="voice-message-wrap" onClick={event => event.stopPropagation()}>
@@ -110,7 +118,13 @@ function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string;
       {state === 'loading' ? <Spinner size={18} /> : state === 'playing' ? <Pause size={20} /> : <Play size={20} />}
     </button>
     <span className="voice-message-body">
-      <span className="voice-message-wave" aria-hidden="true">{bars.map((value, index) => <i key={index} className={index / bars.length < progress ? 'played' : undefined} style={{ height: `${Math.round(3 + value * 17)}px` }} />)}</span>
+      <span className={`voice-message-wave${seekable ? ' seekable' : ''}`} aria-hidden="true"
+        onPointerDown={event => { if (!seekable) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setSeeking(waveSeekFraction(event.clientX, event.currentTarget.getBoundingClientRect())) }}
+        onPointerMove={event => { if (seeking !== null) setSeeking(waveSeekFraction(event.clientX, event.currentTarget.getBoundingClientRect())) }}
+        onPointerUp={event => { if (seeking === null) return; const at = waveSeekFraction(event.clientX, event.currentTarget.getBoundingClientRect()); setSeeking(null)
+          const element = audio.current
+          if (element && isCurrentPlayback(element) && Number.isFinite(element.duration) && element.duration > 0) { element.currentTime = at * element.duration; setProgress(at) } }}
+        onPointerCancel={() => setSeeking(null)}>{bars.map((value, index) => <i key={index} className={index / bars.length < shown ? 'played' : undefined} style={{ height: `${Math.round(3 + value * 17)}px` }} />)}</span>
       <small>{state === 'error' ? tr('재생할 수 없습니다') : seconds !== undefined ? formatDuration(seconds) : tr('음성 메시지')}</small>
     </span>
     {/* MorseChatUIKitNativeMediaBubbleRow sttButton: the voice message's words under it. */}
@@ -350,13 +364,16 @@ function StickerView({ accountUid, chatId, message, local }: { accountUid: strin
 
 // tdesktop's radial over a medium being sent (history_view_photo.cpp:366-373, :413-456; history_view_document.cpp:923-926):
 // how far it has gone up, or turning while it waits.
-function SendingRing({ value, className, label = tr('업로드 중') }: { value: number | null; className?: string; label?: string }) {
+// P2 gaps 11-27 #7: while it goes up the ring is the medium's cancel (tdesktop _cancell while uploading,
+// history_view_photo.cpp:772-773 · :975-976, history_view_gif.cpp:856) — a button with ✕.
+function SendingRing({ value, className, label = tr('업로드 중'), onCancel }: { value: number | null; className?: string; label?: string; onCancel?(): void }) {
   const ring = 2 * Math.PI * 20
-  return <span className={`sending-ring${value === null ? ' waiting' : ''}${className ? ` ${className}` : ''}`} role="progressbar" aria-label={label}
-    aria-valuemin={0} aria-valuemax={100} aria-valuenow={value === null ? undefined : Math.round(value * 100)}>
-    <svg viewBox="0 0 48 48" aria-hidden="true"><circle className="track" cx="24" cy="24" r="20" />
-      <circle cx="24" cy="24" r="20" style={{ strokeDasharray: ring, strokeDashoffset: ring * (1 - (value ?? .25)) }} /></svg>
-  </span>
+  const classes = `sending-ring${value === null ? ' waiting' : ''}${className ? ` ${className}` : ''}`
+  const circle = <svg viewBox="0 0 48 48" aria-hidden="true"><circle className="track" cx="24" cy="24" r="20" />
+    <circle cx="24" cy="24" r="20" style={{ strokeDasharray: ring, strokeDashoffset: ring * (1 - (value ?? .25)) }} /></svg>
+  if (onCancel) return <button type="button" className={`${classes} cancel`} aria-label={tr('업로드 취소')} onClick={event => { event.stopPropagation(); onCancel() }}>{circle}<X size={18} aria-hidden="true" /></button>
+  return <span className={classes} role="progressbar" aria-label={label}
+    aria-valuemin={0} aria-valuemax={100} aria-valuenow={value === null ? undefined : Math.round(value * 100)}>{circle}</span>
 }
 
 // F1·F3 — tdesktop Media::customInfoLayout: a photo, a video and a sticker shown alone carry the time on themselves
@@ -408,9 +425,9 @@ function FileMessage({ accountUid, chatId, message, part, onOpen }: { accountUid
 
 // local (B269): a message on its way, drawn by the same views as the server's copy — the ring over it while it goes up.
 export function Attachments({ accountUid, chatId, message, own, onOpen, local }: { accountUid: string; chatId: string; message: ChatMessage; own: boolean; onOpen(message: ChatMessage, index: number): void
-  local?: { progress: number | null; going: boolean } }) {
+  local?: { progress: number | null; going: boolean; cancel?(): void } }) {
   const parts = message.attachments ?? []
-  const ring = local?.going ? <SendingRing value={local.progress} className="over-media" /> : null
+  const ring = local?.going ? <SendingRing value={local.progress} className="over-media" onCancel={local.cancel} /> : null
   if (message.kind === 'voice' && parts[0] && !parts[0].blind) return <VoicePlayer accountUid={accountUid} chatId={chatId} message={message} own={own} />
   if (message.kind === 'video' && message.circular && parts.length === 1 && !parts[0]!.blind) return ring ? <div className="local-media"><RoundVideo accountUid={accountUid} chatId={chatId} message={message} />{ring}</div>
     : <RoundVideo accountUid={accountUid} chatId={chatId} message={message} />
@@ -462,7 +479,7 @@ export interface MessageViewProps {
   // state — sending, sent, failed, the upload's progress — and its own menu. The server's copy takes the same row.
   outgoing?: OutgoingRow
 }
-export interface OutgoingRow { item: LocalOutgoing; onMenu(item: LocalOutgoing, point: { x: number; y: number }): void }
+export interface OutgoingRow { item: LocalOutgoing; onMenu(item: LocalOutgoing, point: { x: number; y: number }): void; onCancel?(item: LocalOutgoing): void }
 
 // HistoryView::Message: bubble with Telegram geometry and Morse colors.
 export const MessageView = memo(function MessageView(props: MessageViewProps) {
@@ -506,7 +523,8 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
       part: tile ? Number(tile.dataset.partIndex) : undefined
     })
   }
-  const translated = !message.encrypted && message.kind === 'text' && translation?.status === 'shown' && translation.source === message.text && (translation.manual || props.autoTranslate) ? translation.text : null
+  // Caption translation: a photo's or a video's caption is shown translated in its own place, as a text is (translationText).
+  const translated = !message.encrypted && translation?.status === 'shown' && translation.source === translationText(message) && (translation.manual || props.autoTranslate) ? translation.text : null
   const media = !message.encrypted && message.kind !== 'text' && (message.attachments?.length ?? 0) > 0
   // A poll is a card with no attachment, so it never reached `Attachments`, which draws only what a
   // message carries — a received poll showed as a bubble reading «투표» and nothing else. It is drawn
@@ -515,7 +533,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   // A caption with nothing to read (spaces, zero-width characters) is no caption: it would only add an empty
   // line and keep the picture in a bubble.
   const caption = message.caption ?? '', blankCaption = !/[^\s\u200B-\u200D\u2060\uFEFF]/.test(caption)
-  const text = message.encrypted ? tr('이 기기에서 열 수 없는 비밀 메시지입니다.') : message.kind === 'text' ? translated ?? message.text : media && blankCaption ? '' : caption
+  const text = message.encrypted ? tr('이 기기에서 열 수 없는 비밀 메시지입니다.') : message.kind === 'text' ? translated ?? message.text : media && blankCaption ? '' : translated ?? caption
   // Telegram draws a video message on its own, never inside a bubble.
   const round = media && ((message.kind === 'video' && message.circular) || message.kind === 'sticker')
   // A bubble has room for the whole notice, and Telegram puts it in the message's own text; every other
@@ -556,7 +574,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   </span>
   // A medium on its way carries the ring of its upload (B269); nothing for the server's copy.
   const going = local ? !failed && local.state !== 'sent' && (local.state === 'uploading' || Boolean(local.progress)) : false
-  const sending = local ? { progress: sendingProgress(local.progress), going } : undefined
+  const sending = local ? { progress: sendingProgress(local.progress), going, cancel: going && props.outgoing?.onCancel ? () => props.outgoing!.onCancel!(local) : undefined } : undefined
   return <div className={rowClass(own, layout, `${selected ? ' selected' : ''}${highlighted ? ' highlight' : ''}${selecting ? ' selecting' : ''}${failed ? ' failed' : ''}`)}
     data-message-id={local ? undefined : message.id} data-local-id={local ? message.id : undefined} onContextMenu={openMenu} onClick={selecting && !local ? () => props.onToggle(message) : undefined}
     onDoubleClick={event => { if (!local && !selecting && !message.encrypted && (event.target as HTMLElement).closest('.bubble') && !onMessageText(event.target, event.clientX, event.clientY)) { window.getSelection()?.removeAllRanges(); props.onReply(message) } }}>

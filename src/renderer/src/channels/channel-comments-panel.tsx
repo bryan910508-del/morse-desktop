@@ -6,6 +6,7 @@ import type { ChannelCommentItem } from '../../../shared/channel-comments'
 import type { CommentDraftRecord, CommentReplyTarget } from '../../../shared/channel-comment-drafts'
 import { composingKey } from '../../../shared/shortcuts'
 import { useDesktop } from '../app/store'
+import { channelContentProtected } from '../../../shared/copy-protection'
 import { useShownConnection } from '../app/connection'
 import { controller } from '../app/ui'
 import { errorText, messageTime, positionTime, serviceDate } from '../app/format'
@@ -21,6 +22,7 @@ import type { ChannelSurface } from './channel-media-viewer'
 import { UserAvatar } from '../ui/user-avatar'
 import { locale, tr } from '../../../shared/i18n'
 import { commentCountFor, enqueueChannelOperation, nudgeComments, removedComments, useChannelOperations, useCommentNudges } from './channel-operations'
+import { LinkedText } from '../history/linked-text'
 
 interface ReplySelection extends CommentReplyTarget { author: string }
 interface ThreadPost { id: string; revision: string; commentCount: number | null }
@@ -115,7 +117,8 @@ function CommentComposer({ accountUid, channelId, postId, count, surface, reply,
 }
 
 // Replies of one post with the reply composer; used by the channel column and the public preview.
-export function CommentsThread({ accountUid, channelId, requestId, post, surface }: { accountUid: string; channelId: string; requestId: string; post: ThreadPost; surface: ChannelSurface }) {
+// `copyProtected`: the comments of a channel that is not public are not copied (backlog #80, shared/copy-protection.ts).
+export function CommentsThread({ accountUid, channelId, requestId, post, surface, copyProtected }: { accountUid: string; channelId: string; requestId: string; post: ThreadPost; surface: ChannelSurface; copyProtected: boolean }) {
   const [selectionId, setSelectionId] = useState<string | null>(null)
   const [reply, setReply] = useState<ReplySelection | null>(null)
   const postId = post.id, revision = post.revision
@@ -159,7 +162,7 @@ export function CommentsThread({ accountUid, channelId, requestId, post, surface
     const removable = item.own || moderates
     popupMenu.open(point, [
       item.parent === 'none' || item.parent === 'present' ? { label: tr('답글'), icon: <Reply size={18} />, onSelect: () => replyTo(item) } : null,
-      item.text ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(item.text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
+      !copyProtected && item.text ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(item.text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
       // A10 §3-1: a comment is reported as itself (type comment, its channel and post).
       !item.own ? { label: tr('신고'), icon: <Flag size={18} />, danger: true, onSelect: () => showReportBox(accountUid, { type: 'comment', targetId: item.id, channelId, postId }, tr('댓글 신고')) } : null,
       removable ? 'separator' : null,
@@ -169,7 +172,7 @@ export function CommentsThread({ accountUid, channelId, requestId, post, surface
 
   const waiting = snapshot?.waiting === true || (!items && (!snapshot || snapshot.status === 'loading') && connection !== 'ready')
   return <>
-    <div className="channel-comments-list">
+    <div className="channel-comments-list" data-copy-protected={copyProtected || undefined}>
       {items && waiting && <p className="channel-comments-waiting" role="status">{tr('연결 대기 중')}</p>}
       {!items ? <div className="empty-state">{snapshot && snapshot.status !== 'loading' ? snapshot.message || tr('댓글을 불러오지 못했습니다.')
         : waiting ? <><Spinner size={22} /><strong>{tr('연결 대기 중')}</strong><span>{tr('연결되면 댓글을 불러옵니다.')}</span></> : <Spinner size={22} />}</div>
@@ -186,7 +189,7 @@ export function CommentsThread({ accountUid, channelId, requestId, post, surface
                   : <button type="button" className="channel-comment-author ellipsis" onClick={() => controller.openPersonInfo(item.authorId, item.authorName)}>{item.authorName}</button>}{item.own && <span className="channel-comment-own">{tr('나')}</span>}
                   {time !== null && <time dateTime={new Date(time).toISOString()} title={serviceDate(time)}>{messageTime(time)}</time>}</div>
                 {depth === 0 && item.parent !== 'none' && item.parentAuthorName && <span className="channel-comment-parent">{tr('{0}에게 답글', [item.parentAuthorName])}</span>}
-                <p className="channel-comment-text selectable">{item.text}</p>
+                <p className="channel-comment-text selectable"><LinkedText accountUid={accountUid} text={item.text} /></p>
                 {(item.parent === 'none' || item.parent === 'present') && <button type="button" className="channel-comment-reply" onClick={() => replyTo(item)}>{tr('답글')}</button>}
               </div>
             </div>
@@ -202,16 +205,17 @@ export function ChannelCommentsPanel({ accountUid, channelId, postId }: { accoun
   // The channel's posts are being read again (the channel list came back): the post is not «not found» meanwhile.
   const reading = useDesktop(state => { const value = state?.channels?.posts; return value?.channelId === channelId && value.status === 'loading' })
   const post = posts?.posts.find(item => item.id === postId) ?? null
+  const copyProtected = useDesktop(state => channelContentProtected(state?.channels?.items.find(item => item.id === channelId)?.type))
   useCommentNudges()
   const total = commentCountFor(accountUid, channelId, postId, post?.commentCount ?? null) ?? 0
-  return <section className="side-panel channel-comments-panel" aria-label={tr('댓글')}>
+  return <section className="side-panel channel-comments-panel" aria-label={tr('댓글')} data-copy-protected={copyProtected || undefined}>
     <header className="top-bar">
       <strong className="side-title">{tr('댓글{0}', [total ? ` ${total.toLocaleString(locale())}` : ''])}</strong>
       <button className="icon-button" aria-label={tr('댓글 닫기')} onClick={() => controller.setRight(null)}><X size={20} /></button>
     </header>
     {!post || !posts ? <div className="empty-state">{reading ? <Spinner size={22} /> : tr('게시물을 찾을 수 없습니다.')}</div> : <>
-      {post.text && <p className="channel-comments-post">{post.text}</p>}
-      <CommentsThread accountUid={accountUid} channelId={channelId} requestId={posts.requestId} post={post} surface="channel" />
+      {post.text && <p className="channel-comments-post"><LinkedText accountUid={accountUid} text={post.text} /></p>}
+      <CommentsThread accountUid={accountUid} channelId={channelId} requestId={posts.requestId} post={post} surface="channel" copyProtected={copyProtected} />
     </>}
   </section>
 }

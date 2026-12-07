@@ -64,6 +64,16 @@ test('a profile link opens the profile inside the app, and nothing else that loo
   assert.equal(schemeLinkTarget('morse://channel/ch1'), 'https://talky-a38c3.web.app/channel/ch1')
 })
 
+// B588 §8 (review 19:4x): morse:// and talky:// are links in a bubble, as tg:// is in tdesktop (lib_ui text_entity.cpp
+// CreateValidProtocols :185), and open as their web address, inside the app.
+test('a morse:// or talky:// link in a message is a link that opens inside the app', () => {
+  const found = findTextLinks('채널 morse://channel/ch1 과 talky://user/abcd2345 끝')
+  assert.deepEqual(found.map(link => [link.text, linkTarget(link)]), [
+    ['morse://channel/ch1', 'https://talky-a38c3.web.app/channel/ch1'], ['talky://user/abcd2345', 'https://talky-a38c3.web.app/u/abcd2345']])
+  assert.equal(classifyLink(linkTarget(found[0]!)).kind, 'channel')
+  assert.equal(linkTarget(findTextLinks('morse://nothing/here')[0]!), 'morse://nothing/here')
+})
+
 test('a channel share becomes a card that keeps only the words before the address', () => {
   const card = channelShareCard('📢 [모스 소식] 채널을 공유했어요\nhttps://talky-a38c3.web.app/channel/abc123')
   assert.deepEqual(card, { channelId: 'abc123', channelName: '모스 소식', url: 'https://talky-a38c3.web.app/channel/abc123', bodyText: '📢 [모스 소식] 채널을 공유했어요' })

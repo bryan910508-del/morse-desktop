@@ -43,11 +43,13 @@ export function voiceErrorCode(error: unknown): string {
 }
 // Steps the recording bar reports from the renderer, where the microphone itself is opened.
 const rendererSteps = new Set(['recorder-unsupported', 'begin-failed', 'mic-open-failed', 'activate-failed', 'recording-started', 'recorder-error',
-  'size-limit', 'grant-revoked', 'too-short', 'send-failed', 'sent', 'unconfirmed', 'cancelled'])
+  'size-limit', 'grant-revoked', 'too-short', 'send-failed', 'sent', 'unconfirmed', 'cancelled', 'recording-format', 'bitrate-refused'])
 const errorNames = new Set(['NotAllowedError', 'NotFoundError', 'NotReadableError', 'AbortError', 'SecurityError', 'OverconstrainedError', 'TypeError', 'Error'])
 export function recordRendererVoiceStep(raw: unknown): void {
   if (typeof raw !== 'object' || raw === null) return
-  const { surface, step, name } = raw as Record<string, unknown>
+  const { surface, step, name, detail } = raw as Record<string, unknown>
   if ((surface !== 'chat' && surface !== 'inquiry') || typeof step !== 'string' || !rendererSteps.has(step)) return
+  // Review 11-30 19:3x ①: what the microphone and the encoder took — a rate and a bitrate, nothing else.
+  if (step === 'recording-format') { if (typeof detail === 'string' && /^\d{4,6}Hz \d{4,7}bps$/.test(detail)) recordVoiceStep(`${surface}-renderer`, `${step} ${detail}`); return }
   recordVoiceStep(`${surface}-renderer`, typeof name === 'string' && errorNames.has(name) ? `${step} ${name}` : step)
 }

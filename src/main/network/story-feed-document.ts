@@ -72,10 +72,13 @@ export function storyReadMarkFromDocument(doc: FirestoreDocument, uid: string): 
   const maxReadCreatedAt = positionMilliseconds(timestamp((f.maxReadCreatedAt as { timestampValue?: unknown } | undefined)?.timestampValue, maxReadStoryId))
   return { ownerType, ownerId, maxReadCreatedAt, maxReadStoryId }
 }
-// A story is read when it is not after the mark: older, or as old with an id not after the mark's.
+// A story is read when it is not after the mark: older, or as old with an id not after the mark's. B623 pair (review
+// 10:0x): «as old» in whole milliseconds, as the server moves the mark (toMillis, morse-read-history-push.js
+// advancedStoryReadMark :253-260) and as the mark is written (story-views.ts storyReadMarkWrite floors it).
 export function storyRead(story: Pick<FeedStory, 'createdAt' | 'storyId'>, mark: Pick<StoryReadMark, 'maxReadCreatedAt' | 'maxReadStoryId'> | undefined): boolean {
   if (!mark) return false
-  return story.createdAt < mark.maxReadCreatedAt || (story.createdAt === mark.maxReadCreatedAt && story.storyId <= mark.maxReadStoryId)
+  const at = Math.floor(story.createdAt), read = Math.floor(mark.maxReadCreatedAt)
+  return at < read || (at === read && story.storyId <= mark.maxReadStoryId)
 }
 // The mark only moves forward.
 export function laterMark(current: Pick<StoryReadMark, 'maxReadCreatedAt' | 'maxReadStoryId'> | undefined, story: Pick<FeedStory, 'createdAt' | 'storyId'>): boolean {

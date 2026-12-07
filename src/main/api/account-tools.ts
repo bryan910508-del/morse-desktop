@@ -6,7 +6,7 @@ import type { ProviderKind, ProviderProof } from '../auth/backup-code-rotation'
 import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
 import { maxFolderChats, maxFolders, type ChatFolder } from '../../shared/chat-folders'
 import { DocumentWriteFailure, FirestoreReader } from '../network/firestore-rpc'
-import { boolField, childId, documents, numberField, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
+import { boolField, childId, documents, numberField, ownMemoRoom, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
 import { callMorseFunction, MorseCallableFailure } from '../network/morse-callable'
 import { tr } from '../../shared/i18n'
 import { deleteOwnAccount, type PasswordAnswer } from './account-deletion'
@@ -118,6 +118,9 @@ export class AccountToolsApi {
     let result: Record<string, unknown>
     try { result = await this.call('prepareMorseMemoChat', {}) } catch { throw new Error(tr('내 메모를 준비하지 못했습니다.')) }
     if (result.chatId !== chatId) throw new Error(tr('내 메모를 준비하지 못했습니다.'))
+    // #176 (P1): the room is read back — a memo_{me} that is not me alone (someone else made it first) gets no note.
+    const room = await this.read((reader, signal) => reader.getDocument(`${documents}/chats/${chatId}`, signal))
+    if (!room || !ownMemoRoom(room, this.uid)) throw new Error(tr('내 메모를 준비하지 못했습니다.'))
     return chatId
   }
   blockedUsers(): Promise<BlockedUser[]> {

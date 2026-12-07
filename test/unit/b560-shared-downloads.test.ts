@@ -44,13 +44,16 @@ test('one caller stopping leaves the download for the other; when all stop, it s
 
 test('a caller whose own target changed leaves; the download goes on for the rest', async () => {
   const account = {}
-  let check!: () => void
-  const start = (_signal: AbortSignal, given: () => void) => { check = given; return new Promise<Buffer>(resolve => setTimeout(() => resolve(Buffer.from('x')), 5)) }
+  let check!: () => void, finish!: (bytes: Buffer) => void
+  // The download ends when the test says, after check() (review 12-01 20:1x: a 5 ms timer ended it first on a busy machine,
+  // and check() on a download with no one left waiting says «no longer wanted»).
+  const start = (_signal: AbortSignal, given: () => void) => { check = given; return new Promise<Buffer>(resolve => { finish = resolve }) }
   const a = sharedDownload(account, 'k', limit(), new AbortController().signal, () => { throw new Error('changed') }, none, start)
   const b = sharedDownload(account, 'k', limit(), new AbortController().signal, none, none, start)
   await tick()
   check()
   await assert.rejects(a, /changed/)
+  finish(Buffer.from('x'))
   assert.equal((await b).toString(), 'x')
 })
 

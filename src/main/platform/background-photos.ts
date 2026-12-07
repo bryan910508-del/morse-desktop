@@ -67,13 +67,17 @@ export class BackgroundPhotos {
     return { id, bytes: new Uint8Array(bytes) }
   }
 
+  // Release security pass 12-01 P3: the bytes given (main's own copy, from IPC) are zeroed once kept here — refused or
+  // not — so the picture lives in one place until the save's own copy (forSave) is zeroed by its caller.
   prepare(id: string, input: unknown): void {
-    const entry = this.staged.get(backgroundPhotoId(id))
-    if (!entry || entry.bytes) throw new Error(tr('사진을 다시 선택해 주세요.'))
-    entry.owner.validate()
-    if (!(input instanceof Uint8Array)) throw new Error(tr('사진을 다시 선택해 주세요.'))
-    backgroundImageInfo(input, true)
-    entry.bytes = Buffer.from(input)
+    try {
+      const entry = this.staged.get(backgroundPhotoId(id))
+      if (!entry || entry.bytes) throw new Error(tr('사진을 다시 선택해 주세요.'))
+      entry.owner.validate()
+      if (!(input instanceof Uint8Array)) throw new Error(tr('사진을 다시 선택해 주세요.'))
+      backgroundImageInfo(input, true)
+      entry.bytes = Buffer.from(input)
+    } finally { if (input instanceof Uint8Array) input.fill(0) }
   }
   forSave(owner: BackgroundPhotoOwner, id: string): Uint8Array | undefined {
     const entry = this.staged.get(backgroundPhotoId(id))

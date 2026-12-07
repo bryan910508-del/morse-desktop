@@ -108,7 +108,9 @@ export function storageRange(credentials: ReadCredentials, path: string, retries
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '')
       if (response.status === 200 || !match || Number(match[1]) !== start) { await response.body.cancel(); return { status: 200, bytes: Buffer.alloc(0), total: null, version } }
       const limit = end - start + 1, reader = response.body.getReader(), chunks: Buffer[] = []
-      let size = 0
+      let size = 0, bytes: Buffer
+      // Release security pass 12-01 P3: the pieces read are zeroed whichever way the read ends (an answer longer than asked
+      // throws on the way).
       try {
         while (true) {
           const chunk = await reader.read()
@@ -118,9 +120,8 @@ export function storageRange(credentials: ReadCredentials, path: string, retries
           if (size > limit) throw new MediaFailure(tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.'))
           chunks.push(Buffer.from(chunk.value))
         }
-      } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
-      const bytes = Buffer.concat(chunks, size)
-      for (const chunk of chunks) chunk.fill(0)
+        bytes = Buffer.concat(chunks, size)
+      } finally { for (const chunk of chunks) chunk.fill(0); await reader.cancel().catch(() => {}); reader.releaseLock() }
       return { status: 206, bytes, total: Number(match[3]), version }
     } finally { idle.stop() }
   }

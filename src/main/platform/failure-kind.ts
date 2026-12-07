@@ -23,7 +23,8 @@ export function failureKind(error: unknown): FailureKind {
   if (error instanceof MorseCallableFailure) return { delivery: error.delivery, code: join('callable', statusName(error.status), error.transport) }
   if (error instanceof ReadFailure) {
     // A read that never reached the server says so in its gRPC reason (grpc-delivery.ts grpcCode).
-    const delivery = error.code === 'network' || error.code === 'cancelled' ? (/\/no-(connection|address|pick)$/.test(error.reason) ? 'not-sent' : 'unknown') : 'answered'
+    // B621 L2: one that failed at its token step (reason 'auth', firestore-rpc.ts readAuthorizationFailure) was never made.
+    const delivery = error.code === 'network' || error.code === 'cancelled' ? (/\/no-(connection|address|pick)$/.test(error.reason) || error.reason === 'auth' ? 'not-sent' : 'unknown') : 'answered'
     return { delivery, code: join('read', error.code, error.reason) }
   }
   if (error instanceof ChannelPostCreationFailure || error instanceof ChannelCommentCreationFailure) {

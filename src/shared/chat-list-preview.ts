@@ -65,6 +65,11 @@ export function chatListPreviewText(raw: string, kind = ''): string {
 // B165: the line for a message this device already holds, when the row's newest message is decided here before the
 // room document is rewritten (tdesktop History::setLastMessage takes the item itself; dialogs_message_view.cpp names
 // a kind in the window's own words). The same words as chatListPreviewText gives the server's line for that kind.
+// Backlog #60: whose a row's line is, for a group's «{from}: » — a notice, a channel post's mirror and a secret message name
+// no one (tdesktop: a service item has no sender part, HistoryItem::toPreview history_item.cpp:5017-5023).
+export function rowSender(message: Pick<ChatMessage, 'kind' | 'encrypted' | 'system' | 'senderId'>): string | undefined {
+  return message.system || message.encrypted || message.kind === 'channelPost' ? undefined : message.senderId || undefined
+}
 export function messageListPreview(message: Pick<ChatMessage, 'kind' | 'text' | 'encrypted' | 'system' | 'poll' | 'attachments'>): string {
   if (message.encrypted) return tr('비밀 메시지')
   if (message.system || message.kind === 'text' || message.kind === 'channelPost') return message.text

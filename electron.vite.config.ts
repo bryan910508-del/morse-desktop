@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'electron-vite'
 import type { Plugin } from 'vite'
+import { releaseCsp } from './src/build/release-csp'
 
 // The preload and the page's photo workers only word messages in Korean for the window to translate, so they take
 // src/shared/i18n/korean.ts instead of the dictionaries.
@@ -16,6 +17,12 @@ function koreanWords(): Plugin {
       return resolved?.id === dictionaries ? korean : null
     }
   }
+}
+
+// backlog #160: the built page's CSP without the development server's localhost (src/build/release-csp.ts); the dev
+// server keeps the page as written.
+function releasePageCsp(): Plugin {
+  return { name: 'morse-release-csp', apply: 'build', transformIndexHtml: { order: 'post', handler: html => releaseCsp(html) } }
 }
 
 export default defineConfig({
@@ -44,7 +51,7 @@ export default defineConfig({
   },
   renderer: {
     publicDir: resolve('resources/brand'),
-    plugins: [react()],
+    plugins: [react(), releasePageCsp()],
     worker: { plugins: () => [koreanWords()] },
     build: { sourcemap: false }
   }

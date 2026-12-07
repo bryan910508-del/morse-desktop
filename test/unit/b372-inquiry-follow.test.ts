@@ -75,7 +75,9 @@ test('the room uses the one follower, watches its newest message rather than the
   assert.ok(!/scrollTop = element\.scrollHeight \}, \[items\.length/.test(source), 'no scroll on every count change')
   assert.match(source, /new EndFollower\(\)/)
   assert.match(source, /follower\.changed\(element, waiting\.length\) \}, \[newest, waiting\.length\]/)
-  assert.match(source, /onScroll=\{\(\) => \{ const element = list\.current; if \(element\) setAway\(follower\.scrolled\(element\) > 480\)/)
+  // Self-review 6 F2: the handler now also keeps the place and skips the list while it has no rows (inquiry-place.ts).
+  assert.match(source, /onScroll=\{onListScroll\}/)
+  assert.match(source, /const distance = follower\.scrolled\(element\)\n    setAway\(distance > 480\)/)
   assert.match(source, /className="history-down" aria-label=\{tr\('최근 메시지로 이동'\)\}/)
   assert.match(source, /observer\.observe\(inner\)/)
 })

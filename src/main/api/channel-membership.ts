@@ -25,9 +25,12 @@ export class ChannelMembershipApi {
     finally { reader.close() }
   }
 
-  async join(channelId: string): Promise<'joined' | 'pending' | 'unconfirmed'> {
+  async join(channelId: string): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'unconfirmed'> {
     this.start()
-    try { return await callChannelMembership(this.auth, 'joinMorseChannel', channelId, this.auth.signal, this.allowed) === 'pending' ? 'pending' : 'joined' }
+    try {
+      const result = await callChannelMembership(this.auth, 'joinMorseChannel', channelId, this.auth.signal, this.allowed)
+      return result === 'pending' || result === 'joined-discussion-full' ? result : 'joined'
+    }
     catch (error) {
       if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw new Error(tr('채널에 가입할 수 없습니다. 채널이 없어졌거나 참여가 제한되었습니다.'))
       const state = await this.observe(channelId)

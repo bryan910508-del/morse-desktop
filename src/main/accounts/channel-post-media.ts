@@ -41,7 +41,10 @@ export class ChannelPostMediaSession {
   dismiss(selectionId: string): void { if (this.value?.selectionId === selectionId) { this.clear(); this.changed() } }
   async load(request: ChannelPostMediaRequest): Promise<void> {
     if (this.job) throw new Error(tr('진행 중인 미디어 읽기를 마친 뒤 다시 선택해 주세요.'))
-    const path = this.source(request), lifetime = request.presentation === 'video' ? 10 * 60000 : 60000
+    // Review 11-21 21:4x #4: the post changed or went under the viewer — said in words, not the source's English.
+    let path: string
+    try { path = this.source(request) } catch { throw new Error(tr('게시물이 바뀌었습니다. 다시 열어 주세요.')) }
+    const lifetime = request.presentation === 'video' ? 10 * 60000 : 60000
     this.clear()
     const media: Selection = { request: { ...request }, path, abort: new AbortController(), token: randomUUID(), bytes: null, mime: '', deadline: performance.now() + lifetime, ranged: null }
     this.selected = media; this.value = { ...request, status: 'loading', url: null, message: '', loaded: 0, total: null }

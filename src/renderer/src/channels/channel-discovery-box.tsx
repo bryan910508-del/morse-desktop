@@ -20,10 +20,11 @@ import { channelTypeLabel } from './channel-section'
 import { locale, tr } from '../../../shared/i18n'
 import { subscriberCountText } from '../../../shared/channel-subscriber-count'
 import { enqueueChannelOperation, likeView, useChannelOperations } from './channel-operations'
+import { LinkedText } from '../history/linked-text'
 
 
-function PreviewPost({ post, likes, onLike, onMedia, onComments, onMenu }: {
-  post: PublicChannelPost; likes: { selected: boolean | null; count: number | null }
+function PreviewPost({ accountUid, post, likes, onLike, onMedia, onComments, onMenu }: {
+  accountUid: string; post: PublicChannelPost; likes: { selected: boolean | null; count: number | null }
   onLike(): void; onMedia(index: number): void; onComments(): void; onMenu(point: { x: number; y: number }): void
 }) {
   const time = positionTime(post.position)
@@ -34,7 +35,7 @@ function PreviewPost({ post, likes, onLike, onMedia, onComments, onMenu }: {
       </button>)}
       {post.mediaCount > post.media.length && <span className="channel-media-more">{tr('외 {0}개', [post.mediaCount - post.media.length])}</span>}
     </div>}
-    {post.text && <p className="channel-post-text selectable">{post.text}</p>}
+    {post.text && <p className="channel-post-text selectable"><LinkedText accountUid={accountUid} text={post.text} /></p>}
     <div className="channel-post-footer">
       <button type="button" className={`channel-like${likes.selected ? ' active' : ''}`} disabled={likes.selected === null} aria-pressed={likes.selected === true}
         aria-label={likes.selected ? tr('좋아요 취소') : tr('좋아요')} onClick={onLike}>
@@ -119,7 +120,8 @@ function ChannelDiscoveryBox({ accountUid, initialLink, close }: { accountUid: s
       if (result === 'pending') controller.toast(tr('가입 요청을 보냈어요. 채널 소유자 승인 후 입장됩니다.'))
       else if (result === 'unconfirmed') controller.toast(tr('가입 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.'))
       else {
-        controller.toast(tr('채널에 가입했습니다.'))
+        // B581 §4: subscribed, but the discussion is at its cap — said once, here, as Android says it after joining.
+        controller.toast(result === 'joined-discussion-full' ? tr('채널을 구독했어요. 토론방은 인원이 다 차서 댓글은 쓸 수 없어요.') : tr('채널에 가입했습니다.'))
         await waitFor(() => desktop.value?.channels?.items.some(item => item.id === channelId && item.status === 'ready') ? true : null, 15000)
           .then(() => open(channelId)).catch(() => {})
       }
@@ -175,8 +177,8 @@ function ChannelDiscoveryBox({ accountUid, initialLink, close }: { accountUid: s
       : !metadata ? <div className="empty-state">{preview.message || tr('채널을 열 수 없습니다.')}</div>
         : commentsPost ? !commentTarget ? <div className="empty-state">{tr('게시물을 찾을 수 없습니다.')}</div>
           : <div className="channel-preview-comments">
-            {commentTarget.text && <p className="channel-comments-post">{commentTarget.text}</p>}
-            <CommentsThread key={commentTarget.id} accountUid={accountUid} channelId={preview.channelId} requestId={preview.requestId} post={commentTarget} surface="public-preview" />
+            {commentTarget.text && <p className="channel-comments-post"><LinkedText accountUid={accountUid} text={commentTarget.text} /></p>}
+            <CommentsThread key={commentTarget.id} accountUid={accountUid} channelId={preview.channelId} requestId={preview.requestId} post={commentTarget} surface="public-preview" copyProtected={false} />
           </div>
           : <div className="channel-preview">
             {coverUrl && <div className="channel-preview-cover"><img src={coverUrl} alt="" draggable={false} /></div>}
@@ -201,7 +203,7 @@ function ChannelDiscoveryBox({ accountUid, initialLink, close }: { accountUid: s
               : preview.postStatus !== 'ready' ? <div className="empty-state">{preview.postMessage || tr('게시물을 불러오지 못했습니다.')}</div>
                 : !preview.posts.length ? <div className="empty-state">{tr('공개 게시물이 없습니다.')}</div>
                   : <div className="channel-preview-posts">
-                    {preview.posts.slice(0, count).map(post => <PreviewPost key={post.id} post={post} likes={likeState(post)}
+                    {preview.posts.slice(0, count).map(post => <PreviewPost key={post.id} accountUid={accountUid} post={post} likes={likeState(post)}
                       onLike={() => toggleLike(preview, post)} onMedia={index => showChannelMedia(accountUid, preview.channelId, preview.requestId, post, index, metadata.name, 'public-preview')}
                       onComments={() => setCommentsPost(post.id)} onMenu={point => openPostMenu(preview, post, point)} />)}
                     {count < preview.posts.length && <button className="button flat" onClick={() => setCount(value => value + 30)}>{tr('더 보기')}</button>}

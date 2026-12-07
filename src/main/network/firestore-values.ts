@@ -5,7 +5,7 @@ import { memberServiceKinds, memberServiceText, type MemberServiceEvent, type Me
 import { messageStorySource } from './message-story-source'
 import type { ChatMessage, DialogSummary, ForwardInfo, MessagePoll, MessagePosition } from '../../shared/model'
 import { forwardInfoFrom } from '../../shared/forward'
-import { positionMilliseconds, withinCutoff } from '../../shared/model'
+import { positionMilliseconds, wholeMilliseconds, withinCutoff } from '../../shared/model'
 import { identifier, object } from '../../shared/validation'
 import { idleReadSync, outboxReadTill, readCursor } from '../../shared/read-receipts'
 import { mediaCaption, mediaResources } from '../media/media-document'
@@ -32,7 +32,9 @@ export const pageSize = 80
 export const historyLimit = 320
 export class ReadFailure extends Error {
   // reason: what the transport said (firestore-rpc.ts failure), for connection-check.log only.
-  constructor(readonly code: 'network' | 'permission' | 'index' | 'data' | 'cancelled', readonly reason = '') {
+  // origin (self-review 4 S1): what failed at the token step (reason 'auth'), for a caller that answers with it — the
+  // sign-in's profile read (controller.ts profileReadFailure).
+  constructor(readonly code: 'network' | 'permission' | 'index' | 'data' | 'cancelled', readonly reason = '', readonly origin?: unknown) {
     super({ network: tr('대화를 불러오지 못했습니다. 연결을 확인한 뒤 새로고침해 주세요.'),
       permission: tr('이 대화를 읽을 권한을 확인하지 못했습니다.'), index: tr('대화 조회에 필요한 서버 인덱스를 확인해야 합니다.'),
       data: tr('대화 데이터를 읽을 수 없습니다.'), cancelled: tr('대화 조회가 취소되었습니다.') }[code])
@@ -146,6 +148,19 @@ export function roomRestricted(fields: FirestoreDocument['fields']): boolean {
   if (!value || value.nullValue !== undefined || value.booleanValue === false) return false
   return value.stringValue !== undefined ? value.stringValue !== '' : true
 }
+// Backlog #176 (P1, review 12-02 21:1x — the app's own layer): Saved Messages is chats/memo_{me} with me alone. The server
+// once took a memo_{uid} someone else made first as a room of two (closed by the 12-08 server release); any other memo_ room
+// is not this account's Saved Messages — not shown as it, not opened as a 1:1, not listed, and no note goes into it. tdesktop
+// has no such room (its Saved Messages is the self peer), so the guard is Morse's own.
+function rawMembers(doc: FirestoreDocument): unknown[] | null {
+  const values = object(field(doc.fields, 'participantUids').arrayValue ?? {}).values
+  return Array.isArray(values) ? values : null
+}
+export function ownMemoRoom(doc: FirestoreDocument, uid: string): boolean {
+  if (childId(doc.name, `${documents}/chats`) !== `memo_${uid}`) return false
+  const members = rawMembers(doc)
+  return Boolean(members && members.length === 1 && object(members[0]).stringValue === uid)
+}
 export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
   const id = childId(doc.name, `${documents}/chats`), f = doc.fields
   // B113: the official notice chat (type 'system', chats/system_{uid}) is a 1:1 with the service account, as Telegram's
@@ -158,6 +173,8 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
   const participants = rawParticipants.map(value => identifier(object(value).stringValue))
   if (!participants.includes(uid)) throw new ReadFailure('permission')
   if (service && (participants.length !== 2 || !participants.includes(systemNoticeUid) || id !== `system_${uid}`)) throw new ReadFailure('data')
+  // #176: a memo_ room that is not this account's own Saved Messages is left out, as a document this build cannot read.
+  if (id.startsWith('memo_') && !ownMemoRoom(doc, uid)) throw new ReadFailure('data')
   const other = participants.find(value => value !== uid)
   const info = mapField(f, 'participantInfo')
   const participantNames = Object.fromEntries(participants.map(id => {
@@ -186,7 +203,12 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
     const at = timeField(readTimes, participant, messageId)
     return at && positionMilliseconds(at) > 0 ? [[participant, readCursor(at)]] : []
   }))
-  let preview = displayField(f, 'lastMessage', 100000)
+  // B604 덧 #1 (talky-shared morse-channel-post-read.js appliedChannelPostReadMark): only a room marked as a channel's
+  // discussion, with both halves of this account's mark.
+  const postReadAt = boolField(f, 'isChannelDiscussion') ? timeField(mapField(f, 'channelPostReadAt'), uid, '') : null
+  const postReadId = postReadAt ? stringField(mapField(f, 'channelPostReadPostId'), uid, 160) : ''
+  const postReadMark = postReadAt && positionMilliseconds(postReadAt) > 0 && postReadId ? { at: wholeMilliseconds(postReadAt), postId: postReadId } : null
+  let preview = displayField(f, 'lastMessage', 100000), lineSender: string | undefined
   // B509: no line and no message id — prepareMorseChatMedia makes the room before a first media message is sent.
   const unwritten = (kind === 'direct' || kind === 'secret') && preview === '' && !stringField(f, 'lastMessageId', 160)
   const noticeless = service && !preview && f.lastSystemEvent === undefined
@@ -208,14 +230,14 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
     const event = systemEventOf(mapField(f, 'lastSystemEvent'))
     if (event) preview = systemNoticeText(event, preview)
   }
-  else preview = chatListPreviewText(preview, stringField(f, 'lastMessageType', 64))
+  else { preview = chatListPreviewText(preview, stringField(f, 'lastMessageType', 64)); lineSender = groupLineSender(f, kind) }
   return { summary: { id, version: documentVersion(doc), kind: kind as DialogSummary['kind'], title, participantUids: participants, ...(roomRestricted(f) ? { restricted: true } : {}),
     // B52: whether a 1:1 peer withdrew (the «unknown person» bar is not offered then).
     ...(kind === 'direct' && boolField(peer, 'accountDeleted') ? { peerDeleted: true } : {}),
     // B113: read-only — only the server writes there (rules, talky READ_ONLY_CHAT), so nothing is offered to send.
     ...(service ? { service: true as const, composeAccess: false } : {}),
-    preview: preview.slice(0, 300), top, ...topSender(f, uid, kind), unreadCount: Math.max(0, Math.trunc(numberField(mapField(f, 'unreadCounts'), uid))),
-    markedUnread: boolField(mapField(f, 'manualUnread'), uid), readPositions, outboxRead: outboxReadTill(readPositions, participants.filter(participant => participant !== uid)), readSync: idleReadSync,
+    preview: preview.slice(0, 300), top, ...topSender(f, uid, kind), ...(lineSender ? { topSenderId: lineSender } : {}), unreadCount: Math.max(0, Math.trunc(numberField(mapField(f, 'unreadCounts'), uid))),
+    markedUnread: boolField(mapField(f, 'manualUnread'), uid), readPositions, ...(postReadMark ? { postReadMark } : {}), outboxRead: outboxReadTill(readPositions, participants.filter(participant => participant !== uid)), readSync: idleReadSync,
     // isArchived / isMuted in the shared room document are another person's choice as often as this one's;
     // this device's own flags are applied by the session (ChatFlags).
     pinned: false, pinVersion: '', archived: false, muted: false,
@@ -228,6 +250,18 @@ function topSender(f: Record<string, WireObject>, uid: string, kind: string): Pi
   const messageId = stringField(f, 'lastMessageId', 160)
   const mine = kind !== 'secret' && stringField(f, 'lastSenderType', 32) !== 'channel_post' && stringField(f, 'lastSenderId', 160) === uid
   return { ...(mine ? { topFromMe: true as const } : {}), ...(messageId ? { topMessageId: messageId } : {}) }
+}
+// Backlog #60: a group's line is drawn after its writer's name (tdesktop history_item.cpp:5017-5023) — a message's own
+// line only (the caller leaves out member, auto-delete, deleted and secret lines), not a channel post's mirror nor a
+// notice. Review 11-27 22:3x: the server writes lastSenderId with every line and removes it with a line that has none
+// (talky morse-message-authority.js:176), so the document's sender is its line's, read as Android reads it
+// (ChatListSender.kt:23, bd400f57). No server writes a line time beside it: iOS's lastSenderLineAt is the document's
+// lastMessageAt kept on the device as it reads (MorseChatListSendState.swift:24, a6c553e8), against a newer line the
+// device puts in the row itself — here those lines carry their own sender (chat-list-tops.ts, hidden-row-lines.ts).
+function groupLineSender(f: Record<string, WireObject>, kind: string): string | undefined {
+  if (kind !== 'group' || stringField(f, 'lastSenderType', 32) === 'channel_post' || ['system', 'autoDeletePolicy'].includes(stringField(f, 'lastMessageType', 64))) return undefined
+  const sender = stringField(f, 'lastSenderId', 160)
+  return sender && sender !== 'system' ? sender : undefined
 }
 // MorseChatForumFirestore.applyForumFields / parseCategories.
 function forumState(fields: Record<string, WireObject>): DialogSummary['forum'] {
@@ -456,20 +490,24 @@ export function expiry(doc: FirestoreDocument): number | null {
 // tdesktop loadMessagesDown reads after the newest loaded id (history_widget.cpp:4990-5001).
 export function newerMessagesQuery(dialog: ReadDialog, after: MessagePosition, limit = pageSize + 1): WireObject {
   if (!historyReadable(dialog)) throw new ReadFailure('permission')
-  const query: WireObject = { from: [{ collectionId: 'messages' }],
-    orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'ASCENDING' }, { field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
-    limit: { value: limit },
-    startAt: { before: false, values: [positionValue(after), { referenceValue: `${documents}/chats/${dialog.summary.id}/messages/${identifier(after.id)}` }] } }
-  if (dialog.cutoff) query.where = { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'GREATER_THAN', value: positionValue(dialog.cutoff) } }
-  return query
+  return pageQuery(`${documents}/chats/${dialog.summary.id}`, after, 'newer', dialog.cutoff, limit)
 }
 export function messagesQuery(dialog: ReadDialog, before?: MessagePosition): WireObject {
   if (!historyReadable(dialog)) throw new ReadFailure('permission')
+  return pageQuery(`${documents}/chats/${dialog.summary.id}`, before, 'older', dialog.cutoff, pageSize + 1)
+}
+// Plan 2026-11-15-inquiry-older-pages S0: one page of a room's messages under `parent` (a chat's or an inquiry room's
+// document) on the (createdAt, document id) cursor — 'older' newest first from before the cursor, 'newer' oldest first
+// from after it — leaving out what is at or before this account's own boundary.
+export function pageQuery(parent: string, cursor: MessagePosition | null | undefined, direction: 'older' | 'newer', cutoff: MessagePosition | null | undefined, limit: number): WireObject {
+  const order = direction === 'older' ? 'DESCENDING' : 'ASCENDING'
   const query: WireObject = { from: [{ collectionId: 'messages' }],
-    orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }, { field: { fieldPath: '__name__' }, direction: 'DESCENDING' }],
-    limit: { value: pageSize + 1 } }
-  if (dialog.cutoff) query.where = { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'GREATER_THAN', value: positionValue(dialog.cutoff) } }
-  if (before) query.startAt = { before: false, values: [positionValue(before),
-    { referenceValue: `${documents}/chats/${dialog.summary.id}/messages/${identifier(before.id)}` }] }
+    orderBy: [{ field: { fieldPath: 'createdAt' }, direction: order }, { field: { fieldPath: '__name__' }, direction: order }],
+    limit: { value: limit } }
+  const start = (at: MessagePosition): WireObject => ({ before: false, values: [positionValue(at), { referenceValue: `${parent}/messages/${identifier(at.id)}` }] })
+  // The keys in the order each page always had them (a chat's kept page is found by its query's text).
+  if (direction === 'newer' && cursor) query.startAt = start(cursor)
+  if (cutoff) query.where = { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'GREATER_THAN', value: positionValue(cutoff) } }
+  if (direction === 'older' && cursor) query.startAt = start(cursor)
   return query
 }

@@ -5,10 +5,26 @@ import { findTextLinks, linkTarget } from '../../shared/text-links'
 import type { MediaRequest } from '../../shared/media'
 import { mediaResources } from '../media/media-document'
 import type { FirestoreReader } from '../network/firestore-rpc'
-import { decodeMessage, documents, expiry, messagesQuery, pageSize, rawPosition, ReadFailure, type FirestoreDocument, type ReadDialog, roomMediaNames } from '../network/firestore-values'
+import { decodeMessage, documents, expiry, messagesQuery, pageSize, rawPosition, ReadFailure, type FirestoreDocument, type ReadDialog, roomMediaNames, type WireObject } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 
 const resultLimit = 160, byteLimit = 8 * 1024 * 1024
+
+// Review 14:4x (inquiry search): the room a search reads — a chat's messages, or an inquiry room's
+// (channel-inquiries.ts inquirySearchSpace) — and how its rows are read: one page before a cursor, newest first
+// (pageSize + 1), a row's place in the server's order, the message it shows (null: not one search shows) and who wrote it.
+export interface SearchSpace {
+  readonly parent: string
+  page(cursor: MessagePosition | undefined): WireObject
+  position(doc: FirestoreDocument): MessagePosition
+  message(doc: FirestoreDocument): ChatMessage | null
+  sender(message: ChatMessage): string
+}
+// A chat's messages, read as a chat's search always read them.
+export function chatSearchSpace(dialog: ReadDialog): SearchSpace {
+  return { parent: `${documents}/chats/${dialog.summary.id}`, page: cursor => messagesQuery(dialog, cursor), position: doc => rawPosition(doc, dialog.summary.id),
+    message: doc => decodeMessage(doc, dialog), sender: message => dialog.participantNames[message.senderId] || tr('참여자') }
+}
 
 // A search owns bounded server reads independently of the displayed history.
 // It never emits messages, creates notification candidates or acknowledges reads.
@@ -28,12 +44,12 @@ export class MessageSearch {
   private value: SearchSnapshot
   constructor(readonly id: string, readonly dialog: ReadDialog, query: string, private readonly reader: FirestoreReader,
     private readonly changed: (snapshot: SearchSnapshot) => void, private readonly nextRevision: () => number, private readonly filter: SharedMediaFilter | null = null,
-    private readonly hidden: (messageId: string) => boolean = () => false) {
+    private readonly hidden: (messageId: string) => boolean = () => false, private readonly space: SearchSpace = chatSearchSpace(dialog)) {
     this.value = { id, query, revision: 0, status: 'loading', hits: [], scanned: 0, hasMore: true, limited: false, message: '' }
   }
   get snapshot(): SearchSnapshot { return { ...this.value, hits: [...this.value.hits] } }
   private match(doc: FirestoreDocument): { message: ChatMessage; hit: SearchHit } | null {
-    const message = decodeMessage(doc, this.dialog)
+    const message = this.space.message(doc)
     // B327b: a message deleted for me is gone from search and shared media too, as from the history.
     if (!message || message.encrypted || message.system || !message.readEligible || !message.version || message.kind === 'unsupported' || this.hidden(message.id)) return null
     if (this.filter) return this.matchShared(message)
@@ -43,14 +59,14 @@ export class MessageSearch {
     const at = searchFold(field).indexOf(searchFold(this.value.query)), start = Math.max(0, at - 60)
     const end = Math.min(field.length, at + this.value.query.length + 120)
     return { message, hit: { id: message.id, position: message.position, kind: message.kind,
-      sender: this.dialog.participantNames[message.senderId] || tr('참여자'),
+      sender: this.space.sender(message),
       snippet: `${start ? '…' : ''}${field.slice(start, end)}${end < field.length ? '…' : ''}` } }
   }
   // The shared media tabs keep whole messages, so their pictures can be drawn and opened from the panel.
   private matchShared(message: ChatMessage): { message: ChatMessage; hit: SearchHit } | null {
     const parts = (message.attachments ?? []).filter(part => !part.blind)
     const hit = (snippet: string): { message: ChatMessage; hit: SearchHit } => ({ message, hit: { id: message.id, position: message.position, kind: message.kind,
-      sender: this.dialog.participantNames[message.senderId] || tr('참여자'), snippet, message } })
+      sender: this.space.sender(message), snippet, message } })
     if (this.filter === 'media') return (message.kind === 'image' || message.kind === 'video') && !message.circular && parts.length ? hit(message.caption ?? '') : null
     if (this.filter === 'files') return message.kind === 'file' && parts.length ? hit(parts.map(part => part.name).join(', ')) : null
     const text = message.kind === 'text' ? message.text : message.caption ?? ''
@@ -59,14 +75,14 @@ export class MessageSearch {
   }
   mediaResource(request: MediaRequest) {
     if (this.closed || this.failed || !this.filter) return null
-    const doc = this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${request.messageId}`)
+    const doc = this.rows.get(`${this.space.parent}/messages/${request.messageId}`)
     const matched = doc ? this.match(doc) : null
     if (!doc || !matched || matched.message.version !== request.version) return null
     return mediaResources(doc, roomMediaNames(doc, this.dialog), matched.message.kind, false)[request.index] ?? null
   }
   target(messageId: string): MessagePosition | null {
     if (this.closed || this.failed || this.value.status !== 'ready') return null
-    const doc = this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`)
+    const doc = this.rows.get(`${this.space.parent}/messages/${messageId}`)
     return doc ? this.match(doc)?.message.position ?? null : null
   }
   updateNames(names: Record<string, string>): void { this.dialog.participantNames = names; this.publish() }
@@ -131,10 +147,10 @@ export class MessageSearch {
   private async scan(): Promise<SearchSnapshot> {
     try {
       for (let page = 0; page < 5 && this.value.hasMore && !this.value.limited; page++) {
-        const rows = await this.reader.query(`${documents}/chats/${this.dialog.summary.id}`, messagesQuery(this.dialog, this.cursor), this.abort.signal)
+        const rows = await this.reader.query(this.space.parent, this.space.page(this.cursor), this.abort.signal)
         if (this.closed || this.failed) return this.snapshot
-        const sorted = rows.sort((a, b) => comparePosition(rawPosition(b, this.dialog.summary.id), rawPosition(a, this.dialog.summary.id)))
-        if (this.cursor && sorted.some(doc => comparePosition(rawPosition(doc, this.dialog.summary.id), this.cursor!) >= 0)) throw new ReadFailure('data')
+        const sorted = rows.sort((a, b) => comparePosition(this.space.position(b), this.space.position(a)))
+        if (this.cursor && sorted.some(doc => comparePosition(this.space.position(doc), this.cursor!) >= 0)) throw new ReadFailure('data')
         const pageRows = sorted.slice(0, pageSize)
         let bytes = [...this.rows.values()].reduce((sum, doc) => sum + JSON.stringify(doc).length, 0)
         for (const doc of pageRows) if (this.match(doc)) {
@@ -143,7 +159,7 @@ export class MessageSearch {
           this.rows.set(doc.name, doc); bytes += size
         }
         const last = pageRows.at(-1)
-        if (last) this.cursor = rawPosition(last, this.dialog.summary.id)
+        if (last) this.cursor = this.space.position(last)
         this.value.scanned += pageRows.length; this.value.hasMore = sorted.length > pageSize
         if (this.rows.size >= resultLimit && this.value.hasMore) this.value.limited = true
         // Existing matches remain under their current document subscriptions.

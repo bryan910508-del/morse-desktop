@@ -9,7 +9,7 @@
 import type { ReadCredentials } from './firestore-rpc'
 import { callMorseFunction, MorseCallableFailure } from './morse-callable'
 import { interruptedStatus, RangeInterrupted, rangeRetryMs, retryingRange } from './range-retry'
-import { MediaGone } from './granted-storage-read'
+import { GrantedReadFailure, MediaGone } from './granted-storage-read'
 import { storageBucket } from '../media/media-document'
 import { morseFetch } from './client-agent'
 import { idleTimeout, mediaIdleMs } from '../../shared/media-limits'
@@ -17,8 +17,25 @@ import type { RangeFetch } from '../media/ranged-video'
 
 export const grantReuseMs = 50_000
 export interface GrantedRangeCheck { label: string; custom: Record<string, string>; contentTypes: readonly string[] }
+// iOS A1 pair (review 11:0x, iOS f6d59b4d CLOCK_MONOTONIC): a grant's age must go on while the computer sleeps — the
+// server's 60 s do. performance.now() is libuv's uv_hrtime (mach_absolute_time on macOS), which stands still during sleep,
+// so a grant minutes old looked fresh after a wake and the next range met a 403 first. Date.now() goes on but can be set
+// back. Self-review 5 R2: each time, the larger of what each clock moved since the last time is added — a step of the wall
+// clock forward counts once, a step back counts as the monotonic clock's move — so the age never goes back, never stands
+// still while time passes, and still sees a sleep after the wall clock was set back.
+export function sleepAwareClock(mono: () => number = () => performance.now(), wall: () => number = () => Date.now()): () => number {
+  let lastMono = mono(), lastWall = wall(), reached = 0
+  return () => {
+    const nowMono = mono(), nowWall = wall()
+    const movedMono = Math.max(0, nowMono - lastMono), movedWall = nowWall - lastWall
+    lastMono = nowMono; lastWall = nowWall
+    reached += movedWall > movedMono ? movedWall : movedMono
+    return reached
+  }
+}
+const grantAge = sleepAwareClock()
 
-export function grantedRange(auth: ReadCredentials, path: string, check: GrantedRangeCheck, now: () => number = () => performance.now(),
+export function grantedRange(auth: ReadCredentials, path: string, check: GrantedRangeCheck, now: () => number = grantAge,
   retries: readonly number[] = rangeRetryMs): RangeFetch {
   const resourceURL = `gs://${storageBucket}/${path}`
   const endpoint = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(path)}?alt=media`
@@ -28,7 +45,7 @@ export function grantedRange(auth: ReadCredentials, path: string, check: Granted
     if (!fresh && grant && now() - grant.at < grantReuseMs) return grant.task
     const current = { at: now(), task: Promise.resolve() }
     current.task = callMorseFunction(auth, 'authorizeMorseMediaRead', { resourceURL }, signal, { validate: () => {}, limit: 64 * 1024 }).then(answer => {
-      if (answer.ok !== true || answer.resourceURL !== resourceURL) throw new Error(`${check.label} authorization denied`)
+      if (answer.ok !== true || answer.resourceURL !== resourceURL) throw new GrantedReadFailure('denied', `${check.label} authorization denied`)
     }).catch(error => {
       if (grant === current) grant = null
       throw error instanceof MorseCallableFailure && error.delivery === 'answered' && error.status === 'NOT_FOUND' ? new MediaGone(check.label) : error
@@ -52,11 +69,11 @@ export function grantedRange(auth: ReadCredentials, path: string, check: Granted
       }
       if (response?.status === 404) { await response.body?.cancel(); throw new MediaGone(check.label) }
       if (response && interruptedStatus(response.status)) { await response.body?.cancel(); throw new RangeInterrupted(`${check.label} unavailable`) }
-      if (!response || (response.status !== 206 && response.status !== 200) || !response.body) { await response?.body?.cancel(); throw new Error(`${check.label} range refused`) }
+      if (!response || (response.status !== 206 && response.status !== 200) || !response.body) { await response?.body?.cancel(); throw new GrantedReadFailure('response', `${check.label} range refused`) }
       const headers = response.headers, type = headers.get('content-type')?.split(';')[0]?.trim() ?? null
       const customs = Object.entries(check.custom).map(([key, expected]) => [headers.get(`x-goog-meta-${key}`), expected] as const)
       if (customs.some(([seen, expected]) => seen !== null && seen !== expected) || (type && !check.contentTypes.includes(type))) {
-        await response.body.cancel(); throw new Error(`${check.label} metadata mismatch`)
+        await response.body.cancel(); throw new GrantedReadFailure('denied', `${check.label} metadata mismatch`)
       }
       const version = headers.get('x-goog-generation') ?? ''
       const digest = /(?:^|,)\s*md5=([A-Za-z0-9+/]{22}==)\s*(?:,|$)/.exec(headers.get('x-goog-hash') ?? '')?.[1]
@@ -67,19 +84,20 @@ export function grantedRange(auth: ReadCredentials, path: string, check: Granted
         await response.body.cancel(); return { status: 200, bytes: Buffer.alloc(0), total: null, version }
       }
       const limit = end - start + 1, reader = response.body.getReader(), chunks: Buffer[] = []
-      let size = 0
+      let size = 0, bytes: Buffer
+      // Release security pass 12-01 P3: the pieces read are zeroed whichever way the read ends (an answer longer than asked
+      // throws on the way).
       try {
         while (true) {
           const chunk = await reader.read()
           idle.touch()
           if (chunk.done) break
           size += chunk.value.byteLength
-          if (size > limit) throw new Error(`${check.label} range too long`)
+          if (size > limit) throw new GrantedReadFailure('response', `${check.label} range too long`)
           chunks.push(Buffer.from(chunk.value))
         }
-      } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
-      const bytes = Buffer.concat(chunks, size)
-      for (const chunk of chunks) chunk.fill(0)
+        bytes = Buffer.concat(chunks, size)
+      } finally { for (const chunk of chunks) chunk.fill(0); await reader.cancel().catch(() => {}); reader.releaseLock() }
       return { status: 206, bytes, total: Number(match[3]), version, ...(digest ? { digest } : {}) }
     } finally { idle.stop() }
   }

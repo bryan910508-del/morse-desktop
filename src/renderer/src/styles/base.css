@@ -16,6 +16,8 @@ input, textarea { user-select: text; cursor: text }
 :is(input, textarea, select):focus-visible { outline: none }
 img { -webkit-user-drag: none }
 .selectable { user-select: text; cursor: text }
+/* Backlog #80: a protected surface's words are not chosen (shared/copy-protection.ts). */
+[data-copy-protected] .selectable { user-select: none; cursor: default }
 a { color: var(--accent); text-decoration: none }
 
 ::-webkit-scrollbar { width: 6px; height: 6px }

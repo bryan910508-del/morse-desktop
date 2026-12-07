@@ -1,4 +1,5 @@
 import { useCallback, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { entryNoteFor, entryNoteKept, type EntryNote } from './entry-note'
 
 // The left column shows chats (with folder tabs), the Morse note list, or the channels.
 // Telegram keeps a channel out of the folder strip - «All chats» and the folders a person made are
@@ -37,7 +38,8 @@ export interface UiState {
   toasts: ToastEntry[]
   composerFocus: number
   // F-MB-003: a message the chat opens at instead of its first unread (a notice of this account's own message).
-  entryMessage: { chatId: string; messageId: string } | null
+  // C2 pair (entry-note.ts): one account's open of one chat; it goes when the window shows anything else.
+  entryMessage: EntryNote | null
   searchFocus: number
   dialogsWidth: number
 }
@@ -56,6 +58,8 @@ let state: UiState = {
 const listeners = new Set<() => void>()
 function set(patch: Partial<UiState>): void {
   state = { ...state, ...patch }
+  const note = entryNoteKept(state.entryMessage, state)
+  if (note !== state.entryMessage) state = { ...state, entryMessage: note }
   for (const listener of [...listeners]) listener()
 }
 export function ui(): UiState { return state }
@@ -92,10 +96,11 @@ export const controller = {
     set({ section: 'chats', chatId, channelId: null, noteId: null, inquiry: null, mainMenu: false, right: state.right === 'info' ? 'info' : null, composerFocus: state.composerFocus + 1 })
   },
   // tdesktop Manager::openNotificationMessage: this account's own message opens exactly where it is.
-  openChatAt(chatId: string, messageId: string): void { set({ entryMessage: { chatId, messageId } }); controller.openChat(chatId) },
-  takeEntryMessage(chatId: string): string | null {
+  // The chat opens first, then the note is left for that open (set drops a note whose chat is not the one shown).
+  openChatAt(accountUid: string, chatId: string, messageId: string): void { controller.openChat(chatId); set({ entryMessage: { accountUid, chatId, messageId } }) },
+  takeEntryMessage(accountUid: string, chatId: string): string | null {
     const entry = state.entryMessage
-    if (!entry || entry.chatId !== chatId) return null
+    if (!entry || !entryNoteFor(entry, accountUid, chatId)) return null
     set({ entryMessage: null }); return entry.messageId
   },
   closeChat(): void { set({ chatId: null, channelId: null, inquiry: null, right: null }) },
@@ -128,6 +133,12 @@ export const controller = {
     set({ inquiry: { channelId, thread, fromList: thread === null }, right: 'inquiry' })
   },
   setInquiryThread(thread: string | null): void { if (state.inquiry) set({ inquiry: { ...state.inquiry, thread } }) },
+  // Review 14:4x: a room's own search goes beside it, as a chat's does — so a room in the channel's third column moves to
+  // the main column first (the room is the conversation; the search is its third column).
+  searchInquiry(channelId: string, thread: string): void {
+    if (state.inquiry?.channelId === channelId && state.inquiry.thread === thread && state.channelId === null && state.chatId === null) { set({ right: 'search' }); return }
+    set({ section: 'chats', inquiry: { channelId, thread, fromList: false }, chatId: null, channelId: null, noteId: null, mainMenu: false, right: 'search' })
+  },
   setRight(right: RightPanel): void { set({ right }) },
   // B266 — tdesktop showPeerInfo: a person, from wherever they are met (a forward's header, a sender's name, a member,
   // a comment's author…), in the third column beside what is open; back returns to the panel it opened over.

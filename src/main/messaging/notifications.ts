@@ -161,7 +161,9 @@ export class AccountNotifications {
     if (previous && comparePosition(previous.position, message.position) >= 0) return
     // B378 ②: the flash goes by its own switch, before the toast and whether or not one shows.
     const alerts = notificationAlerts(this.host.preferences())
-    if (alerts.flash) this.host.alert?.()
+    // Review 06:0x D1: a silent message alerts with neither sound (below) nor flash — tdesktop keeps it out of _whenAlerts
+    // (notifications_manager.cpp:458-461), which alone flashes (:750-763) and plays (:764-781); its toast still shows.
+    if (alerts.flash && message.silent !== true) this.host.alert?.()
     if (!alerts.show) return
     this.remove(hint.chatId, 'replaced')
     if (this.displayed.size >= 12) this.remove(this.displayed.keys().next().value!, 'overflow')

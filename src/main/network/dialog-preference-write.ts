@@ -16,33 +16,71 @@ export class DialogPreferenceWriteFailure extends Error {
 interface CommitClient {
   commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall
 }
-const definite = new Set([status.PERMISSION_DENIED, status.UNAUTHENTICATED, status.FAILED_PRECONDITION, status.INVALID_ARGUMENT, status.NOT_FOUND])
-export interface DialogPreferenceWrite { chatId: string; muted: boolean; archived: boolean; operationId?: string }
+// Backlog #82 (review 11-28 12:3x · 12:4x): the document is the phones' as much as this device's — muteUntil (seconds; 0x7fffffff
+// for ever, iOS MorseNotifySettings.muteForever, Android NotifySettings.MUTE_FOREVER), sound and showPreviews are theirs —
+// so Desktop writes only what it changed, through an updateMask over a document that exists: kind, chatId and operationId
+// every time (the three apps listen by kind; the echo is matched by operationId), updatedAt by the server, and
+// isArchived for an archive change, isMuted with muteUntil for a mute change (for ever when muting; deleted when unmuting,
+// so the server, which reads muteUntil before isMuted, stops holding the pushes back). Where there is no document yet the
+// masked write is NOT_FOUND and a whole one is made instead, only if still absent — with the five fields Android needs to
+// read it at all (AccountDialogPreferenceSync.kt decode :194-196 · :222-226); made meanwhile by another device
+// (ALREADY_EXISTS), the masked write goes once more.
+const definite = new Set([status.PERMISSION_DENIED, status.UNAUTHENTICATED, status.FAILED_PRECONDITION, status.INVALID_ARGUMENT, status.NOT_FOUND, status.ALREADY_EXISTS])
+export const muteForever = 0x7fffffff
+export type DialogPreferenceChange = 'archived' | 'muted'
+export interface DialogPreferenceWrite { chatId: string; muted: boolean; archived: boolean; operationId?: string; changed: readonly DialogPreferenceChange[] }
+const stamp = [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
 
-export function writeDialogPreference(client: CommitClient, auth: Metadata, uid: string, input: DialogPreferenceWrite, signal: AbortSignal, validate: () => void): Promise<void> {
+// The masked write of what changed, and the whole document made when there is none.
+export function dialogPreferenceWrites(name: string, chatId: string, input: Required<Pick<DialogPreferenceWrite, 'muted' | 'archived' | 'operationId' | 'changed'>>): { masked: WireObject; create: WireObject } {
+  const common: Record<string, WireObject> = { kind: { stringValue: 'dialogPreference' }, chatId: { stringValue: chatId }, operationId: { stringValue: input.operationId } }
+  const fields: Record<string, WireObject> = { ...common }, paths = Object.keys(common)
+  if (input.changed.includes('archived')) { fields.isArchived = { booleanValue: input.archived }; paths.push('isArchived') }
+  if (input.changed.includes('muted')) {
+    fields.isMuted = { booleanValue: input.muted }; paths.push('isMuted', 'muteUntil')
+    // In the mask and not in the fields: deleted.
+    if (input.muted) fields.muteUntil = { integerValue: String(muteForever) }
+  }
+  const whole: Record<string, WireObject> = { ...common, isMuted: { booleanValue: input.muted }, isArchived: { booleanValue: input.archived },
+    ...(input.muted ? { muteUntil: { integerValue: String(muteForever) } } : {}) }
+  return {
+    masked: { update: { name, fields }, updateMask: { fieldPaths: paths }, currentDocument: { exists: true }, updateTransforms: stamp },
+    create: { update: { name, fields: whole }, currentDocument: { exists: false }, updateTransforms: stamp }
+  }
+}
+
+export async function writeDialogPreference(client: CommitClient, auth: Metadata, uid: string, input: DialogPreferenceWrite, signal: AbortSignal, validate: () => void): Promise<void> {
   const chatId = identifier(input.chatId)
   identifier(uid)
-  if (typeof input.muted !== 'boolean' || typeof input.archived !== 'boolean') throw new DialogPreferenceWriteFailure(false)
+  if (typeof input.muted !== 'boolean' || typeof input.archived !== 'boolean' || !Array.isArray(input.changed) || !input.changed.length
+    || input.changed.some(item => item !== 'archived' && item !== 'muted')) throw new DialogPreferenceWriteFailure(false)
   const name = `${documents}/users/${uid}/settings/dialog_${chatId}`
-  const fields: Record<string, WireObject> = {
-    kind: { stringValue: 'dialogPreference' }, chatId: { stringValue: chatId },
-    isMuted: { booleanValue: input.muted }, isArchived: { booleanValue: input.archived },
-    operationId: { stringValue: input.operationId ?? randomUUID() }
+  const writes = dialogPreferenceWrites(name, chatId, { muted: input.muted, archived: input.archived, operationId: input.operationId ?? randomUUID(), changed: input.changed })
+  const send = (write: WireObject): Promise<void> => {
+    signal.throwIfAborted(); validate()
+    return new Promise((done, reject) => {
+      let settled = false
+      const finish = (error: unknown): void => {
+        if (settled) return
+        settled = true; signal.removeEventListener('abort', cancel)
+        if (error) reject(error); else done()
+      }
+      const cancel = (): void => { call.cancel(); finish(new DialogPreferenceWriteFailure(true)) }
+      const call = client.commit({ database, writes: [write] }, auth, { deadline: new Date(Date.now() + 30000) }, error => finish(error))
+      signal.addEventListener('abort', cancel, { once: true }); if (signal.aborted) cancel()
+    })
   }
-  signal.throwIfAborted(); validate()
-  return new Promise((done, reject) => {
-    let settled = false
-    const finish = (error: unknown): void => {
-      if (settled) return
-      settled = true; signal.removeEventListener('abort', cancel)
-      if (!error) { done(); return }
-      const code = error && typeof error === 'object' ? (error as { code?: number }).code : undefined
-      reject(error instanceof DialogPreferenceWriteFailure ? error : new DialogPreferenceWriteFailure(!(typeof code === 'number' && definite.has(code))))
+  const codeOf = (error: unknown): number | undefined => error && typeof error === 'object' ? (error as { code?: number }).code : undefined
+  try {
+    try { await send(writes.masked) }
+    catch (error) {
+      if (codeOf(error) !== status.NOT_FOUND) throw error
+      try { await send(writes.create) }
+      catch (made) { if (codeOf(made) !== status.ALREADY_EXISTS) throw made; await send(writes.masked) }
     }
-    const cancel = (): void => { call.cancel(); finish(new DialogPreferenceWriteFailure(true)) }
-    const call = client.commit({ database, writes: [
-      { update: { name, fields }, updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }] }
-    ] }, auth, { deadline: new Date(Date.now() + 30000) }, error => finish(error))
-    signal.addEventListener('abort', cancel, { once: true }); if (signal.aborted) cancel()
-  })
+  } catch (error) {
+    if (error instanceof DialogPreferenceWriteFailure) throw error
+    const code = codeOf(error)
+    throw new DialogPreferenceWriteFailure(!(typeof code === 'number' && definite.has(code)))
+  }
 }

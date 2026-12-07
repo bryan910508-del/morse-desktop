@@ -52,6 +52,10 @@ export function committedReadAck(raw: unknown, chatId: string, readerId: string,
       typeof body.lastReadAt !== 'number' || !Number.isFinite(body.lastReadAt) || body.lastReadAt <= 0 || body.lastReadAt > 253402300800000 ||
       typeof body.unreadCount !== 'number' || !Number.isSafeInteger(body.unreadCount) || body.unreadCount < 0 ||
       typeof body.messageId !== 'string') throw new ProtocolFailure(tr('읽음 저장 응답을 확인할 수 없습니다.'))
+  // D1 (review 00:48): the server keeps and answers a read position in whole milliseconds (Timestamp.toMillis floors the
+  // nanoseconds); a message written with microseconds is asked for at its own fractional time. The answer is checked in
+  // the server's unit, and the position it gives is the one kept (tdesktop takes the server's read position as answered).
+  // readCursor is in that unit (self-review 4 D2).
   const requested = readCursor(target), cursor = { at: body.lastReadAt, id: body.messageId }
   const legacyAhead = !cursor.id && body.alreadyExisted && cursor.at > requested.at
   if (!legacyAhead) identifier(cursor.id)

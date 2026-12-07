@@ -16,6 +16,7 @@ import { tr } from '../../../shared/i18n'
 import { QrSignInPanel } from './qr-sign-in'
 import { PasswordStepPanel } from './password-step'
 import { installUpdate, useUpdateReady } from '../window/update-bar'
+import { accountLimitText } from '../window/accounts-list'
 
 const noStates: AccountAuthState[] = []
 
@@ -175,7 +176,7 @@ export function Intro() {
     <div className="intro-step">
       <img className="intro-logo" src="/morse.png" alt="" />
       <h1>{tr('계정 한도에 도달했어요')}</h1>
-      {maxAccounts < 4 && <p className="intro-description">{tr('프리미엄에서 계정 4개까지 사용할 수 있어요')}</p>}
+      <p className="intro-description">{accountLimitText(maxAccounts)}</p>
       {savedList}
     </div>
   </div>
@@ -206,7 +207,9 @@ export function Intro() {
         {!auth.available ? <>
           <p className="intro-description">{tr('현재 버전에서는 계정을 연결할 수 없습니다. 연결이 준비되면 복구 코드로 로그인할 수 있어요.')}</p>
         </> : <>
-          <p className="intro-description">{adding && hasActive ? tr('다른 Morse 계정을 이 데스크탑에 함께 연결합니다.') : tr('기존 Morse 계정을 이 데스크탑에 연결합니다.')}</p>
+          {/* User 12-04 (Telegram 꼴): a further account signs in on the first sign-in screen itself — tdesktop reuses Intro::Widget
+              (intro_widget.cpp:110-121); only the heading with its way back, the limit notice and the welcome differ. */}
+          <p className="intro-description">{tr('기존 Morse 계정을 이 데스크탑에 연결합니다.')}</p>
           <QrSignInPanel auth={auth} />
           {qrShown(auth) && <p className="intro-or">{tr('또는 복구 코드로 연결')}</p>}
           <label className="intro-code">

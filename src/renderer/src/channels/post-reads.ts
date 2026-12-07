@@ -1,4 +1,5 @@
 import { useEffect, type RefObject } from 'react'
+import { onReadingResumed, windowReading } from '../app/reading-window'
 
 // Telegram reads what its list shows — an item any part of which is on screen (ListView immediateDisplayedItemRange) —
 // and only while it can read history: the app active and the list on screen (ChatHistoryListNode canReadHistory).
@@ -28,7 +29,8 @@ export function usePostReads(accountUid: string, container: RefObject<HTMLElemen
     const report = (): void => {
       clearTimeout(timer)
       timer = setTimeout(() => {
-        if (document.visibilityState !== 'visible' || !document.hasFocus() || !visible.size) return
+        // Review 11:1x ①: nor while the person is away (markingAsRead's !isIdle); back, what is on screen is seen.
+        if (!windowReading() || !visible.size) return
         const overlays = [...document.querySelectorAll(readCoveringSelector)], viewport = { width: innerWidth, height: innerHeight }
         const byChannel = new Map<string, Set<string>>()
         let covered = false
@@ -57,8 +59,9 @@ export function usePostReads(accountUid: string, container: RefObject<HTMLElemen
     })
     mutations.observe(element, { childList: true, subtree: true })
     window.addEventListener('focus', report); document.addEventListener('visibilitychange', report)
+    const stopResumed = onReadingResumed(report)
     return () => {
-      clearTimeout(timer); observer.disconnect(); mutations.disconnect()
+      clearTimeout(timer); observer.disconnect(); mutations.disconnect(); stopResumed()
       window.removeEventListener('focus', report); document.removeEventListener('visibilitychange', report)
     }
   }, [accountUid, container, ready])

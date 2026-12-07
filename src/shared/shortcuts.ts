@@ -8,10 +8,16 @@ export const shortcuts = {
   'previous-dialog': { label: tr('이전 대화'), group: '대화', binding: { key: 'PageUp', primary: true } },
   'next-dialog': { label: tr('다음 대화'), group: '대화', binding: { key: 'PageDown', primary: true } },
   'focus-composer': { label: tr('메시지 작성창으로'), group: '대화', binding: { key: 'M', code: 'KeyM', primary: true, shift: true } },
+  // P2 gaps-4 #7: tdesktop's ShowArchive (Ctrl+9) and FolderNext / FolderPrevious (Ctrl+Shift+↓/↑), core/shortcuts.cpp:531-536.
+  'show-archive': { label: tr('보관함'), group: '탐색', binding: { key: '9', code: 'Digit9', primary: true } },
+  'next-folder': { label: tr('다음 폴더'), group: '탐색', binding: { key: 'ArrowDown', primary: true, shift: true } },
+  'previous-folder': { label: tr('이전 폴더'), group: '탐색', binding: { key: 'ArrowUp', primary: true, shift: true } },
   'show-chats': { label: tr('대화 화면'), group: '화면', binding: { key: '1', code: 'Digit1', primary: true } },
   'show-contacts': { label: tr('연락처 화면'), group: '화면', binding: { key: '2', code: 'Digit2', primary: true } },
   'show-channels': { label: tr('채널 화면'), group: '화면', binding: { key: '3', code: 'Digit3', primary: true } },
   'show-settings': { label: tr('설정'), group: '화면', binding: { key: ',', code: 'Comma', primary: true } },
+  // P2 gaps 3 #2: tdesktop Command::Lock (core/shortcuts.cpp:483) — only with a local passcode (main-window.tsx).
+  'lock-app': { label: tr('앱 잠그기'), group: '화면', binding: { key: 'L', code: 'KeyL', primary: true } },
   'next-region': { label: tr('다음 화면 영역으로'), group: '탐색', binding: { key: 'F6' } },
   'previous-region': { label: tr('이전 화면 영역으로'), group: '탐색', binding: { key: 'F6', shift: true } },
   'show-shortcuts': { label: tr('키보드 단축키 보기'), group: '탐색', binding: { key: 'F1' } },

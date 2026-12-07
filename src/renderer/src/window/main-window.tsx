@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { dialogById, useDesktop } from '../app/store'
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { desktop, dialogById, useDesktop } from '../app/store'
 import { usePowerSavingReport, useReducedMotion } from '../app/power-saving'
 import { useContentProtection } from '../app/content-protection'
 import { controller, ui, useUi } from '../app/ui'
@@ -10,7 +10,7 @@ import { AvatarScope } from '../ui/avatar'
 import { Intro, IntroUpdate } from '../auth/intro'
 import { DialogsWidget } from '../dialogs/dialogs-widget'
 import { HistoryWidget } from '../history/history-widget'
-import { ChatSearchPanel } from '../history/chat-search'
+import { ChatSearchPanel, InquirySearchPanel } from '../history/chat-search'
 import { InfoPanel } from '../info/info-panel'
 import { PersonPanel } from '../info/person-panel'
 import { ChannelSection } from '../channels/channel-section'
@@ -28,6 +28,9 @@ import { markArrived } from './chat-marked'
 import { clearsUnreadMark } from '../../../shared/manual-unread'
 import { UpdateBar } from './update-bar'
 import { tr } from '../../../shared/i18n'
+import { showShortcutsBox } from '../boxes/shortcuts-box'
+import { showContactsBox } from '../boxes/contacts-box'
+import { showSettingsBox } from '../settings/settings-box'
 
 // window.style: columnMinimalWidthLeft/MaximalWidthLeft/MinimalWidthMain/MinimalWidthThird/MaximalWidthThird.
 const leftMin = 260, leftMax = 540, mainMin = 380, thirdMin = 292, thirdMax = 392
@@ -52,6 +55,10 @@ export function MainWindow() {
   const blocked = useDesktop(snapshot => snapshot?.versionGate?.blocked ?? false)
   const accountUid = useDesktop(snapshot => snapshot?.activeAccountUid ?? null)
   const adding = useDesktop(snapshot => snapshot?.addingAccount ?? false)
+  // 1-07 release review P1: the layers open when the app locks (a media or story viewer, a forward box, the photo box) close
+  // before the lock screen is drawn, as tdesktop's lockByPasscode hides every layer and closes the media viewer
+  // (core/application.cpp:1350-1359, mainwindow.cpp:182-188). The lock screen's own boxes open after it and stay.
+  useLayoutEffect(() => { if (locked) controller.closeAllLayers() }, [locked])
   if (blocked) return <><UpdateRequiredScreen /><ToastHost /></>
   if (locked) return <><LockScreen /><LayerHost /><ToastHost /></>
   if (!accountUid || adding) return <><Intro /><IntroUpdate /><LayerHost /><MenuHost /><ToastHost /></>
@@ -125,10 +132,12 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
     : chatId ? right === 'search' ? <ChatSearchPanel key={chatId} accountUid={accountUid} chatId={chatId} /> : <InfoPanel key={chatId} accountUid={accountUid} chatId={chatId} />
     : channelId ? <ChannelSidePanel key={channelId} accountUid={accountUid} channelId={channelId} right={right} />
       // The person on the other side of a room, beside the room itself, as a chat's peer is.
-      : inquiryMain && inquiry.thread ? <InquiryPeerPanel key={inquiry.thread} accountUid={accountUid} inquiryId={inquiry.thread} /> : null
+      : inquiryMain && inquiry.thread ? right === 'search' ? <InquirySearchPanel key={inquiry.thread} accountUid={accountUid} inquiryId={inquiry.thread} />
+        : <InquiryPeerPanel key={inquiry.thread} accountUid={accountUid} inquiryId={inquiry.thread} /> : null
   const third = !oneColumn && hasMain && right !== null && panel && thirdSpace >= thirdMin ? Math.min(thirdMax, thirdSpace) : 0
   const showLeft = !oneColumn || !hasMain, showMain = !oneColumn || hasMain
   const dialogs = useDesktop(snapshot => snapshot?.dialogs)
+  const lockEnabled = useDesktop(snapshot => snapshot?.appLock?.enabled ?? false)
 
   useShortcut(0, command => {
     const state = ui()
@@ -144,10 +153,20 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
       case 'find-dialog': if (oneColumn && (state.chatId || state.channelId)) controller.closeChat(); controller.focusSearch(); return true
       // tdesktop Command::Search (core/shortcuts.cpp:496, ctrl+f): in a chat its own search (history_widget.cpp:2708-2711);
       // with none open the chat list's search field (dialogs_widget.cpp:1874-1895, _search->setFocus()).
-      case 'find-message': if (state.chatId) controller.setRight('search'); else { if (oneColumn && state.channelId) controller.closeChat(); controller.focusSearch() } return true
+      // Review 14:4x: an inquiry room in the main column has its own search too; one beside its channel opens there first.
+      case 'find-message': if (state.chatId) controller.setRight('search'); else if (state.inquiry?.thread && (state.channelId === null || state.right === 'inquiry')) controller.searchInquiry(state.inquiry.channelId, state.inquiry.thread); else { if (oneColumn && state.channelId) controller.closeChat(); controller.focusSearch() } return true
       case 'focus-composer': controller.focusComposer(); return true
+      // tdesktop Command::Lock (core/application.cpp:2049-2055): with a local passcode; without one the key is not taken.
+      case 'lock-app': if (!lockEnabled) return false; void window.morse.appLock.lock().catch(() => {}); return true
       case 'show-chats': controller.showChats('all'); return true
       case 'show-channels': controller.showChannels(); return true
+      // P2 gaps-17 ★1 (global_menu_mac.mm:364-376 · dialogs_inner_widget.cpp:6398-6401): ⌘, and «설정», ⌘2 · ⌘J and «연락처», F1 and
+      // «키보드 단축키 보기» open what they name — the menu and the keys sent these, but nothing took them.
+      case 'show-settings': showSettingsBox(accountUid); return true
+      case 'show-contacts': showContactsBox(accountUid); return true
+      case 'show-shortcuts': showShortcutsBox(desktop.value?.platform ?? 'unsupported'); return true
+      // P2 gaps-4 #7: tdesktop Command::ShowArchive (core/shortcuts.cpp:536).
+      case 'show-archive': controller.openArchive(); return true
       case 'next-region': focusRegion(1); return true
       case 'previous-region': focusRegion(-1); return true
       case 'previous-dialog': case 'next-dialog': {

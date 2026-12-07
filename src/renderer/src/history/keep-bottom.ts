@@ -26,10 +26,16 @@ export function keepsBottomOnChange(asked: boolean, atBottom: boolean, settled: 
 export class EndFollower {
   private atBottom = true
   private sent = 0
+  private newerAvailable = false
+  // Plan 2026-11-15-inquiry-older-pages S2: a list that does not reach its newest (read around a message) is never at its
+  // end — the page read below is added with the view kept where it is (followsBottom, B184).
+  // Review 22:4x: whether the list is read at its end, before a change at its end is laid out (an inquiry room's bar).
+  get following(): boolean { return this.atBottom }
+  reaches(end: boolean): void { this.newerAvailable = !end; if (!end) this.atBottom = false }
   // The reading place after a scroll; returns how far the bottom is.
   scrolled(box: ScrollBox): number {
     const distance = box.scrollHeight - box.scrollTop - box.clientHeight
-    this.atBottom = followsBottom(distance, false)
+    this.atBottom = followsBottom(distance, this.newerAvailable)
     return distance
   }
   // The list changed at its end; `sending` counts this device's messages still on their way, so a new one is a send.

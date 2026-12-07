@@ -58,7 +58,7 @@ export function decodeChannelPost(doc: FirestoreDocument, channelId: string, sco
   }
   const media = channelPostMedia(doc, channelId)
   const likes = channelPostLikeState(doc, uid).info
-  return { pinFlag: channelPostPinFlag(doc), own: stringField(f, 'authorId', 160) === uid, editableText: editablePostText(doc), likes, visibility: visibility as 'public' | 'subscribers', id, revision: channelPostRevision(doc), mediaCount: media.count, media: media.items.map(({ path: _path, videoPath: _videoPath, ...item }) => item), position: timestamp(f.createdAt.timestampValue, id), text: stringField(f, 'text', 100000), hasMedia,
+  return { pinFlag: channelPostPinFlag(doc), own: stringField(f, 'authorId', 160) === uid, editableText: editablePostText(doc), edited: f.editedAt?.timestampValue !== undefined && f.editedAt.timestampValue !== null, likes, visibility: visibility as 'public' | 'subscribers', id, revision: channelPostRevision(doc), mediaCount: media.count, media: media.items.map(({ path: _path, videoPath: _videoPath, ...item }) => item), position: timestamp(f.createdAt.timestampValue, id), text: stringField(f, 'text', 100000), hasMedia,
     pinned: f.isPinned?.booleanValue === true, likeCount: likes.storedCount, commentCount: counter('commentCount') }
 }
 

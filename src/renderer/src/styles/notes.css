@@ -25,6 +25,10 @@
 .note-editor-title { width: 100%; margin: 0 0 12px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 22px; font-weight: 700; outline: none }
 .note-editor-text { flex: 1; min-height: 240px; width: 100%; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--message-font-size, var(--t-body)); line-height: 1.6; resize: none; outline: none }
 .note-editor-title::placeholder, .note-editor-text::placeholder { color: var(--text-weak) }
+/* B588 (D2): the read view lays the text out as the textarea does — wrapped, its own scroll — so the caret and the
+   scroll carry over when it turns into the textarea. Links: the link colour and an underline (contract §2). */
+.note-editor-read { overflow-y: auto; white-space: pre-wrap; overflow-wrap: break-word; cursor: text }
+.note-link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; cursor: pointer }
 .note-editor-meta { flex: none; margin: 16px 0 0; font-size: 12px; color: var(--text-weak) }
 .note-editor-status { font-size: 12px; color: var(--text-weak) }
 

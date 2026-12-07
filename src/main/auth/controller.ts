@@ -161,7 +161,9 @@ export class AuthenticationController {
   }
   private async operationScope(restoring: boolean, execute: (api: FirebaseAuthenticationAPI, controller: AbortController) => Promise<void>, message?: string): Promise<void> {
     const api = this.requireAPI()
-    if (this.operation || this.owner || this.loggingOut) throw new AuthenticationFailure('unavailable')
+    // Review 11-21 21:4x #3: not «이 버전에서는 …» — what is in the way, said as it is.
+    if (this.loggingOut) throw new AuthenticationFailure('signing-out')
+    if (this.operation || this.owner) throw new AuthenticationFailure('busy')
     const controller = new AbortController()
     this.operation = controller
     this.failure = null
@@ -474,8 +476,7 @@ export class AuthenticationController {
       return { uid: tokens.uid, userId, displayName: stringField(doc.fields, 'displayName', 512) || userId }
     } catch (error) {
       if (signal.aborted) throw new AuthenticationFailure('cancelled')
-      if (error instanceof AuthenticationFailure) throw error
-      throw new AuthenticationFailure(error instanceof ReadFailure && error.code === 'network' ? 'network' : 'protocol')
+      throw profileReadFailure(error)
     } finally { reader.close() }
   }
   // A13-2 ②: the password step (./password-gate), on this sign-in — the held token's calls, its screen, its cancel.
@@ -517,7 +518,16 @@ export class AuthenticationController {
     this.takePasswordAction({ kind: 'submit', password })
   }
   async requestPasswordReset(): Promise<void> { this.takePasswordAction({ kind: 'reset' }) }
+  // Review 11-21 21:4x #3: the same account pressed again while it connects is that connect (as signOut's logoutTask) —
+  // no word on screen.
+  private restoreTask: Promise<void> | null = null
   async restore(): Promise<void> {
+    if (this.restoreTask) return this.restoreTask
+    const task = this.restoreOnce()
+    this.restoreTask = task
+    try { await task } finally { if (this.restoreTask === task) this.restoreTask = null }
+  }
+  private async restoreOnce(): Promise<void> {
     // Which step a failed restore stopped at, for connection-check.log.
     const progress = { stage: 'saved' }
     await this.operationScope(true, async (api, controller) => {
@@ -895,3 +905,14 @@ export class AuthenticationController {
 // A5 contract §4: before an account is signed out, which of the server's answers it was (§3-1) — nothing that names
 // the account or the session.
 function noteSignOut(basis: string): void { recordSignOutBasis(basis) }
+// Self-review 4 S1 (review 09:3x): what the sign-in's and the restore's profile read answers. A failure at the read's token
+// step is the network for the history (firestore-rpc.ts readAuthorizationFailure), but here it is what it was — a failed
+// app check keeps its notice and «지금 다시 시도» (securityCheck) and its proof retries (restore-retry.ts).
+export function profileReadFailure(error: unknown): AuthenticationFailure {
+  if (error instanceof AuthenticationFailure) return error
+  // Self-review 5 R1: a cancel here is the read's own bound running out (morseProfile throws the sign-in's cancel before) —
+  // a slow app check past getDocument's 35 s — not the person: the network.
+  if (error instanceof ReadFailure && error.reason === 'auth' && error.origin instanceof AuthenticationFailure)
+    return error.origin.code === 'cancelled' ? new AuthenticationFailure('network') : error.origin
+  return new AuthenticationFailure(error instanceof ReadFailure && error.code === 'network' ? 'network' : 'protocol')
+}

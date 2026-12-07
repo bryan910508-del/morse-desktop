@@ -27,8 +27,9 @@ export class AccountRegistry {
   }
   setActive(uid: string): void {
     if (!this.sessions.has(uid)) throw new Error(tr('연결된 계정을 찾을 수 없습니다.'))
-    // B87: the account that leaves the window forgets the chats it kept in memory (kept-histories.ts).
-    if (this.activeUid && this.activeUid !== uid) this.sessions.get(this.activeUid)?.forgetKeptHistories()
+    // B87: the account that leaves the window forgets the chats it kept in memory (kept-histories.ts); B607: its open
+    // chat closes with it (AccountSession.leaveWindow).
+    if (this.activeUid && this.activeUid !== uid) this.sessions.get(this.activeUid)?.leaveWindow()
     this.activeUid = uid
   }
   // A15-5: an open account is usable whatever its message server's socket does (setConnection('ready') above); the

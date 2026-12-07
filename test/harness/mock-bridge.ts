@@ -168,7 +168,7 @@ function harnessChannels(): unknown {
   const picture = (index: number, hue: number, video = false) => ({ index, kind: video ? 'video' : 'image', available: true, videoAvailable: video,
     blur: '', width: 800, height: 600, picture: { status: 'ready', url: photo(hue), width: 800, height: 600, video, blur: '' } })
   const post = (index: number, minutes: number, text: string, media: unknown[], pinFlag = 'unpinned') => ({
-    pinFlag, own: true, editableText: text, visibility: 'public', id: `cpost-${index}`, revision: revision(index),
+    pinFlag, own: true, editableText: text, edited: index === 2, visibility: 'public', id: `cpost-${index}`, revision: revision(index),
     likes: { status: 'ready', selected: index % 3 === 0, count: 4 + index, storedCount: 4 + index, message: '' },
     mediaCount: media.length, media, position: at(minutes), text, hasMedia: media.length > 0, pinned: pinFlag === 'pinned',
     likeCount: 4 + index, commentCount: index % 4

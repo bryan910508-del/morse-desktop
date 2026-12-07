@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { buildInquiryRows, InquiryRows, messageLine } from '../../src/main/accounts/inquiry-rows'
-import { newestFromOther } from '../../src/main/accounts/channel-inquiries'
+import { newestRow } from '../../src/main/accounts/channel-inquiries'
 import type { ReadCredentials } from '../../src/main/network/firestore-rpc'
 import { documents, type FirestoreDocument } from '../../src/main/network/firestore-values'
 
@@ -89,11 +89,12 @@ test('a room whose newest messages were deleted here shows the newest one left',
 })
 
 // markMorseInquiryRead counts the other side's messages after the position it is given. A message deleted here counts
-// as read: the position is the newest message from the other side, deleted or not (Telegram leaves deleted messages
-// out of the unread count).
-test('an inquiry room is read up to the other side\'s newest message, one deleted here included', () => {
+// as read: the position is the room's newest message, deleted or not (Telegram leaves deleted messages out of the unread
+// count). Review 18:1x (가): whoever sent it — this side's own newest too.
+test('an inquiry room is read up to its newest message, this side\'s own and one deleted here included', () => {
   const message = (id: string, sender: string, seconds: number): FirestoreDocument => ({ name: `${documents}/channelInquiries/r1/messages/${id}`,
     fields: { senderId: { stringValue: sender }, createdAt: { timestampValue: { seconds: String(seconds), nanos: 0 } } } }) as unknown as FirestoreDocument
-  assert.deepEqual(newestFromOther([message('m1', 'them', 10), message('m2', 'them', 30), message('m3', 'me', 40)], 'me'), { id: 'm2', at: 30000 })
-  assert.equal(newestFromOther([message('m1', 'me', 10)], 'me'), null)
+  assert.deepEqual(newestRow([message('m1', 'them', 10), message('m2', 'them', 30), message('m3', 'me', 40)]), { id: 'm3', at: 40000 })
+  assert.deepEqual(newestRow([message('m1', 'me', 10)]), { id: 'm1', at: 10000 })
+  assert.equal(newestRow([]), null)
 })

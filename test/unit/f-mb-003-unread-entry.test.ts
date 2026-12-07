@@ -17,7 +17,7 @@ const read = (index: number) => ({ at: (base + index) * 1000, id: `m${index}` })
 const page = (from: number, to: number, hasMore: boolean) => ({ messages: Array.from({ length: to - from + 1 }, (_, i) => message(from + i)), hasMore })
 
 test('a page that reaches the read position opens at the first unread message from someone else', () => {
-  const messages = [message(1), message(2), message(3, me), message(4, peer, { system: true }), message(5)]
+  const messages = [message(1), message(2), message(3, me), message(4, peer, { system: true, readEligible: false }), message(5)]
   assert.deepEqual(unreadEntry({ messages, hasMore: true }, 2, read(2), me), { kind: 'message', id: 'm5' })
 })
 
@@ -30,14 +30,15 @@ test('the whole history loaded is its own boundary', () => {
   assert.deepEqual(unreadEntry(page(2, 81, false), 81, read(0), me), { kind: 'message', id: 'm2' })
 })
 
-test('with no read position the count picks the message, but not past a page that goes on', () => {
+test('with no read position the count picks the message within the page; past a page that goes on it reads around (B602)', () => {
   assert.deepEqual(unreadEntry(page(1, 10, true), 3, null, me), { kind: 'message', id: 'm8' })
-  assert.deepEqual(unreadEntry(page(1, 10, true), 30, null, me), { kind: 'bottom' })
+  assert.deepEqual(unreadEntry(page(1, 10, true), 30, null, me), { kind: 'around' })
   assert.deepEqual(unreadEntry(page(1, 10, false), 30, null, me), { kind: 'message', id: 'm1' })
 })
 
-test('nothing unread, or nothing left after the boundary, opens at the bottom', () => {
-  assert.deepEqual(unreadEntry(page(1, 10, true), 0, read(5), me), { kind: 'bottom' })
+test('nothing left after the boundary opens at the bottom; a count of 0 with messages after it does not (B610-D)', () => {
+  // The list's count comes after the message; with a read position the page decides (b610-late-unread-count).
+  assert.deepEqual(unreadEntry(page(1, 10, true), 0, read(5), me), { kind: 'message', id: 'm6' })
   assert.deepEqual(unreadEntry(page(1, 10, true), 2, read(10), me), { kind: 'bottom' })
   assert.deepEqual(unreadEntry({ messages: [], hasMore: false }, 2, read(1), me), { kind: 'bottom' })
 })

@@ -240,7 +240,8 @@ export class ContactsSession {
   }
   private order(): void {
     this.names++
-    this.ordered = [...this.items.values()].map(item => ({ ...item, ...contactNames(item, this.labels.get(item.uid), this.profileNames.name(item.uid)) }))
+    // ⑥: the person's Morse ID too, which the chat list's search finds them by.
+    this.ordered = [...this.items.values()].map(item => ({ ...item, ...contactNames(item, this.labels.get(item.uid), this.profileNames.name(item.uid)), userId: this.profileNames.userId(item.uid) }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName, locale()) || a.uid.localeCompare(b.uid))
   }
   private stopPeer(): void {

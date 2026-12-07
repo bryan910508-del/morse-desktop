@@ -41,10 +41,14 @@ export class ReadSync {
         : idleReadSync]))
     if (JSON.stringify([...next]) !== JSON.stringify([...this.states])) { this.states = next; this.changed() }
   }
-  private active(signal: AbortSignal): boolean {
+  // Review 19:3x ① (self-review 11 F3): the window in front decides a new read (observe); a read already decided is sent
+  // whether the window stays in front or not — behind, under a menu, the person away — as tdesktop's readInboxTill decides
+  // (data_histories.cpp:245-335, willReadTill) and sendReadRequests · sendReadRequest send it on their timer and retry with
+  // no look at the window (:710-790); MainWindow::markingAsRead (!isIdle, mainwindow.cpp:597-607) gates only the deciding.
+  private active(signal: AbortSignal, deciding = false): boolean {
     const context = this.context()
     return !this.closed && !this.failed && !signal.aborted && !this.auth.signal.aborted &&
-      this.auth.sender.ready && context.ready && context.foreground
+      this.auth.sender.ready && context.ready && (!deciding || context.foreground)
   }
   private eligible(chatId: string, target: MessagePosition): boolean {
     const dialog = this.context().dialogs.get(chatId)
@@ -62,7 +66,7 @@ export class ReadSync {
     } finally { this.writes.delete(operation) }
   }
   async observe(chatId: string, target: MessagePosition): Promise<boolean> {
-    if (!this.active(this.generation.signal) || !this.eligible(chatId, target)) return false
+    if (!this.active(this.generation.signal, true) || !this.eligible(chatId, target)) return false
     // Capture authorization was checked synchronously against the displayed
     // history. A later blur does not undo an observation already made.
     // B104: the server still counting the chat unread is a reason to send the read even where it was sent already.

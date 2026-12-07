@@ -232,6 +232,8 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .voice-message-wave { display: flex; align-items: center; gap: 2px; height: 22px }
 .voice-message-wave i { width: 2px; border-radius: 1px; background: color-mix(in srgb, currentColor 32%, transparent) }
 .voice-message-wave i.played { background: currentColor }
+/* ⑨: the waveform of the voice message in the player takes a press to seek (tdesktop seekl). */
+.voice-message-wave.seekable { cursor: pointer; touch-action: none }
 .history-message.peer .voice-message-wave i.played { background: var(--accent) }
 .voice-message small { font-size: 12px; opacity: .78 }
 
@@ -272,6 +274,10 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .sending-ring.waiting svg { animation: sending-ring-turn 1s linear infinite }
 @keyframes sending-ring-turn { to { transform: rotate(270deg) } }
 .sending-ring.over-media { position: absolute; top: 50%; left: 50%; width: 48px; height: 48px; padding: 4px; margin: -24px 0 0 -24px; border-radius: 50%; background: rgb(0 0 0 / .45); color: #fff; pointer-events: none; z-index: 2 }
+/* P2 gaps 11-27 #7: the ring while it goes up is the medium's cancel, its ✕ in the middle (tdesktop _cancell). */
+.sending-ring.cancel { pointer-events: auto; cursor: pointer; border: 0; font: inherit; color: inherit }
+.sending-ring.cancel > * { grid-area: 1 / 1 }
+.sending-ring.cancel.over-media { color: #fff }
 .bubble-progress i { display: block; height: 100%; background: #fff; transition: width .2s }
 .history-message.failed .bubble { background: color-mix(in srgb, var(--accent) 75%, var(--failed)) }
 .history-failed { align-self: center; margin-right: 6px; color: var(--failed) }
@@ -361,6 +367,10 @@ button.voice-message-play:disabled { opacity: .7 }
 .peer-bar-close { flex: none; color: var(--text-weak) }
 .pinned-bar { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 6px 16px; border: 0; border-bottom: 1px solid var(--divider); background: var(--window-bg); color: var(--text); text-align: left; cursor: pointer }
 .pinned-bar:hover { background: var(--card-pressed) }
+/* P2 gaps-4 #1: the bar and, with one pin, its ✕ at the right end (tdesktop historyReplyCancel). */
+.pinned-bar-row { position: relative; display: flex }
+.pinned-bar-row .pinned-bar { padding-right: 48px }
+.pinned-bar-close { position: absolute; right: 8px; top: 50%; transform: translateY(-50%) }
 .pinned-bar-line { flex: none; width: 3px; height: 26px; border-radius: 2px; background: var(--accent) }
 .pinned-bar-text { flex: 1; min-width: 0; display: grid; gap: 2px }
 .pinned-bar-label { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--accent) }

@@ -8,9 +8,15 @@ import { leaveGroup, GroupLeaveFailure } from '../network/group-leave-api'
 import { removeGroupMember, GroupRemovalFailure } from '../network/group-removal-api'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { decodeDialog, documents, stringField, type FirestoreDocument } from '../network/firestore-values'
+import { defaultMemberLimits } from '../../shared/member-limits'
 import { tr } from '../../shared/i18n'
 
 export type GroupResult = 'done' | 'unconfirmed'
+// B581 §4: a group at its cap says how many it holds — the cap the server named, or the default one an older server
+// keeps (100), as Android's group_full does.
+export function groupFullText(limit: number): string {
+  return tr('본인을 포함해 최대 {0}명까지 참여할 수 있습니다.', [limit || defaultMemberLimits.groupMembersMax])
+}
 export interface GroupSources {
   create(request: GroupCreateRequest): void
   members(request: GroupMembersRequest): void
@@ -54,6 +60,7 @@ export class GroupApi {
         await createGroup(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.create(request) }, this.newChatAutoDelete())
         return 'done'
       } catch (error) {
+        if (error instanceof GroupCreateFailure && error.full !== null) throw new Error(groupFullText(error.full))
         if (!(error instanceof GroupCreateFailure) || !error.uncertain) throw new Error(tr('그룹을 만들지 못했습니다. 이름과 참여자를 확인해 주세요.'))
         const current = await this.members(request.chatId, signal)
         return current && stringField(current.doc.fields, 'createdBy', 160) === this.uid ? 'done' : 'unconfirmed'
@@ -68,6 +75,7 @@ export class GroupApi {
         await addGroupMembers(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.members(request) })
         return 'done'
       } catch (error) {
+        if (error instanceof GroupMembersFailure && error.full !== null) throw new Error(groupFullText(error.full))
         if (!(error instanceof GroupMembersFailure) || !error.uncertain) throw new Error(tr('참여자를 추가하지 못했습니다. 최신 그룹 정보를 확인해 주세요.'))
         const current = await this.members(request.chatId, signal)
         if (!current) return 'unconfirmed'

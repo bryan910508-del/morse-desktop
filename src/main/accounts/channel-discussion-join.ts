@@ -65,17 +65,19 @@ export class ChannelDiscussionJoin {
       if (action.action === 'send') {
         this.source(pending)
         await state('prepared', 'submitted')
-        let outcome: 'confirmed' | 'rejected' | null = null
+        let outcome: 'confirmed' | 'rejected' | null = null, full = false
         try {
           await joinDiscussion(this.auth, this.uid, pending, signal, () => { validate(); this.source(pending) })
           outcome = 'confirmed'
         } catch (error) {
-          if (error instanceof ChannelAccessFailure && !error.uncertain) outcome = 'rejected'
+          if (error instanceof ChannelAccessFailure && !error.uncertain) { outcome = 'rejected'; full = error.discussionFull }
           else this.value.message = tr('참여 요청이 반영되었을 수 있습니다. 다시 보내지 않습니다. 현재 접근 상태 확인은 이전 요청의 성공을 증명하지 않습니다.')
         }
         if (outcome) {
           await state('submitted', outcome)
-          this.value.message = outcome === 'confirmed' ? tr('확인한 토론방 ID의 참여 응답을 받았습니다. 현재 참여·기록 공개·작성 조건은 이후 변경될 수 있습니다.') : tr('참여 요청을 시작하지 못했거나 서버가 거절했습니다. 기록을 닫고 최신 채널에서 다시 준비해 주세요.')
+          // B581 §4: a discussion at its cap says so; the channel's posts keep coming.
+          this.value.message = outcome === 'confirmed' ? tr('확인한 토론방 ID의 참여 응답을 받았습니다. 현재 참여·기록 공개·작성 조건은 이후 변경될 수 있습니다.')
+            : full ? tr('이 토론방은 인원이 다 찼어요. 채널 글은 계속 받아볼 수 있어요.') : tr('참여 요청을 시작하지 못했거나 서버가 거절했습니다. 기록을 닫고 최신 채널에서 다시 준비해 주세요.')
         }
         return
       }

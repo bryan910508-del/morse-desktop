@@ -26,12 +26,18 @@ export interface GrantedObject { bytes: Buffer; contentType: string }
 export class MediaGone extends Error {
   constructor(label: string) { super(`${label} no longer exists`); this.name = 'MediaGone' }
 }
+// Review 11-21 21:4x #2: a granted read that went wrong, its English kept for the log — 'denied': the grant or the
+// object's own description says no (not this object any more); 'response': the answer was not the object (bad, short,
+// too long, changed while read). A caller that shows it says its own words.
+export class GrantedReadFailure extends Error {
+  constructor(readonly kind: 'denied' | 'response', message: string) { super(message); this.name = 'GrantedReadFailure' }
+}
 
 async function body(response: Response, max: number, label: string, signal: AbortSignal, validate: () => void, progress?: (loaded: number, length: number | null) => void): Promise<Buffer> {
   if (response.status === 404) { await response.body?.cancel(); throw new MediaGone(label) }
   const header = response.headers.get('content-length'), length = header === null ? null : Number(header)
   if (response.status !== 200 || !response.body || (length !== null && (!Number.isSafeInteger(length) || length <= 0 || length > max))) {
-    await response.body?.cancel(); throw new Error(`Invalid ${label} response`)
+    await response.body?.cancel(); throw new GrantedReadFailure('response', `Invalid ${label} response`)
   }
   const reader = response.body.getReader(), chunks: Buffer[] = []
   let total = 0, lastProgress = 0
@@ -40,11 +46,11 @@ async function body(response: Response, max: number, label: string, signal: Abor
       const part = await reader.read(); signal.throwIfAborted(); validate()
       if (part.done) break
       total += part.value.byteLength
-      if (total > max) throw new Error(`${label} response too large`)
+      if (total > max) throw new GrantedReadFailure('response', `${label} response too large`)
       chunks.push(Buffer.from(part.value))
       if (Date.now() - lastProgress >= 500) { progress?.(total, length); lastProgress = Date.now() }
     }
-    if (!total || (length !== null && total !== length)) throw new Error(`Incomplete ${label} response`)
+    if (!total || (length !== null && total !== length)) throw new GrantedReadFailure('response', `Incomplete ${label} response`)
     return Buffer.concat(chunks, total)
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); chunks.forEach(chunk => chunk.fill(0)) }
 }
@@ -65,7 +71,7 @@ export async function readGrantedStorageObject(auth: ReadCredentials, path: stri
   const grant = await callMorseFunction(auth, 'authorizeMorseMediaRead', { resourceURL }, signal, { validate, limit: 64 * 1024 }).catch(error => {
     throw error instanceof MorseCallableFailure && error.delivery === 'answered' && error.status === 'NOT_FOUND' ? new MediaGone(check.label) : error
   })
-  if (grant.ok !== true || grant.resourceURL !== resourceURL) throw new Error(`${check.label} authorization denied`)
+  if (grant.ok !== true || grant.resourceURL !== resourceURL) throw new GrantedReadFailure('denied', `${check.label} authorization denied`)
   mark('grant')
   signal.throwIfAborted(); validate()
   const authorization = await auth.authorize(signal, false)
@@ -87,7 +93,7 @@ export async function readGrantedStorageObject(auth: ReadCredentials, path: stri
           typeof value.size !== 'string' || !/^\d{1,10}$/.test(value.size) || Number(value.size) <= 0 || Number(value.size) > check.maxBytes ||
           typeof value.generation !== 'string' || !/^\d{1,30}$/.test(value.generation) ||
           typeof value.metageneration !== 'string' || !/^\d{1,30}$/.test(value.metageneration) ||
-          typeof value.md5Hash !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(value.md5Hash)) throw new Error(`${check.label} metadata mismatch`)
+          typeof value.md5Hash !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(value.md5Hash)) throw new GrantedReadFailure('denied', `${check.label} metadata mismatch`)
       mark('meta')
       return { contentType: typeof value.contentType === 'string' ? value.contentType : '', size: Number(value.size), hash: value.md5Hash }
     } finally { payload.fill(0) }
@@ -98,7 +104,7 @@ export async function readGrantedStorageObject(auth: ReadCredentials, path: stri
     const md5 = /(?:^|,)\s*md5=([A-Za-z0-9+/]{22}==)\s*(?:,|$)/.exec(headers.get('x-goog-hash') ?? '')?.[1]
     const generation = headers.get('x-goog-generation'), type = headers.get('content-type')?.split(';')[0]?.trim()
     const customs = Object.entries(check.custom).map(([key, expected]) => [headers.get(`x-goog-meta-${key}`), expected] as const)
-    if (customs.some(([seen, expected]) => seen !== null && seen !== expected) || (type && !allowedType(type))) throw new Error(`${check.label} metadata mismatch`)
+    if (customs.some(([seen, expected]) => seen !== null && seen !== expected) || (type && !allowedType(type))) throw new GrantedReadFailure('denied', `${check.label} metadata mismatch`)
     if (!md5 || !generation || !/^\d{1,30}$/.test(generation) || customs.some(([seen]) => seen === null) || (check.contentTypes !== null && !type)) return null
     const length = headers.get('content-length')
     return { contentType: type ?? '', size: length !== null && /^\d{1,10}$/.test(length) ? Number(length) : null, hash: md5 }
@@ -136,7 +142,7 @@ export async function readGrantedStorageObject(auth: ReadCredentials, path: stri
   }
   try {
     const about = await (described as unknown as Promise<Described>)
-    if ((about.size !== null && about.size !== bytes.length) || bytes.length > check.maxBytes || createHash('md5').update(bytes).digest('base64') !== about.hash) throw new Error(`${check.label} changed during download`)
+    if ((about.size !== null && about.size !== bytes.length) || bytes.length > check.maxBytes || createHash('md5').update(bytes).digest('base64') !== about.hash) throw new GrantedReadFailure('response', `${check.label} changed during download`)
     signal.throwIfAborted(); validate(); progress(bytes.length, bytes.length)
     timing?.(`${marks.join(' ')} bytes=${bytes.length} requests=${asked}`)
     return { bytes, contentType: about.contentType }

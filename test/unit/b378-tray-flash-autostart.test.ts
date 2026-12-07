@@ -132,7 +132,8 @@ test('an inquiry flashes by its own switch and shows by the notifications\' (not
 
 test('a chat\'s message: the flash before the toast, and a shown toast goes when the notifications go (notifications.ts)', () => {
   const source = readFileSync('src/main/messaging/notifications.ts', 'utf8')
-  assert.match(source, /if \(alerts\.flash\) this\.host\.alert\?\.\(\)\n\s*if \(!alerts\.show\) return\n\s*this\.remove\(hint\.chatId, 'replaced'\)/)
+  // Review 06:0x D1: a silent message does not flash (silent-notify-flash.test.ts).
+  assert.match(source, /if \(alerts\.flash && message\.silent !== true\) this\.host\.alert\?\.\(\)\n\s*if \(!alerts\.show\) return\n\s*this\.remove\(hint\.chatId, 'replaced'\)/)
   assert.equal((source.match(/alerting\(this\.host\.preferences\(\)\)/g) ?? []).length, 2, 'receive and active look while either is on')
   assert.match(source, /!notificationAlerts\(this\.host\.preferences\(\)\)\.show\) \{ this\.remove\(chatId, `resume:\$\{cause\}:inactive`\)/)
 })

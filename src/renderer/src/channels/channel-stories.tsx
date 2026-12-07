@@ -13,6 +13,7 @@ import { Box, confirmBox } from '../ui/layers'
 import { storyAgo, storyPhotoDuration, usePageHidden, useStoryProgress } from '../stories/story-viewer'
 import { readVideoFacts } from '../media/video-facts'
 import { tr } from '../../../shared/i18n'
+import { viewerPlayKey } from '../media/viewer-keys'
 
 // iOS ChannelFeedView channel stories: a ring on the channel's picture (StoryRingView, a stronger ring while
 // something is unseen), a press on the picture opens StoryViewerView over the channel's stories, and the owner
@@ -105,13 +106,13 @@ function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid:
     try { await window.morse.removeChannelStory(accountUid, channel.id, story.id); controller.toast(tr('스토리를 삭제했습니다.')); close() }
     catch (reason) { controller.toast(errorText(reason, tr('스토리를 삭제하지 못했습니다.')), 'error'); setBusy(false); setPaused(false) }
   }
-  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={tr('채널 스토리')} tabIndex={-1}
+  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={tr('채널 스토리')} tabIndex={-1} data-autofocus
     onKeyDown={event => {
       if (event.key === 'ArrowLeft') { event.preventDefault(); previous() }
       else if (event.key === 'ArrowRight') { event.preventDefault(); next() }
-      else if (event.key === ' ' && event.target === event.currentTarget) { event.preventDefault(); setPaused(value => !value) }
+      else if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); setPaused(value => !value) }
     }}>
-    <button className="media-viewer-button story-close" aria-label={tr('닫기')} data-autofocus onClick={close}><X size={22} /></button>
+    <button className="media-viewer-button story-close" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
     <button className={`story-nav${index > 0 ? '' : ' hidden'}`} aria-label={tr('이전 스토리')} onClick={previous}><ChevronLeft size={32} /></button>
     <div className="story-frame">
       <div className="story-progress">{ids.map((id, position) => <span key={id}><i style={{ width: `${position < index ? 100 : position === index ? progress * 100 : 0}%` }} /></span>)}</div>

@@ -9,6 +9,8 @@ import { forwardMediaFormat } from './forward-media-format'
 import { mediaMetadata } from '../../shared/media-metadata'
 import { safeFileName, type MediaResource } from './media-document'
 import { tr } from '../../shared/i18n'
+import { GrantedReadFailure, MediaGone } from '../network/granted-storage-read'
+import { foreignError } from '../platform/foreign-error'
 
 export interface ForwardMediaSource { message: ChatMessage; resources: MediaResource[] }
 export async function prepareForwardMedia(credentials: ReadCredentials, resolve: () => ForwardMediaSource,
@@ -57,7 +59,12 @@ export async function prepareForwardMedia(credentials: ReadCredentials, resolve:
     return { kind, metadata, caption: message.caption ?? '', isSilent: Boolean(message.silent), blind: Boolean(message.attachments?.some(part => part.blind)), parts,
       ...(sticker ? { sticker: { id: sticker.id, kind: sticker.kind, ...(sticker.setId ? { setId: sticker.setId } : {}) } } : {}) }
   } catch (error) {
-    throw new Error(signal.aborted ? tr('첨부 준비가 취소되었습니다. 아직 저장되지 않은 원본은 정리했습니다.') : error instanceof Error ? error.message : tr('첨부 원본을 준비하지 못했습니다.'))
+    // Review 11-21 21:4x #2: gone or refused is «no longer viewable»; a dropped line or an answer that was not the object is
+    // «could not load» — not fetch's or the reader's English.
+    throw new Error(signal.aborted ? tr('첨부 준비가 취소되었습니다. 아직 저장되지 않은 원본은 정리했습니다.')
+      : error instanceof MediaGone || (error instanceof GrantedReadFailure && error.kind === 'denied') ? tr('이 첨부는 더 이상 볼 수 없습니다.')
+      : foreignError(error) || error instanceof GrantedReadFailure ? tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.')
+      : error instanceof Error ? error.message : tr('첨부 원본을 준비하지 못했습니다.'))
   } finally {
     bytes?.fill(0)
     if (!retained) for (const part of parts) part.bytes.fill(0)

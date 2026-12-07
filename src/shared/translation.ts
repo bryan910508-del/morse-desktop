@@ -49,8 +49,21 @@ export function translationMessage(result: TranslationResult): string {
 // B356: what the message menu offers «번역» on — any text with words in it, one's own too: tdesktop's menu asks only for
 // an original text that is not to be skipped, not whether the message went out (history_view_context_menu.cpp:1901-1909).
 // Not a secret chat's, an encrypted or a service line. «전체번역» stays with received messages (translate_tracker.cpp:116).
-export function menuTranslatable(message: { kind: string; text: string; encrypted?: boolean; system?: boolean }, roomKind: string | undefined): boolean {
-  return message.kind === 'text' && !message.encrypted && !message.system && roomKind !== 'secret' && Boolean(message.text.trim())
+// Contract caption-translate: a photo's or a video's caption too — tdesktop's menu reads a media message's originalText,
+// its caption (history_view_context_menu.cpp:1901-1920), TA getMessageTextToTranslate (ChatActivity.java:31869-31874).
+// Its words are the caption (imageCaption / videoCaption, what the server's textOf reads, morse-translation.js:90-102),
+// never `text`, which on a photo is a local key or an address. A caption of spaces or zero-width characters is none,
+// as the bubble draws none (message.tsx blankCaption).
+export interface TranslatableMessage { kind: string; text: string; caption?: string; encrypted?: boolean; system?: boolean }
+export function translationText(message: TranslatableMessage, roomKind?: string): string {
+  if (message.encrypted || message.system || roomKind === 'secret') return ''
+  if (message.kind === 'text') return message.text
+  if (message.kind !== 'image' && message.kind !== 'video') return ''
+  const caption = message.caption ?? ''
+  return /[^\s\u200B-\u200D\u2060\uFEFF]/.test(caption) ? caption : ''
+}
+export function menuTranslatable(message: TranslatableMessage, roomKind: string | undefined): boolean {
+  return Boolean(translationText(message, roomKind).trim())
 }
 
 // B343b: which room a translation key names — a chat by its id, a 1:1 inquiry room by the key its messages already go

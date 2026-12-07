@@ -59,7 +59,9 @@ export class MediaSession {
 
   constructor(private readonly credentials: ReadCredentials,
     private readonly resolve: (chatId: string, request: MediaRequest) => MediaResource | null,
-    private readonly progress: (requestId: string, loaded: number, total: number | null) => void) {}
+    private readonly progress: (requestId: string, loaded: number, total: number | null) => void,
+    // Backlog #80: a protected room's media is not saved (tdesktop hasCopyMediaRestriction, history_inner_widget.cpp:3917-3919).
+    private readonly savable: (chatId: string) => boolean = () => true) {}
 
   private current(owner: OwnedMedia): boolean {
     if (this.closed || this.credentials.signal.aborted || owner.abort.signal.aborted || this.selected !== owner) return false
@@ -164,6 +166,7 @@ export class MediaSession {
     if (this.saving) throw new MediaFailure(tr('저장 위치를 선택 중입니다.'))
     const owner = this.selected
     if (!owner?.ready || (!owner.bytes && !owner.ranged) || owner.request.requestId !== requestId) throw new MediaFailure(tr('첨부를 먼저 열어 주세요.'))
+    if (!this.savable(owner.chatId)) throw new MediaFailure(tr('이 대화의 미디어는 저장할 수 없습니다.'))
     this.requireCurrent(owner); this.saving = true
     try {
       // B371: a video still playing from its parts is completed first (the rest is fetched, checked and kept whole).

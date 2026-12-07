@@ -15,11 +15,13 @@ function startOfDay(time: number): number { const date = new Date(time); date.se
 export function positionTime(position: MessagePosition | null | undefined): number | null {
   return position ? positionMilliseconds(position) : null
 }
-// Dialogs::Ui row date: today → time, this week → weekday, older → date.
+// Dialogs::Ui row date (Ui::FormatDialogsDate, ui/text/format_values.cpp:709-726 @42f8a36d4): today, or anything in the
+// last 20 hours (kRecentlyInSeconds), → time; within the week → weekday; older → date. Backlog #63: the 20 hours.
+const recentMs = 20 * 3600 * 1000
 export function dialogTime(time: number | null, now = Date.now()): string {
   if (time === null) return ''
   const today = startOfDay(now)
-  if (time >= today) return clock.format(time)
+  if (time >= today || Math.abs(now - time) < recentMs) return clock.format(time)
   if (time >= today - 6 * 86400000) return weekday.format(time)
   return shortDate.format(time)
 }
@@ -31,6 +33,9 @@ export function sessionActiveTime(time: number, now = Date.now()): string {
   return week(time) === week(now) ? weekday.format(time) : shortDate.format(time)
 }
 export function messageTime(time: number): string { return clock.format(time) }
+// Backlog #63: a list row's unread count (Ui::FormatUnreadCounter, ui/unread_counter_format.cpp @42f8a36d4) — the wide
+// list writes the whole number; only Telegram's narrow list (avatars only, which Desktop has not) shortens it.
+export function unreadCounterText(count: number): string { return count > 0 ? String(count) : '' }
 export function fullTime(time: number): string { return full.format(time) }
 // HistoryView service date: current year omits the year.
 export function serviceDate(time: number, now = Date.now()): string {
@@ -59,6 +64,7 @@ export function errorText(error: unknown, fallback: string): string {
   // Electron prefixes invoke errors with the IPC channel; keep the product message.
   // A silent error already told the user what happened (see offerRecovery).
   if (error instanceof Error && error.name === 'SilentError') return ''
-  // A message worded in Korean by a worker or the preload is shown in the app's language.
-  return error instanceof Error && error.message ? tr(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '')) : fallback
+  // A message worded in Korean by a worker or the preload is shown in the app's language. Review 11-21 21:4x (A): the
+  // invoke's words carry the error's name too (TypeError, AbortError, AuthenticationFailure …), not only «Error»; it goes.
+  return error instanceof Error && error.message ? tr(error.message.replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]+: )?/u, '')) : fallback
 }

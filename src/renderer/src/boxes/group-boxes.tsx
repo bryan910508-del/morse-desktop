@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import type { DialogSummary } from '../../../shared/model'
 import { controller } from '../app/ui'
@@ -9,8 +9,21 @@ import { Box } from '../ui/layers'
 import { PeerPicker } from './peer-picker'
 import { tr } from '../../../shared/i18n'
 import { clampChatTitle, maxChatTitle } from '../../../shared/chat-title'
+import { defaultMemberLimits, groupRoomLeft } from '../../../shared/member-limits'
 
 const toggle = (list: string[], uid: string): string[] => list.includes(uid) ? list.filter(item => item !== uid) : [...list, uid]
+
+// B581: the group cap from app_config/limits, read when the box opens. Until it is read — or when it cannot be — the
+// last value read or 100 stands, and the server's refusal is the last word.
+export function useGroupMembersMax(accountUid: string): number {
+  const [cap, setCap] = useState(defaultMemberLimits.groupMembersMax)
+  useEffect(() => {
+    let alive = true
+    void window.morse.memberLimits(accountUid).then(limits => { if (alive) setCap(limits.groupMembersMax) }).catch(() => {})
+    return () => { alive = false }
+  }, [accountUid])
+  return cap
+}
 
 // Telegram "New Group": choose members, then name the group.
 function CreateGroupBox({ accountUid, close }: { accountUid: string; close(): void }) {
@@ -19,6 +32,8 @@ function CreateGroupBox({ accountUid, close }: { accountUid: string; close(): vo
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const self = useMemo(() => new Set([accountUid]), [accountUid])
+  // The creator counts toward the cap.
+  const max = groupRoomLeft(useGroupMembersMax(accountUid), 1)
   async function create(): Promise<void> {
     if (busy || !name.trim() || !selected.length) return
     const chatId = crypto.randomUUID()
@@ -32,11 +47,11 @@ function CreateGroupBox({ accountUid, close }: { accountUid: string; close(): vo
       else controller.toast(tr('그룹 생성 결과를 아직 확인하지 못했습니다. 잠시 후 대화 목록을 확인해 주세요.'))
     } catch (reason) { setError(errorText(reason, tr('그룹을 만들지 못했습니다.'))); setBusy(false) }
   }
-  if (step === 'members') return <Box title={<>{tr('새 그룹')}{' '}<small className="box-title-count">{selected.length} / 99</small></>} width={400} buttons={<>
+  if (step === 'members') return <Box title={<>{tr('새 그룹')}{' '}<small className="box-title-count">{selected.length} / {max}</small></>} width={400} buttons={<>
     <button className="button flat" onClick={close}>{tr('취소')}</button>
     <button className="button flat" disabled={!selected.length} onClick={() => setStep('name')}>{tr('다음')}</button>
   </>}>
-    <PeerPicker accountUid={accountUid} selected={selected} exclude={self} max={99} onToggle={uid => setSelected(list => toggle(list, uid))} />
+    <PeerPicker accountUid={accountUid} selected={selected} exclude={self} max={max} onToggle={uid => setSelected(list => toggle(list, uid))} />
   </Box>
   return <Box title={<span className="box-title-back"><button className="icon-button small" aria-label={tr('참여자 선택으로')} disabled={busy} onClick={() => setStep('members')}><ArrowLeft size={18} /></button>{tr('새 그룹')}</span>} width={400} buttons={<>
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
@@ -56,8 +71,8 @@ function AddMembersBox({ accountUid, dialog, close }: { accountUid: string; dial
   const [selected, setSelected] = useState<string[]>([])
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const exclude = useMemo(() => new Set(dialog.participantUids), [dialog.participantUids])
-  // A group holds at most 100 participants; one request adds 1–99 (groupMembersRequest).
-  const max = Math.min(99, Math.max(0, 100 - dialog.participantUids.length))
+  // A group holds at most its cap (app_config/limits, 100 by default); one request adds 1–99 (groupMembersRequest).
+  const max = groupRoomLeft(useGroupMembersMax(accountUid), dialog.participantUids.length)
   async function submit(): Promise<void> {
     if (busy || !selected.length) return
     setBusy(true); setError('')

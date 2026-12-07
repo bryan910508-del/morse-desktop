@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import { autoLockChoices, type AppLockSnapshot, type PasscodeResult } from '../../shared/app-lock'
 import { tr } from '../../shared/i18n'
 
-interface Stored { version: 1; salt: string; hash: string; autoLock: number; systemUnlock: boolean }
+// badTries · nextTryAt (review 11-30 15:3x): the wrong passcodes in a row and when the next try may come, kept here so a
+// restart does not give the tries back; a record written before them has none.
+interface Stored { version: 1; salt: string; hash: string; autoLock: number; systemUnlock: boolean; badTries?: number; nextTryAt?: number }
 // core_settings.h: _autoLock = 3600.
 const defaultAutoLock = 3600
 
@@ -16,15 +18,24 @@ function derive(passcode: string, salt: Buffer): Promise<Buffer> {
 }
 
 // Core::Application local passcode for this installation. Only a scrypt hash is kept, in
-// OS-encrypted storage. The lock hides the window and blocks its data requests; unlike
-// Telegram Desktop it does not re-encrypt the other local app files with the passcode.
+// OS-encrypted storage. The lock hides the window and blocks its data requests, and, as Telegram Desktop's
+// Domain::setPasscode, the passcode also wraps the key of the local databases (local-data-key.ts protect), so the
+// account stores open only with it.
+
+// Review 11-30 15:3x (security map): iOS's PINLockoutManager (PINLockoutManager.swift:13-21 · :56-71) — every fifth wrong
+// passcode in a row waits 1 minute, then 5, then 15, then an hour; the tries between go at once. Milliseconds, 0 for none.
+const passcodeWaits = [60_000, 300_000, 900_000, 3_600_000]
+export function passcodeWait(badTries: number): number {
+  if (badTries < 5 || badTries % 5 !== 0) return 0
+  return passcodeWaits[Math.min(badTries / 5 - 1, passcodeWaits.length - 1)]!
+}
 export class AppLock {
   private stored: Stored | null = null
   private unreadable = false
   private lockedNow = false
   private enteredThisRun = false
   private badTries = 0
-  private lastTry = 0
+  private nextTryAt = 0
   private tail: Promise<unknown> = Promise.resolve()
   private readonly file: string
   constructor(private readonly directory: string) { this.file = join(directory, 'app-lock.bin') }
@@ -55,15 +66,21 @@ export class AppLock {
         Buffer.from(value.salt, 'base64').length !== 16 || Buffer.from(value.hash, 'base64').length !== 32) throw new Error('Invalid app lock')
       this.stored = { version: 1, salt: value.salt, hash: value.hash, systemUnlock: value.systemUnlock,
         autoLock: (autoLockChoices as readonly number[]).includes(value.autoLock as number) ? value.autoLock as number : defaultAutoLock }
+      this.badTries = Number.isSafeInteger(value.badTries) && (value.badTries as number) > 0 ? value.badTries as number : 0
+      this.nextTryAt = Number.isSafeInteger(value.nextTryAt) && (value.nextTryAt as number) > 0 ? Math.min(value.nextTryAt as number, Date.now() + passcodeWaits[passcodeWaits.length - 1]!) : 0
     } catch { this.unreadable = true }
     finally { raw.fill(0) }
     this.lockedNow = true
   }
 
-  // settings.h passcodeCanTry: three free tries, then 5 to 30 seconds after the last wrong one.
-  private canTry(): boolean {
-    if (this.badTries < 3) return true
-    return Date.now() - this.lastTry >= (this.badTries >= 8 ? 30000 : (this.badTries - 2) * 5000)
+  // The wait after the last fifth wrong try (passcodeWait); a clock set back does not shorten it past an hour (load).
+  private canTry(): boolean { return Date.now() >= this.nextTryAt }
+  // The count and the wait go into the sealed record with each change, so a restart keeps them.
+  private async keepTries(badTries: number, nextTryAt: number): Promise<void> {
+    this.badTries = badTries; this.nextTryAt = nextTryAt
+    if (!this.stored) return
+    const { badTries: _tries, nextTryAt: _at, ...rest } = this.stored
+    await this.write({ ...rest, ...(badTries ? { badTries } : {}), ...(nextTryAt ? { nextTryAt } : {}) }).catch(() => {})
   }
   private async matches(passcode: string): Promise<boolean> {
     if (!this.stored) return false
@@ -74,8 +91,12 @@ export class AppLock {
   async check(passcode: string): Promise<PasscodeResult> {
     if (!passcode) return 'empty'
     if (!this.canTry()) return 'flood'
-    if (!await this.matches(passcode)) { this.badTries++; this.lastTry = Date.now(); return 'wrong' }
-    this.badTries = 0
+    if (!await this.matches(passcode)) {
+      const badTries = this.badTries + 1, wait = passcodeWait(badTries)
+      await this.keepTries(badTries, wait ? Date.now() + wait : this.nextTryAt)
+      return 'wrong'
+    }
+    if (this.badTries || this.nextTryAt) await this.keepTries(0, 0)
     return 'correct'
   }
   async unlock(passcode: string): Promise<PasscodeResult> {
@@ -83,7 +104,7 @@ export class AppLock {
     if (result === 'correct') { this.lockedNow = false; this.enteredThisRun = true }
     return result
   }
-  unlockBySystem(): void { this.badTries = 0; this.lockedNow = false }
+  unlockBySystem(): void { this.lockedNow = false; if (this.badTries || this.nextTryAt) void this.keepTries(0, 0) }
   lock(): boolean {
     if (!this.enabled) return false
     this.lockedNow = true
@@ -105,7 +126,7 @@ export class AppLock {
   remove(): Promise<void> {
     return this.serial(async () => {
       await rm(this.file, { force: true })
-      this.stored = null; this.unreadable = false; this.lockedNow = false; this.badTries = 0
+      this.stored = null; this.unreadable = false; this.lockedNow = false; this.badTries = 0; this.nextTryAt = 0
     })
   }
   private requireStored(): Stored {

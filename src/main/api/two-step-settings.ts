@@ -7,6 +7,7 @@ import { callMorseFunction } from '../network/morse-callable'
 import { hintMaximum, hintProblem, newPasswordProblem, twoStepReasonText, type TwoStepOutcome, type TwoStepSettings } from '../../shared/two-step'
 import { TwoStepApi, TwoStepFailure, type TwoStepCall } from './two-step'
 import { featureAccessPath, featureOn } from './feature-switch'
+import { foreignError } from '../platform/foreign-error'
 
 // A13-2 ③ (tdesktop settings_privacy_security.cpp:583-602, settings/cloud_password/*): the signed-in account's
 // two-step password — read from its own state document (users/{uid}/twoStep/state, owner get) and the switch
@@ -111,6 +112,8 @@ export class TwoStepSettingsApi {
       }
     } catch (error) {
       if (error instanceof TwoStepFailure) return { ok: false, reason: error.reason, message: error.message }
+      // Review 11-21 21:4x #7: a proof the server's numbers broke (srp RangeError) or a dropped line — the box's own words.
+      if (foreignError(error)) return { ok: false, reason: 'malformed', message: twoStepReasonText('malformed') }
       throw error
     }
   }

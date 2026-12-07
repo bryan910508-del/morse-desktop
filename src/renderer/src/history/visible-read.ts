@@ -5,6 +5,17 @@ import type { ChatMessage, HistorySnapshot } from '../../../shared/model'
 import { compareReadCursor, readCursor, type ReadCursor } from '../../../shared/read-receipts'
 import { tr } from '../../../shared/i18n'
 import { reactionPlaceShown } from '../../../shared/reaction-seen'
+import { onReadingResumed, windowReading } from '../app/reading-window'
+
+// B617 (reports/desktop/2026-11-13-b615-crosscheck.md F1, contract B610 «덧 6»): when the open room may read. Besides the
+// history being there and nothing over it, the tail an unread entry draws after waiting 15 s for the network (#5-D) is not
+// read while it stands in for that wait: a read position is a cursor, and reading the tail would read every unread message
+// above it that was never shown. tdesktop draws nothing until the page around is there (firstLoadMessages,
+// history_widget.cpp:4988-5038). The late move under the divider or the person's own move lets it go.
+export interface VisibleReadGate { historyReady: boolean; connection: string; layers: number; selecting: boolean; secret: boolean; unreadTailHeld: boolean }
+export function visibleReadEnabled(gate: VisibleReadGate): boolean {
+  return gate.historyReady && gate.connection === 'ready' && gate.layers === 0 && !gate.selecting && !gate.secret && !gate.unreadTailHeld
+}
 
 interface Display { accountUid: string; chatId: string; history: HistorySnapshot; enabled: boolean; serverUnread: number; reaction?: string }
 
@@ -25,7 +36,7 @@ export function useVisibleRead(scroll: RefObject<HTMLDivElement | null>, display
     let timer: ReturnType<typeof setTimeout> | undefined
     let accepted: ReadCursor | null = null, bottomAsked = '', reactionAsked = ''
     const cancel = (): void => { clearTimeout(timer); cancelAnimationFrame(frame); cancelAnimationFrame(second) }
-    const allowed = (): boolean => !disposed && !failed && committed.current.enabled && committed.current.history.status === 'ready' && document.visibilityState === 'visible' && document.hasFocus()
+    const allowed = (): boolean => !disposed && !failed && committed.current.enabled && committed.current.history.status === 'ready' && windowReading()
     const observe = (): void => {
       if (!allowed() || busy) return
       const view = committed.current, viewport = element.getBoundingClientRect()
@@ -93,9 +104,12 @@ export function useVisibleRead(scroll: RefObject<HTMLDivElement | null>, display
     element.addEventListener('scroll', changed, { passive: true })
     window.addEventListener('focus', changed); window.addEventListener('blur', cancel)
     window.addEventListener('resize', changed); document.addEventListener('visibilitychange', changed)
+    // Review 11:1x ①: nothing is read while the person is away; back, what the window shows is read. Self-review 11 F2: a
+    // read at the bottom refused as the person went away (main's gate closes before the window hears it) is asked once more.
+    const stopResumed = onReadingResumed(() => { bottomAsked = ''; changed() })
     queue()
     return () => {
-      disposed = true; cancel(); schedule.current = null; resize.disconnect()
+      disposed = true; cancel(); schedule.current = null; resize.disconnect(); stopResumed()
       element.removeEventListener('scroll', changed)
       window.removeEventListener('focus', changed); window.removeEventListener('blur', cancel)
       window.removeEventListener('resize', changed); document.removeEventListener('visibilitychange', changed)
