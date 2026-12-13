@@ -1,5 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
+import { defaultChatTheme, type ChatThemeId } from './chat-themes'
+import type { MotionStrength } from './chat-motion'
 import type { StoryReplyWireFields } from './story-reply-send'
 import type { DiscussionJoinRequest, DiscussionJoinAction, DiscussionJoinSnapshot } from './channel-discussion-join'
 import type { MemberLimits } from './member-limits'
@@ -60,6 +62,10 @@ export interface BackupCodeChange { backupCode: string; confirmed: boolean; need
 export type PeopleSurface = 'members' | 'blocked' | 'lookup' | 'profile' | 'subscribers'
 export interface Preferences {
   theme: ThemePreference
+  // Chat themes (user 12-06 21:4x): the chat's picture and colours; the mode stays `theme` (shared/chat-themes.ts).
+  chatTheme: ChatThemeId
+  // Chat theme motion (contract chat-themes §9): «끔 · 은은하게 · 또렷하게» for the moving themes (shared/chat-motion.ts).
+  chatMotion: MotionStrength
   messageFontSize: number
   chatBackground: ChatBackground
   enterToSend: boolean
@@ -121,7 +127,7 @@ export interface Preferences {
   language: Language | null
 }
 export const defaultPreferences: Preferences = {
-  theme: 'system', messageFontSize: 14, chatBackground: defaultChatBackground, enterToSend: true, notifications: true, showNotificationPreview: false,
+  theme: 'system', chatTheme: defaultChatTheme, chatMotion: 'subtle', messageFontSize: 14, chatBackground: defaultChatBackground, enterToSend: true, notifications: true, showNotificationPreview: false,
   storyStealth: false, closeToTrayChoice: null, showUnreadBadge: true, autoDeleteDefaultSeconds: 0, autoTranslateChats: false,
   autoDownloadPhotos: { user: 8 * 1024 * 1024, group: 8 * 1024 * 1024, channel: 8 * 1024 * 1024 }, recordVideoMessages: false, sendTypingIndicator: true, disableTypingIndicators: false,
   notifyPersonal: true, notifyGroup: true, notifyChannel: true, notificationSound: true, inAppNotifications: true, flashOnNotification: true, autoStart: false, startMinimized: false, badgeMode: 'messages', badgeIncludeMuted: true, spellCheck: true,
@@ -1070,7 +1076,7 @@ export interface DesktopBridge {
   stickerCutout(accountUid: string, bytes: Uint8Array): Promise<Uint8Array>
   // The square of a GIF or MP4 sticker, cut by the Mac media helper; null where the helper is not available.
   stickerCropAnimated(accountUid: string, bytes: Uint8Array, kind: 'gif' | 'mp4', square: { x: number; y: number; size: number }, part?: { start: number; seconds: number }): Promise<Uint8Array | null>
-  transcribeVoice(accountUid: string, bytes: Uint8Array): Promise<import('./transcript').TranscriptResult>
+  transcribeVoice(accountUid: string, bytes: Uint8Array, chatId: string, messageId: string, language?: string): Promise<import('./transcript').TranscriptResult>
   removeSticker(accountUid: string, id: string): Promise<'done'>
   // B210: a recent sticker out of the server's list (saveRecentSticker unsave), and a sticker message into the favourites.
   faveSticker(accountUid: string, id: string): Promise<'done'>

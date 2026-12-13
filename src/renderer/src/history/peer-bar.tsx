@@ -51,9 +51,11 @@ export function PeerBar({ accountUid, dialog }: { accountUid: string; dialog: Di
   </div>
 }
 
-// Telegram's block box from that bar: block, with «report spam» and «delete this chat» both ticked.
+// Telegram's block box from that bar: block, with «report spam» and «delete this chat». Review 12-07 14:4x: «report spam» starts
+// off — tdesktop offers it only where the server marked a spam candidate (window_peer_menu.cpp:2729-2731), and Morse has no
+// such signal, so a report goes only when the person turns it on.
 function PeerBlockBox({ accountUid, dialog, peerUid, close }: { accountUid: string; dialog: DialogSummary; peerUid: string; close(): void }) {
-  const [report, setReport] = useState(true), [remove, setRemove] = useState(true), [busy, setBusy] = useState(false)
+  const [report, setReport] = useState(false), [remove, setRemove] = useState(true), [busy, setBusy] = useState(false)
   async function confirm(): Promise<void> {
     if (busy) return
     setBusy(true)

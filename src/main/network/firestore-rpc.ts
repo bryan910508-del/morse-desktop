@@ -614,6 +614,11 @@ export class FirestoreReader {
     catch (error) { throw error instanceof StickerPackInstallFailure ? error : new StickerPackInstallFailure(true) }
   }
   // users/{uid}/settings/dialog_{chatId}: this account's chat mute/archive, read by the push functions.
+  // backlog #255 (review 12-07 01:1x (a)): one of the account's own preference documents taken away — a secret chat's,
+  // written by an earlier version (the owner may write its settings: firestore.rules:1319-1321).
+  async deleteDialogPreference(uid: string, chatId: string, signal: AbortSignal): Promise<void> {
+    await this.commitWrites([{ delete: `${documents}/users/${uid}/settings/dialog_${chatId}` }], signal)
+  }
   async writeDialogPreference(uid: string, request: DialogPreferenceWrite, signal: AbortSignal, validate: () => void): Promise<void> {
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
     let authorization: ReadAuthorization

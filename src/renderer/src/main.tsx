@@ -1,6 +1,7 @@
 import { Component, useEffect, useLayoutEffect, useRef, useState, type PropsWithChildren } from 'react'
 import { accountShown, notificationArrived, type NotificationTarget, type PendingNotification } from './app/notification-open'
 import { createRoot } from 'react-dom/client'
+import { chatThemeVariableNames, chatThemeVariables } from '../../shared/chat-themes'
 import './styles/tokens.css'
 import './styles/base.css'
 import './styles/ui.css'
@@ -9,6 +10,7 @@ import './styles/dialogs.css'
 import './styles/history.css'
 import './styles/info.css'
 import './styles/auth.css'
+import './styles/chat-themes.css'
 import { desktop, useDesktop } from './app/store'
 import { installShortcuts } from './app/shortcuts'
 import { flushDrafts } from './app/drafts'
@@ -53,12 +55,18 @@ function useAppearance(): void {
   const systemDark = useDesktop(snapshot => snapshot?.systemDark ?? true)
   const fontSize = useDesktop(snapshot => snapshot?.preferences.messageFontSize ?? 14)
   const platform = useDesktop(snapshot => snapshot?.platform ?? 'unsupported')
+  const chatTheme = useDesktop(snapshot => snapshot?.preferences.chatTheme ?? 'classic')
   useLayoutEffect(() => {
     const root = document.documentElement
     root.dataset.theme = theme === 'black' ? 'black' : theme === 'dark' || (theme === 'system' && systemDark) ? 'dark' : 'light'
+    // Chat themes ④ (user 12-06 21:4x): a picture theme's colours and picture for the mode in force («블랙» takes the dark
+    // picture), read inside the chat column only (styles/chat-themes.css); «클래식» takes them off.
+    const variables = chatThemeVariables(chatTheme, root.dataset.theme !== 'light')
+    if (variables) root.dataset.chatPicture = chatTheme; else delete root.dataset.chatPicture
+    for (const name of chatThemeVariableNames) { if (variables) root.style.setProperty(name, variables[name]!); else root.style.removeProperty(name) }
     root.dataset.platform = platform
     root.style.setProperty('--message-font-size', `${fontSize}px`)
-  }, [theme, systemDark, fontSize, platform])
+  }, [theme, systemDark, fontSize, platform, chatTheme])
 }
 
 function App() {

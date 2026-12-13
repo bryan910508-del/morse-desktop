@@ -200,16 +200,21 @@ func cropVideo(_ data: Data, rect: CGRect, side: Int, start: Double, seconds: Do
 }
 
 final class Recognition: NSObject, SFSpeechRecognitionTaskDelegate, @unchecked Sendable {
-    private var continuation: CheckedContinuation<String?, Never>?
-    private var best: String?
-    func run(_ recognizer: SFSpeechRecognizer, _ request: SFSpeechURLRecognitionRequest) async -> String? {
+    private var continuation: CheckedContinuation<(String, Double)?, Never>?
+    private var best: (String, Double)?
+    func run(_ recognizer: SFSpeechRecognizer, _ request: SFSpeechURLRecognitionRequest) async -> (String, Double)? {
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             recognizer.recognitionTask(with: request, delegate: self)
         }
     }
     func speechRecognitionTask(_ task: SFSpeechRecognitionTask, didFinishRecognition result: SFSpeechRecognitionResult) {
-        best = result.bestTranscription.formattedString
+        // backlog #228 v3: how sure the recognizer is — its segments' confidence (final results only), weighed by length.
+        let segments = result.bestTranscription.segments
+        var weighted = 0.0, total = 0.0
+        for segment in segments { let length = max(segment.duration, 0.01); weighted += Double(segment.confidence) * length; total += length }
+        let confidence = total > 0 ? weighted / total : 0
+        best = (result.bestTranscription.formattedString, confidence)
     }
     func speechRecognitionTask(_ task: SFSpeechRecognitionTask, didFinishSuccessfully successfully: Bool) {
         let text = successfully ? best : nil
@@ -236,9 +241,9 @@ func transcribe(_ data: Data, locale: String) async -> [String: Any] {
     let request = SFSpeechURLRecognitionRequest(url: file)
     request.shouldReportPartialResults = false
     request.requiresOnDeviceRecognition = false
-    let text = await Recognition().run(recognizer, request)
-    guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["status": "failed"] }
-    return ["status": "ok", "text": text]
+    guard let (text, confidence) = await Recognition().run(recognizer, request),
+          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["status": "failed"] }
+    return ["status": "ok", "text": text, "confidence": confidence]
 }
 
 actor Output {
@@ -260,6 +265,12 @@ struct MorseMedia {
                       let id = request["id"] as? String, let op = request["op"] as? String else { continue }
                 // Video compression names files; every other request carries its bytes (at most 20 MB).
                 let data = (request["data"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+                // backlog #228: the locales this Mac's speech recognition takes, and its region (no bytes).
+                if op == "speech-locales" {
+                    let locales = SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") }.sorted()
+                    await output.send(["id": id, "status": "ok", "locales": locales, "region": Locale.current.region?.identifier ?? ""])
+                    continue
+                }
                 guard op == "compress-video" || (!data.isEmpty && data.count <= 20 * 1024 * 1024) else { continue }
                 Task {
                     if op == "compress-video" {

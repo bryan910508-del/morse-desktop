@@ -81,3 +81,10 @@ export function folderContains(dialog: DialogSummary, folder: ChatFolder, contex
   const partner = dialog.participantUids.find(uid => uid !== context.uid)
   return partner && context.contacts.has(partner) ? folder.includeContacts : folder.includeNonContacts
 }
+
+// backlog #255 (contracts/secret-chat-local-only.md): a secret chat never goes into the account's server folders — its id
+// (secret2_<session>) would tell the server the folder, its name and the pin, and outlive the session there.
+export const secretChatIdPattern = /^secret2?_/
+export function folderWithout(folder: ChatFolder, drop: (chatId: string) => boolean): ChatFolder {
+  return { ...folder, chatIds: folder.chatIds.filter(id => !drop(id)), excludeChatIds: folder.excludeChatIds.filter(id => !drop(id)), pinnedChatIds: folder.pinnedChatIds.filter(id => !drop(id)) }
+}

@@ -192,6 +192,22 @@ button.media-viewer-meta:disabled { cursor: default }
 .settings-radio { display: flex; align-items: center; gap: 14px; min-height: 44px; padding: 0 22px; font-size: var(--t-body); cursor: pointer }
 .settings-radio:hover { background: var(--card-pressed) }
 .settings-radio input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent) }
+/* Chat themes ③ as decided (user 12-06 22:4x): the preview above, then the strip of cards — each half light, half dark
+   (tdesktop SetupDefaultThemes: a preview and a name, the chosen one ringed); «클래식» first with «지금 모습» under it. */
+.chat-theme-preview { position: relative; height: 120px; margin: 4px 22px 10px; border-radius: var(--r-card); background: var(--window-bg) center / cover no-repeat; box-shadow: inset 0 0 0 1px var(--divider-strong); overflow: hidden }
+.chat-theme-preview .chat-theme-bubble { height: 22%; border-radius: 10px }
+.chat-theme-strip { display: grid; grid-auto-flow: column; grid-auto-columns: 76px; gap: 10px; padding: 4px 22px 12px; overflow-x: auto }
+.chat-theme-card { display: grid; align-content: start; gap: 4px; padding: 0; border: 0; background: none; color: var(--text); font-size: var(--t-caption); cursor: pointer; text-align: center; min-width: 0 }
+.chat-theme-thumb { display: block; aspect-ratio: 3 / 4; border-radius: var(--r-control); background-color: var(--window-bg); background-size: 50% 100%, 50% 100%; background-position: left, right; background-repeat: no-repeat; box-shadow: inset 0 0 0 1px var(--divider-strong) }
+.chat-theme-thumb.classic { background-image: linear-gradient(90deg, #F5F6F8 50%, #191B1F 50%) }
+.chat-theme-card[aria-pressed=true] .chat-theme-thumb { box-shadow: 0 0 0 2px var(--accent) }
+.chat-theme-card:focus-visible { outline: none }
+.chat-theme-card:focus-visible .chat-theme-thumb { box-shadow: 0 0 0 2px var(--accent), 0 0 0 4px var(--accent-soft) }
+.chat-theme-bubble { position: absolute; height: 12%; border-radius: 6px }
+.chat-theme-bubble.in { left: 10%; width: 52%; bottom: 34%; background: var(--bubble-in) }
+.chat-theme-bubble.out { right: 10%; width: 44%; bottom: 14%; background: var(--accent) }
+.chat-theme-card[aria-pressed=true] .chat-theme-name { font-weight: 600 }
+.chat-theme-caption { font-size: 11px; color: var(--text-weak) }
 .settings-slider { display: flex; align-items: center; gap: 12px; padding: 4px 22px 14px }
 .settings-slider input { flex: 1; accent-color: var(--accent) }
 .settings-slider span { font-size: 13px; color: var(--text-weak) }

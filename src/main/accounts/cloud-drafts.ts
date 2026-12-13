@@ -129,8 +129,8 @@ export class CloudDrafts {
     this.timers.set(chatId, setTimeout(() => { this.timers.delete(chatId); void this.go(chatId) }, this.delay))
   }
   // The room is left (tdesktop SessionController::setActiveChatEntry → saveCurrentDraftToCloud): a change still waiting
-  // goes now, and so does a field that kept its own text over a copy that came while the room was open (contract §11 ⑦,
-  // iOS ComposerDraftMerge «hold»: leaving, the field's text wins and goes up over it).
+  // goes now, and so does a field that kept text changed here over a copy that came while the room was open (contract
+  // §11 ⑦ — only text changed on this device, ⑧).
   push(chatId: string): void {
     if (this.timers.has(chatId)) { void this.go(chatId); return }
     void this.leave(chatId).catch(() => {})
@@ -139,7 +139,10 @@ export class CloudDrafts {
     if (this.closed || !this.host.eligible(chatId) || this.writing.has(chatId) || !this.server.has(chatId)) return
     const local = await this.host.state(chatId)
     if (this.closed || this.timers.has(chatId) || this.writing.has(chatId)) return
-    if (this.server.get(chatId) !== cloudDraftValue(local.text)) this.changed(chatId, local.text, true)
+    const mine = cloudDraftValue(local.text)
+    // §11 ⑧: a draft still as it last matched is not this device's text, so leaving does not send it over the copy.
+    if (local.synced !== null && mine === local.synced) return
+    if (this.server.get(chatId) !== mine) this.changed(chatId, local.text, true)
   }
   // Telegram clears the cloud draft in the send itself (clear_draft, apiwrap.cpp:4616); Morse deletes it after the send
   // whenever the server may hold one — a write still on its way included, which may land after (Android CloudDraftCopy).
@@ -231,9 +234,12 @@ export class CloudDrafts {
     const mine = cloudDraftValue(local.text)
     if (mine === text) { await this.host.markSynced(chatId, text); return }
     if (this.host.open(chatId)) {
-      // The field decides (compose.tsx); a deletion it does not take leaves text typed here, which goes up again.
-      this.host.show(chatId, text, local.synced); await this.host.markSynced(chatId, text)
-      if (text === '' && mine !== local.synced) this.changed(chatId, local.text, true)
+      // Contract §11 ⑧: a draft empty or still as it last matched is not this device's text — it follows the copy (a
+      // deletion too) and the field shows it (compose.tsx). Text changed here keeps the field (⑦): the copy it refused is
+      // not written down as its match, and after a deletion that text goes up again.
+      this.host.show(chatId, text, local.synced)
+      if (mine === '' || (local.synced !== null && mine === local.synced)) { await this.host.adopt(chatId, text); return }
+      if (text === '') this.changed(chatId, local.text, true)
       return
     }
     const take = mine === '' ? text !== ''

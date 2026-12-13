@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { PeerStoryRing, usePeerStoryEntry } from '../stories/peer-story-ring'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type CSSProperties } from 'react'
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowLeft, Bookmark, Check, ChevronDown, Copy, Download, FolderOpen, EllipsisVertical, File as FileIcon, Flag, Forward, Images, Info, Link, Pencil, Pin, PinOff, Reply, RotateCcw, Search, Star, StarOff, Timer, Trash2, X } from 'lucide-react'
 import { fileReady } from './file-states'
@@ -43,6 +43,8 @@ import { showShareBox } from '../boxes/share-box'
 import { showSendFilesBox } from '../boxes/send-files-box'
 import { showMediaViewer } from '../media/media-viewer'
 import { BackgroundSurface } from './background'
+import { ThemeMotion, useOwnSends } from './theme-motion'
+import { chatThemeVariables } from '../../../shared/chat-themes'
 import { showChatBackgroundBox } from '../boxes/chat-background-box'
 import { showChatAutoDeleteBox } from '../boxes/auto-delete-box'
 import { canChangeAutoDelete } from '../../../shared/chat-auto-delete'
@@ -60,6 +62,7 @@ import { useVisibleRead, visibleReadEnabled } from './visible-read'
 import { useScrollDate } from './scroll-date'
 import { followsBottom, keepBottomOnResize, keepsBottomOnChange } from './keep-bottom'
 import { autoTranslate, learnTranslationGates, translationMenuEntry } from '../app/translations'
+import { voiceTranscriptMenuEntry } from './voice-transcripts'
 import { stickerFavouriteNow } from './sticker-favourite'
 import { usePresence } from '../app/presence'
 import { useTyping } from '../app/typing'
@@ -140,6 +143,9 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   // The header says «연결 중…» only once the connection has been away a moment, as Telegram's does.
   const shownConnection = useShownConnection()
   const deviceBackground = useDesktop(snapshot => snapshot?.preferences.chatBackground ?? defaultChatBackground)
+  const appTheme = useDesktop(snapshot => snapshot?.preferences.chatTheme ?? 'classic')
+  const lookMode = useDesktop(snapshot => snapshot?.preferences.theme ?? 'system'), systemDarkLook = useDesktop(snapshot => snapshot?.systemDark ?? true)
+  const darkLook = lookMode === 'dark' || lookMode === 'black' || (lookMode === 'system' && systemDarkLook)
   const right = useUi(state => state.right)
   const layerCount = useUi(state => state.layers.length)
   const [history, setHistory] = useState(initialHistory)
@@ -174,6 +180,8 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const outgoingRef = useRef(outgoing); outgoingRef.current = outgoing
   // B306: texts drawn as the composer empties, until the queue's item or the history's message takes their place.
   const [pressed, setPressed] = useState<readonly PressedSend[]>([])
+  // Chat theme motion: the messages this device sends into this chat while it is open (theme-motion.tsx).
+  const ownSends = useOwnSends(chatId, outgoing.items, pressed)
   useEffect(() => { setPressed([]) }, [chatId])
   const dialogRef = useRef(dialog); dialogRef.current = dialog
   // Backlog #80: a discussion group of a channel that is not public is left out of screenshots and its words are not copied
@@ -814,6 +822,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
         mutable && own && message.kind === 'text' && !forwardedCopy(message) ? { label: tr('수정'), icon: <Pencil size={18} />, onSelect: () => { setEditing(message) } } : null,
         copyMessage,
         translate,
+        voiceTranscriptMenuEntry(accountUid, chatId, message, owner?.kind),
         message.version && message.serverConfirmed && !message.system && !message.encrypted && owner?.kind !== 'secret'
           ? (pinnedIdsRef.current.has(message.id)
             ? { label: tr('고정 해제'), icon: <PinOff size={18} />, onSelect: () => { void togglePin(accountUid, chatId, message.id, pinnedRef.current) } }
@@ -988,6 +997,10 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const typing = useTyping(chatId)
   const subtitle = !dialog ? pending ? tr('새 대화') : '' : shownConnection !== 'ready' ? linkLabel(shownConnection) : secret ? tr('비밀 대화') : service ? tr('서비스 알림') : typing ? tr('입력 중...') : group ? tr('참여자 {0}명', [dialog.participantUids.length]) : peerPresence?.text ?? ''
   const surface = secret ? defaultChatBackground : background?.value ?? deviceBackground
+  // #259 (user 12-07 11:1x · 11:2x): the room's own theme, else the app's — its colours and picture on this column alone
+  // (chat-themes.css), its motion too; a secret chat keeps the app's.
+  const roomTheme = secret ? null : background?.theme ?? null
+  const shownTheme = roomTheme ?? appTheme, themeVariables = chatThemeVariables(shownTheme, darkLook) as CSSProperties | null
   const scope = background?.value ? { kind: 'chat' as const, accountUid, chatId } : { kind: 'device' as const }
   // A10 §4 (Telegram restriction_reason): a room the operator closed shows why instead of its messages.
   const closed = dialog?.restricted === true
@@ -996,7 +1009,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const bodyNotice = closed ? chatRestrictedNotice() : !dialog ? pending ? tr('첫 메시지를 보내면 대화가 시작됩니다.') : tr('대화를 찾을 수 없습니다.')
     : history.status === 'loading' && !entries.length ? null : history.status !== 'ready' && !entries.length ? history.message || tr('대화를 불러오지 못했습니다.') : historyReady && !entries.length ? tr('아직 메시지가 없습니다.') : ''
 
-  return <section className="history-widget" aria-label={tr('{0} 대화', [title])}>
+  return <section className="history-widget" data-chat-picture={themeVariables ? shownTheme : undefined} style={themeVariables ?? undefined} aria-label={tr('{0} 대화', [title])}>
     <header className={`top-bar${leftmost ? ' leftmost' : ''}`}>
       {oneColumn && selection === null && <button className="icon-button" aria-label={tr('대화 목록으로')} onClick={() => controller.closeChat()}><ArrowLeft size={22} /></button>}
       {selection !== null ? <>
@@ -1032,6 +1045,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     <div className="history" ref={historyBox} data-copy-protected={copyProtected || undefined} onDragEnter={dragOver} onDragOver={dragOver} onDrop={drop}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(null) }}>
       <BackgroundSurface value={surface} scope={scope} />
+      <ThemeMotion key={chatId} theme={shownTheme} sent={ownSends} on={surface.preset === 'theme'} />
       {scrollDate.value && <div className={`history-floating-date${scrollDate.value.shown ? ' shown' : ''}`}>
         <button type="button" className="service-pill" tabIndex={scrollDate.value.shown ? 0 : -1} title={tr('날짜로 이동')}
           onClick={() => { if (dialog && !secret && historyReady) showDateJumpBox(accountUid, chatId, scrollDate.value!.time) }}>{serviceDate(scrollDate.value.time)}</button>

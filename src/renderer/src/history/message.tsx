@@ -14,6 +14,7 @@ import { messageKindLabel, unsupportedMessageNotice } from '../../../shared/mess
 import { bytes, duration as formatDuration, errorText, messageTime } from '../app/format'
 import { RoundCheck, Spinner } from '../ui/controls'
 import { pointFor } from '../ui/popup-menu'
+import { useVoiceTranscript } from './voice-transcripts'
 import { ForwardedHeader } from './forwarded-header'
 import { localMediaMessage, sendingProgress } from './local-media'
 import { QueuedVoicePlay } from './voice-record'
@@ -39,6 +40,7 @@ import { albumMosaic, singleMediaWidth } from './album-mosaic'
 import { fileKey, setFileState } from './file-states'
 import type { FileState } from '../../../shared/media'
 import { serverTimeNow } from '../app/server-time'
+import { groupNameColorIndex } from '../../../shared/group-name-colors'
 
 export interface MessageLayout { date: boolean; unread: boolean; top: boolean; bottom: boolean; name: boolean; photo: boolean; gutter: boolean; roomOnly: boolean }
 
@@ -105,7 +107,7 @@ function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string;
       await element.play()
     } catch { if (request.current === id) setState('error') }
   }
-  const transcript = useTranscript(accountUid, chatId, message)
+  const transcript = useVoiceTranscript(accountUid, chatId, message)
   // ⑨ (tdesktop history_view_document.cpp:1391-1407): the waveform seeks only the voice message in the player, played
   // or paused there, not one ended or closed.
   const seekable = Boolean(audio.current && isCurrentPlayback(audio.current) && !audio.current.ended)
@@ -131,33 +133,9 @@ function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string;
     {canTranscribe && <button type="button" className={`voice-transcribe${transcript.expanded ? ' active' : ''}`} aria-label={tr('텍스트로 보기')} disabled={!message.attachments?.[0]?.available || transcript.state === 'loading'}
       onClick={() => transcript.toggle()}>{transcript.state === 'loading' ? <Spinner size={14} /> : transcript.state === 'error' ? <MessageSquareWarning size={16} /> : <MessageSquareText size={16} />}</button>}
   </div>
+  {/* backlog #228 v3: a right click here opens the message's menu, which writes it out again in another language. */}
   {transcript.expanded && transcript.state !== 'loading' && <p className="voice-transcript selectable">{transcript.text}</p>}
   </div>
-}
-
-// MorseVoiceTranscriptService: recognized once per message on this device and kept while the app runs.
-const transcripts = new Map<string, { status: 'ok' | 'denied' | 'failed' | 'unavailable'; text: string }>()
-function useTranscript(accountUid: string, chatId: string, message: ChatMessage) {
-  const key = `${accountUid}/${chatId}/${message.id}`
-  const [expanded, setExpanded] = useState(false), [loading, setLoading] = useState(false), [, redraw] = useState(0)
-  const known = transcripts.get(key)
-  async function run(): Promise<void> {
-    setLoading(true)
-    const id = crypto.randomUUID()
-    try {
-      const ready = await window.morse.openMedia(accountUid, chatId, { requestId: id, messageId: message.id, version: message.version, index: 0 })
-      if (!ready.url) throw new Error('unavailable')
-      const bytes = new Uint8Array(await (await fetch(ready.url)).arrayBuffer())
-      const result = await window.morse.transcribeVoice(accountUid, bytes)
-      bytes.fill(0)
-      transcripts.set(key, result.status === 'ok' ? { status: 'ok', text: result.text } : { status: result.status, text: '' })
-    } catch { transcripts.set(key, { status: 'failed', text: '' }) }
-    finally { void window.morse.closeMedia(accountUid, id).catch(() => {}); setLoading(false); redraw(value => value + 1) }
-  }
-  const text = !known ? '' : known.status === 'ok' ? known.text : known.status === 'denied' ? tr('음성 인식 권한이 필요해요. 시스템 설정 → 개인정보 보호 및 보안 → 음성 인식에서 Morse를 허용해 주세요.')
-    : known.status === 'unavailable' ? tr('이 Mac에서는 음성 인식을 사용할 수 없어요.') : tr('오류가 발생했어요')
-  return { expanded, text, state: loading ? 'loading' as const : !known ? 'idle' as const : known.status === 'ok' ? 'ready' as const : 'error' as const,
-    toggle: () => { if (!known && !loading) { setExpanded(true); void run() } else setExpanded(value => !value) } }
 }
 
 // Telegram's round video message (history_view_gif.cpp, isVideoMessage): the square video cut to a
@@ -538,6 +516,9 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   const round = media && ((message.kind === 'video' && message.circular) || message.kind === 'sticker')
   // A bubble has room for the whole notice, and Telegram puts it in the message's own text; every other
   // place has one line, and gets the name (message-kinds.ts).
+  // Contract chat-themes §6 (#235, review 12-06 21:4x): a group sender's name in one of twenty colours by their uid, the
+  // same as iOS and Android, one table per mode (tokens.css --name-0…19), whatever the chat theme.
+  const nameStyle = { color: `var(--name-${groupNameColorIndex(message.senderId)})` }
   const plainLabel = local?.voicePreview ? '' : !message.encrypted && message.kind !== 'text' && !media && !poll
     ? (message.kind === 'unsupported' ? unsupportedMessageNotice() : messageKindLabel(message.kind)) : local && message.kind === 'text' && !message.text ? tr('첨부') : ''
   // A text message made only of emoji is drawn large with no bubble; a shared channel keeps the words before its
@@ -588,8 +569,8 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
         <UserAvatar uid={message.senderId} name={message.senderName || '?'} size={33} roomOnly={layout.roomOnly} />
       </button>)}</span>}
     <div className={`bubble${message.encrypted ? ' encrypted' : ''}${mediaOnly ? ' media-only' : ''}${overMedia ? ' info-over' : ''}${bare ? ' bare' : ''}${round ? ' round' : ''}${emojiOnly ? ' emoji-only' : ''}${card?.url ? ' has-link-card' : ''}`}>
-      {layout.name && !own && message.senderName && (selecting || message.system || layout.roomOnly ? <div className="bubble-name ellipsis">{message.senderName}</div>
-        : <button type="button" className="bubble-name ellipsis" onClick={event => { event.stopPropagation(); controller.openPersonInfo(message.senderId, message.senderName ?? '') }}>{message.senderName}</button>)}
+      {layout.name && !own && message.senderName && (selecting || message.system || layout.roomOnly ? <div className="bubble-name ellipsis" style={nameStyle}>{message.senderName}</div>
+        : <button type="button" className="bubble-name ellipsis" style={nameStyle} onClick={event => { event.stopPropagation(); controller.openPersonInfo(message.senderId, message.senderName ?? '') }}>{message.senderName}</button>)}
       {/* B263: the server names the original's sender by their privacy (forwardInfo); until it has, the header says only
           that it is a forward, in the place and look the confirmed one takes. */}
       {local?.forwarded ? <div className="bubble-forward ellipsis">{tr('전달된 메시지')}</div> : !message.encrypted && message.forward && <ForwardedHeader accountUid={accountUid} forward={message.forward} disabled={selecting} />}

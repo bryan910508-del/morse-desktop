@@ -1,3 +1,5 @@
+import { isChatThemeId } from './chat-themes'
+import { motionStrengths } from './chat-motion'
 import { autoDownloadLimits } from './auto-download'
 import { autoDeleteSecondsValue } from './chat-auto-delete'
 import type { MessagePosition, Preferences } from './model'
@@ -59,6 +61,12 @@ export function preferencePatch(value: unknown): Partial<Preferences> {
     } else if (key === 'theme') {
       if (typeof record.theme !== 'string' || !['system', 'dark', 'black', 'light'].includes(record.theme)) throw new Error(tr('지원하지 않는 테마입니다.'))
       result.theme = record.theme as Preferences['theme']
+    } else if (key === 'chatMotion') {
+      if (!motionStrengths.includes(record.chatMotion as never)) throw new Error(tr('지원하지 않는 테마입니다.'))
+      result.chatMotion = record.chatMotion as Preferences['chatMotion']
+    } else if (key === 'chatTheme') {
+      if (!isChatThemeId(record.chatTheme)) throw new Error(tr('지원하지 않는 테마입니다.'))
+      result.chatTheme = record.chatTheme
     } else if (key === 'chatBackground') {
       result.chatBackground = chatBackground(record.chatBackground)
     } else if (key === 'messageFontSize') {

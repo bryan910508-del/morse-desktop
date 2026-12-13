@@ -186,6 +186,8 @@ db.transaction(() => {
   if (version < 54) db.exec("INSERT OR IGNORE INTO story_reply_texts(draft_id,text,revision) SELECT id,'',id FROM story_reply_drafts WHERE payload IS NOT NULL")
   const draftColumns = new Set((db.pragma('table_info(channel_comment_drafts)') as { name: string }[]).map(column => column.name))
   if (!(db.pragma('table_info(chat_flags)') as { name: string }[]).some(column => column.name === 'category')) db.exec('ALTER TABLE chat_flags ADD COLUMN category TEXT')
+  // #259: a room's own chat theme beside its background (null = the app's).
+  if (!(db.pragma('table_info(chat_backgrounds)') as { name: string }[]).some(column => column.name === 'theme')) db.exec('ALTER TABLE chat_backgrounds ADD COLUMN theme TEXT')
   // B327: whether a boundary kept here deletes the chat (the row goes) or clears its history, and whether it has been put
   // in the queue to the server. Rows from before are deletions not yet sent.
   const hiddenColumns = new Set((db.pragma('table_info(hidden_chats)') as { name: string }[]).map(column => column.name))

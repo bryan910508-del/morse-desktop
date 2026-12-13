@@ -84,9 +84,21 @@ export class MediaHelper {
     }
     return { status: reply.status === 'no-subject' || reply.status === 'unavailable' ? reply.status : 'failed' }
   }
+  // backlog #228: the locales this Mac's speech recognition takes and its region — asked once, kept while it answers.
+  private speech: Promise<{ locales: string[]; region: string | null }> | null = null
+  speechLocales(): Promise<{ locales: string[]; region: string | null }> {
+    this.speech ??= this.request({ op: 'speech-locales' }, 10000).then(reply => {
+      const locales = Array.isArray(reply.locales) ? reply.locales.filter((code): code is string => typeof code === 'string' && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(code)).slice(0, 400) : []
+      if (reply.status !== 'ok' || !locales.length) this.speech = null
+      return { locales, region: typeof reply.region === 'string' && /^[A-Z]{2}$|^[0-9]{3}$/.test(reply.region) ? reply.region : null }
+    })
+    return this.speech
+  }
   async transcribe(data: Uint8Array, locale: string): Promise<TranscriptResult> {
     const reply = await this.call('transcribe', data, { locale }, 120000)
-    if (reply.status === 'ok' && typeof reply.text === 'string' && reply.text.trim()) return { status: 'ok', text: reply.text.slice(0, 20000) }
+    if (reply.status === 'ok' && typeof reply.text === 'string' && reply.text.trim()) {
+      return { status: 'ok', text: reply.text.slice(0, 20000), confidence: typeof reply.confidence === 'number' && Number.isFinite(reply.confidence) ? Math.max(0, Math.min(1, reply.confidence)) : 0 }
+    }
     return { status: reply.status === 'denied' || reply.status === 'unavailable' ? reply.status : 'failed' }
   }
   // VideoRecorderView.exportMP4: the file at `input` is exported with the send quality's preset into `output`.

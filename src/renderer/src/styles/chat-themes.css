@@ -1,0 +1,51 @@
+/* Chat themes ④ (user 12-06 21:4x, contract chat-themes-draft.md §0): while a picture theme is in force the chat column
+   carries data-chat-picture and the --theme-* values for the mode — #259 (user 12-07 11:1x): the room's own theme, else the
+   app's (history-widget.tsx, shared/chat-themes.ts chatThemeVariables). Only the chat column takes them — the list, settings and sheets keep the mode's look (§10-2, «이 판은 대화방만»). «클래식» sets
+   nothing, so none of this applies. Motion (§9) is a later version's. */
+
+/* #259: a «클래식» room under a picture app theme shows no picture (the root's --chat-image is the app's). */
+.history-widget:not([data-chat-picture]) { --chat-image: none }
+
+/* The column's own words and fills: received bubble, text, time, accent (buttons, the round progress, own reactions) — between
+   the title bar and the compose bar, which stay the mode's in every theme (user 12-07 11:0x «권장대로»: the bars' colour is the
+   app's design; review 12:3x: the compose bar too — the user on iOS «입력 칸이 칠처럼 보인다»). */
+.history-widget[data-chat-picture] > :not(.top-bar, .compose) {
+  --accent: var(--theme-accent);
+  --accent-soft: color-mix(in srgb, var(--theme-accent) 14%, transparent);
+  --accent-pressed: color-mix(in srgb, var(--theme-accent) 86%, #000);
+  --bubble-in: var(--theme-in);
+  --text: var(--theme-text);
+  --text-weak: var(--theme-weak);
+}
+
+/* One's own bubble: the theme's sent colour with the theme's text, where the classic look is white on blue. */
+.history-widget[data-chat-picture] .history-message.own .bubble { background: var(--theme-out); color: var(--theme-text) }
+.history-widget[data-chat-picture] .history-message.own .bubble.round .bubble-text { background: var(--theme-out); color: var(--theme-text) }
+.history-widget[data-chat-picture] .history-message.own .bubble-meta { color: var(--theme-weak) }
+.history-widget[data-chat-picture] .history-message.own .bubble-quote { border-left-color: var(--theme-accent-text); background: rgb(0 0 0 / .05) }
+.history-widget[data-chat-picture] .history-message.own .bubble-link { color: var(--theme-accent-text) }
+.history-widget[data-chat-picture] .history-message.own :is(.voice-message-play, .file-message-icon) { background: var(--theme-accent); color: var(--theme-on-accent) }
+.history-widget[data-chat-picture] .history-message.own .bubble-reactions button { background: var(--accent-soft); color: var(--theme-accent-text) }
+.history-widget[data-chat-picture] .history-message.own .bubble-reactions button.selected { background: var(--theme-accent); color: var(--theme-on-accent) }
+.history-widget[data-chat-picture] .history-message.own .bubble-progress i { background: var(--theme-accent) }
+
+/* Words in the accent are the accent's text colour (4.5 on both bubbles — contract #240 accent.text). */
+.history-widget[data-chat-picture] :is(.bubble-link, .bubble-forward, .bubble-quote strong) { color: var(--theme-accent-text) }
+
+/* A fill in the accent carries the theme's icon colour on it (onAccent: dark on the bright accents). */
+.history-widget[data-chat-picture] :is(.voice-message-play, .file-message-icon, .bubble-reactions button.selected, .selection-bar-button) { color: var(--theme-on-accent) }
+.history-widget[data-chat-picture] .history-message.peer .voice-message-play { background: var(--theme-accent) }
+
+/* The «맨 아래로» button keeps its neutral base (the mode's card, history.css) in every theme; only its unread count is the
+   accent (review 12-07 12:3x — an accent fill never lies straight on the sky, 12-06 22:0x: it stands on the button). */
+.history-widget[data-chat-picture] .history-down span { background: var(--theme-accent); color: var(--theme-on-accent) }
+
+/* The date and service chips: the theme's dark ink with white words. */
+.history-widget[data-chat-picture] .service-pill { background: var(--theme-chip); color: #fff }
+
+/* Chat theme motion (contract §9, 3월 다음): a copy of the sky takes the colour steps, the lights lie on it in screen blend;
+   all of it under the history and above «테마 기본»'s picture, with nothing to press (theme-motion.tsx). */
+.theme-motion { position: absolute; inset: 0; overflow: hidden; pointer-events: none }
+.theme-motion-sky { position: absolute; inset: 0; background: var(--chat-image) center / cover no-repeat }
+.theme-motion-light { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; mix-blend-mode: screen; opacity: 0 }
+.theme-motion-glow { position: absolute; inset: 0; background: #9FB4D8; mix-blend-mode: screen; opacity: 0 }

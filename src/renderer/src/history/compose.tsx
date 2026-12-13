@@ -119,14 +119,15 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     document.addEventListener('visibilitychange', away)
     return () => document.removeEventListener('visibilitychange', away)
   }, [accountUid, chatId, flush])
-  // B530: another device's draft of this chat comes into the field only while it is empty (Telegram Android
-  // ChatActivity.applyDraftMaybe); a deletion empties it only while it still holds the text last synced, so what was typed
-  // here since stays (contract §11 ②). A field being edited, sent or saved keeps what it has.
+  // B530: another device's draft of this chat comes into the field while it is empty (Telegram Android
+  // ChatActivity.applyDraftMaybe) or still holds the text last synced — that text is not this device's (contract §11 ⑧);
+  // a deletion empties it only then too, so what was typed here since stays (§11 ②). A field being edited, sent or saved
+  // keeps what it has.
   useDesktopEvent(event => {
     if (event.type !== 'cloud-draft-changed' || event.accountUid !== accountUid || event.chatId !== chatId) return
     if (editing || sending.current || dirty.current || !available.current) return
     const current = latest.current
-    if (event.text ? current.trim() !== '' : event.previous === null || current !== event.previous || current === '') return
+    if (event.text ? current.trim() !== '' && current !== event.previous : event.previous === null || current !== event.previous || current === '') return
     latest.current = event.text; dirty.current = true; setText(event.text)
     void flush().catch(() => {})
   })

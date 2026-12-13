@@ -1,5 +1,6 @@
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { documents, documentVersion, type FirestoreDocument, type WireObject } from '../network/firestore-values'
+import { secretChatIdPattern } from '../../shared/chat-folders'
 
 // The account's «알림 끄기» / «보관» per chat as every device writes them: users/{uid}/settings/dialog_{chatId}
 // with kind «dialogPreference» (Android AccountDialogPreferenceSync, iOS MorseDialogMuteSync, which listens to
@@ -52,7 +53,10 @@ export class DialogPreferenceWatch {
 
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void,
     private readonly apply: (chatId: string, patch: { muted: boolean; archived?: boolean }) => void, private readonly now = Date.now,
-    private readonly timer: (run: () => void, ms: number) => () => void = (run, ms) => { const id = setTimeout(run, ms); return () => clearTimeout(id) }) {}
+    private readonly timer: (run: () => void, ms: number) => () => void = (run, ms) => { const id = setTimeout(run, ms); return () => clearTimeout(id) },
+    // backlog #255 (review 12-07 01:1x (a)): a secret chat's document an earlier version wrote is taken away, once.
+    private readonly forget: (chatId: string) => void = () => {}) {}
+  private readonly forgotten = new Set<string>()
 
   resume(): void {
     if (this.closed || this.locked || this.stop) return
@@ -89,6 +93,12 @@ export class DialogPreferenceWatch {
     const nowSeconds = Math.floor(this.now() / 1000)
     const preferences = dialogPreferences(this.uid, this.rows, nowSeconds)
     for (const preference of preferences.values()) {
+      // backlog #255 (contracts/secret-chat-local-only.md): a secret chat's settings live on this device only — what an
+      // earlier version put on the account is not applied, and is deleted once (the owner may: firestore.rules:1319-1321).
+      if (secretChatIdPattern.test(preference.chatId)) {
+        if (!this.forgotten.has(preference.chatId)) { this.forgotten.add(preference.chatId); this.forget(preference.chatId) }
+        continue
+      }
       const waiting = this.pending.get(preference.chatId)
       if (waiting && this.now() - waiting.at > pendingLifetime) this.pending.delete(preference.chatId)
       else if (waiting) {

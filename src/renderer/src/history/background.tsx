@@ -4,7 +4,8 @@ import { useDesktopEvent } from '../app/store'
 
 // Morse chat backgrounds (shared/chat-background presets) painted behind history.
 const paints: Record<Exclude<ChatBackground['preset'], 'photo'>, { color: string; image?: string }> = {
-  theme: { color: 'var(--window-bg)' },
+  // Chat themes ④: «테마 기본» is the picture theme's picture for the mode (--chat-image, chat-themes.ts); «클래식» has none.
+  theme: { color: 'var(--window-bg)', image: 'var(--chat-image, none)' },
   morse: { color: 'var(--window-bg)', image: 'radial-gradient(ellipse 400px 400px at 50% 10%, #007aff14, transparent), radial-gradient(ellipse 350px 350px at 50% 95%, #8b5cf60d, transparent)' },
   'deep-blue': { color: '#0A0F1E' }, cipher: { color: '#0D1117' }, midnight: { color: '#1A1A2E' },
   'dark-teal': { color: '#0D2137' }, 'purple-night': { color: '#1A0A2E' }, slate: { color: '#1C1C2E' },
@@ -36,7 +37,7 @@ function PhotoLayer({ value, scope }: { value: Extract<ChatBackground, { preset:
 export function BackgroundSurface({ value, scope }: { value: ChatBackground; scope: BackgroundPhotoScope }) {
   const paint = value.preset === 'photo' ? { color: 'var(--window-bg)' } : paints[value.preset]
   const shade = value.brightness < 0 ? `rgb(0 0 0 / ${-value.brightness * .006})` : `rgb(255 255 255 / ${value.brightness * .004})`
-  const style: CSSProperties = { backgroundColor: paint.color, backgroundImage: paint.image ?? 'none' }
+  const style: CSSProperties = { backgroundColor: paint.color, backgroundImage: paint.image ?? 'none', backgroundSize: 'cover', backgroundPosition: 'center' }
   return <div className="history-background" style={style} aria-hidden="true">
     {value.preset === 'photo' && <PhotoLayer value={value} scope={scope} />}
     {value.brightness !== 0 && <div className="history-background-shade" style={{ background: shade }} />}

@@ -91,15 +91,20 @@ func differsFromInterface(_ raw: String, ui: String) -> Bool {
     return true
 }
 
-// AppleSystemTranslateFallback.inferredSourceLanguage
-func inferredSource(_ text: String, target: String) -> Locale.Language {
+// The text's language as the recognizer reads it — Cyrillic read as Kazakh is Russian. Translation's source and, backlog #228,
+// the language a voice message's sender writes in.
+func detectedLanguage(_ text: String) -> String? {
     let recognizer = NLLanguageRecognizer()
     recognizer.processString(text)
-    if let dominant = recognizer.dominantLanguage, dominant != .undetermined {
-        var code = dominant.rawValue
-        if code == "kk", scriptLetterCounts(text).cyrillic > 0 { code = "ru" }
-        if onDeviceRoots.contains(languageRoot(code)) { return Locale.Language(identifier: code) }
-    }
+    guard let dominant = recognizer.dominantLanguage, dominant != .undetermined else { return nil }
+    var code = dominant.rawValue
+    if code == "kk", scriptLetterCounts(text).cyrillic > 0 { code = "ru" }
+    return code
+}
+
+// AppleSystemTranslateFallback.inferredSourceLanguage
+func inferredSource(_ text: String, target: String) -> Locale.Language {
+    if let code = detectedLanguage(text), onDeviceRoots.contains(languageRoot(code)) { return Locale.Language(identifier: code) }
     return Locale.Language(identifier: target == "en" ? "ko" : "en")
 }
 
@@ -150,8 +155,15 @@ struct MorseTranslate {
             for try await line in FileHandle.standardInput.bytes.lines {
                 guard let data = line.data(using: .utf8),
                       let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let id = request["id"] as? String, let op = request["op"] as? String,
-                      let text = request["text"] as? String, let target = request["target"] as? String,
+                      let id = request["id"] as? String, let op = request["op"] as? String else { continue }
+                // backlog #228: the language of a voice message's sender's texts (its root, or none when it cannot tell).
+                if op == "language" {
+                    let text = String((request["text"] as? String ?? "").prefix(4000))
+                    let code = text.isEmpty ? nil : detectedLanguage(text).map(languageRoot)
+                    await output.send(["id": id, "language": code.map { $0 as Any } ?? NSNull()])
+                    continue
+                }
+                guard let text = request["text"] as? String, let target = request["target"] as? String,
                       ["ko", "en", "ru"].contains(target) else { continue }
                 if op == "gate" {
                     await output.send(["id": id, "differs": differsFromInterface(text, ui: target)])

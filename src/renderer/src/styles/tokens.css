@@ -105,7 +105,8 @@
   --divider-strong: #D4D8DF;
   --text: #17191D;
   --text-medium: #515C68;
-  --text-weak: #657180;
+  /* #240 (contract chat-themes §3, told to the user 12-06 22:2x): 4.5 on cards and sheets (5.18 · 4.67). */
+  --text-weak: #636E7D;
   --text-disabled: #89929D;
   --icon: #515C68;
   --icon-muted: #657180;
@@ -116,11 +117,18 @@
   --composer-text: #17191D;
   --composer-placeholder: rgb(81 92 104 / .68);
   --bubble-in: #FFFFFF;
+  /* A link on a received bubble: the accent, as it was (the look kept — contract chat-themes §0 «클래식»). */
+  --link: var(--accent);
   --date-line: #D4D8DF;
   --list-title: #17191D;
   --channel-badge-fg: #075985;
   --channel-badge-bg: rgb(186 230 253 / .65);
   --layer-bg: rgb(0 0 0 / .4);
+  /* Group senders' names (shared/group-name-colors.ts, contract chat-themes §6): the light table */
+  --name-0: #2D6ED6; --name-1: #2B73BA; --name-2: #287D74; --name-3: #277F5F; --name-4: #477E35;
+  --name-5: #537C3B; --name-6: #92692D; --name-7: #9B6530; --name-8: #8C6C32; --name-9: #7C55A3;
+  --name-10: #6D58A6; --name-11: #A55379; --name-12: #9A496C; --name-13: #4E6FA2; --name-14: #4E6790;
+  --name-15: #5D7667; --name-16: #60766D; --name-17: #6C6AA6; --name-18: #4A7598; --name-19: #7E6A43;
 }
 
 :root[data-theme=dark] {
@@ -133,7 +141,8 @@
   --divider-strong: #2A2D32;
   --text: #F1F3F5;
   --text-medium: #B0B8C1;
-  --text-weak: #6B7684;
+  /* #240: 4.81 on cards (was 3.29), 5.12 on sheets. */
+  --text-weak: #86939B;
   --text-disabled: #4E5560;
   --icon: #B0B8C1;
   --icon-muted: #6B7684;
@@ -144,11 +153,18 @@
   --composer-text: #F1F3F5;
   --composer-placeholder: rgb(176 184 193 / .70);
   --bubble-in: rgb(42 45 50 / .85);
+  /* Decided 12-06 22:2x (told to the user): #3397FF on the received bubble, 4.81 where #007AFF was 3.58. */
+  --link: #3397FF;
   --date-line: #3A3A3A;
   --list-title: #FFFFFF;
   --channel-badge-fg: #7DD3FC;
   --channel-badge-bg: rgb(12 74 110 / .65);
   --layer-bg: rgb(0 0 0 / .55);
+  /* Group senders' names: iOS's dark table (groupSenderNameColor) */
+  --name-0: #6FA8FF; --name-1: #5F9BFF; --name-2: #6FC1B6; --name-3: #58B9A8; --name-4: #86B36A;
+  --name-5: #75AA57; --name-6: #C7A66B; --name-7: #D1A15A; --name-8: #C79A5B; --name-9: #B38AC9;
+  --name-10: #A981C2; --name-11: #C98EA1; --name-12: #BE7F97; --name-13: #8FA8C9; --name-14: #7F9CBC;
+  --name-15: #9FB0A1; --name-16: #8FA194; --name-17: #A7A4C8; --name-18: #95B8D1; --name-19: #B5A87D;
 }
 
 :root[data-theme=black] {
@@ -161,7 +177,8 @@
   --divider-strong: #303238;
   --text: #F5F6F8;
   --text-medium: #B8C0CA;
-  --text-weak: #747E8B;
+  /* #240: 4.72 on cards (was 4.36), 4.97 on sheets. */
+  --text-weak: #7A848F;
   --text-disabled: #505761;
   --icon: #B8C0CA;
   --icon-muted: #747E8B;
@@ -172,9 +189,15 @@
   --composer-text: #F5F6F8;
   --composer-placeholder: rgb(184 192 202 / .68);
   --bubble-in: rgb(22 23 25 / .90);
+  --link: #3397FF;
   --date-line: #303238;
   --list-title: #FFFFFF;
   --channel-badge-fg: #7DD3FC;
   --channel-badge-bg: rgb(12 74 110 / .65);
   --layer-bg: rgb(0 0 0 / .6);
+  /* Group senders' names: iOS's dark table (groupSenderNameColor) */
+  --name-0: #6FA8FF; --name-1: #5F9BFF; --name-2: #6FC1B6; --name-3: #58B9A8; --name-4: #86B36A;
+  --name-5: #75AA57; --name-6: #C7A66B; --name-7: #D1A15A; --name-8: #C79A5B; --name-9: #B38AC9;
+  --name-10: #A981C2; --name-11: #C98EA1; --name-12: #BE7F97; --name-13: #8FA8C9; --name-14: #7F9CBC;
+  --name-15: #9FB0A1; --name-16: #8FA194; --name-17: #A7A4C8; --name-18: #95B8D1; --name-19: #B5A87D;
 }

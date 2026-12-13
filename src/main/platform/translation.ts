@@ -62,7 +62,7 @@ export class ChatTranslator {
     child.stdin.on('error', () => {})
     return child
   }
-  private call(op: 'gate' | 'translate', text: string, timeout: number): Promise<Record<string, unknown>> {
+  private call(op: 'gate' | 'translate' | 'language', text: string, timeout: number): Promise<Record<string, unknown>> {
     const child = this.process()
     if (!child) return Promise.resolve({ status: 'unavailable' })
     const id = randomUUID()
@@ -86,6 +86,12 @@ export class ChatTranslator {
     if (typeof reply.differs !== 'boolean') return false
     this.remember(this.gates, key, reply.differs)
     return reply.differs
+  }
+  // backlog #228: the language root of a voice message's sender's texts ('ru', 'en' …), or null when it cannot tell.
+  async language(text: string): Promise<string | null> {
+    if (!text.trim()) return null
+    const reply = await this.call('language', text.slice(0, 4000), 5000)
+    return typeof reply.language === 'string' && /^[a-z]{2,3}$/.test(reply.language) ? reply.language : null
   }
   async translate(text: string): Promise<TranslationResult> {
     if (!text.trim()) return { status: 'same-language' }

@@ -428,7 +428,8 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       // B154 §2-4: the official notice chat is never archived (Telegram DialogsActivity:9786).
       dialog.service ? null : { label: dialog.archived ? tr('보관 해제') : tr('보관'), icon: dialog.archived ? <ArchiveRestore size={18} /> : <Archive size={18} />, disabled: status !== 'ready', onSelect: () => { void setChatFlag(accountUid, dialog.id, { archived: !dialog.archived }) } },
       'separator',
-      { label: tr('폴더에 추가'), icon: <FolderPlus size={18} />, onSelect: () => showFolderPickerBox(accountUid, dialog.id) },
+      // backlog #255: a secret chat stays out of the account's server folders.
+      { label: tr('폴더에 추가'), icon: <FolderPlus size={18} />, disabled: dialog.kind === 'secret', onSelect: () => showFolderPickerBox(accountUid, dialog.id) },
       // Telegram's row menu keeps clearing the history and deleting the chat apart.
       status === 'ready' && !dialog.id.startsWith('memo_') ? 'separator' : null,
       status === 'ready' && !secret && !dialog.id.startsWith('memo_')

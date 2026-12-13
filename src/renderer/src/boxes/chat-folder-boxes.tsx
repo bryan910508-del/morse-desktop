@@ -39,7 +39,7 @@ export async function removeChatFolder(accountUid: string, folder: ChatFolder): 
 function ChatPickerBox({ title, initial, close, onDone }: { title: string; initial: string[]; close(): void; onDone(ids: string[]): void }) {
   const dialogs = useDesktop(state => state?.dialogs ?? noDialogs)
   const [selected, setSelected] = useState(() => new Set(initial)), [query, setQuery] = useState('')
-  const rows = useMemo(() => { const needle = searchFold(query); return dialogs.filter(dialog => !needle || searchFold(dialog.title).includes(needle)) }, [dialogs, query])
+  const rows = useMemo(() => { const needle = searchFold(query); return dialogs.filter(dialog => dialog.kind !== 'secret' && (!needle || searchFold(dialog.title).includes(needle))) }, [dialogs, query])
   const toggle = (id: string): void => setSelected(value => { const next = new Set(value); if (next.has(id)) next.delete(id); else next.add(id); return next })
   return <Box title={title} width={400} onClose={close} buttons={<>
     <button className="button flat" onClick={close}>{tr('취소')}</button>

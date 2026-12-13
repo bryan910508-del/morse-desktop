@@ -25,6 +25,9 @@ import { trackWrite } from '../app/drafts'
 import { changeProfilePhoto } from '../app/photos'
 import { showPhotoViewer } from '../ui/photo-viewer'
 import { showChatBackgroundBox } from '../boxes/chat-background-box'
+import { ChatThemePicker } from './chat-theme-picker'
+import { modeChoices } from '../../../shared/chat-theme-choices'
+import { motionKind, motionStrengths, type MotionStrength } from '../../../shared/chat-motion'
 import { showFoldersBox } from '../boxes/chat-folder-boxes'
 import { showPasscodeSettings } from './passcode-boxes'
 import { AccountsList } from '../window/accounts-list'
@@ -46,9 +49,7 @@ import { closeToTrayEffective } from '../../../shared/close-to-tray'
 export type Page = 'main' | 'profile' | 'notifications' | 'reactions' | 'chat' | 'privacy' | 'data' | 'storage' | 'power' | 'language' | 'about'
 const titles: Record<Page, string> = { main: tr('설정'), language: tr('언어'), profile: tr('내 정보'), notifications: tr('알림'), reactions: tr('반응'), chat: tr('채팅 설정'), privacy: tr('개인정보'), data: tr('데이터 및 저장공간'), storage: tr('이 기기에 보관한 파일'), power: tr('절전'), about: tr('Morse Desktop 정보') }
 const parents: Partial<Record<Page, Page>> = { storage: 'data', power: 'data', reactions: 'notifications' }
-const themes: { id: ThemePreference; label: string }[] = [
-  { id: 'system', label: tr('시스템 설정 따르기') }, { id: 'light', label: tr('라이트') }, { id: 'dark', label: tr('다크') }, { id: 'black', label: tr('블랙') }
-]
+const modeLabels: Record<ThemePreference, string> = { system: tr('시스템 설정 따르기'), light: tr('라이트'), dark: tr('다크'), black: tr('블랙') }
 
 function update(patch: Partial<Preferences>): void {
   void window.morse.updatePreferences(patch).then(next => desktop.replace(next)).catch(reason => controller.toast(errorText(reason, tr('설정을 저장하지 못했습니다.')), 'error'))
@@ -464,6 +465,8 @@ function showDataExportBox(accountUid: string): void { controller.showLayer(clos
 function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; initialPage: Page; close(): void }) {
   const [page, setPage] = useState<Page>(initialPage)
   const preferences = useDesktop(state => state?.preferences ?? null)
+  const systemDark = useDesktop(state => state?.systemDark ?? true)
+  const dark = preferences?.theme === 'dark' || preferences?.theme === 'black' || (preferences?.theme === 'system' && systemDark)
   const profile = useDesktop(state => state?.selfProfile ?? null)
   const account = useDesktop(state => state?.accounts.find(item => item.uid === state.activeAccountUid) ?? null)
   const notifications = useDesktop(state => state?.notifications ?? null)
@@ -554,16 +557,25 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
       </>}
       {page === 'reactions' && <ReactionsPage accountUid={accountUid} />}
       {page === 'chat' && <>
+        {/* Chat themes ③ (user 12-06 21:4x): the theme cards, then the mode — «블랙» is «클래식»'s (chat-theme-choices.ts). */}
         <div className="section-label"><Palette size={14} />{' '}{tr('테마')}</div>
-        {themes.map(theme => <label key={theme.id} className="settings-radio">
-          <input type="radio" name="theme" checked={preferences.theme === theme.id} onChange={() => update({ theme: theme.id })} /><span>{theme.label}</span>
+        <ChatThemePicker preferences={preferences} onChoose={chatTheme => update({ chatTheme })} />
+        <div className="section-label">{tr('모드')}</div>
+        {modeChoices(preferences.chatTheme, preferences.theme).map(mode => <label key={mode} className="settings-radio">
+          <input type="radio" name="theme" checked={preferences.theme === mode} onChange={() => update({ theme: mode })} /><span>{modeLabels[mode]}</span>
         </label>)}
+        {/* Chat theme motion (contract §9 · theme.motion.*): only under a theme that moves («구름» · «오로라»). */}
+        {motionKind(preferences.chatTheme, dark) && <label className="settings-select"><span>{tr('배경 움직임')}</span>
+          <select value={preferences.chatMotion} aria-label={tr('배경 움직임')} onChange={event => update({ chatMotion: event.target.value as MotionStrength })}>
+            {motionStrengths.map(strength => <option key={strength} value={strength}>{strength === 'off' ? tr('끔') : strength === 'subtle' ? tr('은은하게') : tr('또렷하게')}</option>)}
+          </select>
+        </label>}
+        <Entry icon={<ImageIcon size={20} />} label={tr('기본 채팅 배경')} detail={tr('따로 정하지 않은 대화에 적용')} onClick={() => showChatBackgroundBox(accountUid, null)} />
         <div className="section-divider" />
         <Entry icon={<FolderOpen size={20} />} label={tr('채팅 폴더')} detail={tr('폴더 추가, 편집, 순서 바꾸기')} onClick={() => showFoldersBox(accountUid)} />
         <Entry icon={<Timer size={20} />} label={tr('자동 삭제 메시지')}
           detail={tr('새 채팅 기본값 · {0}', [autoDeleteOptions.find(item => item.seconds === autoDeleteDefault)?.label ?? tr('자동 삭제 꺼짐')])}
           onClick={() => showAutoDeleteDefaultsBox(accountUid)} />
-        <Entry icon={<ImageIcon size={20} />} label={tr('기본 채팅 배경')} detail={tr('따로 정하지 않은 대화에 적용')} onClick={() => showChatBackgroundBox(accountUid, null)} />
         <div className="section-divider" />
         <div className="section-label">{tr('메시지 글자 크기 · {0}', [preferences.messageFontSize])}</div>
         <div className="settings-slider"><span>A</span><input type="range" min={13} max={20} step={1} value={preferences.messageFontSize} aria-label={tr('메시지 글자 크기')} onChange={event => update({ messageFontSize: Number(event.target.value) })} /><span className="large">A</span></div>

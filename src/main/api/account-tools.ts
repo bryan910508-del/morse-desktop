@@ -4,7 +4,7 @@ import { normalizeBackupCode } from '../../shared/auth'
 import type { AccountAuthorization } from '../messaging/outbox'
 import type { ProviderKind, ProviderProof } from '../auth/backup-code-rotation'
 import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
-import { maxFolderChats, maxFolders, type ChatFolder } from '../../shared/chat-folders'
+import { maxFolderChats, maxFolders, type ChatFolder, secretChatIdPattern } from '../../shared/chat-folders'
 import { DocumentWriteFailure, FirestoreReader } from '../network/firestore-rpc'
 import { boolField, childId, documents, numberField, ownMemoRoom, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
 import { callMorseFunction, MorseCallableFailure } from '../network/morse-callable'
@@ -30,7 +30,9 @@ const lastSegment = (name: string): string => name.slice(name.lastIndexOf('/') +
 function folderIds(fields: Record<string, WireObject>, key: string): string[] {
   const values = (fields[key] as { arrayValue?: { values?: { stringValue?: unknown }[] } } | undefined)?.arrayValue?.values
   if (!Array.isArray(values)) return []
-  return [...new Set(values.flatMap(value => typeof value?.stringValue === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value.stringValue) ? [value.stringValue] : []))].slice(0, maxFolderChats)
+  // backlog #255: a secret chat id a folder still holds is left out here, so the folder's next write drops it.
+  return [...new Set(values.flatMap(value => typeof value?.stringValue === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value.stringValue) ? [value.stringValue] : []))]
+    .filter(id => !secretChatIdPattern.test(id)).slice(0, maxFolderChats)
 }
 export function decodeChatFolder(doc: FirestoreDocument, uid: string): ChatFolder {
   const f = doc.fields ?? {}

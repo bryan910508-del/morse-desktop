@@ -174,15 +174,16 @@ test('a draft from another device shows on the list line without the room ever b
   h.drafts.close()
 })
 
-test('an open room takes it only while its input is empty and untouched', async () => {
+test('an open room takes it only while its input is empty or as last matched, and untouched', async () => {
   const h = harness({ open: ['c1'] }); h.drafts.resume()
   h.rows(doc('c1', 'first')); await settle()
   h.rows(doc('c1', 'second', 2)); await settle()
   assert.deepEqual(h.shown, [['c1', 'first', null], ['c1', 'second', 'first']])
-  assert.deepEqual(h.saved, [], 'the field decides, not the stored draft')
+  // §11 ⑧ (#268): a draft empty or as last matched is not this device's text — the stored draft follows the copy too.
+  assert.deepEqual(h.saved, [['c1', 'first'], ['c1', 'second']])
   const compose = readFileSync('src/renderer/src/history/compose.tsx', 'utf8')
   assert.match(compose, /if \(editing \|\| sending\.current \|\| dirty\.current \|\| !available\.current\) return/)
-  assert.match(compose, /if \(event\.text \? current\.trim\(\) !== '' : event\.previous === null \|\| current !== event\.previous \|\| current === ''\) return/)
+  assert.match(compose, /if \(event\.text \? current\.trim\(\) !== '' && current !== event\.previous : event\.previous === null \|\| current !== event\.previous \|\| current === ''\) return/)
   h.drafts.close()
 })
 
@@ -204,24 +205,24 @@ test('a room typed in here keeps its own text over a copy that arrives', async (
   h.drafts.close()
 })
 
-// §11 ⑦ (Phase1 ↔ iOS 11-02 ⑦b): the open room kept «b530 d8» while the other device's «5308» came; left without typing,
-// the field's text goes up over it — the copy and this device's draft end the same.
-test('leaving a room whose field kept its own text over a copy sends that text up', async () => {
-  const h = harness({ open: ['c1'], locals: { c1: 'b530 d8' }, synced: { c1: 'b530 d8' } }); h.drafts.resume()
+// §11 ⑦ (Phase1 ↔ iOS 11-02 ⑦b), narrowed by ⑧ (#268): the open room kept «b530 d8 more», typed here over the «b530 d8»
+// it last matched, while the other device's «5308» came; left, the field's text goes up over it — the copy and this
+// device's draft end the same. A draft still as last matched follows the copy instead and nothing goes up (b268 R3).
+test('leaving a room whose field kept text typed here over a copy sends that text up', async () => {
+  const h = harness({ open: ['c1'], locals: { c1: 'b530 d8 more' }, synced: { c1: 'b530 d8' } }); h.drafts.resume()
   h.rows(doc('c1', 'b530 d8')); await settle()
-  assert.deepEqual(h.texts(), [], 'already the same')
   h.rows(doc('c1', '5308', 2)); await settle()
-  assert.equal(h.locals.get('c1'), 'b530 d8', 'the field keeps its own text')
-  assert.equal(h.synced.get('c1'), '5308')
+  assert.equal(h.locals.get('c1'), 'b530 d8 more', 'the field keeps its own text')
+  assert.equal(h.synced.get('c1'), 'b530 d8', 'the copy it did not show is not written down as matched')
   h.drafts.push('c1'); await settle()
-  assert.deepEqual(h.texts(), ['c1:b530 d8'])
+  assert.deepEqual(h.texts(), ['c1:b530 d8 more'])
   // Left again with nothing new, nothing more goes.
   h.drafts.push('c1'); await settle()
-  assert.deepEqual(h.texts(), ['c1:b530 d8'])
+  assert.deepEqual(h.texts(), ['c1:b530 d8 more'])
   // A field that took the copy (empty, so the copy came in) leaves it as it is.
   h.rows(doc('c2', 'theirs', 3)); await settle()
   h.drafts.push('c2'); await settle()
-  assert.deepEqual(h.texts(), ['c1:b530 d8'])
+  assert.deepEqual(h.texts(), ['c1:b530 d8 more'])
   h.drafts.close()
 })
 
@@ -248,11 +249,14 @@ test('this device\'s own write coming back is not applied again (in flight, then
 test('a deletion clears the list line and a synced draft, never text typed here', async () => {
   const h = harness({ locals: { c2: 'mine' }, edited: { c2: 9000 }, open: ['c3'] }); h.drafts.resume()
   h.rows(doc('c1', 'a'), doc('c2', 'b'), doc('c3', 'c')); await settle()
-  assert.deepEqual(h.saved, [['c1', 'a']])
+  // The open room c3 had an empty field: its stored draft follows the copy too (§11 ⑧, #268).
+  const sorted = () => [...h.saved].sort((a, b) => a[0].localeCompare(b[0]))
+  assert.deepEqual(sorted(), [['c1', 'a'], ['c3', 'c']])
   assert.deepEqual(h.texts(), ['c2:mine'])
   h.rows(); await settle()
-  assert.deepEqual(h.saved, [['c1', 'a'], ['c1', '']])
+  assert.deepEqual(sorted(), [['c1', 'a'], ['c1', ''], ['c3', 'c'], ['c3', '']])
   assert.equal(h.locals.get('c2'), 'mine')
+  assert.equal(h.locals.get('c3'), '')
   assert.deepEqual(h.shown.at(-1), ['c3', '', 'c'])
   h.drafts.close()
 })

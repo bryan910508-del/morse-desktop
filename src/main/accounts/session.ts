@@ -1,5 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
+import { secretChatIdPattern } from '../../shared/chat-folders'
+import { speakerTextLimit } from '../../shared/voice-transcript-locale'
 import { registerAutoDownload } from './auto-download-limits'
 import { autoDownloadLimit, autoDownloadSource, type AutoDownloadLimits } from '../../shared/auto-download'
 import { AccountToolsApi } from '../api/account-tools'
@@ -801,7 +803,9 @@ export class AccountSession {
       const current = this.chatFlags.current(chatId)
       if (current.muted === patch.muted && (patch.archived === undefined || current.archived === patch.archived)) return
       void this.chatFlags.set(chatId, patch).catch(() => {})
-    })
+    }, undefined, undefined,
+      // backlog #255 (review 12-07 01:1x (a)): a secret chat's document from an earlier version, deleted once.
+      chatId => { const reader = this.reader; if (reader && !this.closed && !this.locked) void reader.deleteDialogPreference(this.profile.uid, chatId, this.credentials.signal).catch(() => {}) })
     // B530: the chats' unsent texts, kept on the account for its other devices (cloud-drafts.ts).
     this.cloudDrafts = new CloudDrafts(profile.uid, firestoreCloudDrafts(profile.uid, credentials, () => { if (this.closed || this.locked) throw new Error('Account changed before the draft write') }), connected, {
       state: chatId => this.delivery.draftSync(chatId),
@@ -2723,7 +2727,11 @@ export class AccountSession {
   // retried by the next change, never by itself, and the shared room document is never written.
   // Backlog #82: only what this device changed is written (dialog-preference-write.ts updateMask) — isMuted and muteUntil
   // with a mute change, isArchived with an archive change; a phone's muteUntil, sound and showPreviews stay otherwise.
+  // backlog #255 (contracts/secret-chat-local-only.md): a secret chat, by its kind or its id (secret2_<session>).
+  secretChat(chatId: string): boolean { return secretChatIdPattern.test(chatId) || this.index.get(chatId)?.summary.kind === 'secret' }
   private syncDialogPreference(chatId: string, changed: readonly DialogPreferenceChange[]): void {
+    // backlog #255: a secret chat's mute and archive stay on this device (chatFlags) — never the account's documents.
+    if (this.secretChat(chatId)) return
     const reader = this.reader
     if (!reader || this.closed || this.locked) return
     const flags = this.chatFlags.current(chatId), operationId = randomUUID()
@@ -3439,6 +3447,26 @@ export class AccountSession {
     const message = history.snapshot.messages.find(item => item.id === messageId)
     if (!message || !menuTranslatable(message, history.dialog.summary.kind)) throw new Error(tr('번역할 수 있는 메시지가 아닙니다.'))
     return translationText(message, history.dialog.summary.kind)
+  }
+  // backlog #228: what a voice message's sender has written in this chat, newest first — the language it is written out in
+  // (shared/voice-transcript-locale.ts). Only the open chat's loaded messages; a secret chat, an inquiry room or a voice
+  // message not on screen gives none (the app's language, as before).
+  // backlog #228 v3 (review 12-07 09:5x, iOS 7160c1e4 transcriptLanguageTexts): the sender's latest texts, and the other
+  // side's — the room's others, neither the sender nor this account — newest first, up to 20 each.
+  voiceSpeakerTexts(chatId: string, messageId: string): { sender: string[]; others: string[] } {
+    const history = this.selected, none = { sender: [], others: [] }
+    if (this.closed || this.locked || !history || history.dialog.summary.id !== chatId || history.dialog.summary.kind === 'secret') return none
+    const messages = history.snapshot.messages, voice = messages.find(item => item.id === messageId)
+    // Review 14:4x (the three apps' rule): one's own voice message is written out in the app's language.
+    if (!voice || voice.senderId === this.profile.uid) return none
+    const texts: string[] = [], others: string[] = []
+    for (let index = messages.length - 1; index >= 0 && (texts.length < speakerTextLimit || others.length < speakerTextLimit); index--) {
+      const item = messages[index]!
+      if (item.kind !== 'text' || item.system || !item.text.trim()) continue
+      if (item.senderId === voice.senderId) { if (texts.length < speakerTextLimit) texts.push(item.text) }
+      else if (item.senderId !== this.profile.uid && others.length < speakerTextLimit) others.push(item.text)
+    }
+    return { sender: texts, others }
   }
   selectReply(chatId: string, messageId: string, version: string): Promise<void> {
     if (!this.contextMessage(chatId, messageId, version)?.reply) throw new Error(tr('답장할 최신 메시지를 다시 선택해 주세요.'))

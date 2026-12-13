@@ -12,7 +12,7 @@ import { channelPostBlur } from './media/channel-post-blur'
 import { recordRendererVoiceStep, recordVoiceStep, voiceErrorCode } from './platform/voice-diagnostics'
 import { recordBadgeStep } from './platform/badge-diagnostics'
 import { takeHeldLink } from './platform/scheme-link-hold'
-import { chatFolderInput, chatFolderOrder } from '../shared/chat-folders'
+import { chatFolderInput, chatFolderOrder, folderWithout } from '../shared/chat-folders'
 import { autoDeleteSecondsValue, canChangeAutoDelete } from '../shared/chat-auto-delete'
 import { recordContactStep } from './platform/contact-diagnostics'
 import { inquiryAttachmentRequest, inquiryAutoDeleteRequest, inquiryContactRequest, inquiryForwardRequest, inquiryIdentifier, inquiryReplyTo, inquiryScheduleRequest, inquiryVoiceRequest, inquiryVoiceTarget, inquiryEditRequest, inquiryListRequest, inquiryPhotoRequest, inquiryPinRequest, inquiryReactionRequest, inquirySendRequest, inquiryTargetRequest, inquiryThreadRequest, inquiryReadView } from '../shared/channel-inquiries'
@@ -23,6 +23,7 @@ import { voiceDraftWrite, voiceDraftReference, type VoiceDraftRecord, type Voice
 import { voiceQueueOpen } from '../shared/voice-queue-preview'
 import { VoiceQueuePreviews } from './platform/voice-queue-previews'
 import { voiceSendRequest } from '../shared/voice-send'
+import { speakerSample, transcribeWithCandidates, transcriptCandidates, transcriptLanguageNames, transcriptLocale } from '../shared/voice-transcript-locale'
 import { VoiceCaptures } from './platform/voice-captures'
 import { voiceCaptureTarget } from '../shared/voice-capture'
 import { storyVideoSource, storyVideoPosterRequest } from '../shared/story-composer-video'
@@ -210,6 +211,8 @@ import { serverClock } from './network/server-clock'
 import { reactionSettingsPatch } from '../shared/reaction-settings'
 import { accountMayRead } from '../shared/reaction-seen'
 import { leftPlaceOf } from '../shared/left-place'
+// backlog #228 v3: the app's language root, the voice candidates' second.
+const appLanguage = (): string => language()
 // F-ST-004 B: the «문제 보고» files the box has shown, by token (problem-report-preview → send-problem-report).
 const problemPreviews = new Map<string, { uid: string; report: BuiltReport; count: number }>()
 
@@ -1073,7 +1076,9 @@ function registerIPC(): void {
   handle('save-chat-folder', (uid, raw, create) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     if (typeof create !== 'boolean') throw new Error(tr('잘못된 요청입니다.'))
-    return accounts.requireActive(identifier(uid)).accountTools.saveChatFolder(chatFolderInput(raw), create)
+    // backlog #255: a secret chat stays out of the account's server folders, whatever the window sends.
+    const session = accounts.requireActive(identifier(uid))
+    return session.accountTools.saveChatFolder(folderWithout(chatFolderInput(raw), id => session.secretChat(id)), create)
   })
   handle('delete-chat-folder', (uid, folderId) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -2157,12 +2162,25 @@ function registerIPC(): void {
     if (process.platform === 'darwin') throw new Error(tr('처리하지 못했습니다. 다시 시도해 주세요.'))
     return null
   })
-  // MorseVoiceTranscriptService: the voice message's audio, recognized in the app's language.
-  handle('transcribe-voice', async (uid, bytes) => {
+  // MorseVoiceTranscriptService: the voice message's audio, recognized in the app's language. backlog #228 (the three apps'
+  // rule): in the language its sender writes in this chat, read by translation's recognizer, when this Mac recognizes it — else
+  // the app's.
+  // backlog #228 v3 (review 12-07 09:48 ②): the candidates in turn, the first over 0.5 or the most confident; `chosen`, a language
+  // the person picked from the transcript's menu, is written out alone.
+  handle('transcribe-voice', async (uid, bytes, chatId, messageId, chosen) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    accounts.requireActive(identifier(uid))
+    const session = accounts.requireActive(identifier(uid))
     if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 20 * 1024 * 1024) throw new Error(tr('음성 메시지를 확인해 주세요.'))
-    return mediaHelper.transcribe(bytes, locale())
+    if (chosen !== undefined && (typeof chosen !== 'string' || !(chosen in transcriptLanguageNames))) throw new Error(tr('잘못된 요청입니다.'))
+    // The rule (three apps alike): the sender's texts' language, else the other side's, else the app's.
+    const texts = session.voiceSpeakerTexts(identifier(chatId), identifier(messageId))
+    const [sender = null, others = null] = await Promise.all([texts.sender, texts.others].map(sample => translator.language(speakerSample(sample)).catch(() => null)))
+    const spoken = sender ?? others
+    const speech = await mediaHelper.speechLocales().catch(() => ({ locales: [] as string[], region: null }))
+    const candidates = typeof chosen === 'string' && chosen in transcriptLanguageNames ? [transcriptLocale(chosen, speech.locales, speech.region, locale())]
+      : transcriptCandidates(spoken, sender, others, appLanguage(), speech.locales, speech.region)
+    if (!candidates.length) candidates.push(transcriptLocale(spoken, speech.locales, speech.region, locale()))
+    return transcribeWithCandidates(candidates, candidate => mediaHelper.transcribe(bytes, candidate))
   })
   handle('add-sticker', (uid, bytes) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -3373,7 +3391,7 @@ async function flushRendererDrafts(): Promise<boolean> {
 async function configureRenderer(): Promise<void> {
   const rendererRoot = resolve(__dirname, '../renderer')
   const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-    '.css': 'text/css; charset=utf-8', '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml', '.otf': 'font/otf', '.txt': 'text/plain; charset=utf-8' }
+    '.css': 'text/css; charset=utf-8', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.otf': 'font/otf', '.txt': 'text/plain; charset=utf-8' }
   protocol.handle('morse', async request => {
     const url = new URL(request.url)
     if(url.hostname==='app' && url.pathname.startsWith('/__voice-queue/')){
@@ -3563,7 +3581,7 @@ async function configureRenderer(): Promise<void> {
     let file: string
     try { file = resolve(rendererRoot, `.${decodeURIComponent(url.pathname)}`) }
     catch { return new Response(null, { status: 400 }) }
-    if (!file.startsWith(`${rendererRoot}${sep}`) || !['.html', '.js', '.css', '.jpg', '.png', '.svg', '.otf', '.txt'].includes(extname(file))) {
+    if (!file.startsWith(`${rendererRoot}${sep}`) || !['.html', '.js', '.css', '.jpg', '.png', '.webp', '.svg', '.otf', '.txt'].includes(extname(file))) {
       return new Response(null, { status: 403 })
     }
     try {

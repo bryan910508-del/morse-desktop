@@ -45,6 +45,16 @@
 .background-slider { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 12px; margin-top: 8px; font-size: var(--t-caption); color: var(--text-medium) }
 .background-slider input { accent-color: var(--accent) }
 .background-group { margin-top: 10px }
+/* The user on Desktop 12-07 17:0x: the preview and its brightness stay in sight beside the controls; a photo is dragged in it. */
+.background-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start }
+.background-stage { position: sticky; top: 0; z-index: 1; padding-bottom: 6px; background: var(--card) }
+.background-stage .background-preview { height: 300px }
+.background-preview.movable { cursor: grab; touch-action: none }
+.background-preview.movable:active { cursor: grabbing }
+.background-preview.movable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.background-hint { margin: 4px 0 0; font-size: var(--t-caption); color: var(--text-weak) }
+.background-controls > :first-child { margin-top: 0 }
+@media (max-width: 760px) { .background-layout { grid-template-columns: 1fr } .background-stage .background-preview { height: 200px } }
 .background-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px }
 .background-swatch { display: grid; gap: 4px; justify-items: center; padding: 0; font-size: 12px; color: var(--text-medium) }
 .background-swatch-paint { position: relative; display: grid; place-items: center; width: 100%; height: 56px; overflow: hidden; border-radius: var(--r-control); box-shadow: inset 0 0 0 1px var(--divider); color: #fff }

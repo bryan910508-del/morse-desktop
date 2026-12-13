@@ -108,7 +108,7 @@ button.bubble-forward:hover { text-decoration: underline }
 /* UnsupportedMessageText puts EntityType::Italic over the whole notice. */
 .bubble-text em.unsupported { font-style: italic }
 .history-message.own .bubble-text em { color: rgb(255 255 255 / .8) }
-.bubble-link { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; cursor: pointer }
+.bubble-link { color: var(--link); text-decoration: none; overflow-wrap: anywhere; cursor: pointer }
 .bubble-link:hover { text-decoration: underline }
 .history-message.own .bubble-link { color: #fff; text-decoration: underline }
 .history-message.selecting .bubble-link { pointer-events: none }
