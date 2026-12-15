@@ -12,7 +12,7 @@ test('B545 §5: a change writes only its own reactions field, and the document i
   const write = reactionSettingsWrite('me', { messages: 'everyone' })
   assert.deepEqual(write, { update: { name: `${documents}/users/me/settings/notify`, fields: { reactions: { mapValue: { fields: { messages: { stringValue: 'everyone' } } } } } },
     updateMask: { fieldPaths: ['reactions.messages'] } })
-  assert.equal('currentDocument' in write, false, 'no precondition: the first change makes the document')
+  assert.equal('currentDocument' in write, false, 'the change alone; #338 ② (notify-document.ts) adds the state it is written against')
   const two = reactionSettingsWrite('me', { showSender: false, sound: 'none' })
   assert.deepEqual((two.updateMask as { fieldPaths: string[] }).fieldPaths, ['reactions.showSender', 'reactions.sound'])
 })

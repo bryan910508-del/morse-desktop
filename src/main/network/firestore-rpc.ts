@@ -70,6 +70,7 @@ import { writeChannelTags, ChannelTagsWriteFailure } from './channel-tags-write'
 import type { ChannelTagsEdit } from '../../shared/channel-tags'
 import { writeChannelIntroduction, ChannelIntroductionWriteFailure } from './channel-introduction-write'
 import { ReactionSettingsWriteFailure, writeReactionSettings } from './reaction-settings-write'
+import { notifyDocumentName, notifyRepairWrite } from './notify-document'
 import type { ReactionSettingsPatch } from '../../shared/reaction-settings'
 import type { ChannelIntroductionEdit } from '../../shared/channel-introduction'
 import { writeChannelName, ChannelNameWriteFailure } from './channel-name-write'
@@ -100,6 +101,14 @@ import { ProfileDisplayWriteFailure, writeProfileDisplay, type ProfileDisplayEdi
 import { tr } from '../../shared/i18n'
 import { ListenTargets } from './firestore-listen'
 import { serverNow } from './server-clock'
+// Backlog #338 ① (contracts/secret-chat-local-only.md «예외 — 알림 끔»): users/{uid}/settings/dialog_secret2_* is iOS's mute of a
+// secret chat, which the server's push reads (morse-secret-push.js:91 · :95-96); iOS writes it with isArchived always false
+// (MorseDialogMuteSync.swift:16-18). Only the archive mark an earlier Desktop put there is taken off — never the document, and
+// never its mute, sound or previews — and only from a document that is there (the owner may: firestore.rules:1319-1321).
+export function secretDialogForgetWrite(uid: string, chatId: string): WireObject {
+  return { update: { name: `${documents}/users/${uid}/settings/dialog_${chatId}`, fields: {} }, updateMask: { fieldPaths: ['isArchived'] }, currentDocument: { exists: true } }
+}
+
 export class ContactWriteFailure extends Error {
   constructor(readonly uncertain: boolean) { super(uncertain ? tr('연락처 저장 결과를 확인하지 못했습니다. 목록을 다시 확인해 주세요.') : tr('연락처를 저장하지 못했습니다. 연결과 권한을 확인해 주세요.')) }
 }
@@ -459,12 +468,20 @@ export class FirestoreReader {
     try { await writeChannelTags(this.client, metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof ChannelTagsWriteFailure ? error : new ChannelTagsWriteFailure(true) }
   }
+  // #338 ② restore: a notify document made in part gets its missing parts (notifyRepairWrite); any failure leaves it for the next sign-in.
+  async repairNotifyDocument(uid: string, signal: AbortSignal): Promise<void> {
+    const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
+    const existing = await this.getDocument(notifyDocumentName(uid), bounded)
+    if (!existing || existing.fields.version !== undefined) return
+    const write = notifyRepairWrite(existing, await this.getDocument(`${documents}/users/${uid}`, bounded))
+    if (write) await this.commitWrites([write], bounded)
+  }
   async setReactionSettings(uid: string, patch: ReactionSettingsPatch, signal: AbortSignal): Promise<void> {
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted() }
     catch { throw new ReactionSettingsWriteFailure(false) }
-    try { await writeReactionSettings(this.client, metadata(authorization), uid, patch, bounded) }
+    try { await writeReactionSettings(this.client, metadata(authorization), uid, patch, bounded, path => this.getDocument(path, bounded)) }
     catch (error) { throw error instanceof ReactionSettingsWriteFailure ? error : new ReactionSettingsWriteFailure(true) }
   }
   async setChannelIntroduction(request: ChannelIntroductionEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -614,10 +631,9 @@ export class FirestoreReader {
     catch (error) { throw error instanceof StickerPackInstallFailure ? error : new StickerPackInstallFailure(true) }
   }
   // users/{uid}/settings/dialog_{chatId}: this account's chat mute/archive, read by the push functions.
-  // backlog #255 (review 12-07 01:1x (a)): one of the account's own preference documents taken away — a secret chat's,
-  // written by an earlier version (the owner may write its settings: firestore.rules:1319-1321).
-  async deleteDialogPreference(uid: string, chatId: string, signal: AbortSignal): Promise<void> {
-    await this.commitWrites([{ delete: `${documents}/users/${uid}/settings/dialog_${chatId}` }], signal)
+  // backlog #255 · #338 ①: a secret chat's document — an earlier version's archive mark taken off; its mute stays (secretDialogForgetWrite).
+  async forgetSecretDialogArchive(uid: string, chatId: string, signal: AbortSignal): Promise<void> {
+    await this.commitWrites([secretDialogForgetWrite(uid, chatId)], signal)
   }
   async writeDialogPreference(uid: string, request: DialogPreferenceWrite, signal: AbortSignal, validate: () => void): Promise<void> {
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])

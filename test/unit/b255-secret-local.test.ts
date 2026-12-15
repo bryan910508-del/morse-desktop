@@ -46,8 +46,9 @@ test('SL-4 a secret chat\'s preference document from before is not applied and i
   receive([doc('secret2_s1'), doc('chat_a')])
   receive([doc('secret2_s1'), doc('chat_a')])
   assert.deepEqual(applied, ['chat_a'])
-  assert.deepEqual(forgotten, ['secret2_s1'], 'deleted once')
+  assert.deepEqual(forgotten, ['secret2_s1'], 'forgotten once (#338 ①: its archive mark only — the mute stays)')
   const rpc = readFileSync('src/main/network/firestore-rpc.ts', 'utf8'), session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(rpc, /async deleteDialogPreference\(uid: string, chatId: string, signal: AbortSignal\): Promise<void> \{\n\s+await this\.commitWrites\(\[\{ delete: `\$\{documents\}\/users\/\$\{uid\}\/settings\/dialog_\$\{chatId\}` \}\], signal\)/)
-  assert.match(session, /chatId => \{ const reader = this\.reader; if \(reader && !this\.closed && !this\.locked\) void reader\.deleteDialogPreference\(this\.profile\.uid, chatId, this\.credentials\.signal\)\.catch\(\(\) => \{\}\) \}/)
+  // #338 ① (review 14:0x): the document is iOS's mute, read by the server's push — only the archive mark goes (b338 test).
+  assert.match(rpc, /async forgetSecretDialogArchive\(uid: string, chatId: string, signal: AbortSignal\): Promise<void> \{\n\s+await this\.commitWrites\(\[secretDialogForgetWrite\(uid, chatId\)\], signal\)/)
+  assert.match(session, /chatId => \{ const reader = this\.reader; if \(reader && !this\.closed && !this\.locked\) void reader\.forgetSecretDialogArchive\(this\.profile\.uid, chatId, this\.credentials\.signal\)\.catch\(\(\) => \{\}\) \}/)
 })

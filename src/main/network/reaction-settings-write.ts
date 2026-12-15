@@ -1,7 +1,8 @@
 import type { ClientUnaryCall, Metadata, ServiceError } from '@grpc/grpc-js'
 import { status } from '@grpc/grpc-js'
 import type { ReactionSettingsPatch } from '../../shared/reaction-settings'
-import { database, documents, timestamp, type WireObject } from './firestore-values'
+import { database, documents, timestamp, type FirestoreDocument, type WireObject } from './firestore-values'
+import { notifyChangeWrite, notifyDocumentName, notifyNeedsProfile } from './notify-document'
 import { tr } from '../../shared/i18n'
 
 export class ReactionSettingsWriteFailure extends Error {
@@ -19,25 +20,52 @@ export function reactionSettingsWrite(uid: string, patch: ReactionSettingsPatch)
   return { update: { name: `${documents}/users/${uid}/settings/notify`, fields: { reactions: { mapValue: { fields } } } },
     updateMask: { fieldPaths: Object.keys(fields).map(key => `reactions.${key}`) } }
 }
-export async function writeReactionSettings(client: CommitClient, auth: Metadata, uid: string, patch: ReactionSettingsPatch, signal: AbortSignal): Promise<void> {
+export async function writeReactionSettings(client: CommitClient, auth: Metadata, uid: string, patch: ReactionSettingsPatch, signal: AbortSignal,
+  read: (path: string) => Promise<FirestoreDocument | null>): Promise<void> {
   if (signal.aborted || !Object.keys(patch).length) throw new ReactionSettingsWriteFailure(false)
+  await writeNotifyChange(client, auth, uid, reactionSettingsWrite(uid, patch), signal, read, uncertain => new ReactionSettingsWriteFailure(uncertain))
+}
+// Backlog #338 ② (notify-document.ts): the notify document read first — made whole where there is none, filled where an earlier
+// Desktop made it in part, else the change alone — and written with that state as its precondition (no transaction: this
+// database refuses them). A precondition another device beat is read and written once more. Reads that fail write nothing.
+export async function writeNotifyChange(client: CommitClient, auth: Metadata, uid: string, change: WireObject, signal: AbortSignal,
+  read: (path: string) => Promise<FirestoreDocument | null>, failure: (uncertain: boolean) => Error): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    let write: WireObject | null
+    try {
+      const existing = await read(notifyDocumentName(uid))
+      const user = notifyNeedsProfile(existing) ? await read(`${documents}/users/${uid}`) : null
+      write = notifyChangeWrite(change, existing, user)
+    } catch { throw failure(false) }
+    if (!write) throw failure(false)
+    try { await commitNotifyWrite(client, auth, write, signal, failure); return }
+    catch (error) {
+      const code = (error as { grpcCode?: number }).grpcCode
+      if (attempt === 0 && (code === status.ALREADY_EXISTS || code === status.FAILED_PRECONDITION || code === status.NOT_FOUND)) continue
+      throw error
+    }
+  }
+}
+// One write to users/{uid}/settings/notify in one commit. A refusal the server gave for certain is not uncertain (its code is
+// kept, grpcCode); anything else (cancelled, cut off, an odd answer) may have been written.
+export async function commitNotifyWrite(client: CommitClient, auth: Metadata, write: WireObject, signal: AbortSignal, failure: (uncertain: boolean) => Error): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     let settled = false
-    const finish = (error?: ReactionSettingsWriteFailure): void => {
+    const finish = (error?: Error): void => {
       if (settled) return
       settled = true; signal.removeEventListener('abort', cancel)
       if (error) reject(error); else resolve()
     }
-    const cancel = (): void => { call.cancel(); finish(new ReactionSettingsWriteFailure(true)) }
-    const call = client.commit({ database, writes: [reactionSettingsWrite(uid, patch)] }, auth, { deadline: new Date(Date.now() + 30000) }, (error, response) => {
+    const cancel = (): void => { call.cancel(); finish(failure(true)) }
+    const call = client.commit({ database, writes: [write] }, auth, { deadline: new Date(Date.now() + 30000) }, (error, response) => {
       if (error) {
         const definite = [status.ABORTED, status.ALREADY_EXISTS, status.FAILED_PRECONDITION, status.INVALID_ARGUMENT, status.NOT_FOUND, status.PERMISSION_DENIED, status.UNAUTHENTICATED].includes(error.code)
-        finish(new ReactionSettingsWriteFailure(!definite)); return
+        finish(Object.assign(failure(!definite), { grpcCode: error.code })); return
       }
       try {
-        if (!Array.isArray(response.writeResults) || response.writeResults.length !== 1 || !response.commitTime) throw new Error('Invalid reaction settings commit')
+        if (!Array.isArray(response.writeResults) || response.writeResults.length !== 1 || !response.commitTime) throw new Error('Invalid notify settings commit')
         timestamp(response.commitTime, ''); finish()
-      } catch { finish(new ReactionSettingsWriteFailure(true)) }
+      } catch { finish(failure(true)) }
     })
     signal.addEventListener('abort', cancel, { once: true }); if (signal.aborted) cancel()
   })

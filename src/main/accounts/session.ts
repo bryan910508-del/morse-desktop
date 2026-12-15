@@ -804,8 +804,8 @@ export class AccountSession {
       if (current.muted === patch.muted && (patch.archived === undefined || current.archived === patch.archived)) return
       void this.chatFlags.set(chatId, patch).catch(() => {})
     }, undefined, undefined,
-      // backlog #255 (review 12-07 01:1x (a)): a secret chat's document from an earlier version, deleted once.
-      chatId => { const reader = this.reader; if (reader && !this.closed && !this.locked) void reader.deleteDialogPreference(this.profile.uid, chatId, this.credentials.signal).catch(() => {}) })
+      // backlog #255 · #338 ①: a secret chat's document — its earlier archive mark taken off once; its mute (iOS's) stays.
+      chatId => { const reader = this.reader; if (reader && !this.closed && !this.locked) void reader.forgetSecretDialogArchive(this.profile.uid, chatId, this.credentials.signal).catch(() => {}) })
     // B530: the chats' unsent texts, kept on the account for its other devices (cloud-drafts.ts).
     this.cloudDrafts = new CloudDrafts(profile.uid, firestoreCloudDrafts(profile.uid, credentials, () => { if (this.closed || this.locked) throw new Error('Account changed before the draft write') }), connected, {
       state: chatId => this.delivery.draftSync(chatId),
@@ -1620,6 +1620,7 @@ export class AccountSession {
     this.channelPosts.observe(this.chatRows.values(), index, this.reader, this.credentials.signal)
     this.chatTops.observe(chatTopsOf(this.chatRows.values(), index))
     if (this.reactionNotices) { this.watchReactionSettings(); this.reactionNotices.observe(index) }
+    this.repairNotifyOnce()
     this.listTyping.bind(this.locked ? [] : this.list, this.locked ? null : this.reader)
     this.notifications.resume('list')
     this.events.changed()
@@ -3070,6 +3071,14 @@ export class AccountSession {
   }
   // B545: users/{uid}/settings/notify, the account's reaction settings the phones write (contracts/B545-reaction-push.md
   // §5) — one document, watched while the reaction notices are on; nothing written reads as the defaults.
+  // #338 ② restore (review 14:3x): once a sign-in, a notify document an earlier Desktop made in part gets its missing parts back.
+  private notifyRepaired = false
+  private repairNotifyOnce(): void {
+    const reader = this.reader
+    if (this.notifyRepaired || !reader || this.closed || this.locked) return
+    this.notifyRepaired = true
+    void reader.repairNotifyDocument(this.profile.uid, this.credentials.signal).catch(() => {})
+  }
   private watchReactionSettings(): void {
     const reader = this.reader
     if (this.reactionSettingsWatch?.reader === reader) return

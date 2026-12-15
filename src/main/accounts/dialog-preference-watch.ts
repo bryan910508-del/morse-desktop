@@ -94,7 +94,8 @@ export class DialogPreferenceWatch {
     const preferences = dialogPreferences(this.uid, this.rows, nowSeconds)
     for (const preference of preferences.values()) {
       // backlog #255 (contracts/secret-chat-local-only.md): a secret chat's settings live on this device only — what an
-      // earlier version put on the account is not applied, and is deleted once (the owner may: firestore.rules:1319-1321).
+      // earlier version put on the account is not applied. #338 ①: the document stays — it is iOS's mute, read by the server's
+      // push — and only its archive mark is taken off, once (firestore-rpc.ts secretDialogForgetWrite).
       if (secretChatIdPattern.test(preference.chatId)) {
         if (!this.forgotten.has(preference.chatId)) { this.forgotten.add(preference.chatId); this.forget(preference.chatId) }
         continue
