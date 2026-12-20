@@ -132,6 +132,7 @@ import { resetPatternDeviceBackground } from './platform/pattern-background'
 import type { OpenedFileSystem } from './media/opened-files'
 import { LocalPreviews, localPreviewRoute } from './platform/local-previews'
 import { noteWindowInput, recordLostTap, recordTapStep } from './platform/tap-diagnostics'
+import { noteGestureInput, recordSwipe } from './platform/swipe-diagnostics'
 import { AccountRegistry } from './accounts/registry'
 import { ForgottenAccounts, fileStore } from './accounts/forgotten-accounts'
 import { AuthenticationDomain } from './auth/domain'
@@ -196,6 +197,7 @@ import { maxVideoSourceSeconds, videoSendPreset } from '../shared/photo-quality'
 import { maxChannelStoryCaption } from '../shared/channel-stories'
 import { clearProfilePhotoCache } from './accounts/profile-photo'
 import { userpicRoute } from './accounts/userpic-cache'
+import { SavedAccountPhotos } from './accounts/saved-account-photos'
 import { pinMessageRequest } from '../shared/pinned-messages'
 import { deferredKind, deferredSendRequest } from '../shared/deferred-send'
 import { eventReminderRequest } from '../shared/chat-event'
@@ -1210,6 +1212,8 @@ function registerIPC(): void {
   handle('release-local-preview', url => { localPreviews.release(url) }, true)
   // F5: a press the window saw lost (tap-recorder.ts), written with what main saw of it.
   handle('record-lost-tap', lost => { recordLostTap(lost) }, true)
+  // #293: one swipe's end, as the window saw it (swipe-diagnostics.ts).
+  handle('record-swipe', swipe => { recordSwipe(swipe) }, true)
   handle('background-photo-url', (scope, id) => backgroundPhotos.url(backgroundPhotoOwner(backgroundPhotoScope(scope)), backgroundPhotoId(id)))
   handle('release-background-photo-url', token => backgroundPhotos.revoke(backgroundPhotoId(token)), true)
   handle('chat-background', (uid, chatId) => accounts.requireActive(identifier(uid)).chatBackground(identifier(chatId)))
@@ -3055,6 +3059,8 @@ function maxAccounts(): number { return accounts.active?.selfProfile.snapshot.pr
 // count as nothing. tdesktop counts from the chats it has, connected or not (Domain::updateUnreadBadge,
 // main_domain.cpp:302-314). The socket's state stays in badge-check.log, for what it tells about the connection.
 function countsInBadge(session: { readStatus: string }): boolean { return session.readStatus === 'ready' }
+// Backlog #347: a saved account with no session shows its own photo from its cache file (saved-account-photos.ts).
+const savedAccountPhotos = new SavedAccountPhotos(join(app.getPath('userData'), 'accounts'), () => localKey?.ready ? localKey.hex() : null)
 function accountStates(): AccountAuthState[] {
   const activeUid = accounts.active?.profile.uid ?? null
   return authentication.states().map(state => {
@@ -3062,9 +3068,15 @@ function accountStates(): AccountAuthState[] {
     // B353: the same count as the Dock's, for this account (accountBadgeState, tdesktop unreadWithMentionsBadge).
     const badge = session && countsInBadge(session) ? accountBadgeState(state.uid, session.dialogs(), settings?.preferences.badgeMode ?? 'messages', settings?.preferences.badgeIncludeMuted ?? true, settings?.preferences) : { count: 0, muted: false }
     // Each account's own photo, as Settings::AccountsList paints every account's userpic.
+    // #347: without one (the start screen's saved accounts), the photo its session last confirmed, from its cache file.
     const photo = session?.selfProfile.snapshot.photo
+    // Review 12-16 00:1x: under the app lock nothing of it is read or kept — the lock screen comes first (main-window.tsx), as
+    // tdesktop's passcode screen stands before the accounts list; a passcode-sealed local key is not there yet either.
+    const hidden = Boolean(session) || !appLock || appLock.locked
+    if (hidden) savedAccountPhotos.drop(state.uid)
+    const url = photo?.status === 'ready' ? photo.url : hidden ? null : savedAccountPhotos.url(state.uid)
     return { ...state, userId: own?.userId || state.userId, displayName: own?.displayName || state.displayName, connected: Boolean(session), active: state.uid === activeUid, unread: badge.count, unreadMuted: badge.muted,
-      photo: photo?.status === 'ready' ? photo.url : null }
+      photo: url }
   })
 }
 async function changePreferences(update: Partial<Preferences>): Promise<void> {
@@ -3324,6 +3336,8 @@ function createWindow(): void {
   // phase-less wheel makes one per tick — measured 10-02 on Electron 44), not the fingers lifting, so only a fling, if
   // one is reported, is passed on: like Telegram's ScrollMomentum it ends the swipe and its coasting is not a new one.
   window.webContents.on('input-event', (_event, input) => {
+    // #293: every gesture input is noted, so a swipe's end line says whether a fling or a scroll end came with it.
+    if (input.type.startsWith('gesture')) noteGestureInput(input.type)
     if (input.type === 'gestureFlingStart') emit({ type: 'scroll-phase', phase: 'momentum' })
     // F5: whether a press reached the window at all (tap-diagnostics.ts).
     else if (input.type === 'mouseDown' || input.type === 'mouseUp') noteWindowInput(input.type === 'mouseDown' ? 'down' : 'up', window.isFocused())
@@ -3527,6 +3541,7 @@ async function configureRenderer(): Promise<void> {
       ] : []
       // The accounts list shows every account's own photo.
       for (const session of accounts.all) holders.push(() => session.selfProfile.photoResponse(token, request))
+      holders.push(() => savedAccountPhotos.response(token, request))
       // A picture opened from a profile, including an earlier one this device remembers.
       if (active) holders.push(() => active.peerPhotos.response(token, request))
       for (const holder of holders) {
@@ -3702,6 +3717,7 @@ else {
         peerMessage: (uid, senderId, at) => accounts.get(uid)?.peerMessage(senderId, at),
         reactionUpdated: (uid, body) => accounts.get(uid)?.reactionUpdated(body),
         closed: (uid, purge) => { accounts.close(uid, purge); if (purge) forgetAccountWindowValues(uid); updatePresence() },
+        forgetStored: uid => { savedAccountPhotos.drop(uid); accounts.purgeStored(uid, join(app.getPath('userData'), 'accounts')) },
         maxAccounts: () => maxAccounts(),
         activeUid: () => accounts.active?.profile.uid ?? null
       })

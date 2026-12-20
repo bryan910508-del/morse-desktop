@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { ArrowLeft, Reply } from 'lucide-react'
 import { desktop, useDesktopEvent } from '../app/store'
 import { SwipeGesture, swipeIdleEndMs, type SwipeDirection, type SwipeFrame, type SwipeKind } from './swipe-gesture'
+import type { SwipeReport } from '../../../shared/model'
 
 // B58: two-finger horizontal swipes on one surface (the chat, or the side panel), the way the pointer's position
 // decides in Telegram — the wheel events go to what is under it. swipe-gesture.ts is the reading; this wires it to the
@@ -41,7 +42,10 @@ function store() {
 export function useSwipe(target: RefObject<HTMLElement | null>, options: SwipeOptions) {
   const optionsRef = useRef(options); optionsRef.current = options
   const frames = useRef(store()).current
-  const state = useRef<{ gesture: SwipeGesture; idle: ReturnType<typeof setTimeout> | null; coasting: boolean; row: HTMLElement | null } | null>(null)
+  // #293: the swipe being traced (from its first frame) and the one whose end is being decided — written to the device's
+  // tap-check.log by main with the gesture inputs it was given (swipe-diagnostics.ts).
+  type Trace = Omit<SwipeReport, 'end' | 'reason'>
+  const state = useRef<{ gesture: SwipeGesture; idle: ReturnType<typeof setTimeout> | null; coasting: boolean; row: HTMLElement | null; trace: Trace | null; ending: Trace | null } | null>(null)
   if (!state.current) {
     const slide = (frame: SwipeFrame | null): void => {
       const s = state.current!
@@ -53,24 +57,40 @@ export function useSwipe(target: RefObject<HTMLElement | null>, options: SwipeOp
       }
       if (!frame) s.row = null
     }
-    state.current = { idle: null, coasting: false, row: null, gesture: new SwipeGesture({
+    state.current = { idle: null, coasting: false, row: null, trace: null, ending: null, gesture: new SwipeGesture({
       resolve: direction => {
         const place = lastPlace.current
         const element = target.current
         if (!element || overlaid() || scrollsSideways(document.elementFromPoint(place.x, place.y), element, direction)) return null
         return optionsRef.current.resolve(direction, place)
       },
-      frame: frame => { slide(frame); frames.set(frame) },
-      finish: kind => optionsRef.current.finish(kind)
+      frame: frame => {
+        const s = state.current!
+        if (frame) {
+          const now = Date.now()
+          s.trace ??= { start: now, kind: frame.kind, finished: false, reachedAt: null, lastWheelAt: now, wheelsAfterReach: 0 }
+          if (frame.reached && s.trace.reachedAt === null) s.trace.reachedAt = now
+        }
+        slide(frame); frames.set(frame)
+      },
+      finish: kind => { const s = state.current!, trace = s.ending ?? s.trace; if (trace) trace.finished = true; optionsRef.current.finish(kind) }
     }, () => desktop.value?.swipeBack !== false) }
   }
   const lastPlace = useRef<SwipePlace>({ x: 0, y: 0 })
   // A fling, where Chromium reports one, ends the swipe as the fingers lifting does; the wheel events coasting after it
   // are not a new swipe until they pause (Telegram's ScrollMomentum). Otherwise a pause in the wheel ends it.
+  // The swipe ends (a wheel pause, a fling, the pointer leaving, the surface going): the trace taken before the end is
+  // decided, so a «finish» that closes the chat is counted on it, then written once (#293).
+  const ended = (reason: SwipeReport['reason']): void => {
+    const s = state.current!, trace = s.trace
+    s.trace = null; s.ending = trace
+    s.gesture.end()
+    s.ending = null
+    if (trace) void window.morse.recordSwipe({ ...trace, end: Date.now(), reason }).catch(() => {})
+  }
   useDesktopEvent(event => {
     if (event.type !== 'scroll-phase') return
-    const s = state.current!
-    s.gesture.end(); s.coasting = true
+    ended('momentum'); state.current!.coasting = true
   })
   useEffect(() => {
     const element = target.current
@@ -80,18 +100,19 @@ export function useSwipe(target: RefObject<HTMLElement | null>, options: SwipeOp
       // A mouse wheel (lines or pages), shift with a wheel, or a pinch is never a swipe.
       if (event.deltaMode !== 0 || event.shiftKey || event.ctrlKey || !optionsRef.current.enabled()) return
       if (s.idle) clearTimeout(s.idle)
-      s.idle = setTimeout(() => { s.idle = null; s.coasting = false; s.gesture.end() }, swipeIdleEndMs)
+      s.idle = setTimeout(() => { s.idle = null; s.coasting = false; ended('idle') }, swipeIdleEndMs)
+      if (s.trace) { s.trace.lastWheelAt = Date.now(); if (s.trace.reachedAt !== null) s.trace.wheelsAfterReach++ }
       if (s.coasting) return
       if (!s.gesture.active) lastPlace.current = { x: event.clientX, y: event.clientY }
       if (s.gesture.wheel(event.deltaX, event.deltaY)) event.preventDefault()
     }
-    const leave = (): void => { if (s.gesture.active) s.gesture.end() }
+    const leave = (): void => { if (s.gesture.active) ended('leave') }
     element.addEventListener('wheel', wheel, { passive: false })
     element.addEventListener('pointerleave', leave)
     return () => {
       element.removeEventListener('wheel', wheel); element.removeEventListener('pointerleave', leave)
       if (s.idle) clearTimeout(s.idle)
-      s.gesture.end()
+      ended('unmount')
     }
   }, [target])
   return frames.use

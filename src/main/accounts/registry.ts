@@ -1,6 +1,7 @@
 import type { AccountProfile, ConnectionState } from '../../shared/model'
 import type { AccountAuthorization } from '../messaging/outbox'
 import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
 import { AccountSession, type AccountEvents } from './session'
 import { tr } from '../../shared/i18n'
 
@@ -48,6 +49,14 @@ export class AccountRegistry {
     if (this.activeUid === uid) this.activeUid = this.sessions.keys().next().value ?? null
     const closing = old.close(purge)
     this.closing.set(uid, Promise.all([this.closing.get(uid), closing]).then(() => {}).catch(() => { this.closeFailed = true }))
+  }
+  // Release security pass 12-01 (C ⓒ): an account signed out, or forgotten after deletion, that was not open this run has no
+  // session to purge its stores on close — its folder goes instead (drafts, the send queue, caches). After any close of it;
+  // a sign-in again waits for this (activate's `previous`). Only an account id names a folder here.
+  purgeStored(uid: string, directory: string): void {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid) || /^[.-]/.test(uid) || this.sessions.has(uid)) return
+    const before = this.closing.get(uid) ?? Promise.resolve()
+    this.closing.set(uid, before.catch(() => {}).then(() => this.sessions.has(uid) ? undefined : rm(join(directory, uid), { recursive: true, force: true })).then(() => {}, () => {}))
   }
   closeAll(): void { for (const uid of [...this.sessions.keys()]) this.close(uid) }
   async flush(): Promise<void> {

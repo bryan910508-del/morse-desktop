@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import type { ChatMessage, HistorySnapshot, MessagePosition, ReplyPreview } from '../../shared/model'
-import { comparePosition, positionAt } from '../../shared/model'
+import { comparePosition, compareTop, positionAt } from '../../shared/model'
 import { compareReadTime, FirestoreReader, type WatchReadTime, type WatchResumeToken } from '../network/firestore-rpc'
 import type { KeptHistory } from './kept-histories'
 import { decodeMessage, documents, expiry, historyReadable, historyLimit, messagesQuery, newerMessagesQuery, pageSize, positionValue, rawPosition, ReadFailure, type FirestoreDocument, type ReadDialog, roomMediaNames } from '../network/firestore-values'
@@ -86,7 +86,7 @@ export class HistoryReader {
   private showKept(): void {
     if (!this.keptHeld || this.closed || this.failed) return
     this.keptHeld = false; clearTimeout(this.keptTimer)
-    this.value.status = 'ready'; this.value.message = ''; this.value.kept = true
+    this.value.status = 'ready'; this.value.message = ''; this.value.kept = true; this.value.keptStale = undefined
     recordHistoryStep('history-kept', `${this.top.length} shown`)
     this.publish()
   }
@@ -202,12 +202,18 @@ export class HistoryReader {
       // it — every row read, so the bottom with no divider. tdesktop's History keeps taking updates while closed
       // (isReadyFor sees the new ones). Such a page is held: the window waits for the first current snapshot, as it
       // waits for the page around the first unread (B598), and shows the kept page only if the listen does not come.
-      const newest = this.top[0], top = this.dialog.summary.top
-      if (newest && top && comparePosition(top, rawPosition(newest, this.dialog.summary.id)) > 0) {
+      // #294 (가) (review 14:31 ⑴): held, the window stayed empty until then — up to keptHoldMs. tdesktop draws the History it
+      // holds at once (history_widget.cpp:3565-3568 → historyLoaded), so the page is drawn now, marked keptStale: the window
+      // decides the unread entry, a notice's message and the left place only on the first current snapshot (or on this page
+      // once the listen does not come — showKept), and reads nothing from it meanwhile.
+      const newest = this.top[0]
+      if (newest && compareTop(this.dialog.summary, rawPosition(newest, this.dialog.summary.id)) > 0) {
         this.keptHeld = true
         recordHistoryStep('history-kept', `${this.top.length} held`)
         this.keptTimer = setTimeout(() => this.showKept(), keptHoldMs)
         this.keptTimer.unref?.()
+        this.value.status = 'ready'; this.value.message = ''; this.value.kept = true; this.value.keptStale = true
+        this.publish()
       } else {
         this.value.status = 'ready'; this.value.message = ''; this.value.kept = true
         recordHistoryStep('history-kept', String(this.top.length))
@@ -219,7 +225,7 @@ export class HistoryReader {
         resumeToken: token => { if (!this.closed && !this.failed) this.token = token },
         snapshot: (entries, readTime) => {
           if (this.closed || this.failed) return
-          this.keptHeld = false; clearTimeout(this.keptTimer); this.value.kept = undefined
+          this.keptHeld = false; clearTimeout(this.keptTimer); this.value.kept = undefined; this.value.keptStale = undefined
           this.stamp(entries.values(), readTime)
           this.top = this.sorted(entries.values())
           if (this.following) {
@@ -259,7 +265,7 @@ export class HistoryReader {
             // the newest 80 rows and cut the scroll to 0 — tdesktop adds the rows read down and keeps the view
             // (history_widget.cpp addMessagesToBack → updateHistoryGeometry(false, true, ScrollChangeNoJumpToBottom)).
             if (this.attached) return
-            this.keptHeld = false; clearTimeout(this.keptTimer); this.value.kept = undefined
+            this.keptHeld = false; clearTimeout(this.keptTimer); this.value.kept = undefined; this.value.keptStale = undefined
             this.cancelPage()
             // Reconnect discards rows whose server authorization is not current.
             this.rows.clear(); this.top = []; this.token = null; this.stopGroups()
@@ -470,7 +476,7 @@ export class HistoryReader {
         this.rows = new Map([...newerPage, ...olderPage].map(doc => [doc.name, doc]))
         this.value.before = olderPage.length ? rawPosition(olderPage.at(-1)!, chat) : null
         this.value.hasMore = before.length > half; this.value.newerAvailable = !atNewest
-        this.value.status = 'ready'; this.value.message = ''; this.value.focusMessageId = target.id; this.value.focusSeq = move; this.value.kept = undefined; this.value.entry = entry
+        this.value.status = 'ready'; this.value.message = ''; this.value.focusMessageId = target.id; this.value.focusSeq = move; this.value.kept = undefined; this.value.keptStale = undefined; this.value.entry = entry
         if (atNewest) this.start(false)
         this.observeRows(); this.publish()
       } catch (error) {

@@ -5,11 +5,18 @@ import en from '../../src/shared/i18n/en.json'
 import ru from '../../src/shared/i18n/ru.json'
 
 // iOS LocalizationService: the saved language, else the system's when Morse has it, else Korean.
-test('the language is the saved choice, then the system language, then Korean', () => {
+test('the language is the saved choice, then the first system language Morse has, then English', () => {
   assert.equal(resolveLanguage('ru', ['en-US']), 'ru')
   assert.equal(resolveLanguage(null, ['en-GB', 'ko-KR']), 'en')
-  assert.equal(resolveLanguage(undefined, ['ja-JP']), 'ko')
-  assert.equal(resolveLanguage('fr', []), 'ko')
+  // Backlog 394 (0.241.60): a system language Morse does not have opened in Korean — a French or German person's first
+  // screen. English then, as Telegram's own words and iOS (the bundle's development region), which takes the first of the
+  // system's languages it has before that.
+  assert.equal(resolveLanguage(undefined, ['ja-JP']), 'en')
+  assert.equal(resolveLanguage(null, ['fr-FR', 'de-DE']), 'en')
+  assert.equal(resolveLanguage('fr', []), 'en')
+  assert.equal(resolveLanguage(null, ['fr-FR', 'ru-RU', 'ko-KR']), 'ru')
+  assert.equal(resolveLanguage(null, ['ko-KR', 'en-US']), 'ko')
+  assert.equal(resolveLanguage('ko', ['fr-FR']), 'ko')
 })
 
 test('words are looked up by their Korean text, with numbered values and plural forms', () => {

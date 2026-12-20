@@ -21,7 +21,8 @@ const doc = (index: number): FirestoreDocument => ({
 const dialog = (top: number) => ({
   summary: { id: chatId, version: '1:0', kind: 'direct', title: 'peer', participantUids: [me, peer], preview: '', unreadCount: 0, markedUnread: false,
     readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false,
-    top: { seconds: base + top, nanoseconds: 0, id: `m${top}` } },
+    // As the room's document decodes (firestore-values.ts): the position carries the chat's id, the message's is beside it.
+    top: { seconds: base + top, nanoseconds: 0, id: chatId }, topMessageId: `m${top}` },
   cutoff: null, participantNames: { [me]: 'me', [peer]: 'peer' }, accountUid: me
 } as unknown as ReadDialog)
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -37,11 +38,13 @@ function opened(top: number, keptRows: number[]) {
   return { history, published, events: () => watches[0]! }
 }
 
-test('a kept page older than the room is not shown: the first current snapshot is, and the divider stands above the first new message', async () => {
+// #294 (가) (review 14:31 ⑴): the stale page is drawn at once, marked keptStale; the window decides only on the first current
+// snapshot (b0107-kept-stale-drawn.test.ts), so the divider still stands above the first new message.
+test('a kept page older than the room is drawn marked stale: the first current snapshot decides, and the divider stands above the first new message', async () => {
   // Read up to m3 when it closed; m4 and m5 came while it was closed (the room's top is m5).
   const room = opened(5, [1, 2, 3])
-  assert.equal(room.history.snapshot.status, 'loading', 'the stale kept page is held')
-  assert.equal(room.published.filter(snapshot => snapshot.status === 'ready').length, 0, 'nothing ready reaches the window')
+  assert.equal(room.history.snapshot.keptStale, true, 'the stale kept page is drawn, marked')
+  assert.ok(room.published.every(snapshot => snapshot.status !== 'ready' || snapshot.keptStale === true), 'nothing the window may decide on reaches it')
   room.events().snapshot(rows(1, 2, 3, 4, 5)); room.events().state('ready'); await tick()
   const shown = room.history.snapshot
   assert.equal(shown.status, 'ready'); assert.deepEqual(shown.messages.map(message => message.id), ['m1', 'm2', 'm3', 'm4', 'm5'])
@@ -70,9 +73,9 @@ test('no live page coming — an error, or 15 s — shows the kept page as befor
   try {
     const slow = opened(5, [1, 2, 3])
     slow.events().reconnecting!()
-    assert.equal(slow.history.snapshot.status, 'loading', 'a listen only starting still waits')
-    mock.timers.tick(14_999); assert.equal(slow.history.snapshot.status, 'loading')
-    mock.timers.tick(1); assert.equal(slow.history.snapshot.status, 'ready')
+    assert.equal(slow.history.snapshot.keptStale, true, 'a listen only starting still leaves it stale')
+    mock.timers.tick(14_999); assert.equal(slow.history.snapshot.keptStale, true)
+    mock.timers.tick(1); assert.equal(slow.history.snapshot.keptStale, undefined); assert.equal(slow.history.snapshot.status, 'ready')
     // A snapshot after that replaces it as any snapshot does.
     slow.events().snapshot(rows(1, 2, 3, 4, 5)); slow.events().state('ready')
     assert.equal(slow.history.snapshot.messages.length, 5)

@@ -61,9 +61,10 @@ test('B184d (b): the place is kept beside the kept history in memory — a botto
 test('B184d (a): the order — a notice\'s message, the first unread, the left place, the bottom; the room hands over its place as it goes', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   const apply = widget.slice(widget.indexOf('  const applyHistory = '), widget.indexOf('  const openAt = '))
-  assert.ok(apply.indexOf("entryNoteFor(ui().entryMessage, accountUid, chatId)") < apply.indexOf('placeToOpen('), 'a notice\'s message first')
+  // The first placeToOpen is where a page that lacks what came since is drawn (#294); the entry is decided at the last.
+  assert.ok(apply.indexOf("entryNoteFor(ui().entryMessage, accountUid, chatId)") < apply.lastIndexOf('placeToOpen('), 'a notice\'s message first')
   assert.match(apply, /const place = entry\.kind === 'message' \? null : placeToOpen\(leftPlace\.current, next\.messages\.map\(message => message\.id\)\)\n {6}if \(place\) openAtPlace\(place\); else openAt\(entry\.kind === 'message' \? entry\.id : null\)/, 'unread before the place, then the bottom')
-  assert.ok(apply.indexOf("entry.kind === 'around'") < apply.indexOf('placeToOpen('), 'an unread boundary outside the page is read around first')
+  assert.ok(apply.indexOf("entry.kind === 'around'") < apply.lastIndexOf('placeToOpen('), 'an unread boundary outside the page is read around first')
   const open = widget.slice(widget.indexOf('    leftPlace.current = null; holdPlace.current = null; placeNow.current = null'))
   assert.ok(open.indexOf('window.morse.leftPlace(') < open.indexOf('window.morse.history(accountUid, chatId)'), 'the place is known before the first page')
   assert.match(widget, /window\.morse\.closeHistory\(accountUid, chatId, bottom\.current \? null : placeNow\.current\)/, 'left at the bottom: no place')

@@ -118,6 +118,7 @@ import { ChannelInquiries } from './channel-inquiries'
 import { InquirySends } from './inquiry-sends'
 import type { NotificationHint } from '../../shared/notifications'
 import { MessageSearch } from './message-search'
+import { KeptSharedMedia } from './kept-shared-media'
 import type { SearchSnapshot, SharedMediaFilter } from '../../shared/search'
 import { SelfProfileSession } from './self-profile'
 import { ContactsSession } from './contacts'
@@ -281,6 +282,7 @@ export class AccountSession {
   // B87: the last messages of the chats opened last, shown again at once when one opens (kept-histories.ts).
   private readonly keptHistories = new KeptHistories()
   private search: MessageSearch | null = null
+  private readonly keptSharedMedia = new KeptSharedMedia()
   private readonly delivery: OutboxPump
   // Per chat, the ids its messages still on their way answer (B46: quoted by the history like sent replies).
   private readonly localReplies = new Map<string, string[]>()
@@ -849,7 +851,7 @@ export class AccountSession {
     const lockedDialogPictures = locked ? this.dialogAvatars.drawnPictures() : [], lockedRows = locked ? this.dialogAvatars.visibleIds() : []
     const lockedChannelPictures = locked ? this.discussionAvatars.drawnPictures() : []
     this.locked = locked
-    if (locked) this.keptHistories.clear()
+    if (locked) { this.keptHistories.clear(); this.keptSharedMedia.clear() }
     // A locked app holds no selection, not even one being sent (it is refused at its next check).
     if (locked) this.delivery.discardAttachment(undefined, true)
     this.syncPresence()
@@ -1813,9 +1815,13 @@ export class AccountSession {
     const dialog = this.index.get(chatId)
     if (this.closed || this.status !== 'ready' || !this.reader || this.selected?.dialog.summary.id !== chatId || !dialog || !historyReadable(dialog) || dialog.summary.kind === 'secret') throw new Error(tr('일반 대화가 준비된 뒤 열어 주세요.'))
     this.cancelSearch()
-    const search = new MessageSearch(id, { ...dialog }, filter, this.reader, snapshot => this.events.search(chatId, snapshot), () => ++this.revision, filter, messageId => this.hiddenMessages.has(chatId, messageId))
+    // #288: the room's last rows for this tab are drawn at once and the server is read behind them (tdesktop
+    // data_shared_media.cpp:187-195 → :126), so the tab no longer opens empty.
+    const kept = this.keptSharedMedia.take(dialog, filter)
+    const search = new MessageSearch(id, { ...dialog }, filter, this.reader, snapshot => this.events.search(chatId, snapshot), () => ++this.revision, filter, messageId => this.hiddenMessages.has(chatId, messageId), undefined, kept)
     this.search = search
-    return search.more()
+    const read = search.more()
+    return kept.length ? Promise.resolve(search.snapshot) : read
   }
   private requireSearch(chatId: string, id: string): MessageSearch {
     if (this.closed || this.status !== 'ready' || this.selected?.dialog.summary.id !== chatId || this.search?.id !== id || this.search.dialog.summary.id !== chatId) throw new Error(tr('검색이 변경되었습니다. 다시 검색해 주세요.'))
@@ -1823,7 +1829,12 @@ export class AccountSession {
   }
   moreSearch(chatId: string, id: string): Promise<SearchSnapshot> { return this.requireSearch(chatId, id).more() }
   closeSearch(chatId: string, id: string): void { if (this.search?.id === id && this.search.dialog.summary.id === chatId) this.cancelSearch() }
-  cancelSearch(): void { const old = this.search; this.search = null; old?.close() }
+  cancelSearch(): void {
+    const old = this.search; this.search = null
+    const rows = old?.keptRows(), filter = old?.sharedFilter
+    if (old && rows && filter && !this.locked && !this.closed) this.keptSharedMedia.keep(old.dialog, filter, rows)
+    old?.close()
+  }
   jumpSearch(chatId: string, id: string, messageId: string): Promise<HistorySnapshot> {
     const target = this.requireSearch(chatId, id).target(messageId)
     if (!target || !this.selected) throw new Error(tr('검색 결과가 변경되었거나 만료되었습니다. 다시 검색해 주세요.'))
@@ -3516,7 +3527,7 @@ export class AccountSession {
   }
   async close(purge: boolean): Promise<void> {
     if (this.closed) return
-    this.keptHistories.clear(); this.settleListed(false)
+    this.keptHistories.clear(); this.keptSharedMedia.clear(); this.settleListed(false)
     this.roomPresence.close(); this.closed = true; clearTimeout(this.listRetry); if (this.rowExpiryTimer) clearTimeout(this.rowExpiryTimer); this.stopReachability(); this.userpics.close(); this.mediaFiles.close(); this.eventReminders?.close(); const presenceClose = this.presence.close(); const peopleClose = this.channelPeople.close(); const storyClose = this.ownStories.close(), noteClose = this.spaceNotes.close(); this.channels.close(); this.channelHome.closeAll(); this.channelStories.close(); this.channelInquiries.close(); void this.inquirySends.close(); void this.channelOperations.close(); void this.historyClears.close(); void this.hiddenUploads.close(); this.hiddenRowLines.close(); this.expiredRowLines.close(); this.inquiryRows.close(); this.inquiryNotifications.close(); this.peerPhotos.dispose(); this.folders.close(); this.joinApprovals.close(); this.dialogPreferences.close(); this.cloudDrafts.close(); this.discussionAvatars.close(); this.personalChannels.close(); this.photoPreviews.close(); this.sendingMedia.clear(); this.hiddenChats.close(); this.hiddenMessages.close(); this.chatFlags.close(); this.topicDeletions.close(); this.channelReadMarks.close(); this.contactFlags.close(); this.stickerPacks.close(); this.stickerLibrary.close(); this.serverTranslator.close(); this.storyBarApi.close(); this.storyPreloader.close(); this.stop(); this.selfProfile.connection(false); this.contacts.connection(false); this.clearVisible('loading')
     this.discussionJoin.pause(); this.commentCreation.pause(); this.postCreation.pause(); this.inquirySends.pause(); this.channelOperations.pause(); this.historyClears.pause(); this.hiddenUploads.pause(); this.channelCreation.pause(); this.noteCreation.pause(); this.noteTextSave.pause(); this.storyCaptionSave.pause(); this.noteRemoval.pause(); this.storyRemoval.pause(); this.storyPrivacyMove.pause(); this.storyHiddenChange.pause(); this.storyReplyDraft.pause(); this.storyPublication.pause(); this.storyVideoUpload.pause(); this.noteEditComparison.pause(); this.storyHiddenAudience.pause(); this.storyViewRecords.pause(); this.peerStories.pause(); this.peerStoryPhoto.pause(); this.peerStoryVideo.pause(); this.peerStoryPhotoAudio.pause(); 
     await storyClose

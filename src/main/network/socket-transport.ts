@@ -27,6 +27,13 @@ export interface TransportEvents {
   reactionUpdated?(body: unknown): void
 }
 
+// How long an attempt to connect is given. tdesktop's grows from 1 s to 8 s as attempts run out and goes back once one
+// connects (session_private.cpp:35-36, :1242-1249 waitConnectedFailed, :2383). Its second is for a TCP connection; a
+// websocket's handshake took 0.8-3.2 s here (the middle 1.3, sixteen of them, 12-14 to 12-16), so one second would cut
+// three good attempts of four: it starts at the five measured on 2026-09-23 and grows to the same eight.
+const minConnectMs = 5000
+const maxConnectMs = 8000
+
 export class SocketMessageTransport {
   private socket: Socket | null = null
   private generation = 0
@@ -44,6 +51,9 @@ export class SocketMessageTransport {
   private capabilities: string[] = []
   // Listening for the network coming back (reachability.ts) while this connection is being made.
   private unsubscribe: (() => void) | null = null
+  // An attempt is being opened now: from its start until it connects or fails. Between attempts Socket.IO rests.
+  private opening = false
+  private connectMs = minConnectMs
 
   // open: how a Socket.IO connection is made (a stand-in in unit tests).
   constructor(private readonly version: string, private readonly events: TransportEvents, private readonly open: typeof io = io) {}
@@ -103,17 +113,25 @@ export class SocketMessageTransport {
     const socket = this.open(serverContract.socketURL, {
       autoConnect: false, reconnection: true, reconnectionAttempts: Infinity,
       reconnectionDelay: 1000, reconnectionDelayMax: 30000, randomizationFactor: 0.5,
-      transports: ['websocket'], timeout: 5000
+      transports: ['websocket'], timeout: this.connectMs
     })
     this.socket = socket
     const active = (): boolean => generation === this.generation && socket === this.socket
     // SessionPrivate::restartNow: when the network is back, a connection still waiting to reconnect is made again
     // now instead of after Socket.IO's own wait (reconnectionDelay growing to reconnectionDelayMax, 30 s).
+    // Backlog 400: an attempt already being opened is let finish, whatever else of this app found the network — a
+    // Firestore channel, a request, another account's socket. tdesktop restarts a session on the system's word alone
+    // (mtp_instance.cpp:335-338 availableChanges -> restart) and otherwise leaves the attempt to its own timer
+    // (session_private.cpp:1015-1117 connectToServer); thrown away each time, a connection of 1.3 s was never made.
     this.unsubscribe = reachability.subscribe(reason => {
       if (!active() || (this.currentState !== 'connecting' && this.currentState !== 'offline')) return
+      if (this.opening && reason !== 'system') return
       this.events.step?.('restart-now', reason)
       this.connect(credentials, forceRefresh)
     })
+    // Socket.IO's own next attempt, after its rest (the unit tests' stand-ins have no manager to say so).
+    socket.io.on?.('reconnect_attempt', () => { if (active()) this.opening = true })
+    const connectTime = (ms: number): void => { if (ms !== this.connectMs) { this.connectMs = ms; socket.io.timeout?.(ms) } }
     const register = async (): Promise<void> => {
       if (!active() || !socket.connected) return
       const cycle = this.invalidateRegistration()
@@ -174,6 +192,8 @@ export class SocketMessageTransport {
     // Which transport carries the connection — a websocket only since B314; the line stays so the log reads as before.
     socket.on('connect', () => {
       if (!active()) return
+      this.opening = false
+      connectTime(minConnectMs)
       this.events.step?.('transport', socket.io.engine?.transport?.name ?? '')
       socket.io.engine?.once('upgrade', () => { if (active()) this.events.step?.('transport-upgraded', socket.io.engine?.transport?.name ?? '') })
       void register()
@@ -183,12 +203,15 @@ export class SocketMessageTransport {
       // B412: nothing Socket.IO kept back goes out on the next connection before it registers (the server answers that
       // UNAUTHORIZED); each such request is the caller's to settle — its answer never comes and it ends unanswered.
       socket.sendBuffer = []
+      this.opening = false
       this.events.step?.('disconnect', String(reason))
       this.invalidateRegistration()
       this.transition('offline')
     })
     socket.on('connect_error', error => {
       if (!active()) return
+      this.opening = false
+      if (error?.message === 'timeout') connectTime(maxConnectMs)
       this.events.step?.('connect-error', error?.message ?? '')
       this.transition('connecting')
     })
@@ -269,6 +292,7 @@ export class SocketMessageTransport {
       catch { this.events.needsReconciliation() }
     })
     this.transition('connecting')
+    this.opening = true
     socket.connect()
   }
 
@@ -365,6 +389,7 @@ export class SocketMessageTransport {
   stop(state: ConnectionState = 'offline'): void {
     this.unsubscribe?.(); this.unsubscribe = null
     this.generation += 1
+    this.opening = false
     this.invalidateRegistration()
     this.socket?.removeAllListeners()
     this.socket?.disconnect()

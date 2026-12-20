@@ -22,6 +22,8 @@ import { maxAlbumPhotos } from '../../../shared/uploads'
 import { desktop, dialogById, useDesktop, useDesktopEvent } from '../app/store'
 import { controller, ui, useUi } from '../app/ui'
 import { entryNoteFor } from '../app/entry-note'
+import { keepView, takeKeptView } from './kept-views'
+import { rowInPlace, settleDone } from './settle'
 import { errorText, sameDay, serviceDate } from '../app/format'
 import { copyText } from '../app/clipboard'
 import { selectedMessagesText } from '../../../shared/message-copy'
@@ -148,7 +150,10 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const darkLook = lookMode === 'dark' || lookMode === 'black' || (lookMode === 'system' && systemDarkLook)
   const right = useUi(state => state.right)
   const layerCount = useUi(state => state.layers.length)
-  const [history, setHistory] = useState(initialHistory)
+  // #294 (가)-1: a room left at its bottom and opened again with nothing new is drawn from what this window kept of it, in
+  // the frame it opens (kept-views.ts; tdesktop history_widget.cpp:3564-3568).
+  const [seed] = useState(() => takeKeptView(accountUid, chatId, { unreadCount: dialog?.unreadCount ?? 0, top: dialog?.top ?? null }, entryNoteFor(ui().entryMessage, accountUid, chatId)))
+  const [history, setHistory] = useState(seed?.history ?? initialHistory)
   const [outgoing, setOutgoing] = useState(initialOutgoing)
   const [reply, setReply] = useState(noReply)
   const [background, setBackground] = useState<ChatBackgroundRecord | null>(null)
@@ -268,6 +273,12 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       pendingScroll.current = { key: next.focusMessageId, align: 'center' }; bottom.current = false; holdPlace.current = null; highlightMessage(next.focusMessageId)
     } else if (next.status !== 'ready') {
       pendingScroll.current = 'bottom'; bottom.current = true; holdPlace.current = null
+    } else if (next.keptStale && firstUnread.current === undefined) {
+      // #294 (가): the kept page lacks what came while the room was closed (B606) — drawn at its bottom at once, as tdesktop
+      // draws the History it holds (history_widget.cpp:3565-3568); the entry is decided on the first current snapshot.
+      // With nothing unread that entry is the place it was left at, when the page has it: drawn there now, it does not jump.
+      const left = dialogRef.current?.unreadCount ? null : placeToOpen(leftPlace.current, next.messages.map(message => message.id))
+      pendingScroll.current = left ? { key: left.messageId, distance: left.distance } : 'bottom'; bottom.current = !left; holdPlace.current = left
     } else if (firstUnread.current === undefined && entryNoteFor(ui().entryMessage, accountUid, chatId)) {
       // A notice of this account's own message (or of a reaction to it): the room opens at that message, not at its first
       // unread. B598: shown at once when this page holds it; otherwise the room waits for the page around it, as for the
@@ -496,7 +507,11 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
 
   const virtual = useVirtualizer({
     count: entries.length, getScrollElement: () => scroll.current, overscan: 12, paddingStart: 10, paddingEnd: 8,
+    // #294 (가)-1: a kept room starts where it was left, its rows at the heights they were measured at.
+    initialOffset: seed?.scrollTop ?? 0, initialRect: seed ? { width: seed.width, height: seed.height } : undefined,
     estimateSize: index => {
+      const known = seed?.heights.get(entries[index]!.key)
+      if (known !== undefined) return known
       const entry = entries[index], layout = layouts[index]
       let size = 46
       if (entry?.kind === 'message' && (entry.message.attachments?.length ?? 0) > 0) size += 150
@@ -533,7 +548,15 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   }, [historyReady, menuTextKey, accountUid, chatId, translationRoute])
   // HistoryWidget paints a chat only after its rows are measured and scrolled into place,
   // so opening it does not show rows jumping from estimated heights.
-  const [settled, setSettled] = useState(false)
+  // #294 (가)-1: a kept room is settled from its first frame — its heights and scroll are the measured ones.
+  const [settled, setSettled] = useState(seed !== null)
+  const settledRef = useRef(settled); settledRef.current = settled
+  // …and a room left at its bottom, drawn and settled, is kept as it was shown (in memory; never while locked).
+  useLayoutEffect(() => () => {
+    const element = scroll.current
+    if (bottom.current && settledRef.current && element && current.current.status === 'ready' && !desktop.value?.appLock.locked)
+      keepView(accountUid, chatId, { history: current.current, heights: new Map(virtualRef.current?.itemSizeCache ?? []), scrollTop: element.scrollTop, width: element.clientWidth, height: element.clientHeight })
+  }, [accountUid, chatId])
   // ListWidget::countItemsTop: `(_minHeight > full) ? (_minHeight - full) : 0`. Messages shorter than
   // the visible area are pushed down by the difference, so a room with a few of them shows them above
   // the composer instead of floating at the top of an empty window. It is a margin rather than the
@@ -561,6 +584,14 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     }
     const index = holdStart.current ? revealKeys.current.indexOf(holdStart.current) : -1
     if (index >= 0) virtualRef.current?.scrollToIndex(index, { align: 'start' })
+  }
+  // Whether the row the room opens at stands where it should on screen; a room that opens at its end has none.
+  const heldInPlace = (): boolean => {
+    const element = scroll.current, place = holdPlace.current, key = bottom.current ? null : place?.messageId ?? holdStart.current
+    const index = key ? revealKeys.current.indexOf(key) : -1
+    if (!element || index < 0) return true
+    const row = element.querySelector<HTMLElement>(`[data-index="${index}"]`)?.getBoundingClientRect() ?? null, box = element.getBoundingClientRect()
+    return rowInPlace(row, box, place ? place.distance : null, element.scrollHeight - element.scrollTop - element.clientHeight <= 1)
   }
   // B307: the list's height follows a message's new size a render or a layout later (a reaction's chip, a picture
   // measured); a history at its bottom follows it there too (keepsBottomOnChange, tdesktop updateListSize).
@@ -600,7 +631,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     const step = (): void => {
       if (bottom.current && virtualRef.current) virtualRef.current.scrollToIndex(entries.length - 1, { align: 'end' })
       else holdAtStart()
-      if (++frames < 2) handle = requestAnimationFrame(step); else setSettled(true)
+      if (settleDone(++frames, heldInPlace())) setSettled(true); else handle = requestAnimationFrame(step)
     }
     handle = requestAnimationFrame(step)
     return () => cancelAnimationFrame(handle)
@@ -662,11 +693,14 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     const element = scroll.current
     if (!element) return
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight
-    bottom.current = followsBottom(distance, current.current.newerAvailable)
-    placeNow.current = placeOnScreen(virtual.getVirtualItems().map(item => {
-      const entry = entries[item.index]
-      return { messageId: entry?.kind === 'message' ? entry.key : null, start: item.start, end: item.end }
-    }), element.scrollTop, element.clientHeight, bottom.current)
+    // Held at the place it was left at (until the person moves: release), the list scrolls by itself: that place stays.
+    if (!holdPlace.current) {
+      bottom.current = followsBottom(distance, current.current.newerAvailable)
+      placeNow.current = placeOnScreen(virtual.getVirtualItems().map(item => {
+        const entry = entries[item.index]
+        return { messageId: entry?.kind === 'message' ? entry.key : null, start: item.start, end: item.end }
+      }), element.scrollTop, element.clientHeight, bottom.current)
+    }
     setAway(distance > 480)
     scrollDate.check()
     if (element.scrollTop < 400) void loadOlder()
@@ -698,7 +732,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const scrollDate = useScrollDate(scroll, virtual, entryTimes, inlineDates, settled)
   useEffect(() => { scrollDate.reset() }, [chatId])
 
-  const readError = useVisibleRead(scroll, { accountUid, chatId, history, enabled: visibleReadEnabled({ historyReady, connection, layers: layerCount, selecting: selection !== null, secret, unreadTailHeld }), serverUnread: dialog?.unreadCount ?? 0, reaction: dialog?.unseenReaction?.messageId })
+  const readError = useVisibleRead(scroll, { accountUid, chatId, history, enabled: visibleReadEnabled({ historyReady: historyReady && !history.keptStale, connection, layers: layerCount, selecting: selection !== null, secret, unreadTailHeld }), serverUnread: dialog?.unreadCount ?? 0, reaction: dialog?.unseenReaction?.messageId })
   useEffect(() => { if (readError) controller.toast(readError, 'error') }, [readError])
 
   const peers = useMemo(() => dialog ? [...new Set(dialog.participantUids)].filter(uid => uid !== accountUid) : [], [dialog?.participantUids, accountUid])
@@ -1010,6 +1044,12 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     : history.status === 'loading' && !entries.length ? null : history.status !== 'ready' && !entries.length ? history.message || tr('대화를 불러오지 못했습니다.') : historyReady && !entries.length ? tr('아직 메시지가 없습니다.') : ''
 
   return <section className="history-widget" data-chat-picture={themeVariables ? shownTheme : undefined} style={themeVariables ?? undefined} aria-label={tr('{0} 대화', [title])}>
+    {/* Backlog 403: the background is the whole column's, as tdesktop paints it for the chat widget's width and the window
+        content's height (window/section_widget.cpp:364-387); the bars and the composer lie on it and do not change its size. */}
+    <div className="history-backdrop" aria-hidden="true">
+      <BackgroundSurface value={surface} scope={scope} />
+      <ThemeMotion key={chatId} theme={shownTheme} sent={ownSends} on={surface.preset === 'theme'} />
+    </div>
     <header className={`top-bar${leftmost ? ' leftmost' : ''}`}>
       {oneColumn && selection === null && <button className="icon-button" aria-label={tr('대화 목록으로')} onClick={() => controller.closeChat()}><ArrowLeft size={22} /></button>}
       {selection !== null ? <>
@@ -1044,8 +1084,6 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     {dialog?.historyMessage && <p className="history-banner" role="status">{dialog.historyMessage}</p>}
     <div className="history" ref={historyBox} data-copy-protected={copyProtected || undefined} onDragEnter={dragOver} onDragOver={dragOver} onDrop={drop}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(null) }}>
-      <BackgroundSurface value={surface} scope={scope} />
-      <ThemeMotion key={chatId} theme={shownTheme} sent={ownSends} on={surface.preset === 'theme'} />
       {scrollDate.value && <div className={`history-floating-date${scrollDate.value.shown ? ' shown' : ''}`}>
         <button type="button" className="service-pill" tabIndex={scrollDate.value.shown ? 0 : -1} title={tr('날짜로 이동')}
           onClick={() => { if (dialog && !secret && historyReady) showDateJumpBox(accountUid, chatId, scrollDate.value!.time) }}>{serviceDate(scrollDate.value.time)}</button>
@@ -1096,7 +1134,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       <button type="button" className="button flat block" onClick={() => { void setChatFlag(accountUid, dialog.id, { muted: !dialog.muted }) }}>{dialog.muted ? tr('알림 켜기') : tr('알림 끄기')}</button>
     </div>
     : (dialog || pending) && <Compose accountUid={accountUid} chatId={chatId} dialog={dialog} pending={!dialog && Boolean(pending)} outgoing={outgoing} reply={reply} editing={editing}
-      onCancelEdit={() => setEditing(null)}
+      onCancelEdit={() => setEditing(null)} onEditAgain={message => setEditing(message)}
       onEditLast={() => {
         const last = [...entries].reverse().find(entry => entry.kind === 'message' && entry.own && entry.message.kind === 'text' && !forwardedCopy(entry.message) && canMutate(entry.message, dialog))
         if (last?.kind === 'message') setEditing(last.message)

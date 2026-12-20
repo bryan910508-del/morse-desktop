@@ -34,9 +34,12 @@ import { tr } from '../../../shared/i18n'
 // HistoryView::ComposeControls: local draft saved on every change, immediate
 // send into the durable outbox, reply/edit bars and the voice record bar.
 const noDeferredItems: DeferredItem[] = []
-export function Compose({ accountUid, chatId, dialog, pending = false, outgoing, reply, editing, onCancelEdit, onEditLast, onSent, onPressed, onPressSettled }: {
+// P2 gaps-28 ★3: the words of an edit the main process refused, kept until that edit opens again.
+const restoredEdits = new Map<string, string>()
+
+export function Compose({ accountUid, chatId, dialog, pending = false, outgoing, reply, editing, onCancelEdit, onEditAgain, onEditLast, onSent, onPressed, onPressSettled }: {
   accountUid: string; chatId: string; dialog: DialogSummary | null; pending?: boolean; outgoing: OutgoingSnapshot; reply: ReplyDraftSnapshot
-  editing: ChatMessage | null; onCancelEdit(): void; onEditLast(): void; onSent(): void
+  editing: ChatMessage | null; onCancelEdit(): void; onEditAgain(message: ChatMessage): void; onEditLast(): void; onSent(): void
   // B306: the text is drawn in the history as the field empties (pressed-sends.ts); settled once the queue has answered.
   onPressed?(send: PressedSend): void; onPressSettled?(id: string, stored: boolean): void
 }) {
@@ -132,9 +135,12 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     void flush().catch(() => {})
   })
 
+  // The edit under way now, for an answer that comes after it changed.
+  const editingRef = useRef(editing)
+  editingRef.current = editing
   useEffect(() => {
     if (!editing) return
-    setEditText(editing.text)
+    setEditText(restoredEdits.get(editing.id) ?? editing.text); restoredEdits.delete(editing.id)
     requestAnimationFrame(() => { const element = field.current; if (element) { element.focus(); element.setSelectionRange(element.value.length, element.value.length) } })
   }, [editing?.id, editing?.version])
   useEffect(() => { if (focusToken && loaded) field.current?.focus({ preventScroll: true }) }, [focusToken, loaded])
@@ -173,8 +179,11 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
       const next = editText.trim()
       if (!next || next === editing.text.trim()) { onCancelEdit(); return }
       try { outgoingText(next) } catch (reason) { controller.toast(errorText(reason, tr('보낼 수 없는 내용입니다.')), 'error'); return }
-      void editMessage(accountUid, editing, next)
+      // P2 gaps-28 ★3 (tdesktop history_widget.cpp:5626-5661): a change the main process refuses at once opens the edit again
+      // with these words, unless another edit or message is under way; a later refusal from the queue stays a toast.
+      const target = editing
       onCancelEdit()
+      void editMessage(accountUid, target, next).then(saved => { if (!saved && !editingRef.current) { restoredEdits.set(target.id, next); onEditAgain(target) } })
       return
     }
     const raw = latest.current

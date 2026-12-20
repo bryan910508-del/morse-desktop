@@ -3,11 +3,14 @@ import { appendFile, mkdir, rename, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { failureKind, type FailureKind } from './failure-kind'
 import { registrationWords } from '../network/registration-outcome'
+import { LineRate } from './line-rate'
 
 // Local diagnostics for the account connection: when it goes down or comes back, and why (Socket.IO's reason, the
 // server's registration refusal, a renewal). Only the step and that reason are written — no account, token, chat or
-// address. Every line is kept, since how often it happens is the point.
-let written = 0, tail: Promise<unknown> = Promise.resolve()
+// address. Every line is kept, since how often it happens is the point - up to sixty of a step a minute, the rest counted
+// in its next line (backlog 400: a run of 2000 lines used to be the end, and the file said nothing more for two days).
+const rate = new LineRate()
+let tail: Promise<unknown> = Promise.resolve()
 
 export function recordConnectionStep(step: string, detail = ''): void {
   write(step, connectionDetail(detail))
@@ -43,9 +46,9 @@ export function recordWatch(failure: unknown, waitMs?: number, where = ''): void
 }
 const isKind = (value: unknown): value is FailureKind => Boolean(value && typeof value === 'object' && 'delivery' in value && 'code' in value && !(value instanceof Error))
 function write(step: string, detail: string): void {
-  if (written >= 2000) return
-  written++
-  const line = JSON.stringify({ at: new Date().toISOString(), version: app.getVersion(), step, detail })
+  const left = rate.take(step)
+  if (left === null) return
+  const line = JSON.stringify({ at: new Date().toISOString(), version: app.getVersion(), step, detail, ...(left ? { left } : {}) })
   tail = tail.then(async () => {
     try {
       const directory = app.getPath('logs'), file = join(directory, 'connection-check.log')

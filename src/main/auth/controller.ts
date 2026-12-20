@@ -61,6 +61,10 @@ export interface AuthenticatedAccountHooks {
   activated(profile: AccountProfile, credentials: AccountAuthorization): void
   connection(uid: string, state: ConnectionState): void
   closed(uid: string, purge: boolean): void
+  // Release security pass 12-01 (C ⓒ): a sign-out, or forgetting a deleted account, that found no open session — what the
+  // account kept on this device (its folder) goes all the same. Only those two say it (review of b9bc550f: a restore that
+  // failed or was cancelled before the account opened closes with purge too, and must keep the folder).
+  forgetStored?(uid: string): void
   notificationHint(uid: string, hint: NotificationHint): void
   // B467: a person's message arrived live over the socket, at `at` ms — their activity then.
   peerMessage?(uid: string, senderId: string, at: number): void
@@ -848,6 +852,9 @@ export class AuthenticationController {
       this.operation?.abort()
       await this.operationTask
       const owner = this.detach()
+      // Release security pass 12-01 (C ⓒ): an account not open this run has no session to purge on close; its folder goes
+      // all the same (registry purgeStored), as tdesktop's logOut resets the account's local storage (main_account.cpp:558).
+      if (!owner && this.boundUid) { this.accounts.closed(this.boundUid, true); this.accounts.forgetStored?.(this.boundUid) }
       // A saved account not connected now is signed out of the server too, by the list below (tdesktop's logOut waits
       // for auth.logOut; a key it could not log out goes to the keys to destroy).
       const saved = owner?.record ?? (this.boundUid ? await this.vault.read(this.boundUid).catch(() => null) : null)
@@ -882,7 +889,8 @@ export class AuthenticationController {
   async forgetDeletedAccount(): Promise<void> {
     this.operation?.abort()
     await this.operationTask
-    this.detach()
+    const owner = this.detach()
+    if (!owner && this.boundUid) { this.accounts.closed(this.boundUid, true); this.accounts.forgetStored?.(this.boundUid) }
     try { if (this.boundUid) await this.vault.remove(this.boundUid) } catch { if (!this.closed) this.set('error', new AuthenticationFailure('storage').message); return }
     if (!this.closed) this.set(this.api ? 'signed-out' : 'unavailable', tr('계정을 삭제했습니다.'))
   }

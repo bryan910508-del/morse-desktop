@@ -17,21 +17,25 @@ const empty: Record<SharedMediaFilter, string> = { media: tr('주고받은 사�
 // the same bounded pages as a search, opened in place.
 export function SharedMedia({ accountUid, chatId }: { accountUid: string; chatId: string }) {
   const [filter, setFilter] = useState<SharedMediaFilter>('media')
-  const [value, setValue] = useState<SearchSnapshot | null>(null)
+  // #288: what is drawn belongs to one room and tab; a tab opening again shows nothing of another while the session answers
+  // with the rows it kept for this one (session.ts sharedMedia), instead of being emptied first.
+  const place = `${chatId}\n${filter}`
+  const [shown, setShown] = useState<{ place: string; snapshot: SearchSnapshot } | null>(null)
+  const value = shown?.place === place ? shown.snapshot : null
   const [error, setError] = useState('')
-  const active = useRef<string | null>(null), revision = useRef(-1)
-  const apply = (next: SearchSnapshot): void => { if (next.id === active.current && next.revision > revision.current) { revision.current = next.revision; setValue(next) } }
+  const active = useRef<string | null>(null), revision = useRef(-1), activePlace = useRef(place)
+  const apply = (next: SearchSnapshot): void => { if (next.id === active.current && next.revision > revision.current) { revision.current = next.revision; setShown({ place: activePlace.current, snapshot: next }) } }
   useDesktopEvent(event => { if (event.type === 'search-changed' && event.accountUid === accountUid && event.chatId === chatId) apply(event.search) })
   useEffect(() => {
     const id = crypto.randomUUID()
-    active.current = id; revision.current = -1; setValue(null); setError('')
+    active.current = id; activePlace.current = `${chatId}\n${filter}`; revision.current = -1; setError('')
     void window.morse.sharedMedia(accountUid, chatId, id, filter).then(apply).catch(reason => { if (active.current === id) setError(errorText(reason, tr('목록을 불러오지 못했습니다.'))) })
     return () => { active.current = null; void window.morse.closeSearch(accountUid, chatId, id).catch(() => {}) }
   }, [accountUid, chatId, filter])
   async function more(): Promise<void> {
     const id = active.current
     if (!id || value?.status !== 'ready') return
-    setValue(current => current && { ...current, status: 'loading' })
+    setShown(current => current && { ...current, snapshot: { ...current.snapshot, status: 'loading' } })
     try { apply(await window.morse.moreSearch(accountUid, chatId, id)) }
     catch (reason) { if (active.current === id) setError(errorText(reason, tr('더 불러오지 못했습니다.'))) }
   }

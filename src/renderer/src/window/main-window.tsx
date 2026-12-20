@@ -22,6 +22,7 @@ import { useNotesSession } from '../notes/notes-state'
 import { NoteEditor } from '../notes/note-editor'
 import { MainMenu } from './main-menu'
 import { LockScreen } from './lock-screen'
+import { forgetKeptViews } from '../history/kept-views'
 import { UpdateRequiredScreen } from './update-required'
 import { chatGone } from './chat-gone'
 import { markArrived } from './chat-marked'
@@ -55,6 +56,10 @@ export function MainWindow() {
   const blocked = useDesktop(snapshot => snapshot?.versionGate?.blocked ?? false)
   const accountUid = useDesktop(snapshot => snapshot?.activeAccountUid ?? null)
   const adding = useDesktop(snapshot => snapshot?.addingAccount ?? false)
+  // #294 (가)-1: the rooms this window kept to draw again at once (kept-views.ts) are forgotten when it locks and when the
+  // account changes, as main forgets its kept pages.
+  useEffect(() => { if (locked) forgetKeptViews() }, [locked])
+  useEffect(() => () => forgetKeptViews(), [accountUid])
   // 1-07 release review P1: the layers open when the app locks (a media or story viewer, a forward box, the photo box) close
   // before the lock screen is drawn, as tdesktop's lockByPasscode hides every layer and closes the media viewer
   // (core/application.cpp:1350-1359, mainwindow.cpp:182-188). The lock screen's own boxes open after it and stay.
@@ -136,6 +141,11 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
         : <InquiryPeerPanel key={inquiry.thread} accountUid={accountUid} inquiryId={inquiry.thread} /> : null
   const third = !oneColumn && hasMain && right !== null && panel && thirdSpace >= thirdMin ? Math.min(thirdMax, thirdSpace) : 0
   const showLeft = !oneColumn || !hasMain, showMain = !oneColumn || hasMain
+  // #294 (나): in one column a room hides the list rather than unmounting it, as tdesktop's MainWidget hides its dialogs
+  // widget and shows the same one again (mainwidget.cpp:1700-1718) — its rows, photos and scroll stay, so coming back
+  // draws it at once. Held, it is out of sight and reach (inert); its shortcuts still answer, as tdesktop's hidden list's
+  // do (dialogs_inner_widget.cpp:6234-6242).
+  const holdLeft = oneColumn && hasMain
   const dialogs = useDesktop(snapshot => snapshot?.dialogs)
   const lockEnabled = useDesktop(snapshot => snapshot?.appLock?.enabled ?? false)
 
@@ -185,7 +195,7 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
 
   return <AvatarScope accountUid={accountUid} enabled surface="dialogs"><AvatarScope accountUid={accountUid} enabled surface="contacts">
     <div className={`window${oneColumn ? ' one-column' : ''}`}>
-      {showLeft && <aside className="column-left" data-region style={oneColumn ? undefined : { width: left }}>
+      {(showLeft || holdLeft) && <aside className={`column-left${holdLeft ? ' held' : ''}`} data-region inert={holdLeft} aria-hidden={holdLeft || undefined} style={oneColumn ? undefined : { width: left }}>
         {notes ? <NotesWidget accountUid={accountUid} /> : channels ? <ChannelsWidget accountUid={accountUid} /> : <DialogsWidget accountUid={accountUid} />}
         <UpdateBar />
       </aside>}

@@ -38,7 +38,10 @@ test('the bar and the sign-in screen\'s button come and go with that one reading
 test('the bar is the left column\'s, under the chats, the channels and the notes alike; the chat list has none of its own', () => {
   const source = (path: string): string => readFileSync(`src/renderer/src/${path}`, 'utf8')
   const window = source('window/main-window.tsx')
-  const column = window.slice(window.indexOf('<aside className="column-left"'), window.indexOf('</aside>', window.indexOf('<aside className="column-left"')))
+  // #294 (나): the column's class takes «held» in one column with a room open.
+  const open = window.indexOf('<aside className={`column-left')
+  assert.ok(open >= 0)
+  const column = window.slice(open, window.indexOf('</aside>', open))
   assert.match(column, /<NotesWidget[^]*<ChannelsWidget[^]*<DialogsWidget[^]*\}\s*<UpdateBar \/>\s*$/, 'one bar after whichever section the column shows')
   assert.doesNotMatch(source('dialogs/dialogs-widget.tsx'), /dialogs-update|installAppUpdate/)
   assert.match(window, /<Intro \/><IntroUpdate \/>/)

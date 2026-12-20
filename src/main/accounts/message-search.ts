@@ -44,8 +44,17 @@ export class MessageSearch {
   private value: SearchSnapshot
   constructor(readonly id: string, readonly dialog: ReadDialog, query: string, private readonly reader: FirestoreReader,
     private readonly changed: (snapshot: SearchSnapshot) => void, private readonly nextRevision: () => number, private readonly filter: SharedMediaFilter | null = null,
-    private readonly hidden: (messageId: string) => boolean = () => false, private readonly space: SearchSpace = chatSearchSpace(dialog)) {
+    private readonly hidden: (messageId: string) => boolean = () => false, private readonly space: SearchSpace = chatSearchSpace(dialog),
+    kept: readonly FirestoreDocument[] = []) {
     this.value = { id, query, revision: 0, status: 'loading', hits: [], scanned: 0, hasMore: true, limited: false, message: '' }
+    // #288: the room's last shared media rows, drawn at once while the server is read again (tdesktop data_shared_media.cpp:187-195
+    // answers from the slice it holds, then asks for the rest, :126). Each is matched again when drawn and watched after the scan.
+    if (filter) for (const doc of kept) if (doc.name.startsWith(`${this.space.parent}/messages/`)) this.rows.set(doc.name, doc)
+  }
+  get sharedFilter(): SharedMediaFilter | null { return this.filter }
+  // #288: a finished shared media tab's rows, kept by the session for the next time this room's tab opens.
+  keptRows(): FirestoreDocument[] | null {
+    return this.filter && !this.closed && !this.failed && this.value.status === 'ready' && this.rows.size ? [...this.rows.values()] : null
   }
   get snapshot(): SearchSnapshot { return { ...this.value, hits: [...this.value.hits] } }
   private match(doc: FirestoreDocument): { message: ChatMessage; hit: SearchHit } | null {
@@ -155,6 +164,8 @@ export class MessageSearch {
         let bytes = [...this.rows.values()].reduce((sum, doc) => sum + JSON.stringify(doc).length, 0)
         for (const doc of pageRows) if (this.match(doc)) {
           const size = JSON.stringify(doc).length
+          // A row already kept (#288) is read again in place, not added.
+          if (this.rows.has(doc.name)) { this.rows.set(doc.name, doc); continue }
           if (this.rows.size >= resultLimit || bytes + size > byteLimit) { this.value.limited = true; break }
           this.rows.set(doc.name, doc); bytes += size
         }

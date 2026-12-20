@@ -1,6 +1,6 @@
 /* Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
    Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL. */
-.history-widget { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column }
+.history-widget { position: relative; isolation: isolate; flex: 1; min-height: 0; display: flex; flex-direction: column }
 .history-widget .top-bar { gap: 2px; padding: 0 8px 0 8px }
 .top-bar-peer { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 8px 0 6px; border-radius: var(--r-control); text-align: left; -webkit-app-region: no-drag }
 .top-bar-peer:hover { background: var(--card-pressed) }
@@ -14,6 +14,8 @@
 .history-banner { flex: none; margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--divider); background: var(--sheet); font-size: var(--t-caption); color: var(--text-medium) }
 
 .history { position: relative; flex: 1; min-height: 0; overflow: hidden }
+/* Under everything in the column (its own layer, .history-widget isolation): the list is see-through, the bars are not. */
+.history-backdrop { position: absolute; inset: 0; z-index: -1; pointer-events: none }
 .history-background { position: absolute; inset: 0; overflow: hidden; pointer-events: none }
 .history-background-photo { display: block; width: 100%; height: 100%; object-fit: cover }
 .history-background-shade { position: absolute; inset: 0 }

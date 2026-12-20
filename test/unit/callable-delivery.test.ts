@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import dns from 'node:dns'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createServer as createSocketServer } from 'node:net'
 import { after, test } from 'node:test'
@@ -33,8 +34,15 @@ async function delivery(url: string, options: Parameters<typeof callFunctionAt>[
   }
 }
 
-test('a name that does not resolve and a port nothing listens on never sent anything', async () => {
+test('a name that does not resolve and a port nothing listens on never sent anything', async context => {
+  // The resolver's own answer, given here: a VPN can answer any name, even one under .invalid, with an address of its own
+  // (12-19), and the call then reaches that and fails as «unknown».
+  const lookup = context.mock.method(dns, 'lookup', ((name: string, _options: unknown, done: (error: Error) => void) => {
+    setImmediate(() => done(Object.assign(new Error(`getaddrinfo ENOTFOUND ${name}`), { code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: name })))
+  }) as unknown as typeof dns.lookup)
   assert.equal((await delivery('https://no-such-host.invalid/fn')).delivery, 'not-sent')
+  assert.ok(lookup.mock.callCount() > 0, 'the name was asked for')
+  lookup.mock.restore()
   const port = await new Promise<number>(done => { const probe = createSocketServer().listen(0, '127.0.0.1', () => { const { port } = probe.address() as { port: number }; probe.close(() => done(port)) }) })
   assert.equal((await delivery(`http://127.0.0.1:${port}/fn`)).delivery, 'not-sent')
 })

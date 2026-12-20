@@ -35,7 +35,8 @@ test('the history publishes the mark with that jump only (cleared by any other j
   const reader = readFileSync('src/main/accounts/history-reader.ts', 'utf8')
   // Review 19:3x ② (B606 #3): or 'read', the page around the read position itself.
   assert.match(reader, /async jump\(target: MessagePosition, entry\?: 'unread' \| 'read'\): Promise<HistorySnapshot>/)
-  assert.match(reader, /this\.value\.focusMessageId = target\.id; this\.value\.focusSeq = move; this\.value\.kept = undefined; this\.value\.entry = entry/)
+  assert.match(reader, /this\.value\.focusMessageId = target\.id; this\.value\.focusSeq = move; this\.value\.kept = undefined; (?:this\.value\.keptStale = undefined; )?this\.value\.entry = entry/)
+  // #294 (가): a jump also clears the kept page's stale mark (history-reader.ts keptStale) — the pin takes the condition.
   const model = readFileSync('src/shared/model.ts', 'utf8')
   assert.match(model, /entry\?: 'unread'/)
 })

@@ -372,6 +372,9 @@ export interface HistorySnapshot extends HistoryPage {
   focusSeq?: number
   // B610-D: the page is the one kept from this chat's last open (B87), not yet a current snapshot of the listen.
   kept?: boolean
+  // #294 (가): that kept page is older than the room's newest message (B606) — drawn at once, but the unread entry, a notice's
+  // message and the left place wait for the first current snapshot, and nothing is read from it.
+  keptStale?: boolean
   // Self-review 2 #2: this window is the one an unread entry that waited for the network read around its first unread
   // (#5-D, entry-wait.ts armUnread) — the window opens it under the divider. Any other focus (a search result, a pinned
   // message, a date, a reply, a notice) has none and is centred and marked.
@@ -539,6 +542,11 @@ export type DesktopEvent =
   // back with appBadgeDrawn.
   | { type: 'draw-app-badge'; key: string; count: number; muted: boolean; pixels: number; target: 'taskbar' | 'tray' }
 
+// #293 (swipe-diagnostics.ts): one swipe as the window saw it — times are Date.now() milliseconds.
+export interface SwipeReport {
+  start: number; end: number; kind: 'back' | 'reply'; reason: 'idle' | 'momentum' | 'leave' | 'unmount'
+  finished: boolean; reachedAt: number | null; lastWheelAt: number; wheelsAfterReach: number
+}
 export interface DesktopBridge {
   // The language this window was started in; a change is saved and applies after relaunchApp.
   readonly language: Language
@@ -1028,6 +1036,8 @@ export interface DesktopBridge {
   releaseLocalPreview(url: string): Promise<void>
   // F5: a press lost before it did anything, for this device's tap-check.log.
   recordLostTap(lost: { at: number; detail: string }): Promise<void>
+  // #293: how one swipe ended, written to tap-check.log with the gesture inputs main was given around it.
+  recordSwipe(swipe: SwipeReport): Promise<void>
   // F2: a file bubble's own fetching and opening (tdesktop Document _savel/_cancell/_openl).
   fileState(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<import('./media').FileState>
   fetchFile(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<void>
@@ -1117,6 +1127,15 @@ export interface DesktopBridge {
 
 export function comparePosition(a: MessagePosition, b: MessagePosition): number {
   return a.seconds - b.seconds || a.nanoseconds - b.nanoseconds || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+}
+// A room's newest line against one of its messages. `top` is the room's time (lastMessageAt) and carries the chat's id, which
+// the list sorts its rows by; the message it is of is topMessageId (lastMessageId), not known for an old room document. The
+// same message is the same whatever the times; otherwise the time decides, and the id only between two known messages of one
+// instant. Below zero: the room's line is older, or there is none.
+export function compareTop(room: Pick<DialogSummary, 'top' | 'topMessageId'>, message: MessagePosition): number {
+  if (!room.top) return -1
+  if (room.topMessageId === message.id) return 0
+  return comparePosition({ ...room.top, id: room.topMessageId ?? message.id }, message)
 }
 // A history boundary (chats/{id}.historyRevokedAt, a «delete for me» moment, a subscription time) names no message:
 // a message at or before its instant is gone, as the server deletes `createdAt <= boundary` (morse-message-identity.js
