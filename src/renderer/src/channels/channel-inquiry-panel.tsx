@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fieldHeight } from '../history/field-height'
 import { EndFollower } from '../history/keep-bottom'
-import { ArrowDown, ArrowLeft, CheckCheck, CircleAlert, Clock, Clock3, Copy, Download, EllipsisVertical, File as FileIcon, Film, Flag, Forward, Image as ImageIcon, Mic, Pencil, Pin, PinOff, Plus, Reply, RotateCcw, Search, Send, Smile, Star, Timer, Trash2, UserPlus, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, CheckCheck, CircleAlert, Clock, Copy, Download, EllipsisVertical, File as FileIcon, Film, Flag, Forward, Image as ImageIcon, Mic, Pencil, Pin, PinOff, Plus, Reply, RotateCcw, Search, Send, Smile, Star, Timer, Trash2, UserPlus, X } from 'lucide-react'
 import { inquiryChatMessage, inquiryQueueChatId, maxInquiryText, ownedChannelDiscussion, type InquiryMessageItem } from '../../../shared/channel-inquiries'
 import type { ChatMessage } from '../../../shared/model'
 import { readCovers, readCursor, type ReadCursor } from '../../../shared/read-receipts'
@@ -18,6 +18,7 @@ import { dialogTime, errorText, messageTime, positionTime, sameDay, serviceDate,
 import { copyText } from '../app/clipboard'
 import { trackWrite } from '../app/drafts'
 import { Spinner, TextField } from '../ui/controls'
+import { SendingClock } from '../ui/sending-clock'
 import { Box, confirmBox } from '../ui/layers'
 import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
 import { deleteInquiryRoom } from './inquiry-delete'
@@ -84,7 +85,7 @@ function InquiryListRow({ accountUid, channelId, item }: { accountUid: string; c
       <span className="inquiry-row-line"><strong className="ellipsis">{item.peerName}</strong>
         {sends.failed && <CircleAlert size={14} className="dialog-row-failed" aria-label={tr('보내지 못한 메시지가 있습니다')} />}<time>{item.cleared ? '' : dialogTime(item.lastMessageAt)}</time></span>
       <span className="inquiry-row-line"><span className="inquiry-row-preview ellipsis">{item.lastMessage || tr('메시지')}</span>
-        {sends.sending && <Clock3 size={12} className="dialog-row-sending" aria-label={tr('보내는 중')} />}
+        {sends.sending && <SendingClock size={12} className="dialog-row-sending" label={tr('보내는 중')} />}
         {item.unread > 0 && <span className="inquiry-row-badge">{unreadCounterText(item.unread)}</span>}</span>
     </span>
   </button>

@@ -9,7 +9,7 @@ import type { CredentialVault } from './credential-vault'
 import { tr } from '../../shared/i18n'
 import { recordConnectionStep } from '../platform/connection-diagnostics'
 import { reachability } from '../network/reachability'
-import { proofRestoreTries, restoreRetryDelay, restoreRetryKind } from './restore-retry'
+import { proofRestoreTries, restoreDelay, restoreRetryKind } from './restore-retry'
 import { FirebaseAuthenticationAPI } from './firebase-rest'
 import { SessionEnders } from './session-enders'
 
@@ -115,7 +115,7 @@ export class AuthenticationDomain {
     if (state.timer || state.held) return
     if (kind === 'proof' && state.proofTries >= proofRestoreTries) { state.held = true; recordConnectionStep('restore-held', 'app-proof'); return }
     if (kind === 'proof') state.proofTries++
-    const delay = restoreRetryDelay(state.attempt)
+    const delay = restoreDelay(state.attempt, kind === 'network' && reachability.down)
     recordConnectionStep('restore-wait', `${delay / 1000}s`)
     state.timer = setTimeout(() => {
       state.timer = null; state.attempt++

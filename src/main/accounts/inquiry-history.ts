@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { comparePosition, positionAt, type MessagePosition } from '../../shared/model'
-import { compareReadTime, type FirestoreReader, type WatchReadTime } from '../network/firestore-rpc'
+import { compareReadTime, type FirestoreReader, type WatchReadTime, type WatchResumeToken } from '../network/firestore-rpc'
 import { documents, pageQuery, positionValue, ReadFailure, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
 import { readCovers, readCursor, type ReadCursor } from '../../shared/read-receipts'
 import { recordHistoryStep } from '../platform/history-diagnostics'
@@ -50,6 +50,10 @@ export function inquiryRowPosition(doc: FirestoreDocument): MessagePosition {
   if (!raw) return { seconds: unknownTime, nanoseconds: 0, id }
   return timestamp(raw, id)
 }
+// #479: a room's live page as it was when the room closed, with the resume token of its last snapshot and the room document as
+// last known — the chat rooms' KeptHistory (kept-histories.ts, B87). Opened again, the room is drawn from it at once and its
+// listen asks only for what changed since; the room document is a copy that may be behind, as the list's is.
+export interface KeptInquiry { documents: FirestoreDocument[]; token: WatchResumeToken; room: FirestoreDocument }
 export class InquiryHistory {
   rows = new Map<string, FirestoreDocument>()
   window: InquiryWindow = { hasMore: false, newerAvailable: false, before: null, after: null }
@@ -67,6 +71,9 @@ export class InquiryHistory {
   private paging: Promise<void> | null = null
   private pageAbort: AbortController | null = null
   private epoch = 0
+  // #479: the resume token of the live page's last snapshot, and whether what is shown is a kept page no live snapshot has met yet.
+  private token: WatchResumeToken | null = null
+  private keptShown = false
   constructor(private readonly reader: FirestoreReader, readonly inquiryId: string, private readonly cutoff: () => number | null,
     signal: AbortSignal, private readonly events: InquiryHistoryEvents) {
     this.signal = AbortSignal.any([signal, this.abort.signal])
@@ -90,12 +97,25 @@ export class InquiryHistory {
   get isPaging(): boolean { return this.paging !== null }
 
   // ChannelInquiryService.listenToMessages: the latest 300 messages.
-  start(): void {
+  // #479: a kept page is drawn at once and its listen resumes from its token; what it shows may be behind until the first
+  // live snapshot (isKept), so the room decides no entry and no read on it before then.
+  start(kept?: { documents: FirestoreDocument[]; token: WatchResumeToken }): void {
     if (this.closed) return
     const structuredQuery = pageQuery(this.parent, null, 'older', null, inquiryLiveLimit)
+    if (kept && !this.stopTail && kept.documents.length) {
+      this.top = this.sorted(kept.documents); this.token = kept.token; this.keptShown = true
+      this.rows = new Map(this.top.map(doc => [doc.name, doc]))
+      this.window = { ...this.window, hasMore: this.top.length >= inquiryLiveLimit, newerAvailable: false, before: this.edge(this.top.at(-1)) }
+      this.ready = true
+      recordHistoryStep('inquiry-kept', String(this.top.length))
+      this.publish()
+    }
+    const resume = kept && this.keptShown ? { token: kept.token, documents: new Map(kept.documents.map(doc => [doc.name, doc])) } : undefined
     this.stopTail = this.reader.watch({ query: { parent: this.parent, structuredQuery } }, this.signal, {
+      resumeToken: token => { if (!this.closed) this.token = token },
       snapshot: (entries, readTime) => {
         if (this.closed) return
+        this.keptShown = false
         this.stamp(entries.values(), readTime)
         this.top = this.sorted(entries.values())
         if (this.following) {
@@ -121,10 +141,20 @@ export class InquiryHistory {
       reconnecting: () => {},
       state: (state, error) => {
         if (this.closed) return
-        if (state === 'ready') { this.watchFailed = false; this.releaseLive() } else if (state === 'error') { this.watchFailed = true; this.releaseLive() }
+        if (state === 'ready') { this.watchFailed = false; this.releaseLive() } else if (state === 'error') { this.watchFailed = true; this.token = null; this.releaseLive() }
         this.events.state(state, error)
       }
-    }, inquiryLiveLimit, 16 * 1024 * 1024)
+    }, inquiryLiveLimit, 16 * 1024 * 1024, resume)
+  }
+  get isKept(): boolean { return this.keptShown }
+  // #479: the rows that came before the room document was known are drawn once it is (the room's start).
+  changedNow(): void { if (this.ready) this.publish() }
+  // #479: what to keep as the room closes — its live page as the server last confirmed it, with the token to resume from; a kept
+  // page its listen has not answered yet is kept again as it was, with its own token (a chat room's history does the same,
+  // history-reader.ts start). Nothing while it is not the live page (read up or around), failed, not yet answered, or without a token.
+  keep(): { documents: FirestoreDocument[]; token: WatchResumeToken } | null {
+    if (this.closed || !this.ready || !this.following || this.watchFailed || !this.token || !this.top.length) return null
+    return { documents: [...this.top], token: this.token }
   }
 
   // RepliesList::loadBefore: the page before the window's oldest row. A window that reaches the newest stays joined to

@@ -22,7 +22,9 @@ import { maxAlbumPhotos } from '../../../shared/uploads'
 import { desktop, dialogById, useDesktop, useDesktopEvent } from '../app/store'
 import { controller, ui, useUi } from '../app/ui'
 import { entryNoteFor } from '../app/entry-note'
-import { keepView, takeKeptView } from './kept-views'
+import { keepView, staysDrawn, takeKeptView } from './kept-views'
+// A room's first page when something is unread: main's pageSize (firestore-values.ts), the newest 80 messages.
+const pageSize = 80
 import { rowInPlace, settleDone } from './settle'
 import { errorText, sameDay, serviceDate } from '../app/format'
 import { copyText } from '../app/clipboard'
@@ -152,7 +154,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const layerCount = useUi(state => state.layers.length)
   // #294 (가)-1: a room left at its bottom and opened again with nothing new is drawn from what this window kept of it, in
   // the frame it opens (kept-views.ts; tdesktop history_widget.cpp:3564-3568).
-  const [seed] = useState(() => takeKeptView(accountUid, chatId, { unreadCount: dialog?.unreadCount ?? 0, top: dialog?.top ?? null }, entryNoteFor(ui().entryMessage, accountUid, chatId)))
+  const [seed] = useState(() => takeKeptView(accountUid, chatId, dialog, entryNoteFor(ui().entryMessage, accountUid, chatId)))
   const [history, setHistory] = useState(seed?.history ?? initialHistory)
   const [outgoing, setOutgoing] = useState(initialOutgoing)
   const [reply, setReply] = useState(noReply)
@@ -235,6 +237,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     if (next.revision <= revisions.current.history) return
     revisions.current.history = next.revision
     const previous = current.current
+    if (staysDrawn(previous, next)) return
     // Self-review 3 M1: main's wait for this unread entry ended without moving the room (nothing unread any more, the read
     // failing again, the room moved): the window stops waiting — the tail now, if it was not drawn yet — and reads again.
     if (entryWaiting.current?.kind === 'unread' && !next.unreadWait) endUnreadWait()
@@ -331,6 +334,13 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     bottom.current = false
   }
   // Nothing to go to, or the jump failed: the room opens at the bottom with no divider, from the page it has now.
+  // #479: a room with more unread than its first page holds cannot have its first unread there — it asks for the page around
+  // it now, not after that first page, as tdesktop's first load goes around the read position (firstLoadMessages,
+  // history_widget.cpp:5303-5325). Not over a notice's message, nor once the entry is decided or a jump is on its way.
+  const earlyUnreadJump = (): void => {
+    if (entryJump.current || firstUnread.current !== undefined || entryNoteFor(ui().entryMessage, accountUid, chatId)) return
+    if ((dialogRef.current?.unreadCount ?? 0) > pageSize) { entryJump.current = 'unread'; jumpUnread() }
+  }
   const jumpUnread = (): void => {
     const epoch = entryEpoch.current
     const settle = (): void => {
@@ -431,7 +441,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     void window.morse.leftPlace(accountUid, chatId).catch(() => null).then(place => {
       if (!alive) return
       leftPlace.current = place
-      return window.morse.history(accountUid, chatId).then(next => { if (alive) applyHistory(next) })
+      return window.morse.history(accountUid, chatId).then(next => { if (alive) { applyHistory(next); earlyUnreadJump() } })
     }).catch(reason => { if (alive) { current.current = { ...initialHistory, status: 'error', message: errorText(reason, tr('대화를 불러오지 못했습니다.')) }; setHistory(current.current) } })
     void window.morse.messageActions(accountUid, chatId).then(next => { if (alive) applyActions(next) }).catch(() => {})
     return () => { alive = false }
@@ -925,8 +935,9 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     void window.morse.jumpReply(accountUid, chatId, message.id, message.version).catch(reason => controller.toast(errorText(reason, tr('원본 메시지로 이동하지 못했습니다.')), 'error'))
   }, [accountUid, chatId])
   const openMedia = useCallback((message: ChatMessage, index: number) => {
-    showMediaViewer(accountUid, chatId, message, index, message.senderId === accountUid ? tr('나') : message.senderName || dialogRef.current?.title || '')
-  }, [accountUid, chatId])
+    // #481: the viewer's «삭제» is the room's own (tdesktop OverlayWidget deleteMedia, media_view_overlay_widget.cpp:2563-2567).
+    showMediaViewer(accountUid, chatId, message, index, message.senderId === accountUid ? tr('나') : message.senderName || dialogRef.current?.title || '', removableMessage(message) ? () => { void removeMessages([message]) } : undefined)
+  }, [accountUid, chatId, removableMessage, removeMessages])
   const toggleSelected = useCallback((message: ChatMessage) => {
     if (!message.version || message.system) return
     setSelection(list => list?.includes(message.id) ? list.filter(id => id !== message.id) : [...(list ?? []), message.id])

@@ -52,9 +52,11 @@ export class MessageSearch {
     if (filter) for (const doc of kept) if (doc.name.startsWith(`${this.space.parent}/messages/`)) this.rows.set(doc.name, doc)
   }
   get sharedFilter(): SharedMediaFilter | null { return this.filter }
-  // #288: a finished shared media tab's rows, kept by the session for the next time this room's tab opens.
+  // #288: a shared media tab's rows, kept by the session for the next time this room's tab opens. #479 ⑤: also while it is still
+  // scanning — what it read is not dropped for a read under way (tdesktop Storage::SharedMedia keeps each kind's list,
+  // storage_shared_media.h:271-304); the next open draws them and scans again behind them.
   keptRows(): FirestoreDocument[] | null {
-    return this.filter && !this.closed && !this.failed && this.value.status === 'ready' && this.rows.size ? [...this.rows.values()] : null
+    return this.filter && !this.closed && !this.failed && this.rows.size ? [...this.rows.values()] : null
   }
   get snapshot(): SearchSnapshot { return { ...this.value, hits: [...this.value.hits] } }
   private match(doc: FirestoreDocument): { message: ChatMessage; hit: SearchHit } | null {

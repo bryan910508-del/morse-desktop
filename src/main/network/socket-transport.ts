@@ -5,6 +5,7 @@ import { committedReadAck, committedSendAck, floodWaitDelay, incomingMessage, No
 import { registrationDelay, registrationOutcome } from './registration-outcome'
 import { tr } from '../../shared/i18n'
 import { reachability } from './reachability'
+import { outageRetryDelay, socketTurnedAway } from './outage-retry'
 import { serverClock, serverNow } from './server-clock'
 
 export interface SessionCredentials {
@@ -212,6 +213,8 @@ export class SocketMessageTransport {
       if (!active()) return
       this.opening = false
       if (error?.message === 'timeout') connectTime(maxConnectMs)
+      // #458: Socket.IO rests after this — 4 s at most when the try did not reach the server, up to 30 s when the server turned it away.
+      socket.io.reconnectionDelayMax?.(socketTurnedAway(error) ? 30000 : outageRetryDelay(5))
       this.events.step?.('connect-error', error?.message ?? '')
       this.transition('connecting')
     })

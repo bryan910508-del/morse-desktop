@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { memo, useEffect, useRef, useState, type MouseEvent, type ReactElement } from 'react'
-import { Camera, Check, CircleAlert, Clock3, Download, File as FileIcon, Image as ImageIcon, LockKeyhole, Megaphone, MessageSquareText, MessageSquareWarning, Mic, NotebookPen, Pause, Pin, Play, X } from 'lucide-react'
+import { Camera, Check, CircleAlert, Download, File as FileIcon, Image as ImageIcon, LockKeyhole, Megaphone, MessageSquareText, MessageSquareWarning, Mic, NotebookPen, Pause, Pin, Play, X } from 'lucide-react'
 import type { ChatMessage, ReplyPreview } from '../../../shared/model'
 import { StickerVideo } from './sticker-video'
 import { learnStickerId } from './sticker-favourite'
@@ -13,6 +13,7 @@ import { decodeMemoNote } from '../../../shared/memo-note'
 import { messageKindLabel, unsupportedMessageNotice } from '../../../shared/message-kinds'
 import { bytes, duration as formatDuration, errorText, messageTime } from '../app/format'
 import { RoundCheck, Spinner } from '../ui/controls'
+import { SendingClock } from '../ui/sending-clock'
 import { pointFor } from '../ui/popup-menu'
 import { useVoiceTranscript } from './voice-transcripts'
 import { ForwardedHeader } from './forwarded-header'
@@ -550,7 +551,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
     {message.edited && !emojiOnly && <span>{tr('수정됨')}</span>}
     <time dateTime={new Date(time).toISOString()}>{messageTime(time)}</time>
     {local ? (failed ? <CircleAlert size={14} aria-label={tr('전송 실패')} /> : local.state === 'sent' ? <Check size={15} aria-label={tr('보냄')} />
-      : <Clock3 size={13} aria-label={local.state === 'uploading' ? tr('업로드 중') : tr('보내는 중')} />)
+      : <SendingClock size={13} label={local.state === 'uploading' ? tr('업로드 중') : tr('보내는 중')} />)
       : own && (read === 'read' ? <ReadMark /> : <Check size={15} aria-label={tr('보냄')} />)}
   </span>
   // A medium on its way carries the ring of its upload (B269); nothing for the server's copy.

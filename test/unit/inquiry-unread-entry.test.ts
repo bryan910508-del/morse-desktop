@@ -30,8 +30,8 @@ test('the room carries this account\'s read position, opens once at the first un
   const main = readFileSync('src/main/accounts/channel-inquiries.ts', 'utf8')
   assert.match(main, /readTill: inquiryOutboxRead\(f, uid\) \}/)
   // Review 18:1x ③: a room opened from the list's copy also says it holds its reading for the network — review 14:1x: when
-  // its entry is still being decided (decideLate).
-  assert.match(main, /\.\.\.\(late && !decideLate \? \{\} : \{ unread: inquiry\.unread, readTill: inquiry\.readTill \}\),\n\s+\.\.\.\(decideLate \? \{ entryEnd: true as const, entryHeld: 'network' as const \} : \{\}\) \}/)
+  // its entry is still being decided (decideLate). #479: started on the room's own kept copy it is 'waiting' (no network hint).
+  assert.match(main, /\.\.\.\(late && !decideLate \? \{\} : \{ unread: inquiry\.unread, readTill: inquiry\.readTill \}\),\n(?:\s+\/\/[^\n]*\n)*\s+\.\.\.\(decideLate \? \{ entryEnd: true as const, entryHeld: fromCopy \? 'waiting' as const : 'network' as const \} : \{\}\) \}/)
   // Self-review 18 F3: the room's own answer also takes a refusal's notice away once nothing is unread.
   assert.match(main, /unread: current\.unread, readTill: current\.readTill,\n[^\n]*\n\s+\.\.\.\(state\.value\.entryHeld === 'failed' && current\.unread <= 0 \? \{ entryHeld: 'other' as const \} : \{\}\) \}/)
   const panel = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')

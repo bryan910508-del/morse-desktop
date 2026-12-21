@@ -1,4 +1,4 @@
-import { comparePosition, type HistorySnapshot, type MessagePosition } from '../../../shared/model'
+import { comparePosition, compareTop, type DialogSummary, type HistorySnapshot, type MessagePosition } from '../../../shared/model'
 
 // #294 (가)-1 (review 12-17 00:3x): what this window keeps of a room it left at its bottom — the page it showed, its rows'
 // measured heights and its scroll — so the room opened again with nothing new is drawn in the frame it opens, settled, as
@@ -26,16 +26,26 @@ export function keepView(accountUid: string, chatId: string, view: KeptView): vo
 const newestOf = (history: HistorySnapshot): MessagePosition | null =>
   history.messages.reduce<MessagePosition | null>((newest, message) => !newest || comparePosition(message.position, newest) > 0 ? message.position : newest, null)
 
-// Taken once. Not when anything is unread (the room opens at its first unread), the room's newest message is not the
-// page's (something came while it was closed — B606's kept page waits for the listen), or a notice's message is to be
-// opened at (B598).
-export function takeKeptView(accountUid: string, chatId: string, owner: { unreadCount: number; top: MessagePosition | null }, entryMessage: boolean): KeptView | null {
+// Taken once. #479: a room with something unread, or whose newest message came after the page (B606), is drawn from it too,
+// marked keptStale — as tdesktop draws the History it holds in the frame it opens (history_widget.cpp:3839-3842): kept only
+// of a room left at its bottom, so what came since is right below; nothing is read from it and the entry (its first unread)
+// is decided on the first current snapshot (history-widget.tsx applyHistory). Not when a notice's message is to be
+// opened at (B598), nor a page newer than the room's newest (its newest may be gone). Nor where what was kept may be gone by now: the newest message not named (it expired, or was deleted for
+// this account alone), the history cleared, the room closed, or its messages deleting themselves — main leaves those out.
+export function takeKeptView(accountUid: string, chatId: string, room: Pick<DialogSummary, 'unreadCount' | 'top' | 'topMessageId' | 'topCleared' | 'restricted' | 'autoDeleteSeconds'> | null, entryMessage: boolean): KeptView | null {
   const key = keyOf(accountUid, chatId), view = views.get(key)
   if (!view) return null
   views.delete(key)
   const newest = newestOf(view.history)
-  if (owner.unreadCount > 0 || entryMessage || !owner.top || !newest || comparePosition(owner.top, newest) !== 0) return null
-  return { ...view, history: { ...view.history, revision: -1, kept: true, keptStale: false, focusMessageId: undefined, focusSeq: undefined, entry: undefined, unreadWait: undefined } }
+  if (!room || entryMessage || !room.topMessageId || room.topCleared || room.restricted || room.autoDeleteSeconds || !newest || compareTop(room, newest) < 0) return null
+  const stale = room.unreadCount > 0 || compareTop(room, newest) > 0
+  return { ...view, history: { ...view.history, revision: -1, kept: true, keptStale: stale, focusMessageId: undefined, focusSeq: undefined, entry: undefined, unreadWait: undefined } }
+}
+
+// A kept room drawn before main said anything of it stays while main only says it is loading: tdesktop does not empty a
+// History it shows to load it. Main's first page replaces it, and so does anything main says instead (a failure, a lost room).
+export function staysDrawn(drawn: HistorySnapshot, next: HistorySnapshot): boolean {
+  return drawn.kept === true && drawn.revision === -1 && next.status === 'loading' && !next.messages.length
 }
 
 export function forgetKeptViews(): void { views.clear() }

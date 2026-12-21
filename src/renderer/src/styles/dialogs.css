@@ -3,7 +3,13 @@
 .dialogs { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0 }
 .dialogs .top-bar { gap: 8px; padding: 0 12px 0 8px; border-bottom: 0 }
 .dialogs .search-field { flex: 1; min-width: 0 }
-.dialogs-connection { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 16px; font-size: var(--t-caption); color: var(--text-weak) }
+.dialogs-connection {
+  position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 2; display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 14px; border-radius: 19px;
+  background: var(--card-pressed); color: var(--text); box-shadow: var(--shadow-floating); font-size: var(--t-caption); font-weight: 600; pointer-events: none; animation: dialogs-connection-in .18s ease-out
+}
+.dialogs-connection.leaving { animation: dialogs-connection-out .18s ease-in forwards }
+@keyframes dialogs-connection-in { from { transform: translateY(50px); opacity: 0 } }
+@keyframes dialogs-connection-out { to { transform: translateY(50px); opacity: 0 } }
 
 .dialogs-folders { flex: none; display: flex; gap: 2px; height: 40px; padding: 0 8px; overflow-x: auto; border-bottom: 1px solid var(--divider); scrollbar-width: none }
 .dialogs-folders::-webkit-scrollbar { display: none }

@@ -59,7 +59,7 @@ const doc = (index: number): FirestoreDocument => ({
 } as unknown as FirestoreDocument)
 const dialog = {
   summary: { id: chatId, version: '1:0', kind: 'direct', title: 'peer', participantUids: [me, peer], preview: '', unreadCount: 0, markedUnread: false,
-    readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false, top: { seconds: base + 60, nanoseconds: 0, id: 'm60' } },
+    readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false, top: { seconds: base + 60, nanoseconds: 0, id: chatId }, topMessageId: 'm60' },
   cutoff: null, participantNames: { [me]: 'me', [peer]: 'peer' }, accountUid: me
 } as unknown as ReadDialog
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))

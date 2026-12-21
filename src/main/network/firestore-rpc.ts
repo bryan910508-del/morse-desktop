@@ -10,6 +10,7 @@ import { recordStoryStep } from '../platform/story-diagnostics'
 import { clientAgent } from './client-agent'
 import { recordConnectionStep, recordWatch } from '../platform/connection-diagnostics'
 import { reachability } from './reachability'
+import { connectMs, connectTimedOut, outageRetryDelay, outageRetryMs, unreached } from './outage-retry'
 import { grpcCode, grpcDelivery, serverAnswered } from './grpc-delivery'
 import { writeStoryVideoPublication, StoryVideoPublicationFailure } from './story-video-publication-write'
 import type { StoryVideoPublicationCommitRequest } from '../../shared/story-video-publication-commit'
@@ -232,6 +233,9 @@ function newClient(): FirestoreClient {
     'grpc.keepalive_time_ms': 60000,
     'grpc.keepalive_timeout_ms': 20000,
     'grpc.keepalive_permit_without_calls': 1,
+    // #458: the channel's own rest between its tries — to connect, and to look its name up — grows to 4 s and not grpc-js's 120 s (which it
+    // scatters by a fifth either way).
+    'grpc.max_reconnect_backoff_ms': outageRetryMs / 1.2,
     // 0.241.36: which Desktop calls (client-agent.ts) — grpc-js puts it before its own user agent.
     'grpc.primary_user_agent': clientAgent(),
   })
@@ -266,6 +270,9 @@ export class FirestoreReader {
   // Every watch of this reader, each with a way to rest and to listen again (pause, resume).
   private readonly watches = new Set<{ hold(): void; release(): void }>()
   private resting = false
+  // When the channel now in use was made, and the one whose connecting is watched for those waiting (wakeOnReady).
+  private madeAt = Date.now()
+  private watched: FirestoreClient | null = null
   constructor(private readonly auth: ReadCredentials) {
     this.client = newClient()
     live.add(this)
@@ -277,13 +284,56 @@ export class FirestoreReader {
     try {
       if (this.client.getChannel().getConnectivityState(false) === connectivityState.TRANSIENT_FAILURE) {
         const old = this.client
-        this.client = newClient(); old.close(); made = 1
+        this.client = newClient(); this.madeAt = Date.now(); old.close(); made = 1
       }
     } catch { /* a closed channel has nothing to wait for */ }
     const wakers = [...this.waiting]
     this.waiting.clear()
     for (const wake of wakers) wake()
     return { made, woken: wakers.length }
+  }
+  // #458: grpc-js gives a connection being made no time limit, so one begun while the line was dead holds the channel for the system's own
+  // minute or more. A listen whose channel has not connected in 8 s ends as one that could not get out, and the channel is left for a new
+  // one (session_private.cpp:37 · :1242 waitConnectedFailed) — the first of its listens makes it, the others follow. The old one closes
+  // later: a read it still holds keeps its own deadline.
+  private connecting(gaveUp: () => void): () => void {
+    const client = this.client
+    const timer = setTimeout(() => {
+      try { if (this.closed || client.getChannel().getConnectivityState(false) === connectivityState.READY) return } catch { return }
+      if (client === this.client) { this.client = newClient(); this.madeAt = Date.now(); setTimeout(() => client.close(), 35000).unref?.() }
+      reachability.lost()
+      gaveUp()
+    }, connectMs)
+    return () => clearTimeout(timer)
+  }
+  // A channel that failed keeps saying so while its own next try is under way, and that try may hang too: past 8 s it is made anew for the
+  // listen about to go. A younger one is let finish (backlog 400); nothing is under way on one that fails every call.
+  private freshen(): void {
+    if (this.closed || Date.now() - this.madeAt < connectMs) return
+    try { if (this.client.getChannel().getConnectivityState(false) !== connectivityState.TRANSIENT_FAILURE) return } catch { return }
+    const old = this.client
+    this.client = newClient(); this.madeAt = Date.now(); old.close()
+  }
+  private waitFor(wake: () => void): () => void { this.waiting.add(wake); this.wakeOnReady(); return () => { this.waiting.delete(wake) } }
+  // A listen waiting out its rest goes the moment its channel has connected, rather than up to 4 s after; the connection made says the
+  // network is there, so whatever else waits for it goes too.
+  private wakeOnReady(): void {
+    if (this.closed || !this.waiting.size || this.watched === this.client) return
+    const client = this.client
+    try {
+      const channel = client.getChannel(), from = channel.getConnectivityState(false)
+      if (from === connectivityState.READY || from === connectivityState.SHUTDOWN) return
+      this.watched = client
+      channel.watchConnectivityState(from, new Date(Date.now() + 60000), () => {
+        if (this.watched === client) this.watched = null
+        if (this.closed || client !== this.client) return
+        if (channel.getConnectivityState(false) !== connectivityState.READY) { this.wakeOnReady(); return }
+        const wakers = [...this.waiting]
+        this.waiting.clear()
+        for (const wake of wakers) wake()
+        reachability.reached('firestore')
+      })
+    } catch { if (this.watched === client) this.watched = null }
   }
   // The screen these watches serve is not seen (a hidden window): they stop listening and tell their watcher nothing,
   // so what it shows stays. Telegram Desktop keeps a channel's loaded posts and replies while its window is hidden.
@@ -1178,7 +1228,8 @@ export class FirestoreReader {
     // A resumed listen has a snapshot already on screen: while it starts, or starts again, that snapshot stays
     // (reconnecting), as it does once a target has been current. Only the first listen resumes; whatever goes wrong
     // after it starts again from nothing.
-    let generation = 0, attempt = 0, force = false, everCurrent = Boolean(resume), woken = false
+    let generation = 0, attempt = 0, outage = 0, force = false, everCurrent = Boolean(resume), woken = false
+    let connected = (): void => {}
     let seed = resume
     // Review 12-01 14:5x (user «연결 중 칸이 중간중간 뜨는데 왜그래?»): the last consistent snapshot — its resume token and the
     // documents it had — so the planned renewal below resumes from it instead of reading everything again.
@@ -1191,6 +1242,7 @@ export class FirestoreReader {
       generation++
       clearTimeout(timeout)
       clearTimeout(renewal)
+      connected()
       stream?.cancel(); stream = null
       letGo()
     }
@@ -1199,7 +1251,7 @@ export class FirestoreReader {
     let held = false
     const control = {
       hold: (): void => { held = true; clearTimeout(retry); if (waker) { this.waiting.delete(waker); waker = undefined }; stopCycle() },
-      release: (): void => { if (!held) return; held = false; attempt = 0; void run() }
+      release: (): void => { if (!held) return; held = false; attempt = 0; outage = 0; void run() }
     }
     this.watches.add(control)
     const cancel = (): void => { clearTimeout(retry); if (waker) this.waiting.delete(waker); this.watches.delete(control); stopCycle() }
@@ -1213,7 +1265,7 @@ export class FirestoreReader {
       if (bounded.aborted || this.closed) return
       if (this.resting) { control.hold(); return }
       const quiet = planned && !seed && Boolean(lastConsistent) && stream !== null
-      if (quiet) { letGo(); outgoing = stream; generation++; clearTimeout(timeout); clearTimeout(renewal); stream = null } else stopCycle()
+      if (quiet) { letGo(); outgoing = stream; generation++; clearTimeout(timeout); clearTimeout(renewal); connected(); stream = null } else stopCycle()
       const cycle = generation
       const active = (): boolean => !bounded.aborted && cycle === generation && !this.closed
       const from = seed ?? (quiet ? lastConsistent : undefined); seed = undefined
@@ -1224,9 +1276,12 @@ export class FirestoreReader {
         if (!active() || ended) return
         ended = true
         letGo()
-        const reason = failure(error)
+        const reason = failure(error), away = unreached(error)
+        // #458: what could not be reached said nothing against the snapshot it was to go on from, so the next try goes on from it — as
+        // Firestore's own clients do — and reads only what changed; anything else reads everything again, as before.
+        if (away) seed = lastConsistent ?? from; else lastConsistent = undefined
         if ((error as { code?: number } | null)?.code === status.UNAUTHENTICATED && !force) force = true
-        else if (from?.readTime && !current) {
+        else if (!away && from?.readTime && !current) {
           // B546 ②: a listen started from a query's read time that the server ends before it is current listens once
           // more from nothing — the documents stay on screen meanwhile (reconnecting) — rather than failing the reader.
           stopCycle(); events.readTimeRefused?.(reason); relisten(reason); void run(); return
@@ -1236,11 +1291,11 @@ export class FirestoreReader {
         stopCycle()
         relisten(reason)
         if (bounded.aborted || this.closed) return
-        const wait = Math.min(30000, 1000 * 2 ** Math.min(attempt++, 5)) * (0.8 + Math.random() * 0.4)
+        const wait = away ? outageRetryDelay(outage++) : Math.min(30000, 1000 * 2 ** Math.min(attempt++, 5)) * (0.8 + Math.random() * 0.4)
         recordWatch(error, wait, this.where())
         observe(error as { code?: number; details?: string } | null)
-        const wake = (): void => { if (waker === wake) waker = undefined; this.waiting.delete(wake); clearTimeout(retry); attempt = 0; woken = true; void run() }
-        waker = wake; this.waiting.add(wake)
+        const wake = (): void => { if (waker === wake) waker = undefined; this.waiting.delete(wake); clearTimeout(retry); attempt = 0; outage = 0; woken = true; void run() }
+        waker = wake; this.waitFor(wake)
         retry = setTimeout(() => { if (waker === wake) waker = undefined; this.waiting.delete(wake); void run() }, wait)
       }
       try {
@@ -1250,7 +1305,9 @@ export class FirestoreReader {
         const lifetime = authorization.expiresAt - serverNow() - 30000
         if (lifetime < 1000) throw new ReadFailure('permission')
         const renewAfter = Math.min(lifetime, 45 * 60000)
+        this.freshen()
         stream = this.client.listen(metadata(authorization), { deadline: new Date(Date.now() + renewAfter + 30000) })
+        connected = this.connecting(() => end(new ReadFailure('network', connectTimedOut)))
         renewal = setTimeout(() => { void run(true) }, renewAfter)
         const currentStream = stream
         timeout = setTimeout(() => end(new ReadFailure('network')), 45000)
@@ -1299,10 +1356,10 @@ export class FirestoreReader {
                 if (!active()) return
                 letGo()
                 if (change.resumeToken) lastConsistent = { token: change.resumeToken as WatchResumeToken, documents: new Map(received) }
-                if (attempt || woken) recordWatch(null, undefined, this.where())
+                if (attempt || outage || woken) recordWatch(null, undefined, this.where())
                 woken = false
                 reachability.reached('firestore')
-                attempt = 0; force = false; everCurrent = true; events.state('ready')
+                attempt = 0; outage = 0; force = false; everCurrent = true; events.state('ready')
                 if (active() && change.resumeToken) events.resumeToken?.(change.resumeToken as WatchResumeToken)
               }
             }
@@ -1327,12 +1384,14 @@ export class FirestoreReader {
         const lifetime = authorization.expiresAt - serverNow() - 30000
         if (lifetime < 1000) throw new ReadFailure('permission')
         const renewAfter = Math.min(lifetime, 45 * 60000)
+        this.freshen()
         return { stream: this.client.listen(metadata(authorization), { deadline: new Date(Date.now() + renewAfter + 30000) }), renewAfter }
       },
       closed: () => this.closed,
       resting: () => this.resting,
       register: control => { this.watches.add(control); return () => { this.watches.delete(control) } },
-      waitFor: wake => { this.waiting.add(wake); return () => { this.waiting.delete(wake) } },
+      waitFor: wake => this.waitFor(wake),
+      connecting: gaveUp => this.connecting(gaveUp),
       failure,
       observe: error => observe(error as { code?: number; details?: string } | null),
       where: () => this.where(),

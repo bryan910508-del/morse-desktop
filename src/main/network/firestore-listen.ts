@@ -3,6 +3,7 @@ import { database, document, ReadFailure, type FirestoreDocument, type WireObjec
 import { object } from '../../shared/validation'
 import { recordWatch } from '../platform/connection-diagnostics'
 import { reachability } from './reachability'
+import { connectTimedOut, outageRetryDelay, unreached } from './outage-retry'
 import type { WatchEvents, WatchResumeToken } from './firestore-rpc'
 
 // What a FirestoreReader lends the targets of one Listen stream: its channel and sign-in, and its rest, wake-up and
@@ -14,6 +15,7 @@ export interface ListenHost {
   resting(): boolean
   register(control: { hold(): void; release(): void }): () => void
   waitFor(wake: () => void): () => void
+  connecting(gaveUp: () => void): () => void
   failure(error: unknown): ReadFailure
   observe(error: unknown): void
   where(): string
@@ -64,6 +66,9 @@ export class ListenTargets {
   private stream: ClientDuplexStream<WireObject, WireObject> | null = null
   private generation = 0
   private attempt = 0
+  // Tries in a row that did not reach the server (#458): their rest is at most 4 s, the server's own refusals' up to 30 s.
+  private outage = 0
+  private connected: () => void = () => {}
   private force = false
   private woken = false
   private held = false
@@ -119,7 +124,7 @@ export class ListenTargets {
 
   private hold(): void { this.held = true; this.cancelRetry(); this.stopCycle() }
 
-  private release(): void { if (!this.held) return; this.held = false; this.attempt = 0; void this.run() }
+  private release(): void { if (!this.held) return; this.held = false; this.attempt = 0; this.outage = 0; void this.run() }
 
   private cancelRetry(): void {
     clearTimeout(this.retry); this.retry = undefined
@@ -128,7 +133,7 @@ export class ListenTargets {
 
   private stopCycle(): void {
     this.generation++
-    clearTimeout(this.renewal)
+    clearTimeout(this.renewal); this.connected()
     this.stream?.cancel(); this.stream = null
     for (const target of this.targets) {
       this.byId.delete(target.id); target.sent = false
@@ -211,6 +216,7 @@ export class ListenTargets {
       const { stream, renewAfter } = await this.host.open(this.signal, this.force)
       if (!active()) { stream.cancel(); return }
       this.stream = stream
+      this.connected = this.host.connecting(() => end(new ReadFailure('network', connectTimedOut)))
       this.renewal = setTimeout(() => { void this.run() }, renewAfter)
       stream.on('data', (raw: WireObject) => { if (active() && !ended) { try { this.data(raw) } catch (error) { end(error instanceof ReadFailure ? error : new ReadFailure('data')) } } })
       stream.on('error', end)
@@ -234,10 +240,10 @@ export class ListenTargets {
     this.stopCycle()
     for (const target of this.targets) this.relisten(target, reason)
     if (this.signal.aborted || this.host.closed() || !this.targets.size) return
-    const wait = backoff(this.attempt++)
+    const wait = unreached(error) ? outageRetryDelay(this.outage++) : backoff(this.attempt++)
     recordWatch(error, wait, this.host.where())
     this.host.observe(error)
-    const wake = (): void => { this.cancelRetry(); this.attempt = 0; this.woken = true; void this.run() }
+    const wake = (): void => { this.cancelRetry(); this.attempt = 0; this.outage = 0; this.woken = true; void this.run() }
     this.unwait = this.host.waitFor(wake)
     this.retry = setTimeout(() => { this.unwait?.(); this.unwait = undefined; this.retry = undefined; void this.run() }, wait)
   }
@@ -317,10 +323,10 @@ export class ListenTargets {
     if (target.received.size > target.maxDocuments) { this.fail(target, new ReadFailure('data')); return }
     if (target.dirty) { target.dirty = false; target.events.snapshot(new Map(target.received)) }
     if (!this.targets.has(target)) return
-    if (this.attempt || this.woken) recordWatch(null, undefined, this.host.where())
+    if (this.attempt || this.outage || this.woken) recordWatch(null, undefined, this.host.where())
     this.woken = false
     reachability.reached('firestore')
-    this.attempt = 0; this.force = false
+    this.attempt = 0; this.outage = 0; this.force = false
     target.attempt = 0; target.everCurrent = true
     target.events.state('ready')
     if (token && this.targets.has(target)) { target.token = token; target.events.resumeToken?.(token) }

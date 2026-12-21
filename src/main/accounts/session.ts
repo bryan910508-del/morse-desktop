@@ -796,6 +796,9 @@ export class AccountSession {
       { count: inquiryId => this.hiddenMessages.count(inquiryQueueChatId(inquiryId)), has: (inquiryId, messageId) => this.hiddenMessages.has(inquiryQueueChatId(inquiryId), messageId) })
     // B484: a room the lists no longer hold and the server says is gone takes what this device was still sending into it.
     this.inquiryRows.listed = (ids, exists) => { if (!this.closed && !this.locked) void this.inquirySends.forgetGoneRooms(ids, exists).catch(() => {}) }
+    // #479: the channel's inquiry list is drawn from the owner rooms the chat list already listens to, and follows them.
+    this.channelInquiries.ownerRooms = () => this.inquiryRows.ownerRooms()
+    this.inquiryRows.ownerRowsChanged = () => this.channelInquiries.ownerRoomsChanged()
     this.folders = new ChatFolderWatch(profile.uid, credentials, connected, () => { if (!this.closed) events.changed() })
     // B515: a join request approved meanwhile, told as the phones' channelJoinApproved push (channel-join-approvals.ts).
     this.joinApprovals = new ChannelJoinApprovals(profile.uid, credentials, connected, { ...events.notifications, open: channelId => events.notifications.openChannel(channelId) })
@@ -1731,6 +1734,8 @@ export class AccountSession {
     this.entryWait.drop()
     if (this.selected) this.clearHistory()
     this.keptHistories.clear()
+    // #479: the notes list kept while the notes tab is away, and the inquiry rooms kept, go with the account leaving the window.
+    this.spaceNotes.pause(); this.channelInquiries.forgetKept()
   }
   // B184d: the window says where the room was left (null at its bottom); kept beside the chat's kept history.
   closeHistory(chatId: string, place: LeftPlace | null = null): void { this.leavePlace(chatId, place); if (this.selected?.dialog.summary.id === chatId) this.clearHistory(); this.delivery.forget(chatId); this.actions.forget(chatId); this.relistUnwritten() }
@@ -1863,9 +1868,14 @@ export class AccountSession {
     // A new entry takes the place of one waiting for the network.
     this.entryWait.drop()
     try {
+      // #479: the first unread is looked for while the room's first page is still on its way, not after it — tdesktop asks
+      // around the read position in its first request (firstLoadMessages, history_widget.cpp:5303-5325). The jump waits
+      // for the live page as before.
+      const early = history.unreadTarget(cursor, this.profile.uid)
+      early.catch(() => {})
       await liveOrLater(history)
       if (this.selected !== history) { done('left'); throw new Error(tr('대화를 다시 선택해 주세요.')) }
-      const target = await history.unreadTarget(cursor, this.profile.uid)
+      const target = await early
       if (this.selected !== history) { done('left'); throw new Error(tr('대화를 다시 선택해 주세요.')) }
       // B606 #3 (review 19:3x ②, as an inquiry room's P2): no first unread in the pages after the read position — this
       // account's own messages fill them, which a send does not move the read position past (the server, talky
@@ -2615,7 +2625,7 @@ export class AccountSession {
     const kind = this.stickerLibrary.kindOf(stickerId)
     if (!kind) throw new Error(tr('스티커를 찾지 못했습니다. 보관함을 확인해 주세요.'))
     const draw = { url: stickerLibraryURL(stickerId), video: kind === 'mp4' }
-    if (await this.stickerLibrary.route(stickerId) === 'reference') return this.drawingSticker(request.messageId, draw, () => this.channelInquiries.sendStickerReference(request, { id: stickerId, kind }))
+    if (await this.stickerLibrary.route(stickerId, true) === 'reference') return this.drawingSticker(request.messageId, draw, () => this.channelInquiries.sendStickerReference(request, { id: stickerId, kind }))
     const bytes = await this.stickerLibrary.bytes({ id: stickerId, kind })
     return this.drawingSticker(request.messageId, draw, () => this.channelInquiries.sendSticker(request, { extension: kind, bytes }))
   }
@@ -2642,7 +2652,7 @@ export class AccountSession {
     const kind = this.stickerLibrary.kindOf(stickerId)
     if (!kind) throw new Error(tr('스티커를 찾지 못했습니다. 보관함을 확인해 주세요.'))
     const draw = { url: stickerLibraryURL(stickerId), video: kind === 'mp4' }
-    if (await this.stickerLibrary.route(stickerId) === 'reference') {
+    if (await this.stickerLibrary.route(stickerId, true) === 'reference') {
       return this.drawingSticker(id, draw, () => this.sendStickerReference(chatId, id, { id: stickerId, kind }, reply))
     }
     const data = await this.stickerLibrary.bytes({ id: stickerId, kind })

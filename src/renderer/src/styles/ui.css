@@ -84,3 +84,11 @@
 .profile-share-qr small { font-size: 13px; color: var(--text-weak) }
 .profile-share-link { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border-radius: 12px; background: var(--card); color: var(--accent) }
 .profile-share-link span { flex: 1; min-width: 0; font-size: 13px; color: var(--text); text-align: left }
+
+/* #457: the clock of what is on its way. The frame and its long hand turn once in 6 s, the other hand once a second, by transform alone. */
+.sending-clock { position: relative; flex: none; display: inline-block; vertical-align: middle }
+.sending-clock::before, .sending-clock::after { content: ''; position: absolute; box-sizing: border-box }
+.sending-clock::before { inset: 0; border: 1px solid currentColor; border-radius: 50%; background: linear-gradient(currentColor, currentColor) 50% 18% / 1px 36% no-repeat; animation: sending-clock 6s steps(48) infinite; animation-delay: var(--clock-at, 0ms) }
+.sending-clock::after { left: 50%; top: calc(50% - .5px); width: 36%; height: 1px; background: currentColor; transform-origin: 0 50%; animation: sending-clock 1s steps(8) infinite; animation-delay: var(--clock-at, 0ms) }
+@keyframes sending-clock { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .sending-clock::before, .sending-clock::after { animation: none !important } }

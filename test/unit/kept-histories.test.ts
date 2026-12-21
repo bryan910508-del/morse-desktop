@@ -56,7 +56,8 @@ test('a chat opened again shows what it had at once and listens from its resume 
   assert.ok(asked.includes('"messages"'), 'kept by the history query')
   assert.equal(String(watched[0]!.resume?.token), 't1')
   assert.deepEqual([...watched[0]!.resume!.documents.keys()].map(name => name.split('/').at(-1)), ['m2', 'm1'])
-  assert.equal(history.keep(), null, 'nothing to keep until the server confirmed a snapshot with its token')
+  // #294 (가)-1 (12-19): left before the server answers, it is kept again as it was — its page with the token of that page.
+  assert.deepEqual([history.keep()?.documents.map(doc => doc.name), String(history.keep()?.token)], [old.map(doc => doc.name), 't1'])
   watched[0]!.events.snapshot(new Map([...old, message('m3', 30)].map(doc => [doc.name, doc])))
   watched[0]!.events.state('ready')
   watched[0]!.events.resumeToken!(Buffer.from('t2'))

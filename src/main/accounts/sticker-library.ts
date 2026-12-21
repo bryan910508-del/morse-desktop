@@ -23,6 +23,7 @@ export interface LegacyStickers {
 }
 type Call = (name: string, data: Record<string, unknown>) => Promise<Record<string, unknown>>
 
+// D2 ⑥: how long a sticker's send waits for its registry entry before it goes by its bytes.
 export class StickerLibrary {
   private prefs: StickerPrefs | null = null
   private reader: FirestoreReader | null = null
@@ -63,6 +64,8 @@ export class StickerLibrary {
   }
   private start(): void {
     clearTimeout(this.retry)
+    // D2 ⑥: the reference switch is read as the library starts, so the first sticker sent finds it read.
+    void this.referenceSendOn()
     const generation = ++this.generation, current = (): boolean => !this.closed && generation === this.generation
     let reader: FirestoreReader
     try { reader = new FirestoreReader(this.auth); this.reader = reader } catch { this.later(); return }
@@ -86,8 +89,18 @@ export class StickerLibrary {
 
   // sticker_reference_send (B195): read as two_step is — app_config and this account's featureAccess together — and kept a
   // minute; a read that fails counts as off (the bytes go, as before the reference).
+  // D2 ⑥ (review 12-14 05:06): a read older than a minute still answers at once and the new read goes on behind it, so
+  // a sticker's bubble never waits for it (tdesktop draws the local message before anything is asked, api_sending.cpp:284).
   async referenceSendOn(): Promise<boolean> {
-    if (this.switchRead && Date.now() - this.switchRead.at < 60000) return this.switchRead.on
+    if (this.switchRead) {
+      if (Date.now() - this.switchRead.at >= 60000) this.switchReading ??= this.readSwitch().finally(() => { this.switchReading = null })
+      return this.switchRead.on
+    }
+    this.switchReading ??= this.readSwitch().finally(() => { this.switchReading = null })
+    return this.switchReading
+  }
+  private switchReading: Promise<boolean> | null = null
+  private async readSwitch(): Promise<boolean> {
     const reader = new FirestoreReader(this.auth), signal = AbortSignal.any([this.auth.signal, AbortSignal.timeout(15000)])
     try {
       const [config, access] = await Promise.all([
@@ -101,8 +114,18 @@ export class StickerLibrary {
   // The server said the switch is off (STICKER_REFERENCE_OFF): believed until the next read.
   referenceSendRefused(): void { this.switchRead = { on: false, at: Date.now() } }
   // How a sticker goes: by reference only with the switch on and a copy registered, else by its bytes.
-  async route(id: string): Promise<'reference' | 'bytes'> {
-    return stickerSendRoute(await this.referenceSendOn().catch(() => false), Boolean(await this.file(id).catch(() => null)))
+  // D2 ⑥: off, the bytes go and the entry is not read; a favourite or a recent (listed) names a registered copy (the lists
+  // hold only registered documents) and goes without reading it — a refused one goes by its bytes after (B246).
+  async route(id: string, listed = false): Promise<'reference' | 'bytes'> {
+    // #479 ⑦: decided from what is known now, never waited for — tdesktop draws the local message first and settles how it
+    // goes after (api_sending.cpp:286-299, then :328-371). The switch never read counts as on, an entry not known yet as
+    // registered; both reads go on behind. A wrong guess is refused by the server with nothing written (STICKER_NOT_FOUND ·
+    // STICKER_REFERENCE_OFF) and the same message goes again by its bytes under the same id (B246, as tdesktop sends a
+    // refused file reference again, :356-365). Only a switch known off goes by the bytes at once.
+    void this.referenceSendOn().catch(() => false)
+    if (this.switchRead && !this.switchRead.on) return 'bytes'
+    if (!listed && !this.files.has(id)) void this.file(id).catch(() => null)
+    return stickerSendRoute(true, true)
   }
   // The registry entry of a sticker: whether the server holds a copy to send by reference (B195) and its address.
   async file(id: string): Promise<StickerFile | null> {

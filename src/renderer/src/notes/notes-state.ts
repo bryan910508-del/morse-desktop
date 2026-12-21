@@ -49,10 +49,11 @@ export function closeNotesList(accountUid: string): void {
   void window.morse.closeSpaceNotes(accountUid, current.requestId).catch(() => {})
 }
 
-// Notes are read per request, so a change is followed by a fresh list.
+// A change is followed by the list under a new request: the kept first page (#479), whose listen brings the change.
 export async function reloadNotes(accountUid: string, select?: string): Promise<void> {
   const requestId = await openNotesList(accountUid)
   if (!select) return
-  const state = await waitFor(() => { const value = desktop.value?.spaceNotes; return value?.requestId === requestId && value.status !== 'loading' && value.status !== 'idle' ? value : null }, 10000).catch(() => null)
+  // #479: the list may be the kept one, already ready — wait for the note itself to come into it (its listen brings it).
+  const state = await waitFor(() => { const value = desktop.value?.spaceNotes; return value?.requestId === requestId && (select ? value.rows.some(row => row.id === select) : value.status !== 'loading' && value.status !== 'idle') ? value : null }, 10000).catch(() => null)
   if (state?.rows.some(row => row.id === select)) controller.openNote(select)
 }

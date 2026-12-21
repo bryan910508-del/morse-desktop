@@ -64,11 +64,17 @@ function rig(session: () => [number, object] = () => [200, { result: { sessionId
 }
 const until = async (done: () => boolean, ms = 3000) => { const end = Date.now() + ms; while (!done() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10)) }
 
-test('a socket that never connects: the account opens at once, says it is connecting, and its sender is ready', async () => {
+test('a socket that never connects: the account opens at once, says it is connecting, and its sender is ready', async t => {
   const { controller, opened, states, sockets } = rig()
-  const started = Date.now()
-  await controller.restore()
-  assert.ok(Date.now() - started < 5000, 'no 45 s wait for a registration')
+  // Review 12-14 04:5x ② (prevention, no failure on record): «no 45 s wait» is shown by timers that never run — the open
+  // settles while its reads go on as they do, and no timer is let fire — not by this Mac's clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let done = false, failure: unknown = null
+  void controller.restore().then(() => { done = true }, (error: unknown) => { failure = error; done = true })
+  for (let turn = 0; turn < 200_000 && !done; turn++) await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.reset()
+  if (failure) throw failure
+  assert.ok(done, 'no 45 s wait for a registration: opened with no timer fired')
   assert.equal(controller.connected, true)
   assert.equal(controller.snapshot.phase, 'signed-in')
   assert.equal(opened.length, 1)

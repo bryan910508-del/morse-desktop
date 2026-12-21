@@ -2,7 +2,7 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { memo, useEffect, useMemo, useRef, type CSSProperties, type KeyboardEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Archive, ArchiveRestore, ArrowLeft, ArrowUpDown, Bell, BellOff, CircleAlert, Clock3, FolderPlus, Lock, LogOut, Mail, MailOpen, Megaphone, Menu, Pencil, Pin, PinOff, Search, StickyNote, Trash2, Users, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, ArrowUpDown, Bell, BellOff, CircleAlert, FolderPlus, Lock, LogOut, Mail, MailOpen, Megaphone, Menu, Pencil, Pin, PinOff, Search, StickyNote, Trash2, Users, X } from 'lucide-react'
 import type { ContactSummary } from '../../../shared/contacts'
 import { folderContains, folderTitle, type ChatFolder } from '../../../shared/chat-folders'
 import type { DialogSummary } from '../../../shared/model'
@@ -21,6 +21,7 @@ import { dialogTime, errorText, positionTime, unreadCounterText } from '../app/f
 import { setChatFlag } from '../app/chat-flags'
 import { Avatar, PeerAvatar } from '../ui/avatar'
 import { Spinner } from '../ui/controls'
+import { SendingClock } from '../ui/sending-clock'
 import { Box, confirmBox } from '../ui/layers'
 import { DeleteChoice } from '../ui/delete-choice'
 import { trackWrite } from '../app/drafts'
@@ -40,6 +41,7 @@ import { StoriesRow, useStoryBar } from '../stories/stories-row'
 import { archiveLine, publishArchiveLine, setArchiveInMainMenu, useArchiveInMainMenu } from './archive-placement'
 import { tr } from '../../../shared/i18n'
 import { linkLabel, useShownConnection } from '../app/connection'
+import { ConnectionBar, connectionBarRoom } from './connection-bar'
 import { useListTyping } from '../app/typing'
 import { peerSearchWords, peopleWithoutRows, type NoChatPerson, type UnlistedDirect } from '../../../shared/dialog-search'
 import { openContactChat } from '../app/contacts'
@@ -135,7 +137,7 @@ function InquiryDialogRow({ accountUid, inquiry, style, index, onMenu }: { accou
 // (.dialog-row-end), so the room left over sits between the name and the mark, as tdesktop paints the send state at the
 // end of the name's rectangle once the date's width is taken off (dialogs_layout.cpp:825-863).
 function RowStateMark({ state }: { state: RowSendState }) {
-  if (state === 'sending') return <Clock3 size={12} className="dialog-row-sending" aria-label={tr('보내는 중')} />
+  if (state === 'sending') return <SendingClock size={12} className="dialog-row-sending" label={tr('보내는 중')} />
   if (state === 'failed') return <CircleAlert size={14} className="dialog-row-failed" aria-label={tr('보내지 못한 메시지가 있습니다')} />
   return null
 }
@@ -189,7 +191,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   const dialogs = useDesktop(snapshot => snapshot?.dialogs ?? noDialogs)
   const status = useDesktop(snapshot => snapshot?.dialogStatus ?? 'loading')
   const message = useDesktop(snapshot => snapshot?.dialogMessage ?? '')
-  const shownConnection = useShownConnection()
+  const shownConnection = useShownConnection('ready')
   // A room whose pair already has a dialog is that dialog (PendingDirect.supersededBy): it is not a row.
   const pendingRooms = useDesktop(snapshot => snapshot?.pendingDirects ?? noPending)
   const pending = useMemo(() => pendingRooms.filter(item => !item.supersededBy), [pendingRooms])
@@ -367,7 +369,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     void setPinOrder(accountUid, chats)
   }
   const { drag, onPointerDown, rowStyle } = usePinnedDrag({ scroll, range: pinnedRange, size: rowHeight, enabled: draggable, onDrop: dropPinned })
-  const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => rowHeight, overscan: 10, getItemKey: index => rowKey(rows[index]!) })
+  const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => rowHeight, overscan: 10, paddingEnd: connectionBarRoom, scrollPaddingEnd: connectionBarRoom, getItemKey: index => rowKey(rows[index]!) })
 
   // iOS gives an inquiry row the same swipe actions a chat row has, all kept on the device that set them
   // (ChatListView+Table.inquirySwipeContext → ChatListLocalStateStore); a desktop keeps them behind the
@@ -549,7 +551,6 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       </label>
       {lockEnabled && !query && <button className="icon-button" aria-label={tr('앱 잠그기')} title={tr('앱 잠그기')} onClick={() => { void window.morse.appLock.lock() }}><Lock size={20} /></button>}
     </div>
-    {connectionLabel && <div className="dialogs-connection" role="status">{shownConnection !== 'waiting-network' && <Spinner size={12} />}{connectionLabel}</div>}
     {!query && !archived && <StoriesRow bar={storyBar} />}
     {!query && archived && <StoriesRow bar={storyBar} kind="archive" />}
     {!query && !archived && <div className="dialogs-folders" role="tablist" aria-label={tr('대화 폴더')}>
@@ -609,6 +610,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
           })}
         </div>}
     </div>
+    <ConnectionBar label={connectionLabel} />
   </div>
 }
 

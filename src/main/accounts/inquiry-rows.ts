@@ -121,6 +121,8 @@ export class InquiryRows {
   // B484: told the rooms both lists hold once each has answered in this run, with a way to ask whether a room is there.
   listed: ((ids: ReadonlySet<string>, exists: (inquiryId: string) => Promise<boolean>) => void) | null = null
   private answered = { subscriber: false, owner: false }
+  // #479: told when the owner's rooms change, for the channel's inquiry list that is drawn from them (channel-inquiries.ts ownerRooms).
+  ownerRowsChanged: (() => void) | null = null
 
   constructor(private readonly uid: string, private readonly auth: ReadCredentials,
     private readonly allowed: () => void, private readonly changed: () => void,
@@ -152,6 +154,7 @@ export class InquiryRows {
           try { this.noticed(this.notices()) } catch { /* A banner is never worth losing the list over. */ }
           this.answered[side] = true
           this.tellListed(reader)
+          if (side === 'owner') try { this.ownerRowsChanged?.() } catch { /* The list is told again with the next answer. */ }
           this.changed()
         },
         // A dropped listener leaves the rows that are already on screen; the next snapshot replaces them.
@@ -269,6 +272,8 @@ export class InquiryRows {
   }
   // Review 18:1x ③: the room document the list holds (as a subscriber or as an owner), for a room whose own read met no
   // network; it may be behind the room, so what it says of reading is not used (channel-inquiries.ts startThread).
+  // #479: every room this account owns as the list last heard it, or null before its first answer.
+  ownerRooms(): FirestoreDocument[] | null { return this.closed || !this.answered.owner ? null : [...this.owner.values()] }
   room(inquiryId: string): FirestoreDocument | null {
     const name = `${documents}/channelInquiries/${inquiryId}`
     return this.subscriber.get(name) ?? this.owner.get(name) ?? null

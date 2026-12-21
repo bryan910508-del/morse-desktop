@@ -78,13 +78,17 @@ test('bytes that are not what the description says, or a description of another 
   try { await assert.rejects(read(), /Story photo changed during download/) } finally { net.restore() }
 })
 
-test('a metadata read that fails stops the bytes still on their way, and says why', async () => {
+test('a metadata read that fails stops the bytes still on their way, and says why', async t => {
+  // Review 12-14 04:5x ② (prevention, no failure on record): «did not wait for the bytes» is shown by timers that never
+  // run (the bytes come after a timer), not by this Mac's clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const net = server(carried({ 'x-goog-hash': null }), { status: 403 })
   try {
-    const started = Date.now()
-    await assert.rejects(read(), /Invalid Story photo response/)
+    let outcome: unknown = 'pending'
+    void read().then(() => { outcome = 'read' }, (error: unknown) => { outcome = error })
+    for (let turn = 0; turn < 100 && outcome === 'pending'; turn++) await new Promise(resolve => setImmediate(resolve))
+    assert.ok(outcome instanceof Error && /Invalid Story photo response/.test(outcome.message), `refused with no time passing (${String(outcome)})`)
     assert.ok(net.log.includes('media stopped'), 'the bytes were stopped')
-    assert.ok(Date.now() - started < 2000)
   } finally { net.restore() }
 })
 

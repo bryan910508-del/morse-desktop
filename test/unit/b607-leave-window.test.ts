@@ -24,7 +24,8 @@ test('switching accounts has the leaving account leave the window; the one that 
 
 test('leaving the window drops the waiting entry, closes the open chat and forgets what it kept', () => {
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /leaveWindow\(\): void \{\n\s+this\.entryWait\.drop\(\)\n\s+if \(this\.selected\) this\.clearHistory\(\)\n\s+this\.keptHistories\.clear\(\)\n\s+\}/)
+  assert.match(session, /leaveWindow\(\): void \{\n\s+this\.entryWait\.drop\(\)\n\s+if \(this\.selected\) this\.clearHistory\(\)\n\s+this\.keptHistories\.clear\(\)\n(?:\s+\/\/[^\n]*\n)*(?:\s+this\.spaceNotes\.pause\(\)[^\n]*\n)?\s+\}/)
+  // #479: the notes list kept while its tab is away (space-notes.ts dismiss) closes here too.
   // clearHistory is the close of a chat left in the ordinary way: selected goes to null.
   const clear = session.slice(session.indexOf('  private clearHistory('), session.indexOf('  private clearVisible('))
   assert.match(clear, /this\.selected = null/)

@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useViewerWindow } from './viewer-window'
 import { ViewerFullScreenButton } from './viewer-full-screen-button'
-import { ChevronLeft, ChevronRight, Copy, Download, File as FileIcon, Forward, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Copy, Download, File as FileIcon, FolderOpen, Forward, MessageSquare, Trash2, X } from 'lucide-react'
 import type { ChatMessage } from '../../../shared/model'
 import type { MediaReady } from '../../../shared/media'
 import { positionMilliseconds } from '../../../shared/model'
@@ -16,9 +16,12 @@ import { ZoomImage, type ZoomImageHandle } from './zoom-image'
 import { tr } from '../../../shared/i18n'
 import { canForwardMessage } from '../../../shared/forward'
 import { showShareBox } from '../boxes/share-box'
+import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
+import { fileReady } from '../history/file-states'
+import { viewerMenuItems, viewerMenuLabel, type ViewerMenuItem } from './viewer-menu'
 
 // Media::View::OverlayWidget: full-window viewer with save and album paging.
-function MediaViewer({ accountUid, chatId, message, initialIndex, senderName, close }: { accountUid: string; chatId: string; message: ChatMessage; initialIndex: number; senderName: string; close(): void }) {
+function MediaViewer({ accountUid, chatId, message, initialIndex, senderName, close, remove }: { accountUid: string; chatId: string; message: ChatMessage; initialIndex: number; senderName: string; close(): void; remove?: () => void }) {
   const available = (message.attachments ?? []).filter(item => item.available)
   // Backlog #80: a protected room's caption is not copied here either (shared/copy-protection.ts).
   const copyProtected = useDesktop(snapshot => dialogById(snapshot, chatId)?.contentProtected === true)
@@ -75,7 +78,28 @@ function MediaViewer({ accountUid, chatId, message, initialIndex, senderName, cl
     else void copyImage(ready.url)
   }
   const percent = progress.total ? Math.round(100 * progress.loaded / Math.max(1, progress.total)) : null
+  // #481: tdesktop's viewer menu (OverlayWidget::fillContextMenuActions, media_view_overlay_widget.cpp:2249), on a right-click.
+  function openMenu(event: { preventDefault(): void; clientX: number; clientY: number }): void {
+    event.preventDefault()
+    const shown = ready?.requestId === requestId ? ready : null
+    const presentation = shown?.presentation ?? null
+    const items = viewerMenuItems({ confirmed: message.serverConfirmed === true, presentation, ready: Boolean(shown), copyProtected,
+      forwardable: canForwardMessage(message, copyProtected), removable: Boolean(remove), fileHere: message.kind === 'file' && fileReady(chatId, message.id, index) })
+    const act: Record<ViewerMenuItem, () => void> = {
+      chat: () => { close(); controller.openChatAt(accountUid, chatId, message.id) },
+      folder: () => { void window.morse.showFileInFolder(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index })
+        .catch(reason => controller.toast(errorText(reason, tr('파일을 열지 못했습니다.')), 'error')) },
+      copy: () => copy(),
+      forward: () => { close(); showShareBox(accountUid, [message]) },
+      delete: () => { close(); remove?.() },
+      save: () => { void save() },
+    }
+    const icons: Record<ViewerMenuItem, ReactNode> = { chat: <MessageSquare size={18} />, folder: <FolderOpen size={18} />, copy: <Copy size={18} />, forward: <Forward size={18} />, delete: <Trash2 size={18} />, save: <Download size={18} /> }
+    const entries: MenuEntry[] = items.map(item => ({ label: viewerMenuLabel(item, presentation), icon: icons[item], danger: item === 'delete', onSelect: act[item] }))
+    popupMenu.open(pointFor(event), entries)
+  }
   return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}`} data-copy-protected={copyProtected || undefined} role="dialog" aria-modal="true" aria-label={tr('첨부 보기')} tabIndex={-1} data-autofocus
+    onContextMenu={openMenu}
     onKeyDown={event => {
       if (leaveFullScreenOnEscape(event.key)) { event.preventDefault(); event.stopPropagation(); return }
       if (zoom.current?.key(event)) return
@@ -114,6 +138,6 @@ function MediaViewer({ accountUid, chatId, message, initialIndex, senderName, cl
   </div>
 }
 
-export function showMediaViewer(accountUid: string, chatId: string, message: ChatMessage, index: number, senderName: string): void {
-  controller.showLayer(close => <MediaViewer accountUid={accountUid} chatId={chatId} message={message} initialIndex={index} senderName={senderName} close={close} />)
+export function showMediaViewer(accountUid: string, chatId: string, message: ChatMessage, index: number, senderName: string, remove?: () => void): void {
+  controller.showLayer(close => <MediaViewer accountUid={accountUid} chatId={chatId} message={message} initialIndex={index} senderName={senderName} close={close} remove={remove} />)
 }

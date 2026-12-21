@@ -65,10 +65,10 @@ test('R3 덧 an inquiry room\'s read around: UNKNOWN is held and said; RESOURCE_
 // by itself; the room says it could not be opened (status 'error'). An UNAVAILABLE takes the list's copy as before.
 test('R3 덧 the room document\'s read: UNKNOWN is the notice, UNAVAILABLE opens from the list\'s copy', async () => {
   for (const [reason, late] of [['UNKNOWN', false], ['UNAVAILABLE', true]] as const) {
-    const watches: Array<{ target: { query?: { parent?: string } } }> = []
+    const watches: Array<{ target: { query?: { parent?: string } }; stopped?: boolean }> = []
     const reader = {
       getDocument: async () => { throw new ReadFailure('network', reason) },
-      watch: (target: { query?: { parent?: string } }) => { watches.push({ target }); return () => {} },
+      watch: (target: { query?: { parent?: string } }) => { const watch: { target: { query?: { parent?: string } }; stopped?: boolean } = { target }; watches.push(watch); return () => { watch.stopped = true } },
       query: async () => [],
       close: () => {},
     }
@@ -80,7 +80,8 @@ test('R3 덧 the room document\'s read: UNKNOWN is the notice, UNAVAILABLE opens
     for (let turn = 0; turn < 12; turn++) await new Promise(resolve => setImmediate(resolve))
     const value = inquiries.snapshot!.thread! as unknown as { status: string; entryHeld?: string }
     if (late) { assert.equal(value.entryHeld, 'network', reason); assert.ok(watches.some(watch => watch.target.query?.parent === room)) }
-    else { assert.equal(value.status, 'error', reason); assert.equal(watches.length, 0, 'nothing listened') }
+    // #479: the messages listen starts with the room's read; a refusal ends it with the read — nothing is left listening.
+    else { assert.equal(value.status, 'error', reason); assert.ok(watches.every(watch => watch.stopped), 'nothing left listening') }
     inquiries.close()
   }
 })

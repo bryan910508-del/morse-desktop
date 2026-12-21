@@ -48,7 +48,18 @@ export class SpaceNotesReader {
   }
   private publish(): void { this.pin.prune(); if (!this.closed) this.changed() }
   pause(): void { const owner = this.owner; this.owner = null; owner?.abort.abort(); owner?.reader.close(); if (owner) this.pin.dismiss(owner.requestId); else this.pin.pause(); this.remoteDocs.clear(); this.notes.clear(); this.selectedId = null; this.value = empty(); this.publish() }
-  dismiss(requestId: string): void { if (this.owner?.requestId === requestId) this.pause() }
+  // #479: the first page stays live when the notes tab is left (its rows and listen), as tdesktop's lists live in Data::Session
+  // for the session (Dialogs::MainList, data_session.h) — only the pin editor's request and the selection go. Another page closes.
+  // The lock and the account leaving the window close it (pause).
+  dismiss(requestId: string): void {
+    const owner = this.owner
+    if (owner?.requestId !== requestId) return
+    if (!this.firstPageLive(owner)) { this.pause(); return }
+    this.pin.dismiss(requestId); this.selectedId = null
+  }
+  private firstPageLive(owner: NonNullable<SpaceNotesReader['owner']>): boolean {
+    return owner.cursor === null && owner.history.length === 0 && !owner.abort.signal.aborted && (this.value.status === 'ready' || this.value.status === 'loading')
+  }
   select(request: SpaceNoteSelection): void {
     if (this.closed || this.auth.signal.aborted || !this.allowed() || !this.owner || this.owner.abort.signal.aborted || this.owner.requestId !== request.requestId || this.value.status !== 'ready') throw new Error(tr('현재 노트 목록을 다시 불러와 주세요.'))
     const note = request.noteId ? this.notes.get(request.noteId) : null
@@ -66,7 +77,16 @@ export class SpaceNotesReader {
     }
     return { ...request, scanned: this.notes.size, hits }
   }
-  open(requestId: string): void { this.openPage(requestId, null, [], 1) }
+  // #479: a first page still live is taken over under the new request and shown at once — no new reader, no spinner.
+  open(requestId: string): void {
+    const owner = this.owner
+    if (owner && owner.requestId !== requestId && this.firstPageLive(owner) && !this.closed && !this.auth.signal.aborted && this.allowed()) {
+      this.pin.dismiss(owner.requestId); owner.requestId = requestId; this.pin.open(requestId); this.selectedId = null
+      this.value = { ...this.value, requestId }
+      this.publish(); return
+    }
+    this.openPage(requestId, null, [], 1)
+  }
   // B503 (iOS MorseNotesListPreview.refreshFromServer): the chat list's notes row, read once when the list shows and
   // when the notes screen closes — the 24 newest notes, and of them the first in the notes' own order. A note this
   // build cannot read is left out, as the notes list leaves nothing half-read on screen.

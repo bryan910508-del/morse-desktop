@@ -193,7 +193,8 @@ export class HistoryReader {
     // the listen then asks only for what changed since (a RESET or a mismatch reads everything again).
     const kept = useKept ? this.kept(this.query) : null
     if (kept) {
-      this.top = this.sorted(kept.documents)
+      // With the page comes the token it was kept with: left before the listen answers, the room is kept again as it was.
+      this.top = this.sorted(kept.documents); this.token = kept.token
       this.rows = new Map(this.top.slice(0, pageSize).map(doc => [doc.name, doc]))
       this.value.before = this.top[Math.min(pageSize, this.top.length) - 1] ? rawPosition(this.top[Math.min(pageSize, this.top.length) - 1]!, this.dialog.summary.id) : null
       this.value.hasMore = this.top.length > pageSize
@@ -275,7 +276,7 @@ export class HistoryReader {
       }, pageSize + 1, undefined, kept ? { token: kept.token, documents: new Map(kept.documents.map(doc => [doc.name, doc])) } : undefined)
   }
   // B87: what to keep when this chat closes — the latest messages as the server last confirmed them, with the token to
-  // resume from. Nothing while it is failed, still loading or has no token yet — nor when no latest page is held: a
+  // resume from. Nothing while it is failed, still loading or has no token — nor when no latest page is held: a
   // jump's window (the first unread's, a search result's) stops the tail and empties `top` (jump below), and keeping
   // that kept an empty page with the stopped tail's token, so the room opened again as a ready page of 0 rows and its
   // listen resumed from a token whose documents were not kept (isolated run b5d, review 23:3x).
@@ -409,7 +410,8 @@ export class HistoryReader {
   // read boundary), for a room whose first page does not reach the boundary. The same rule as the window's divider
   // (unreadCandidate); nothing among the next rows → null, and the room stays at the bottom.
   async unreadTarget(cursor: ReadCursor, self: string): Promise<MessagePosition | null> {
-    if (this.closed || this.failed || this.paging || this.value.status !== 'ready' || !Number.isSafeInteger(cursor.at) || cursor.at < 0) throw new Error(tr('기록을 불러온 뒤 다시 선택해 주세요.'))
+    // #479: also while the first page is on its way — the target search goes alongside it (session.ts jumpUnread).
+    if (this.closed || this.failed || this.paging || (this.value.status !== 'ready' && this.value.status !== 'loading') || !Number.isSafeInteger(cursor.at) || cursor.at < 0) throw new Error(tr('기록을 불러온 뒤 다시 선택해 주세요.'))
     const start = positionAt(cursor.at, '')
     const from = this.dialog.cutoff && comparePosition(this.dialog.cutoff, start) > 0 ? this.dialog.cutoff : start
     const chat = this.dialog.summary.id

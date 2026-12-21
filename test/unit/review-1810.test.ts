@@ -165,7 +165,10 @@ test('③ no copy in the list: the notice, then the room opens again by itself w
   const r = rig(() => answer())
   await r.open()
   assert.equal(r.value().status, 'error')
-  assert.equal(r.tails().length, 0, 'no messages watched without the room\'s cutoff')
+  // #479: the messages listen starts with the room's read and ends with it here — nothing left listening, nothing shown
+  // without the room's cutoff.
+  assert.ok(r.tails().every(watch => watch.stopped), 'nothing left listening without the room\'s cutoff')
+  assert.equal((r.value() as unknown as { items: unknown[] }).items.length, 0)
   answer = async () => roomDoc(500, 0)
   reachability.returned('test')
   await r.settle()
