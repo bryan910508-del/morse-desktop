@@ -1,8 +1,9 @@
 import { pendingNoteCreation } from './space-note-creation-table'
 import type Database from 'better-sqlite3-multiple-ciphers'
+import { randomUUID } from 'node:crypto'
 import { noteDraftContent, noteDraftTarget, noteDraftWrite, type NoteDraftRecord, type NoteDraftRow, type NoteDraftTarget, type NoteDraftWrite } from '../../shared/space-note-drafts'
 import { backgroundPhotoId } from '../../shared/chat-background'
-export type NoteDraftCommand = { kind: 'note-draft-list' } | { kind: 'note-draft-read'; target: NoteDraftTarget } | { kind: 'note-draft-write'; request: NoteDraftWrite }
+export type NoteDraftCommand = { kind: 'note-draft-list' } | { kind: 'note-draft-open' } | { kind: 'note-draft-read'; target: NoteDraftTarget } | { kind: 'note-draft-write'; request: NoteDraftWrite }
 const conflict = (): never => { throw Object.assign(new Error('Note draft changed'), { deliveryCode: 'conflict' }) }
 const capacity = (): never => { throw Object.assign(new Error('Note draft capacity'), { deliveryCode: 'capacity' }) }
 const active = (v: { title: string; body: string; pinned: boolean }): boolean => Boolean(v.title || v.body || v.pinned)
@@ -18,6 +19,12 @@ export function executeNoteDraft(db: Database.Database, command: NoteDraftComman
     if (rows.length > 100) return capacity()
     return rows.map(row => { const v = read(db, noteDraftTarget(row)); return { id: v.id, title: v.title, preview: v.body.slice(0, 160).replace(/\s+/g, ' '), pinned: v.pinned, revision: v.revision! } })
   }
+  // #742: the note being written: the newest words that are not a note yet, or an empty one. What is on its way is not taken up again, nor what
+  // 0.241.61 left behind (kept = 0): it wrote a row at every press and never showed one, so some of them are notes already.
+  if (command.kind === 'note-draft-open') {
+    const row = db.prepare("SELECT id FROM space_note_drafts WHERE (title<>'' OR body<>'') AND kept=1 AND id<>? ORDER BY rowid DESC LIMIT 1").get(pendingNoteCreation(db)?.draftId ?? '') as { id: string } | undefined
+    return read(db, noteDraftTarget({ id: row?.id ?? randomUUID() }))
+  }
   return db.transaction(() => {
     const request = noteDraftWrite(command.request), target = { id: request.id }, current = read(db, target)
     if (pendingNoteCreation(db)?.draftId === target.id) return conflict()
@@ -26,7 +33,7 @@ export function executeNoteDraft(db: Database.Database, command: NoteDraftComman
     if (!current.revision && (db.prepare('SELECT COUNT(*) AS n FROM space_note_drafts').get() as { n: number }).n >= 10000) return capacity()
     if (active(request) && !active(current) && (db.prepare("SELECT COUNT(*) AS n FROM space_note_drafts WHERE title<>'' OR body<>'' OR pinned<>0").get() as { n: number }).n >= 100) return capacity()
     // Empty content keeps its revision, so an old absent writer cannot replace it.
-    db.prepare('INSERT INTO space_note_drafts(id,title,body,pinned,revision) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,pinned=excluded.pinned,revision=excluded.revision').run(target.id, request.title, request.body, Number(request.pinned), request.revision)
+    db.prepare('INSERT INTO space_note_drafts(id,title,body,pinned,revision,kept) VALUES(?,?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,pinned=excluded.pinned,revision=excluded.revision,kept=1').run(target.id, request.title, request.body, Number(request.pinned), request.revision)
     return read(db, target)
   })()
 }

@@ -1,18 +1,22 @@
+import { withoutMetadata } from '../photos/jpeg-metadata'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Eye, Film, Flag, Image as ImageIcon, Pause, Play, Trash2, Volume2, VolumeX, X } from 'lucide-react'
 import { showReportBox } from '../boxes/report-box'
 import { channelStoryPhotoSide, channelStoryReactions, channelStoryThumbnailSide, maxChannelStoryCaption, type ChannelStory } from '../../../shared/channel-stories'
 import type { GroupPhotoImage } from '../../../shared/group-photo'
+import { channelContentProtected } from '../../../shared/copy-protection'
 import { desktop, useDesktop } from '../app/store'
 import { controller } from '../app/ui'
+import { useProtectedLayer } from '../app/content-protection'
 import { errorText } from '../app/format'
 import { useShortcut } from '../app/shortcuts'
+import { useLineBack } from '../app/line-back'
 import { PeerAvatar } from '../ui/avatar'
 import { Spinner } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
-import { storyAgo, storyPhotoDuration, usePageHidden, useStoryProgress } from '../stories/story-viewer'
+import { storyAgo, storyPhotoDuration, StoryProblem, usePageHidden, useStoryProblem, useStoryProgress } from '../stories/story-viewer'
 import { readVideoFacts } from '../media/video-facts'
-import { tr } from '../../../shared/i18n'
+import { locale, tr } from '../../../shared/i18n'
 import { viewerPlayKey } from '../media/viewer-keys'
 
 // iOS ChannelFeedView channel stories: a ring on the channel's picture (StoryRingView, a stronger ring while
@@ -42,10 +46,11 @@ export function ChannelStoryRing({ accountUid, channel, owned, size, onOpen, lab
 
 function StoryMedia({ accountUid, channelId, story, paused, muted, onDuration, onTime, onEnded, onShown }: {
   accountUid: string; channelId: string; story: ChannelStory; paused: boolean; muted: boolean
-  onDuration(milliseconds: number): void; onTime(fraction: number): void; onEnded(): void; onShown(): void
+  onDuration(milliseconds: number | null): void; onTime(fraction: number): void; onEnded(): void; onShown(): void
 }) {
   const [media, setMedia] = useState<{ url: string; audioUrl: string | null } | null>(null)
   const [error, setError] = useState('')
+  const [round, setRound] = useState(0)
   const video = useRef<HTMLVideoElement | null>(null), audio = useRef<HTMLAudioElement | null>(null)
   useEffect(() => {
     let alive = true
@@ -53,14 +58,18 @@ function StoryMedia({ accountUid, channelId, story, paused, muted, onDuration, o
     void window.morse.channelStoryMedia(accountUid, channelId, story.id).then(value => { if (alive) setMedia(value) })
       .catch(reason => { if (alive) { setError(errorText(reason, tr('스토리를 불러오지 못했습니다.'))); onDuration(storyPhotoDuration) } })
     return () => { alive = false; video.current?.pause(); audio.current?.pause() }
-  }, [accountUid, channelId, story.id])
+  }, [accountUid, channelId, story.id, round])
   useEffect(() => {
     for (const player of [video.current, audio.current]) {
       if (!player) continue
       if (paused) player.pause(); else void player.play().catch(() => {})
     }
   }, [paused, media])
-  if (error) return <div className="media-viewer-loading" role="alert"><p>{error}</p></div>
+  // #619 S22: as a contact's story (story-viewer.tsx).
+  const again = (): void => { setError(''); onDuration(null); setRound(value => value + 1) }
+  useLineBack(Boolean(error), again)
+  useStoryProblem(error, paused, story.mediaType === 'video', onDuration, onEnded)
+  if (error) return <StoryProblem text={error} onRetry={again} />
   if (!media) return <div className="media-viewer-loading" role="status"><Spinner size={30} /></div>
   if (story.mediaType === 'video') return <video ref={element => { video.current = element }} src={media.url} autoPlay playsInline muted={muted} controlsList="nodownload noremoteplayback" disablePictureInPicture
     onLoadedMetadata={event => { const duration = event.currentTarget.duration; onDuration(Number.isFinite(duration) && duration > 0 ? duration * 1000 : storyPhotoDuration); onShown() }}
@@ -75,6 +84,10 @@ function StoryMedia({ accountUid, channelId, story, paused, muted, onDuration, o
 
 function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid: string; channel: StoryChannel; owned: boolean; close(): void }) {
   const list = useDesktop(state => state?.channelStories?.[channel.id] ?? null)
+  // 1-07 release review ②: a layer, outside the channel section's mark — it carries the mark itself, as the post media viewer
+  // does (channel-media-viewer.tsx, 6abc81b6), so a private channel's story caption is not chosen or copied.
+  const copyProtected = useDesktop(state => channelContentProtected(state?.channels?.items.find(item => item.id === channel.id)?.type))
+  useProtectedLayer(copyProtected)
   // The stories as they were when the viewer opened; a reaction or a receipt only updates each one in place.
   const [ids] = useState(() => list?.stories.map(story => story.id) ?? [])
   const [index, setIndex] = useState(() => Math.max(0, list?.stories.findIndex(story => !story.viewed) ?? 0))
@@ -106,7 +119,7 @@ function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid:
     try { await window.morse.removeChannelStory(accountUid, channel.id, story.id); controller.toast(tr('스토리를 삭제했습니다.')); close() }
     catch (reason) { controller.toast(errorText(reason, tr('스토리를 삭제하지 못했습니다.')), 'error'); setBusy(false); setPaused(false) }
   }
-  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={tr('채널 스토리')} tabIndex={-1} data-autofocus
+  return <div className="story-viewer" data-copy-protected={copyProtected || undefined} role="dialog" aria-modal="true" aria-label={tr('채널 스토리')} tabIndex={-1} data-autofocus
     onKeyDown={event => {
       if (event.key === 'ArrowLeft') { event.preventDefault(); previous() }
       else if (event.key === 'ArrowRight') { event.preventDefault(); next() }
@@ -135,7 +148,7 @@ function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid:
       <button type="button" className="story-tap next" aria-label={tr('다음')} tabIndex={-1} onClick={next} />
       {story?.caption && <p className="story-caption selectable">{story.caption}</p>}
       {story && (owned
-        ? <div className="story-reactions channel-story-owner"><Eye size={16} /><span>{tr('조회 {0}', [(story.viewCount ?? 0).toLocaleString()])}</span></div>
+        ? <div className="story-reactions channel-story-owner"><Eye size={16} /><span>{tr('조회 {0}', [(story.viewCount ?? 0).toLocaleString(locale())])}</span></div>
         : <div className="story-reactions" role="group" aria-label={tr('반응')}>
           {channelStoryReactions.map(choice => <button key={choice} type="button" className={story.reaction === choice ? 'selected' : undefined} aria-pressed={story.reaction === choice}
             aria-label={tr('{0} 반응', [choice])} onClick={() => { void react(choice) }}>{choice}</button>)}
@@ -162,7 +175,10 @@ async function jpeg(source: CanvasImageSource, width: number, height: number, si
   const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', quality))
   canvas.width = canvas.height = 0
   if (!blob) throw new Error(tr('사진을 준비하지 못했습니다.'))
-  return new Uint8Array(await blob.arrayBuffer())
+  return withoutMetadata(new Uint8Array(await blob.arrayBuffer()))
+}
+async function drawable(file: Blob): Promise<boolean> {
+  try { (await createImageBitmap(file)).close(); return true } catch { return false }
 }
 async function posterOf(url: string): Promise<{ poster: Uint8Array; duration: number }> {
   const facts = await readVideoFacts(url)
@@ -193,6 +209,8 @@ function ChannelStoryComposer({ accountUid, channel, close }: { accountUid: stri
     // storage.rules: a video under 50 MB; a picture is made smaller before it goes out.
     if (kind === 'video' && chosen.size >= 50 * 1024 * 1024) { setError(tr('50 MB 미만의 동영상을 선택해 주세요.')); return }
     if (kind === 'image' && chosen.size >= 60 * 1024 * 1024) { setError(tr('사진이 너무 큽니다.')); return }
+    // #476: a picture no window can draw (a HEIC, a broken file) is not taken, and says so now rather than at «올리기».
+    if (kind === 'image' && !await drawable(chosen)) { setError(tr('이 사진 파일을 열지 못했습니다. 다른 JPEG 또는 PNG 사진을 선택해 주세요.')); return }
     try { setFile({ kind, url: await window.morse.holdLocalPreview(new Uint8Array(await chosen.arrayBuffer())), file: chosen }) }
     catch (reason) { setError(errorText(reason, tr('사진 또는 MP4·MOV 동영상을 선택해 주세요.'))) }
   }
@@ -225,7 +243,7 @@ function ChannelStoryComposer({ accountUid, channel, close }: { accountUid: stri
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
     <button className="button flat" data-autofocus disabled={busy || !file} onClick={() => { void publish() }}>{busy ? <Spinner size={14} /> : null}{tr('올리기')}</button>
   </>}>
-    <input ref={input} type="file" hidden accept="image/jpeg,image/png,image/heic,image/webp,video/mp4,video/quicktime" onChange={event => { void pick(event.target.files?.[0]); event.target.value = '' }} />
+    <input ref={input} type="file" hidden accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime" onChange={event => { void pick(event.target.files?.[0]); event.target.value = '' }} />
     <div className="channel-story-preview">{preview}</div>
     {file && <button type="button" className="button flat" disabled={busy} onClick={() => input.current?.click()}>{tr('다른 파일 선택')}</button>}
     <label className="field"><span>{tr('설명')}</span><textarea rows={2} maxLength={maxChannelStoryCaption} value={caption} disabled={busy} placeholder={tr('설명 추가')} onChange={event => setCaption(event.target.value)} /></label>

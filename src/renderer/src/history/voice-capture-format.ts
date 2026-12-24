@@ -8,11 +8,12 @@ export const voiceBitsPerSecond = 64000
 export interface VoiceRecorderHooks { use(recorder: MediaRecorder): void; data(event: BlobEvent): void; error(): void; step(step: string, detail?: string): void }
 // 64 kbps first. Chromium's AAC encoder may refuse a bitrate for some inputs (EncodingError right after start): a recorder
 // that fails before it gave any data starts again once with the encoder's own choice. The rate the input took and the
-// bitrate the recorder took go to the voice log (`recording-format`), nothing else.
-export function startVoiceRecorder(input: MediaStream, mime: string, on: VoiceRecorderHooks, timeslice = 1000): void {
+// bitrate the recorder took go to the voice log (`recording-format`), nothing else. `extra`: the round video's picture bitrate
+// (review 11-30 19:3x ②), kept on both tries.
+export function startVoiceRecorder(input: MediaStream, mime: string, on: VoiceRecorderHooks, timeslice = 1000, extra: Omit<MediaRecorderOptions, 'mimeType' | 'audioBitsPerSecond'> = {}): void {
   const begin = (bitrate: boolean): void => {
     let recorder: MediaRecorder
-    try { recorder = bitrate ? new MediaRecorder(input, { mimeType: mime, audioBitsPerSecond: voiceBitsPerSecond }) : new MediaRecorder(input, { mimeType: mime }) }
+    try { recorder = bitrate ? new MediaRecorder(input, { mimeType: mime, ...extra, audioBitsPerSecond: voiceBitsPerSecond }) : new MediaRecorder(input, { mimeType: mime, ...extra }) }
     catch (reason) { if (!bitrate) throw reason; on.step('bitrate-refused'); begin(false); return }
     let gave = false
     recorder.ondataavailable = event => { if (event.data.size) gave = true; on.data(event) }

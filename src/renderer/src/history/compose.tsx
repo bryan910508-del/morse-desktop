@@ -1,24 +1,32 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fieldHeight } from './field-height'
-import { Check, File as FileIcon, Image as ImageIcon, Mic, Pencil, Reply, Send, X, Languages, Plus, BellOff, Wifi, Clock, CalendarPlus, Smile } from 'lucide-react'
+import { Check, File as FileIcon, Forward, Image as ImageIcon, Mic, Pencil, Reply, Send, X, Languages, Plus, BellOff, Wifi, Clock, CalendarPlus, Smile } from 'lucide-react'
 import type { ChatMessage, DialogSummary } from '../../../shared/model'
 import type { OutgoingSnapshot } from '../../../shared/delivery'
 import type { ReplyDraftSnapshot } from '../../../shared/reply-draft'
 import type { VoiceDraftRecord } from '../../../shared/voice-draft'
 import { sendsOnEnter } from '../../../shared/shortcuts'
+import { textBesideFiles } from '../../../shared/insert-text'
+import { replyStepKey } from '../../../shared/reply-step'
 import { outgoingText } from '../../../shared/validation'
 import type { PressedSend } from './pressed-sends'
 import { maxAlbumPhotos } from '../../../shared/uploads'
 import { desktop, useDesktop, useDesktopEvent } from '../app/store'
 import { translationUnavailableNote, translationAvailable } from '../../../shared/translation'
-import { useTypingReport } from '../app/typing'
+import { useTypingReport, typingIdleMs } from '../app/typing'
 import { EntityPanel } from './entity-panel'
+import { StickerPackItemView } from './sticker-pack-sheet'
+import { singleEmoji, stickerSuggestions } from '../../../shared/sticker-suggest'
+import { EmojiSuggestStrip, useEmojiSuggest } from './emoji-suggest'
+import { canSendSilently, isSavedMessages } from '../../../shared/silent-send'
 import { controller, useUi } from '../app/ui'
 import { errorText } from '../app/format'
 import { draftFlushers, trackWrite } from '../app/drafts'
+import { FieldDraftKeeper } from '../app/field-draft'
 import { useShortcut } from '../app/shortcuts'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { pasteFiles, pickFiles } from '../boxes/send-files-box'
+import { registerComposerField } from './composer-text'
 import { editMessage } from './message-overlay'
 import { VoiceDraftBar, VoiceRecordBar } from './voice-record'
 import { RecordButton, useRecordChoice, type HeldRef } from './record-button'
@@ -28,7 +36,13 @@ import { resetAutoTranslation } from '../app/translations'
 import { chatDeferredActions, chatDeferredItems, DeferredButton, showDeferredList, showScheduleBox } from './deferred-send'
 import type { DeferredItem } from '../../../shared/deferred-send'
 import { showEventBox } from './event-box'
+import { composeBar, dropNext, editTextChanged, type ForwardDraftView } from '../../../shared/forward-draft'
+import { confirmBox } from '../ui/layers'
+import { onlineSendOffered } from '../../../shared/forward-sheet'
+import { showForwardOptionsBox } from '../boxes/forward-options-box'
 import { tr } from '../../../shared/i18n'
+import { blockedPeerOf } from '../../../shared/account-tools'
+import { setBlocked, useBlockedUids } from '../app/blocked-users'
 
 
 // HistoryView::ComposeControls: local draft saved on every change, immediate
@@ -36,12 +50,18 @@ import { tr } from '../../../shared/i18n'
 const noDeferredItems: DeferredItem[] = []
 // P2 gaps-28 ★3: the words of an edit the main process refused, kept until that edit opens again.
 const restoredEdits = new Map<string, string>()
+// #456: the words of an edit the queue refused, for the edit box that opens on the message again.
+export function keepEditWords(messageId: string, words: string): void { restoredEdits.set(messageId, words) }
 
-export function Compose({ accountUid, chatId, dialog, pending = false, outgoing, reply, editing, onCancelEdit, onEditAgain, onEditLast, onSent, onPressed, onPressSettled }: {
+export function Compose({ accountUid, chatId, dialog, pending = false, outgoing, reply, editing, onCancelEdit, onEditAgain, onTyped, onEditLast, onSent, onPressed, onPressSettled, onReplyStep }: {
   accountUid: string; chatId: string; dialog: DialogSummary | null; pending?: boolean; outgoing: OutgoingSnapshot; reply: ReplyDraftSnapshot
   editing: ChatMessage | null; onCancelEdit(): void; onEditAgain(message: ChatMessage): void; onEditLast(): void; onSent(): void
+  // #714: a new message is being made here — typed, recorded, or its words put back.
+  onTyped?(): void
   // B306: the text is drawn in the history as the field empties (pressed-sends.ts); settled once the queue has answered.
   onPressed?(send: PressedSend): void; onPressSettled?(id: string, stored: boolean): void
+  // P2 gaps-4 #3: Ctrl+↑/↓ (⌘ on macOS) moves the reply a message back or on; true when it did something.
+  onReplyStep?(direction: -1 | 1): boolean
 }) {
   const platform = useDesktop(snapshot => snapshot?.platform ?? 'unsupported')
   const enterToSend = useDesktop(snapshot => snapshot?.preferences.enterToSend ?? true)
@@ -58,11 +78,40 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
   const latest = useRef(''), dirty = useRef(false), available = useRef(false), sending = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const replyRef = useRef(reply); replyRef.current = reply
+  // F-forward: the forward waiting in this chat's field (main holds it, session.ts setForwardDraft); the newest read wins.
+  const [forward, setForward] = useState<ForwardDraftView | null>(null)
+  const forwardRef = useRef(forward); forwardRef.current = forward
+  const forwardRead = useRef(0), forwardSending = useRef(false)
+  const readForward = useCallback((): void => {
+    const turn = ++forwardRead.current
+    void window.morse.forwardDraft(accountUid, chatId).then(value => { if (forwardRead.current === turn) setForward(value) }).catch(() => {})
+  }, [accountUid, chatId])
+  useEffect(() => { setForward(null); readForward() }, [readForward])
+  useDesktopEvent(event => { if (event.type === 'forward-draft-changed' && event.accountUid === accountUid && event.chatId === chatId) readForward() })
+  // Contract F-forward «다름 5»: whether «예약 전송» · «온라인시 보내기» also queue the field's forward (forward_media_share on).
+  const [forwardLater, setForwardLater] = useState(false)
+  useEffect(() => {
+    let live = true
+    if (!forward) { setForwardLater(false); return }
+    void window.morse.forwardScheduleAvailable(accountUid).then(on => { if (live) setForwardLater(on) }).catch(() => { if (live) setForwardLater(false) })
+    return () => { live = false }
+  }, [accountUid, Boolean(forward)])
+  // #142 (review 12-01 11:4x): offered as Telegram-iOS offers it — an exact last seen, not online now (onlineSendOffered).
+  // Review 11-23 13:4x: «온라인시 보내기» where the share box's rule takes it (onlineSendRefusal, tdesktop
+  // CanScheduleUntilOnline) — a 1:1 with one other person, not an official account, not Saved Messages, last seen shown —
+  // for the text and the field's forward alike; main checks it again (session.ts deferredTarget).
+  const onlinePeer = dialog?.kind === 'direct' && dialog.participantUids.length === 2 ? dialog.participantUids.find(uid => uid !== accountUid) ?? null : null
+  const onlinePresence = useDesktop(snapshot => onlinePeer ? snapshot?.presence[onlinePeer] ?? null : null)
+  const onlineOk = Boolean(dialog) && onlineSendOffered({ chatId, kind: dialog!.kind, official: Boolean(dialog!.official), peerDeleted: Boolean(dialog!.peerDeleted), peerUid: onlinePeer, peer: onlinePresence }, `memo_${accountUid}`)
   // B51·B343: «전체번역» only where a translation can be made (this device, or the server while its switch is on);
   // elsewhere a saved «on» means nothing and the menu says why.
   const canTranslate = useDesktop(snapshot => translationAvailable(snapshot?.translationRoute))
   const autoTranslateChats = useDesktop(snapshot => snapshot?.preferences.autoTranslateChats ?? false) && canTranslate
   const [focused, setFocused] = useState(false), [entities, setEntities] = useState(false)
+  // P2 gaps-13 ★1 (history_widget.cpp:2291-2306 SendTyping · !_editMsgId): «typing» only for a few seconds after the person changed
+  // the field — not for a chat opening with its draft, words given back by the send box, or an edit.
+  const [keying, setKeying] = useState(false), keyingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(keyingTimer.current), [])
   // iOS MorseEntityKeyboard insertEmoji: at the caret, replacing a selection.
   function insertEmoji(emoji: string): void {
     const element = field.current
@@ -73,19 +122,21 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     change(next)
     requestAnimationFrame(() => { const target = field.current; if (target) { target.focus(); target.setSelectionRange(start + emoji.length, start + emoji.length) } })
   }
-  async function sendSticker(stickerId: string): Promise<void> {
+  // Review 11:4x S1: «무음 전송» from a sticker's menu sends it silently, and the forward in the field with it.
+  async function sendSticker(stickerId: string, silent = false): Promise<void> {
     setEntities(false)
     const binding = replyRef.current.selection
     if (binding && replyRef.current.status !== 'ready') { controller.toast(tr('답장 원본을 확인한 뒤 보내 주세요.'), 'error'); return }
-    try { await trackWrite(window.morse.sendSticker(accountUid, chatId, crypto.randomUUID(), stickerId, binding)); onSent() }
+    // The forward in the field follows the sticker (tdesktop SendExistingMedia → finishForwarding, api_sending.cpp:303-360).
+    try { await trackWrite(window.morse.sendSticker(accountUid, chatId, crypto.randomUUID(), stickerId, binding, silent)); if (forwardRef.current) void sendForward(silent); onSent() }
     catch (reason) { controller.toast(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.')), 'error') }
   }
   // A sticker of an installed set (Telegram's sticker pack tabs): fetched into this device's library, then sent.
-  async function sendPackSticker(setId: string, itemId: string): Promise<void> {
+  async function sendPackSticker(setId: string, itemId: string, silent = false): Promise<void> {
     setEntities(false)
     const binding = replyRef.current.selection
     if (binding && replyRef.current.status !== 'ready') { controller.toast(tr('답장 원본을 확인한 뒤 보내 주세요.'), 'error'); return }
-    try { await trackWrite(window.morse.sendPackSticker(accountUid, chatId, crypto.randomUUID(), setId, itemId, binding)); onSent() }
+    try { await trackWrite(window.morse.sendPackSticker(accountUid, chatId, crypto.randomUUID(), setId, itemId, binding, silent)); if (forwardRef.current) void sendForward(silent); onSent() }
     catch (reason) { controller.toast(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.')), 'error') }
   }
 
@@ -135,17 +186,24 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     void flush().catch(() => {})
   })
 
-  // The edit under way now, for an answer that comes after it changed.
-  const editingRef = useRef(editing)
-  editingRef.current = editing
+  // #714: the edit's changed words are written down as they are typed, so another chat, the lock or a quit does not take them;
+  // history-widget.tsx opens the edit with them again. An edit that ends, saved or cancelled, takes them with it.
+  const editKeeper = useMemo(() => new FieldDraftKeeper(draft => window.morse.saveFieldDraft(accountUid, 'edit', chatId, draft)), [accountUid, chatId])
+  useEffect(() => editKeeper.hold(), [editKeeper])
+  const keepEdit = (message: ChatMessage, words: string): void => editKeeper.change(editTextChanged(message.text, words) ? { messageId: message.id, text: words } : null)
+  const shownEdit = useRef<string | null>(null)
   useEffect(() => {
-    if (!editing) return
-    setEditText(restoredEdits.get(editing.id) ?? editing.text); restoredEdits.delete(editing.id)
+    if (!editing) { if (shownEdit.current) editKeeper.change(null); shownEdit.current = null; return }
+    // #456: the same message, newer (history-widget.tsx editAgain): what is typed stays.
+    if (shownEdit.current === editing.id) return
+    shownEdit.current = editing.id
+    const words = restoredEdits.get(editing.id) ?? editing.text
+    setEditText(words); restoredEdits.delete(editing.id); keepEdit(editing, words)
     requestAnimationFrame(() => { const element = field.current; if (element) { element.focus(); element.setSelectionRange(element.value.length, element.value.length) } })
   }, [editing?.id, editing?.version])
   useEffect(() => { if (focusToken && loaded) field.current?.focus({ preventScroll: true }) }, [focusToken, loaded])
   const value = editing ? editText : text
-  useTypingReport(accountUid, chatId, focused && loaded && value.trim() !== '', value)
+  useTypingReport(accountUid, chatId, focused && loaded && !editing && keying && value.trim() !== '', value)
   const savedVoice = !editing && voiceDraft?.voice ? voiceDraft : null
   // B286: measured on a copy (field-height.ts), so the field never collapses to one line on the way.
   useLayoutEffect(() => {
@@ -155,24 +213,76 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     if (element.style.height !== height) element.style.height = height
   }, [value, recording, savedVoice])
 
+  // P2 gaps 11-27 #9 (tdesktop HistoryWidget::escape, history_widget.cpp:11028-11041): Esc asks before changed words go,
+  // and the answer cancels the edit it was asked about only (tdesktop checks _editMsgId again). The bar's ✕ does not ask.
+  const editingRef = useRef(editing)
+  editingRef.current = editing
+  async function confirmCancelEdit(id: string): Promise<void> {
+    if (await confirmBox({ text: tr('수정을 취소할까요?'), confirm: tr('예'), cancel: tr('아니요') }) && editingRef.current?.id === id) onCancelEdit()
+  }
   useShortcut(20, command => {
     if (command !== 'back' || document.activeElement !== field.current) return false
-    if (editing) { onCancelEdit(); return true }
+    if (editing) { if (editTextChanged(editing.text, editText)) void confirmCancelEdit(editing.id); else onCancelEdit(); return true }
     if (reply.selection) { void cancelReply(); return true }
+    if (forward) { void cancelForward(); return true }
     return false
   })
 
   function change(next: string): void {
-    if (editing) { setEditText(next); return }
+    if (editing) { setEditText(next); keepEdit(editing, next); return }
+    setKeying(true); clearTimeout(keyingTimer.current); keyingTimer.current = setTimeout(() => setKeying(false), typingIdleMs)
+    write(next)
+  }
+  // The new message's draft, also while a message is being edited.
+  function write(next: string): void {
     latest.current = next; dirty.current = true; setText(next)
+    onTyped?.()
     clearTimeout(timer.current)
     timer.current = setTimeout(() => { void flush().catch(() => {}) }, 300)
   }
+  // P2 gaps 11-27 #4 (tdesktop confirmSendingFiles, history_widget.cpp:7998-8033): the box a photo or a video opens takes
+  // the field's words as its caption and empties the field; closed without sending, it puts them back.
+  useEffect(() => registerComposerField(accountUid, chatId, {
+    text: () => editing || sending.current || !available.current ? '' : latest.current,
+    clear: () => change(''),
+    restore: words => {
+      if (latest.current.trim()) return
+      // Over a message being edited they wait for its end (#442 D2).
+      write(words)
+      if (!editing) requestAnimationFrame(() => { const element = field.current; if (element) { element.focus(); element.setSelectionRange(words.length, words.length) } })
+    }
+  }))
   async function cancelReply(): Promise<void> {
     const selection = replyRef.current.selection
     if (!selection) return
     try { await trackWrite(window.morse.cancelReply(accountUid, chatId, selection.selectionId)) }
     catch (reason) { controller.toast(errorText(reason, tr('답장을 해제하지 못했습니다.')), 'error') }
+  }
+  // × in the forward bar takes it away at once (tdesktop cancelFieldAreaState, history_widget.cpp:10830-10831).
+  async function cancelForward(): Promise<void> {
+    try { await window.morse.clearForwardDraft(accountUid, chatId) }
+    catch (reason) { controller.toast(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.')), 'error') }
+  }
+  // The copies, queued after the text (ApiWrap::sendMessage → finishForwarding, apiwrap.cpp:3838-3856 · :3948-3951); the bar
+  // empties once main has queued them. A send is a send: it goes to the end (R9).
+  // A silent send sends them silently as well (the send's options go to finishForwarding).
+  async function sendForward(silent = false): Promise<boolean> {
+    if (forwardSending.current) return false
+    forwardSending.current = true
+    try { await trackWrite(window.morse.sendForwardDraft(accountUid, chatId, crypto.randomUUID(), undefined, silent)); return true }
+    catch (reason) { controller.toast(errorText(reason, tr('메시지를 전달하지 못했습니다.')), 'error'); return false }
+    finally { forwardSending.current = false }
+  }
+  // The bar: a left press opens tdesktop's options box (EditDraftOptions; history_widget.cpp:9186-9189), the other buttons
+  // turn the option round at once (ForwardPanel::editToNextOption, :9191 · history_view_forward_panel.cpp:255-271).
+  const openForwardOptions = (): void => {
+    const current = forwardRef.current
+    if (current) showForwardOptionsBox(accountUid, current)
+  }
+  const turnForwardOption = (): void => {
+    const current = forwardRef.current
+    if (!current) return
+    void window.morse.setForwardDraftDrop(accountUid, chatId, dropNext(current.drop, current.captions > 0)).catch(reason => controller.toast(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.')), 'error'))
   }
   async function send(options: { silent?: boolean } = {}): Promise<void> {
     if (editing) {
@@ -187,6 +297,13 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
       return
     }
     const raw = latest.current
+    // F-forward: a forward waiting in the field is sent with the text, or alone (HistoryWidget isReadyToForward).
+    const forwarding = forwardRef.current
+    if (!raw.trim() && forwarding) {
+      if (sending.current || !outgoing.canCompose) return
+      if (await sendForward(options.silent === true)) onSent()
+      return
+    }
     try { outgoingText(raw) } catch { return }
     if (sending.current || !outgoing.canCompose || !available.current) return
     // Only a chosen reply waits for its original; a chat without one sends at once.
@@ -202,6 +319,9 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
       await trackWrite(window.morse.saveDraft(accountUid, chatId, raw))
       await trackWrite(window.morse.sendText(accountUid, chatId, raw, id, binding, options.silent === true))
       onPressSettled?.(id, true)
+      // The reply goes with the text only; the copies follow it, once the text is in the queue. Their preparation (a
+      // picture to fetch) does not hold the field meanwhile.
+      if (forwarding) void sendForward(options.silent === true)
       onSent()
     } catch (reason) {
       onPressSettled?.(id, false)
@@ -210,35 +330,92 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     } finally { sending.current = false }
   }
 
-  // Send menu «예약 전송» / «온라인시 보내기»: the text is queued on the server and the composer clears.
-  async function sendLater(kind: 'scheduled' | 'online', scheduledAt: number | null): Promise<void> {
-    const raw = latest.current
-    try { outgoingText(raw) } catch { return }
+  // Send menu «예약 전송» / «온라인시 보내기»: the text is queued on the server and the composer clears. With forward_media_share
+  // on, the field's forward follows it into the queue (contract F-forward «다름 5», tdesktop finishForwarding after the
+  // text); the field clears once all its copies are there.
+  async function sendLater(kind: 'scheduled' | 'online', scheduledAt: number | null, silent = false): Promise<void> {
+    const raw = latest.current, forwarding = Boolean(forwardRef.current) && forwardLater
+    let hasText = true
+    try { outgoingText(raw) } catch { hasText = false }
+    if (!hasText && !forwarding) return
+    // Self-review F1: the forward is on its way (now or queued) — not a second time.
+    if (forwarding && forwardSending.current) return
     const binding = replyRef.current.selection
-    if (binding && replyRef.current.status !== 'ready') { controller.toast(tr('답장 원본을 확인한 뒤 보내 주세요.'), 'error'); return }
-    try {
-      await trackWrite(window.morse.sendDeferred(accountUid, { chatId, messageId: crypto.randomUUID().toUpperCase(), kind, text: raw, scheduledAt, silent: false, reply: binding }))
+    if (hasText && binding && replyRef.current.status !== 'ready') { controller.toast(tr('답장 원본을 확인한 뒤 보내 주세요.'), 'error'); return }
+    const clearText = (): void => {
       if (latest.current === raw) { clearTimeout(timer.current); latest.current = ''; dirty.current = false; setText(''); void trackWrite(window.morse.saveDraft(accountUid, chatId, '')).catch(() => {}) }
-      controller.toast(kind === 'scheduled' ? tr('메시지가 예약됐어요') : tr('상대방이 접속하면 자동 전송돼요'))
+    }
+    const done = (): void => controller.toast(kind === 'scheduled' ? tr('메시지가 예약됐어요') : tr('상대방이 접속하면 자동 전송돼요'))
+    const messageId = crypto.randomUUID().toUpperCase()
+    try {
+      if (forwarding) {
+        // Review 18:0x F4: one call — the copies are made first, then the text and the copies are written; a refusal
+        // writes nothing, and the text and the field stay as they were.
+        forwardSending.current = true
+        try {
+          const result = await trackWrite(window.morse.scheduleForwardDraft(accountUid, { chatId, kind, scheduledAt, silent, ...(hasText ? { text: { messageId, text: raw, reply: binding } } : {}) }))
+          if (hasText) clearText()
+          if (result === 'done') done(); else controller.toast(result.partial, 'error')
+        } finally { forwardSending.current = false }
+        return
+      }
+      await trackWrite(window.morse.sendDeferred(accountUid, { chatId, messageId, kind, text: raw, scheduledAt, silent, reply: binding }))
+      clearText(); done()
     } catch (reason) { controller.toast(errorText(reason, tr('메시지를 보내지 못했어요.')), 'error') }
   }
   // Right click on send (Telegram SendMenu; iOS send options): silent, when online, scheduled.
   const openSendMenu = (point: { x: number; y: number }): void => {
-    if (editing || !loaded || !outgoing.canCompose || !latest.current.trim()) return
+    if (editing || !loaded || !outgoing.canCompose || (!latest.current.trim() && !forwardRef.current)) return
+    // The server's queue takes the field's forward once forward_media_share is on (contract «다름 5»); before that, with
+    // only a forward in the field, the menu offers the silent send alone.
+    const text = latest.current.trim().length > 0
+    const later = Boolean(dialog) && (text || (Boolean(forwardRef.current) && forwardLater))
+    // Review 13:2x P2: none in Saved Messages (tdesktop Type::Reminder) — then a menu with nothing in it does not open.
+    if (!silentOk && !later) return
+    // Review 13:2x 덧: in Saved Messages the scheduled row is a reminder (tdesktop lng_reminder_message); the queue is the same.
+    const scheduleLabel = isSavedMessages(accountUid, chatId) ? tr('리마인더 설정') : tr('예약 전송')
     popupMenu.open(point, [
-      { label: tr('무음 전송'), icon: <BellOff size={18} />, onSelect: () => { void send({ silent: true }) } },
-      // Like iOS SendOptionsOverlay, the row is always offered; a chat without a single peer answers with an error.
-      dialog ? { label: tr('온라인시 보내기'), icon: <Wifi size={18} />, onSelect: () => { void sendLater('online', null) } } : null,
-      dialog ? { label: tr('예약 전송'), icon: <Clock size={18} />, onSelect: () => showScheduleBox(at => { void sendLater('scheduled', at) }) } : null
+      silentOk && { label: tr('무음 전송'), icon: <BellOff size={18} />, onSelect: () => { void send({ silent: true }) } },
+      later && onlineOk ? { label: tr('온라인시 보내기'), icon: <Wifi size={18} />, onSelect: () => { void sendLater('online', null) } } : null,
+      later ? { label: scheduleLabel, icon: <Clock size={18} />, onSelect: () => showScheduleBox((at, silent) => { void sendLater('scheduled', at, silent) }, scheduleLabel) } : null
     ])
   }
   const secret = dialog?.kind === 'secret'
+  const silentOk = canSendSilently(accountUid, chatId)
+  // Review 11-20 16:1x: a person this account blocked — «차단 해제» in the field's place (tdesktop history_widget.cpp
+  // :4299-4300 · :7663 _unblock, «UNBLOCK» :3454-3458, unblockUser :459), by the profile's path. Every block or unblock
+  // anywhere — this device or another — reaches main's listened list (self-review 11-20 18:4x), so the field and the button
+  // follow at once.
+  // Review 11-20 18:5x (#8): a 1:1 not made yet is the person's too — its first message is not sent.
+  const pendingPeer = useDesktop(snapshot => snapshot?.pendingDirects.find(item => item.chatId === chatId)?.peerUid ?? null)
+  const blockedPeer = blockedPeerOf(dialog, accountUid, useBlockedUids(accountUid), pendingPeer)
+  const [unblocking, setUnblocking] = useState(false)
+  async function unblock(peer: string): Promise<void> {
+    setUnblocking(true)
+    try { await setBlocked(accountUid, { uid: peer, userId: '', displayName: dialog?.title ?? '' }, false); controller.toast(tr('차단을 해제했습니다.')) }
+    catch (reason) { controller.toast(errorText(reason, tr('차단을 해제하지 못했습니다.')), 'error') }
+    finally { setUnblocking(false) }
+  }
   const blocked = secret ? tr('이 기기에서는 비밀 대화에 메시지를 보낼 수 없습니다.') : outgoing.writingBlocked ? outgoing.message || tr('이 대화에는 지금 메시지를 보낼 수 없습니다.') : ''
-  const canAttach = loaded && outgoing.canCompose && !editing && Boolean(dialog) && !secret
+  const canAttach = loaded && outgoing.canCompose && !editing && Boolean(dialog) && !secret && !blockedPeer
   // B548: pictures and files go into a new 1:1 not made yet as well (its first upload makes it); stickers, voice and the
   // scheduled sends still wait for the chat, as Android keeps them (DeferredMessage.kt:54).
-  const canAttachFiles = loaded && outgoing.canCompose && !editing && Boolean(dialog || pending) && !secret
+  const canAttachFiles = loaded && outgoing.canCompose && !editing && Boolean(dialog || pending) && !secret && !blockedPeer
   const hasText = value.trim().length > 0
+  // gaps-4 #11: tdesktop's stickers by emoji (field_autocomplete.cpp:2102-2117): the field holds one emoji and nothing else,
+  // and stickers can go here — the installed sets' stickers of it, over the field; a press sends one and empties the field.
+  const stickerPacks = useDesktop(snapshot => snapshot?.stickerPacks ?? null)
+  // tdesktop «Suggest stickers by emoji» (settings_chat.cpp:1517-1523): off, the strip does not show.
+  const suggestByEmoji = useDesktop(snapshot => snapshot?.preferences.suggestStickersByEmoji ?? true)
+  const suggested = canAttach && !editing && suggestByEmoji ? stickerSuggestions(stickerPacks ?? [], singleEmoji(value) ?? '') : []
+  // #90: emoji for the word being typed — «:word» or the whole field — over the field (emoji-suggest.tsx; tdesktop
+  // SuggestionsController). The caret is followed so the query ends where it is.
+  const [caret, setCaret] = useState(0)
+  const emojiSuggest = useEmojiSuggest(value, caret, loaded && focused, (next, at) => {
+    change(next); setCaret(at)
+    requestAnimationFrame(() => { const target = field.current; if (target) { target.focus(); target.setSelectionRange(at, at) } })
+  })
+  const bar = composeBar({ editing: Boolean(editing), reply: Boolean(reply.selection), forward: Boolean(forward) })
   const deferredItems = useDesktop(snapshot => snapshot?.deferredMessages?.chatId === chatId ? snapshot.deferredMessages.items : null) ?? noDeferredItems
   const openAttach = (point: { x: number; y: number }): void => popupMenu.open(point, [
     { label: tr('사진 또는 동영상'), icon: <ImageIcon size={18} />, onSelect: () => { void pickFiles(accountUid, chatId, 'media', () => replyRef.current.selection) } },
@@ -260,6 +437,7 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     surface: 'chat',
     begin: id => window.morse.beginRoundVideo(accountUid, { id, chatId }),
     activate: id => window.morse.activateVoiceCapture(accountUid, { id, chatId }),
+    rest: id => window.morse.restRoundVideo(accountUid, { id, chatId }),
     send: async (id, bytes, facts) => {
       const current = replyRef.current
       if (current.status !== 'none' && current.status !== 'ready') throw new Error(tr('답장 원본을 확인한 뒤 보내 주세요.'))
@@ -270,14 +448,29 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
   const endRecording = (): void => { held.current = undefined; setRecording(false) }
 
   return <div className="compose" ref={root}>
-    {editing ? <div className="compose-bar"><Pencil size={20} className="compose-bar-icon" /><div className="compose-bar-text"><strong>{tr('메시지 수정')}</strong><span className="ellipsis">{editing.text}</span></div><button className="icon-button small" aria-label={tr('수정 취소')} onClick={onCancelEdit}><X size={18} /></button></div>
-      : reply.selection && <div className={`compose-bar${reply.status === 'unavailable' || reply.status === 'error' ? ' warning' : ''}`}>
+    <EmojiSuggestStrip suggest={emojiSuggest} />
+    {suggested.length > 0 && <div className="sticker-suggest" role="listbox" aria-label={tr('추천 스티커')}>{suggested.map(entry =>
+      <button key={`${entry.pack.id}/${entry.item.id}`} type="button" role="option" aria-selected={false} className="sticker-suggest-item" title={entry.pack.title}
+        onClick={() => { change(''); void sendPackSticker(entry.pack.id, entry.item.id) }}><StickerPackItemView pack={entry.pack} item={entry.item} /></button>)}</div>}
+    {bar === 'edit' && editing ? <div className="compose-bar"><Pencil size={20} className="compose-bar-icon" /><div className="compose-bar-text"><strong>{tr('메시지 수정')}</strong><span className="ellipsis">{editing.text}</span></div><button className="icon-button small" aria-label={tr('수정 취소')} onClick={onCancelEdit}><X size={18} /></button></div>
+      : bar === 'reply' && reply.selection ? <div className={`compose-bar${reply.status === 'unavailable' || reply.status === 'error' ? ' warning' : ''}`}>
         <Reply size={20} className="compose-bar-icon" />
         <div className="compose-bar-text"><strong>{reply.preview?.state === 'ready' ? tr('{0}에게 답장', [reply.preview.senderName]) : tr('답장')}</strong><span className="ellipsis">{replyText}</span></div>
         {reply.selection && <button className="icon-button small" aria-label={tr('답장 해제')} onClick={() => { void cancelReply() }}><X size={18} /></button>}
+      </div>
+      // F-forward: whose messages and what they are (ForwardPanel); a click opens the options, × takes it away.
+      : bar === 'forward' && forward && <div className="compose-bar forward">
+        <Forward size={20} className="compose-bar-icon" />
+        <div className="compose-bar-text clickable" role="button" tabIndex={0} aria-label={tr('전달 옵션')} onClick={() => openForwardOptions()}
+          onContextMenu={event => { event.preventDefault(); turnForwardOption() }} onAuxClick={event => { if (event.button === 1) turnForwardOption() }}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openForwardOptions() } }}>
+          <strong className="ellipsis">{forward.from}</strong><span className="ellipsis">{forward.text}</span>
+        </div>
+        <button className="icon-button small" aria-label={tr('전달 취소')} onClick={() => { void cancelForward() }}><X size={18} /></button>
       </div>}
-    {!blocked && !outgoing.canCompose && outgoing.message && loaded && <p className="compose-hint" role="status">{outgoing.message}</p>}
-    {blocked ? <div className="compose-blocked" role="status">{blocked}</div>
+    {!blocked && !blockedPeer && !outgoing.canCompose && outgoing.message && loaded && <p className="compose-hint" role="status">{outgoing.message}</p>}
+    {blockedPeer ? <button type="button" className="compose-unblock" disabled={unblocking} onClick={() => { void unblock(blockedPeer) }}>{tr('차단 해제')}</button>
+      : blocked ? <div className="compose-blocked" role="status">{blocked}</div>
       : recording === 'voice' ? <VoiceRecordBar accountUid={accountUid} chatId={chatId} reply={() => replyRef.current} held={held.current} onSaved={setVoiceDraft} onClose={endRecording} />
       : recording === 'video' ? <RoundVideoRecorder target={roundVideo} held={held.current} onClose={endRecording} />
         : savedVoice ? <VoiceDraftBar key={savedVoice.revision} accountUid={accountUid} chatId={chatId} record={savedVoice} reply={() => replyRef.current} onChange={setVoiceDraft} />
@@ -285,29 +478,34 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
             <button className="icon-button" aria-label={tr('첨부')} disabled={!canAttachFiles} onClick={event => openAttach(pointFor(event, event.currentTarget))}><Plus size={24} /></button>
             <textarea ref={field} className="compose-field" rows={1} value={value} maxLength={30000} data-composer aria-label={tr('메시지 작성')} spellCheck={spellCheck}
               placeholder={loaded ? editing ? tr('메시지 수정') : tr('메시지 입력') : tr('초안을 불러오는 중…')} disabled={!loaded}
-              onChange={event => change(event.target.value)} onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); void flush().catch(() => {}) }}
+              onChange={event => { change(event.target.value); setCaret(event.target.selectionEnd) }} onSelect={event => setCaret(event.currentTarget.selectionEnd)} onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); void flush().catch(() => {}) }}
               onKeyDown={event => {
+                if (emojiSuggest.key(event.nativeEvent)) { event.preventDefault(); return }
                 if (sendsOnEnter(event.nativeEvent, platform, enterToSend)) { event.preventDefault(); if (!event.repeat) void send() }
-                else if (event.key === 'ArrowUp' && !editing && !value && !event.shiftKey && !event.altKey) { event.preventDefault(); onEditLast() }
+                else if (replyStepKey(event.nativeEvent, platform, value) && !editing && onReplyStep?.(event.key === 'ArrowUp' ? -1 : 1)) event.preventDefault()
+                else if (event.key === 'ArrowUp' && !editing && !value && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) { event.preventDefault(); onEditLast() }
               }}
               // A picture on the clipboard is sent like a dropped one; text and a message being edited paste as usual.
               onPaste={event => {
                 const files = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/') || file.type.startsWith('video/'))
                 if (!files.length || !canAttachFiles || editing) return
                 event.preventDefault()
+                // P2 gaps-63 P2 (history_widget.cpp:645-648): the text beside the picture goes into the field at the caret — the box takes it as the caption, and gives it back if closed unsent.
+                const pastedText = textBesideFiles(event.clipboardData?.getData('text/plain') ?? '', Array.from(event.clipboardData?.files ?? []).map(file => file.name))
+                if (pastedText) insertEmoji(pastedText)
                 void pasteFiles(accountUid, chatId, files.slice(0, maxAlbumPhotos), () => replyRef.current.selection)
               }} />
             {/* N-36: the room's queued messages, only while nothing is typed (TI ChatInterfaceInputContexts.swift:210). */}
-            {!hasText && !editing && dialog && !secret && <DeferredButton items={deferredItems} open={() => showDeferredList(chatDeferredItems(chatId), chatDeferredActions(accountUid, chatId))} />}
+            {!hasText && !editing && (dialog || pending) && !secret && <DeferredButton items={deferredItems} open={() => showDeferredList(chatDeferredItems(chatId), chatDeferredActions(accountUid, chatId))} />}
             <button type="button" className={`icon-button compose-entities${entities ? ' active' : ''}`} data-entity-toggle aria-label={tr('이모지와 스티커')} aria-expanded={entities}
               disabled={!loaded} onClick={() => setEntities(value => !value)}><Smile size={22} /></button>
-            {entities && <EntityPanel accountUid={accountUid} onEmoji={insertEmoji} onSticker={item => { if (!editing && canAttach) void sendSticker(item.id) }}
-              onPackSticker={(setId, itemId) => { if (!editing && canAttach) void sendPackSticker(setId, itemId) }} onClose={() => setEntities(false)} />}
-            {hasText || editing || !showsRecordButton(record.availability)
-              ? <button className="compose-send" aria-label={editing ? tr('수정 저장') : tr('보내기')} disabled={!loaded || (!editing && (!outgoing.canCompose || !hasText))} onClick={() => { void send() }}
+            {entities && <EntityPanel accountUid={accountUid} place={{ kind: 'chat', chatId }} onEmoji={insertEmoji} onSticker={(item, silent) => { if (!editing && canAttach) void sendSticker(item.id, silent) }}
+              onPackSticker={(setId, itemId, silent) => { if (!editing && canAttach) void sendPackSticker(setId, itemId, silent) }} onClose={() => setEntities(false)} silent={silentOk} />}
+            {hasText || editing || forward || !showsRecordButton(record.availability)
+              ? <button className="compose-send" aria-label={editing ? tr('수정 저장') : tr('보내기')} disabled={!loaded || (!editing && (!outgoing.canCompose || (!hasText && !forward)))} onClick={() => { void send() }}
                 onContextMenu={event => { event.preventDefault(); openSendMenu(pointFor(event, event.currentTarget)) }}>{editing ? <Check size={22} /> : <Send size={20} />}</button>
               : <RecordButton choice={record} disabled={!canAttach} area={() => root.current}
-                onHold={next => { void flush().catch(() => {}); held.current = next; setRecording(record.mode) }} />}
+                onHold={next => { onTyped?.(); void flush().catch(() => {}); held.current = next; setRecording(record.mode) }} />}
           </div>}
   </div>
 }

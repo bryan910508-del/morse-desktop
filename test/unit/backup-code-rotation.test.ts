@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
-import { BackupCodeRotations, proofFreshMs, rateLimitedText, rotationShortWaitMs, rotationAnswer, rotationRecord, rotationRetryDelay, type ProviderProof, type Rotation, type RotationStore } from '../../src/main/auth/backup-code-rotation'
+import { BackupCodeRotations, proofFreshMs, rateLimitedText, rotationShortWaitMs, rotationAnswer, rotationRecord, rotationRetryDelay, type ProviderProof, type RefusedMark, type Rotation, type RotationStore } from '../../src/main/auth/backup-code-rotation'
 import { MorseCallableFailure } from '../../src/main/network/morse-callable'
 import { linkedIdentities } from '../../src/main/api/account-tools'
 
@@ -8,11 +8,12 @@ import { linkedIdentities } from '../../src/main/api/account-tools'
 // change whose answer was lost goes again with the same two codes, `ok` (applied or not) makes the new code the
 // account's, the server refusing the old code keeps the old, and a new change waits for one still on its way.
 function store(kept: string | null = null) {
-  const state = { pending: null as Rotation | null, kept, saves: 0 }
+  const state = { pending: null as Rotation | null, kept, saves: 0, refused: null as (RefusedMark & { code: string }) | null }
   const value: RotationStore = {
     read: async () => state.pending, save: async (_uid, rotation) => { state.pending = rotation; state.saves++ }, clear: async () => { state.pending = null },
     kept: async () => state.kept, keep: async (_uid, code) => { state.kept = code },
-    forget: async (_uid, code) => { if (state.kept === code) state.kept = null }
+    refuse: async (_uid, code, mark) => { if (state.kept === code) state.refused = { ...mark, code } },
+    refused: async () => state.refused && state.refused.code === state.kept ? state.refused : null
   }
   return { state, value }
 }
@@ -57,15 +58,15 @@ test('a lost answer keeps both codes and goes again with the same two, until ans
   assert.equal(s.state.pending, null)
 })
 
-test('the server refusing the old code drops the change; the kept code it refused leaves this device', async () => {
+test('the server refusing the old code drops the change; the kept code it refused stays, marked (contract 697 §7)', async () => {
   const s = store('OLD-CODE'), r = rotations(s, [refused])
   await assert.rejects(r.value.change('u1', null), /현재 복구 코드를 확인해 주세요/)
   assert.equal(s.state.pending, null)
-  assert.equal(s.state.kept, null, 'iOS forgetRefusedBackupCode: settings ask for the code next time')
+  assert.equal(s.state.kept, 'OLD-CODE'); assert.equal(await r.value.stored('u1'), 'refused', 'settings ask for the code next time')
   // A typed code that is refused leaves a different kept code alone.
   const s2 = store('KEPT-CODE'), r2 = rotations(s2, [refused])
   await assert.rejects(r2.value.change('u1', 'TYPED-OLD'), /현재 복구 코드를 확인해 주세요/)
-  assert.equal(s2.state.kept, 'KEPT-CODE')
+  assert.equal(s2.state.kept, 'KEPT-CODE'); assert.equal(await r2.value.stored('u1'), 'ready')
 })
 
 test('only permission-denied with no reason is a wrong code; a reason says why nothing changed (A3 §10)', () => {
@@ -73,7 +74,9 @@ test('only permission-denied with no reason is a wrong code; a reason says why n
   assert.equal(rotationAnswer(new MorseCallableFailure('answered', 'PERMISSION_DENIED', 'session-revoked')), 'sign-in')
   assert.equal(rotationAnswer(new MorseCallableFailure('answered', 'PERMISSION_DENIED', 'password-needed')), 'password')
   assert.equal(rotationAnswer(new MorseCallableFailure('answered', 'PERMISSION_DENIED', 'account-banned')), 'refused')
-  for (const status of ['NOT_FOUND', 'FAILED_PRECONDITION']) assert.equal(rotationAnswer(new MorseCallableFailure('answered', status)), 'refused', status)
+  assert.equal(rotationAnswer(new MorseCallableFailure('answered', 'NOT_FOUND')), 'refused')
+  // Review 11-21 22:3x: failed-precondition with no reason is the account with no code (backup-code-not-configured.test.ts).
+  assert.equal(rotationAnswer(new MorseCallableFailure('answered', 'FAILED_PRECONDITION')), 'not-configured')
   assert.equal(rotationAnswer(new MorseCallableFailure('answered', 'RESOURCE_EXHAUSTED', 'rate-limited')), 'rate-limited')
   assert.equal(rotationAnswer(new MorseCallableFailure('answered', 'RESOURCE_EXHAUSTED')), 'waiting')
   assert.equal(rotationAnswer(new MorseCallableFailure('answered', 'PERMISSION_DENIED', 'provider-proof-stale')), 'needs-proof')
@@ -131,7 +134,7 @@ test('a change waiting with a refused old code is not made again from that code'
   await r.value.change('u1', null)
   await assert.rejects(r.value.change('u1', null), /현재 복구 코드를 확인해 주세요/)
   assert.equal(r.sent.length, 2, 'the waiting change only; no second code from the refused one')
-  assert.equal(s.state.kept, null)
+  assert.equal(s.state.kept, 'OLD-CODE'); assert.equal(await r.value.stored('u1'), 'refused')
 })
 
 test('a new change first finishes the one on its way, and starts from its new code', async () => {

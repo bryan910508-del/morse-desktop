@@ -31,7 +31,7 @@ test('a timed mute that ends unmutes the chat and nothing else: the archive the 
   const { now, applied, watch, receive, fire } = harness()
   const rows = [preference('a', hourMute(now.value))]
   receive(rows)
-  assert.deepEqual(applied, [['a', { muted: true, archived: false }]])
+  assert.deepEqual(applied, [['a', { muted: true, until: now.value / 1000 + 3600, archived: false }]])
   // Archived here while offline: the write failed, so the document still says isArchived false (session.ts writeFailed).
   watch.wrote('a', 'op-desk'); watch.writeFailed('a', 'op-desk')
   now.value += 3600_000 + 1000
@@ -58,5 +58,16 @@ test('a document another device wrote again is still applied whole', () => {
   const { now, applied, receive } = harness()
   receive([preference('a', hourMute(now.value))])
   receive([preference('a', { ...hourMute(now.value), isArchived: { booleanValue: true }, operationId: { stringValue: 'op-phone-2' } }, 2)])
-  assert.deepEqual(applied.at(-1), ['a', { muted: true, archived: true }])
+  assert.deepEqual(applied.at(-1), ['a', { muted: true, until: now.value / 1000 + 3600, archived: true }])
+})
+
+// The 2-04 rehearsal (gaps-3 #10 1d644ce1, review 11-30 06:1x ⑩): the session takes a patch without silent as «sound on again»
+// (session.ts setSilent(chatId, patch.silent === true)), so the ended mute's own patch carries the document's sound off.
+test('a timed mute that ends keeps the chat’s own sound off, which the unchanged document still holds', () => {
+  const { now, applied, receive, fire } = harness()
+  receive([preference('a', { ...hourMute(now.value), sound: { stringValue: 'none' } })])
+  assert.deepEqual(applied, [['a', { muted: true, until: now.value / 1000 + 3600, archived: false, silent: true }]])
+  now.value += 3600_000 + 1000
+  fire()
+  assert.deepEqual(applied.at(-1), ['a', { muted: false, silent: true }], 'the mute ends; the sound stays off')
 })

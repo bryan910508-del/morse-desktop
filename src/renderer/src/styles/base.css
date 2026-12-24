@@ -10,7 +10,7 @@ button:disabled { cursor: default; opacity: .45 }
 input, textarea { user-select: text; cursor: text }
 :focus { outline: none }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
-/* Every text field of this app shows its own focus — the field's border (.field, .intro-code, .compose-field,
+/* Every text field of this app shows its own focus — the field's border (.field, .intro-code, .intro-name, .compose-field,
    .story-reply-field) or the search pill's ring — so the keyboard ring is never drawn a second time inside one.
    Buttons, rows and links keep theirs. A new text field must bring its own focus style with it. */
 :is(input, textarea, select):focus-visible { outline: none }
@@ -56,7 +56,7 @@ a { color: var(--accent); text-decoration: none }
 .button.flat { color: var(--accent); padding: 0 12px }
 .button.flat:hover:not(:disabled) { background: var(--accent-soft) }
 .button.danger { color: var(--danger) }
-.button.danger.filled { background: var(--danger); color: #fff }
+.button.danger.filled { background: var(--danger-fill); color: #fff }
 .button.flat.danger:hover:not(:disabled) { background: var(--danger-soft) }
 .button.block { width: 100%; min-height: 44px }
 
@@ -93,7 +93,10 @@ a { color: var(--accent); text-decoration: none }
   background: var(--card-pressed); color: var(--icon-muted)
 }
 .search-field input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font-size: var(--t-body) }
-.search-field input::placeholder { color: var(--text-weak) }
+.search-field input::placeholder { color: var(--search-placeholder) }
 .search-field:focus-within { background: var(--card); box-shadow: inset 0 0 0 1.5px var(--accent) }
+/* gaps-4 #10: the contacts search with the order button beside it (tdesktop contactsSortButton). */
+.contacts-search-row { display: flex; align-items: center; gap: 6px }
+.contacts-search-row .search-field { flex: 1; min-width: 0 }
 /* iOS power saving «메시지 애니메이션 줄이기» / Telegram's reduced motion. */
 .reduce-motion *, .reduce-motion *::before, .reduce-motion *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important }

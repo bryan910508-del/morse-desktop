@@ -47,7 +47,8 @@ test('the window coming into use while the account is not ready, a watch startin
   const a = await shown()
   try { a.setReady(false); a.notifications.resume('focus'); assert.deepEqual(a.reasons, ['resume:focus:inactive']) } finally { await a.notifications.close() }
   const b = await shown()
-  try { b.state()('loading'); assert.deepEqual(b.reasons, ['watch:reset']) } finally { await b.notifications.close() }
+  // backlog #310: a watch starting again no longer takes the banner back (b310-notice-watch-reset); one that fails says watch:error.
+  try { b.state()('loading'); assert.deepEqual(b.reasons, []); b.state()('error'); assert.deepEqual(b.reasons, ['watch:error']) } finally { await b.notifications.close() }
   const c = await shown()
   try {
     c.notifications.observed('c1', decodeMessage(doc, c.room)!.position)

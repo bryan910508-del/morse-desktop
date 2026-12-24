@@ -87,10 +87,19 @@ export class TwoStepSettingsApi {
     return this.settle(() => this.api.enable(next.password, next.hint, this.sessionId), state => state.enabled)
   }
   // Changing it sets the hint as well (Telegram: the hint only changes inside «Change Password»; contract §3-4).
-  change(current: unknown, password: unknown, hint: unknown): Promise<TwoStepSettings> {
+  // #751: its state says nothing of which password it is, so an answer that was lost is settled by asking for the new one
+  // once: taken, it was changed; not asked, it may have been, and the person tries the new one. The old one is not sent again.
+  async change(current: unknown, password: unknown, hint: unknown): Promise<TwoStepSettings> {
     const now = text(current), next = this.checked(password, hint)
     if (!now) throw new Error(newPasswordProblem('', '')!)
-    return this.settle(() => this.api.change(now, next.password, next.hint, this.sessionId), () => false)
+    try { await this.api.change(now, next.password, next.hint, this.sessionId) }
+    catch (error) {
+      if (!(error instanceof TwoStepFailure) || !error.uncertain) throw error
+      try { await this.api.verify(next.password) }
+      catch (check) { throw check instanceof TwoStepFailure && check.reason === 'password-wrong' ? error : new TwoStepFailure('password-maybe-changed') }
+    }
+    // Changed: a state that cannot be read now does not make it a failure.
+    return this.state().catch(() => ({ available: true, enabled: true, hint: next.hint, resetAt: null }))
   }
   disable(current: unknown): Promise<TwoStepSettings> {
     const now = text(current)

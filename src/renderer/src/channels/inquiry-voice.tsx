@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { Lock, Pause, Play, Send, Square, Trash2, X } from 'lucide-react'
+import { BellOff, Lock, Pause, Play, Send, Square, Trash2, X } from 'lucide-react'
 import { maxVoiceCaptureBytes, voiceCaptureMime, type VoiceCapturePreview } from '../../../shared/voice-capture'
 import { startVoiceRecorder, voiceAudioConstraints } from '../history/voice-capture-format'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
-import { recordTips, type HeldRef } from '../history/record-button'
+import { atLongest, recordTips, takeHold, type HeldRef } from '../history/record-button'
 import { usePreviewAudio } from '../history/voice-record'
 import { tr } from '../../../shared/i18n'
 import { captureMessage } from '../app/capture-message'
+import { popupMenu, pointFor } from '../ui/popup-menu'
 
 // The voice recording bar of a channel inquiry, built as the chat's (VoiceRecordBar): record, send at once or
 // stop to listen, then delete or send. The recording is made as iOS makes one (MorseVoiceRecordingSession):
@@ -16,7 +17,8 @@ import { captureMessage } from '../app/capture-message'
 // 0.06. The main process keeps the finished recording and serves it for listening; sending uses that same
 // recording, and a retry after a failure sends it under the same message id. A chat can also keep a recording
 // for later; an inquiry has no place for one, so that button is not here.
-export interface InquiryVoiceSend { captureId: string; sha256: string; duration: number; waveform: number[]; messageId: string }
+// silent: «무음 전송» from the send button's menu (review 12:3x), as a chat's voice (S2).
+export interface InquiryVoiceSend { captureId: string; sha256: string; duration: number; waveform: number[]; messageId: string; silent?: true }
 const bins = 36, meterMs = 80, maxSeconds = 60
 const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 
@@ -52,9 +54,9 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
     if (message) controller.toast(message, 'error')
     if (alive.current) closeRef.current()
   }
-  async function send(capture: VoiceCapturePreview, duration: number): Promise<void> {
+  async function send(capture: VoiceCapturePreview, duration: number, silent = false): Promise<void> {
     if (sending.current || finished.current) return
-    const request = attempt.current ?? { captureId: target.current.captureId, sha256: capture.sha256, duration: Math.min(maxSeconds, duration), waveform: [...waveform.current], messageId: crypto.randomUUID().toUpperCase() }
+    const request = attempt.current ?? { captureId: target.current.captureId, sha256: capture.sha256, duration: Math.min(maxSeconds, duration), waveform: [...waveform.current], messageId: crypto.randomUUID().toUpperCase(), ...(silent ? { silent: true as const } : {}) }
     attempt.current = request; sending.current = true
     setBusy(true); player.pause()
     try {
@@ -106,16 +108,14 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
   // Held from the record button, as in a chat: releasing sends or cancels until the recording is locked.
   useEffect(() => {
     if (!held) return
-    held.api = {
+    return takeHold(held, {
       release: go => {
         if (!go) { actions.current.cancel(); return }
         if (phaseRef.current !== 'recording' || performance.now() - started.current < 500) { actions.current.cancel(); controller.toast(recordTips.hold); return }
         actions.current.stop('send')
       },
       lock: () => setLocked(true)
-    }
-    if (held.pending !== null) held.api.release(held.pending)
-    return () => { held.api = null }
+    })
   }, [held])
 
   useEffect(() => {
@@ -127,9 +127,8 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
     // The grant ends on its own when the room closes, the account changes or the screen locks.
     const unsubscribe = window.morse.onEvent(event => {
       if (event.type !== 'voice-capture-revoked' || event.id !== target.current.captureId || sending.current || finished.current) return
-      report('grant-revoked'); finished.current = true
-      controller.toast(tr('녹음을 더 이상 사용할 수 없어 닫았습니다.'), 'error')
-      if (alive.current) closeRef.current()
+      // The microphone goes off with it (voice-record.tsx).
+      report('grant-revoked'); actions.current.cancel(tr('녹음을 더 이상 사용할 수 없어 닫았습니다.'))
     })
     void (async () => {
       try {
@@ -160,7 +159,7 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
           step: (step, detail) => report(step, undefined, detail)
         })
         setPhase('recording'); report('recording-started')
-        timer = setTimeout(() => actions.current.stop('send'), maxSeconds * 1000)
+        timer = setTimeout(() => actions.current.stop(atLongest()), maxSeconds * 1000)
         const context = new AudioContext(), analyser = context.createAnalyser(), samples = new Float32Array(1024)
         analyser.fftSize = samples.length
         context.createMediaStreamSource(input).connect(analyser)
@@ -196,7 +195,8 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
     <button type="button" className="voice-preview-play" aria-label={player.playing ? tr('일시 정지') : tr('미리 듣기')} onClick={player.toggle}>{player.playing ? <Pause size={18} /> : <Play size={18} />}</button>
     <span className="voice-preview-track" aria-hidden="true"><i style={{ width: `${player.progress * 100}%` }} /></span>
     <span className="voice-record-time">{clock(preview.duration)}</span>
-    <button className="compose-send" aria-label={tr('음성 메시지 보내기')} disabled={busy} onClick={() => { void send(preview.capture, preview.duration) }}>{busy ? <Spinner size={18} /> : <Send size={20} />}</button>
+    <button className="compose-send" aria-label={tr('음성 메시지 보내기')} disabled={busy} onClick={() => { void send(preview.capture, preview.duration) }}
+      onContextMenu={event => { event.preventDefault(); if (!attempt.current) popupMenu.open(pointFor(event, event.currentTarget), [{ label: tr('무음 전송'), icon: <BellOff size={18} />, onSelect: () => { void send(preview.capture, preview.duration, true) } }]) }}>{busy ? <Spinner size={18} /> : <Send size={20} />}</button>
   </div>
   const seconds = Math.min(maxSeconds, elapsed)
   const time = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')},${Math.floor((seconds % 1) * 10)}`

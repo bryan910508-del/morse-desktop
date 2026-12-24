@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { contentReportCategories, maxReportExtra, reportAlsoBlocksByDefault, userReportCategories, type ReportTarget } from '../../../shared/reports'
 import type { BlockTarget } from '../../../shared/account-tools'
 import { setBlocked } from '../app/blocked-users'
 import { controller } from '../app/ui'
+import { hidePost } from '../channels/hide-post'
 import { errorText } from '../app/format'
 import { Spinner, Switch } from '../ui/controls'
 import { Box } from '../ui/layers'
+import { sendReport, type ReportProgress } from './report-send'
 import { tr } from '../../../shared/i18n'
 
 // iOS UserReportView and ChannelReportView: a reason, an optional description, and for a person the choice to
@@ -14,18 +16,27 @@ function ReportBox({ accountUid, target, title, block, initialExtra, close }: { 
   const user = target.type === 'user'
   const [category, setCategory] = useState(''), [extra, setExtra] = useState(initialExtra), [alsoBlock, setAlsoBlock] = useState(reportAlsoBlocksByDefault)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  // Closed while it was on its way: what comes of it is told where the person is by then.
+  const done = useRef<ReportProgress>({ reported: false, blocked: false }), left = useRef(false)
+  const leave = (): void => { left.current = true; close() }
   async function submit(): Promise<void> {
     if (!category || busy) return
     setBusy(true); setError('')
-    try {
+    const outcome = await sendReport(done.current, async () => {
       await window.morse.report(accountUid, { target, category, extra })
-      if (user && block && alsoBlock) await setBlocked(accountUid, block, true).catch(() => {})
-      controller.toast(tr('신고가 접수됐어요')); close()
-    } catch (reason) { setError(errorText(reason, tr('신고 실패: 다시 시도해 주세요.'))) }
-    finally { setBusy(false) }
+      // #451 §4: a channel post reported is left out of the first list too.
+      if (target.type === 'post' && target.channelId) hidePost(accountUid, target.channelId, target.targetId, true)
+    }, user && block && alsoBlock ? () => setBlocked(accountUid, block, true) : null)
+    done.current = outcome
+    const refused = [outcome.reportError ? errorText(outcome.reportError, tr('신고 실패: 다시 시도해 주세요.')) : '',
+      outcome.blockError ? errorText(outcome.blockError, tr('사용자를 차단하지 못했습니다.')) : ''].filter(Boolean).join('\n')
+    if (outcome.reported) controller.toast(tr('신고가 접수됐어요'))
+    if (!refused) { if (!left.current) close(); return }
+    if (left.current) controller.toast(refused, 'error')
+    else { setError(refused); setBusy(false) }
   }
-  return <Box title={title} width={420} onClose={busy ? undefined : close} buttons={<>
-    <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
+  return <Box title={title} width={420} onClose={leave} buttons={<>
+    <button className="button flat" onClick={leave}>{busy ? tr('닫기') : tr('취소')}</button>
     <button className="button flat danger" disabled={!category || busy} onClick={() => { void submit() }}>{busy ? <><Spinner size={14} />{tr('제출 중...')}</> : tr('신고 제출')}</button>
   </>}>
     <div className="section-label">{user ? tr('어떤 문제가 있나요?') : tr('어떤 점이 문제인가요?')}</div>

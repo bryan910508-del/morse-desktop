@@ -8,7 +8,8 @@ import { ownStoryAudioPath } from '../media/own-story-audio-document'
 import { downloadOwnStoryAudio } from '../network/own-story-audio'
 import { channelMediaResponse } from '../media/channel-media-response'
 import { tr } from '../../shared/i18n'
-import { storyEnded, storyTimeLeft } from '../network/story-clock'
+import { idleTimeout, mediaIdleMs } from '../../shared/media-limits'
+import { storyEnded, storyMediaLife } from '../network/story-clock'
 // B408 S2: someone else's story sound comes only from the address its feed copy names.
 export interface PeerStoryAudioOptions { prefix: '__peer-story-photo-audio-sound'; address(request: OwnStoryAudioRequest): string | null }
 interface Selection { request: OwnStoryAudioRequest; abort: AbortController; reader: FirestoreReader; token: string; path: string | null; watched: boolean; bytes: Buffer | null; mime: string; deadline: number }
@@ -40,17 +41,19 @@ export class OwnStoryAudio {
   dismiss(selectionId: string): void { if (this.value?.selectionId === selectionId) { this.clear(); this.publish() } }
   load(request: OwnStoryAudioRequest): Promise<void> {
     if (this.closed || this.job) throw new Error(tr('진행 중인 오디오 읽기를 마친 뒤 다시 선택해 주세요.'))
-    const source = this.source(request), lifetime = Math.min(10 * 60000, storyTimeLeft(source.expires))
+    const source = this.source(request), lifetime = storyMediaLife(source.expires)
     if (!['image', 'video'].includes(source.mediaType) || source.audio !== 'attached' || lifetime <= 0) throw new Error(tr('현재 만료되지 않은 오디오 스토리를 선택해 주세요.'))
     this.clear()
     const media: Selection = { request: { ...request }, abort: new AbortController(), reader: new FirestoreReader(this.auth), token: randomUUID(), path: null, watched: false, bytes: null, mime: '', deadline: performance.now() + lifetime }
     this.selected = media; this.value = { ...request, status: 'loading', url: null, loaded: 0, total: null, message: tr('현재 스토리와 오디오 권한을 확인하고 있습니다.') }
     this.timer = setTimeout(() => { if (this.selected === media) { this.clear(); this.publish() } }, lifetime)
-    const signal = AbortSignal.any([this.auth.signal, media.abort.signal, AbortSignal.timeout(45000)])
-    const task = this.download(media, signal).catch(() => {
+    // #630: given up when nothing of it came for 30 s, not 45 s after it began.
+    const idle = idleTimeout(mediaIdleMs, () => new Error('Story sound stopped coming'))
+    const signal = AbortSignal.any([this.auth.signal, media.abort.signal, idle.signal])
+    const task = this.download(media, signal, idle).catch(() => {
       if (this.selected !== media) return
       this.clear(); this.value = { ...request, status: 'error', url: null, loaded: 0, total: null, message: tr('오디오의 현재 문서·권한·형식·크기를 확인하지 못했습니다. 스토리 목록을 다시 읽은 뒤 열어 주세요.') }
-    }).finally(() => { if (this.job === task) this.job = null; this.publish() })
+    }).finally(() => { idle.stop(); if (this.job === task) this.job = null; this.publish() })
     this.job = task; this.publish(); return task
   }
   private observe(media: Selection, signal: AbortSignal): Promise<string> {
@@ -87,14 +90,14 @@ export class OwnStoryAudio {
       if (signal.aborted) cancel()
     })
   }
-  private async download(media: Selection, signal: AbortSignal): Promise<void> {
+  private async download(media: Selection, signal: AbortSignal, idle: ReturnType<typeof idleTimeout>): Promise<void> {
     const named = this.options ? this.options.address(media.request) : null
     if (this.options && !named) throw new Error('Story audio address missing')
     if (named) { media.path = named; media.watched = true }
     const path = named ?? await this.observe(media, signal)
-    signal.throwIfAborted(); this.validate(media)
+    signal.throwIfAborted(); this.validate(media); idle.touch()
     const payload = await downloadOwnStoryAudio(this.auth, path, media.request.storyId, this.uid, signal, () => this.validate(media), 15 * 1024 * 1024 - 1, (loaded, total) => {
-      this.validate(media)
+      idle.touch(); this.validate(media)
       if (this.value?.selectionId === media.request.selectionId) { this.value.loaded = loaded; this.value.total = total; this.publish() }
     })
     const downloaded = payload.bytes

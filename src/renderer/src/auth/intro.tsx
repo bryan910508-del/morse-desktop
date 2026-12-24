@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { useCallback, useState } from 'react'
-import { ArrowLeft, KeyRound, RotateCw, Trash2, UserPlus } from 'lucide-react'
+import { useCallback, useRef, useState } from 'react'
+import { ArrowLeft, Info, KeyRound, RotateCw, Trash2, UserPlus } from 'lucide-react'
 import type { AccountAuthState } from '../../../shared/auth'
 import { morseUserIdAlphabet, qrShown } from '../../../shared/auth'
 import { reconnectingAtStart } from './entry-screen'
@@ -11,12 +11,16 @@ import { errorText } from '../app/format'
 import { Avatar } from '../ui/avatar'
 import { Spinner } from '../ui/controls'
 import { confirmBox } from '../ui/layers'
-import { BackupCodeBox } from '../boxes/backup-code-box'
+import { notConnectedNote, showBackupCode } from '../boxes/shown-codes'
+import { signInAgainNote } from '../../../shared/backup-code-text'
 import { tr } from '../../../shared/i18n'
+import { maxProfileNameLength } from '../../../shared/profile-name'
+import { signupNameNotice, signupNameProblem } from '../../../shared/signup-name'
 import { QrSignInPanel } from './qr-sign-in'
 import { PasswordStepPanel } from './password-step'
 import { installUpdate, useUpdateReady } from '../window/update-bar'
 import { accountLimitText } from '../window/accounts-list'
+import { useShortcut } from '../app/shortcuts'
 
 const noStates: AccountAuthState[] = []
 
@@ -55,6 +59,9 @@ function newUserId(): string {
 function SavedAccountRow({ state }: { state: AccountAuthState }) {
   const [busy, setBusy] = useState(false)
   const working = busy || state.phase === 'restoring' || state.phase === 'connecting' || state.phase === 'verifying'
+  // Review 11-21 23:1x: a saved sign-in this device cannot open — «다시 연결» would only meet it again, so the way on is to
+  // remove it (this device only) and sign in anew.
+  const unreadable = state.vaultUnreadable === true && !working
   const name = state.displayName || state.userId || tr('이름 없음')
   async function reconnect(): Promise<void> {
     setBusy(true)
@@ -63,7 +70,7 @@ function SavedAccountRow({ state }: { state: AccountAuthState }) {
     finally { setBusy(false) }
   }
   async function forget(): Promise<void> {
-    if (!await confirmBox({ title: tr('저장된 로그인 지우기'), text: tr('{0} 계정의 이 기기 로그인, 로컬 초안과 미완료 전송 기록을 지웁니다. 계정과 서버에 저장된 대화는 삭제하지 않습니다.', [name]), confirm: tr('지우기'), danger: true })) return
+    if (!await confirmBox({ title: tr('저장된 로그인 지우기'), text: tr('{0} 계정의 이 기기 로그인, 로컬 초안과 미완료 전송 기록을 지웁니다. 계정과 서버에 저장된 대화는 삭제하지 않습니다.', [name]) + `\n\n${signInAgainNote()}`, confirm: tr('지우기'), danger: true })) return
     try { await window.morse.authentication.signOut(state.uid) }
     catch (reason) { controller.toast(errorText(reason, tr('저장된 로그인을 지우지 못했습니다.')), 'error') }
   }
@@ -73,8 +80,9 @@ function SavedAccountRow({ state }: { state: AccountAuthState }) {
       <strong className="ellipsis">{name}</strong>
       <small className={state.phase === 'error' && !working ? 'error' : ''}>{working ? tr('연결하는 중…') : state.message || (state.userId ? `@${state.userId}` : '')}</small>
     </span>
-    <button className="icon-button small" type="button" aria-label={tr('다시 연결')} title={tr('다시 연결')} disabled={working} onClick={() => { void reconnect() }}>{working ? <Spinner size={16} /> : <RotateCw size={18} />}</button>
-    <button className="icon-button small" type="button" aria-label={tr('저장된 로그인 지우기')} title={tr('지우기')} disabled={working} onClick={() => { void forget() }}><Trash2 size={18} /></button>
+    {unreadable ? <button className="button secondary" type="button" onClick={() => { void forget() }}>{tr('지우고 다시 로그인')}</button>
+      : <button className="icon-button small" type="button" aria-label={tr('다시 연결')} title={tr('다시 연결')} disabled={working} onClick={() => { void reconnect() }}>{working ? <Spinner size={16} /> : <RotateCw size={18} />}</button>}
+    {!unreadable && <button className="icon-button small" type="button" aria-label={tr('저장된 로그인 지우기')} title={tr('지우기')} disabled={working} onClick={() => { void forget() }}><Trash2 size={18} /></button>}
   </div>
 }
 
@@ -94,15 +102,31 @@ export function Intro() {
   const hasActive = useDesktop(snapshot => Boolean(snapshot?.activeAccountUid))
   const maxAccounts = useDesktop(snapshot => snapshot?.maxAccounts ?? 2)
   const [mode, setMode] = useState<'connect' | 'create'>('connect')
-  const [code, setCode] = useState(''), [userId, setUserId] = useState('')
+  const [code, setCode] = useState(''), [userId, setUserId] = useState(''), [name, setName] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [manual, setManual] = useState(false)
+  // backlog #66: a way to make the account was pressed without a usable name — the field says why and takes the focus.
+  const [nameRequired, setNameRequired] = useState(false)
+  const nameField = useRef<HTMLInputElement>(null)
   // Which provider's sign-in is under way (its button shows the spinner).
   const [provider, setProvider] = useState<'apple' | 'google' | null>(null)
   // B192: the recovery code field takes the keyboard when the screen opens, without scrolling to it — autoFocus scrolled a
   // short window past the QR, the first thing the screen asks for.
   const focusCode = useCallback((element: HTMLInputElement | null) => { element?.focus({ preventScroll: true }) }, [])
+  // P2 gaps-17 ★6 (Intro::Widget::keyPressEvent, intro_widget.cpp:880-892 Escape → backRequested): Esc goes back a step — «새 계정» to
+  // the code form, the code form opened by hand to the reconnecting screen, an account being added to the one open. A request under
+  // way is left to its own «취소». (The two-step password's step takes it first, password-step.tsx.)
+  const backState = useRef({ busy: false, mode, manual, adding, hasActive })
+  useShortcut(10, command => {
+    if (command !== 'back') return false
+    const now = backState.current
+    if (now.busy) return false
+    if (now.mode === 'create') { setMode('connect'); setError(''); return true }
+    if (now.manual) { setManual(false); return true }
+    if (now.adding && now.hasActive) { void window.morse.authentication.cancelAddAccount().catch(() => {}); return true }
+    return false
+  })
   if (!auth) return null
   // A13-2 ②: a sign-in held for the two-step password — from a recovery code, QR or Apple alike — asks for it here.
   if (auth.phase === 'password' && auth.password) return <div className="intro">
@@ -110,6 +134,7 @@ export function Intro() {
     <PasswordStepPanel step={auth.password} />
   </div>
   const busy = submitting || auth.phase === 'verifying' || auth.phase === 'restoring' || auth.phase === 'connecting'
+  backState.current = { busy, mode, manual, adding, hasActive }
   const saved = states.filter(state => !state.connected)
   const full = states.length >= maxAccounts
   async function run(action: () => Promise<void>, clear = true): Promise<void> {
@@ -117,29 +142,43 @@ export function Intro() {
     try { await action() } catch (reason) { setError(errorText(reason, tr('계정 연결 요청을 처리하지 못했습니다. 다시 시도해 주세요.'))) }
     finally { if (clear) setCode(''); setSubmitting(false) }
   }
+  // backlog #66 (tdesktop Intro::SignupWidget, intro_signup.cpp:160-187): the account is made with the name typed here.
+  // While it is empty or cannot be used, a press on any of the three ways to make one stays on this step, says why under
+  // the field and gives it the focus (Telegram: the field's error and focus; iOS «완료»: MorseProfileName.notice).
+  const nameProblem = signupNameProblem(name)
+  const nameReady = nameProblem === null
+  function needsName(): boolean {
+    if (mode !== 'create' || nameReady) return false
+    setNameRequired(true)
+    nameField.current?.focus()
+    return true
+  }
   async function create(): Promise<void> {
-    if (!userId || busy) return
+    if (!userId || busy || needsName()) return
     setError(''); setSubmitting(true)
     try {
-      const result = await window.morse.authentication.createAccount(userId)
-      if (result) controller.showLayer(close => <BackupCodeBox code={result.backupCode} userId={result.userId} notice={result.connected ? null : tr('계정은 만들어졌지만 이 기기 연결을 마치지 못했어요. 창을 닫은 뒤 이 복구 코드로 연결해 주세요.')} close={close} />, { dismissible: false })
+      const result = await window.morse.authentication.createAccount(userId, name.trim())
+      if (result) showBackupCode({ backupCode: result.backupCode, confirmed: true }, result.userId, result.connected ? null : notConnectedNote())
     } catch (reason) { setError(errorText(reason, tr('계정을 만들지 못했습니다. 다시 시도해 주세요.'))) }
     finally { setSubmitting(false) }
   }
   // iOS OnboardingView.handleAppleSignIn (and 3-1c Google the same way): an account with a Morse profile connects,
   // a new one gets its profile.
-  async function signInWith(which: 'apple' | 'google'): Promise<void> {
+  // On «새 계정» the name goes too, for the account the sign-in makes; one that already exists keeps its own.
+  async function signInWith(which: 'apple' | 'google', creating?: string): Promise<void> {
     if (busy) return
     setError(''); setSubmitting(true); setProvider(which)
-    try { await (which === 'apple' ? window.morse.authentication.signInWithApple() : window.morse.authentication.signInWithGoogle()) }
+    try { await (which === 'apple' ? window.morse.authentication.signInWithApple(creating) : window.morse.authentication.signInWithGoogle(creating)) }
     catch (reason) { setError(errorText(reason, which === 'apple' ? tr('Apple 로그인에 실패했어요. 다시 시도해 주세요.') : tr('Google 로그인에 실패했어요. 다시 시도해 주세요.'))) }
     finally { setSubmitting(false); setProvider(null) }
   }
-  const appleButton = (label: string) => <button className="button block intro-apple" type="button" disabled={busy} onClick={() => { void signInWith('apple') }}>
+  const creating = (): string | undefined => mode === 'create' ? name.trim() : undefined
+  const nameNotice = signupNameNotice(name, nameRequired)
+  const appleButton = (label: string) => <button className="button block intro-apple" type="button" disabled={busy} onClick={() => { if (needsName()) return; void signInWith('apple', creating()) }}>
     {provider === 'apple' ? <><Spinner size={16} />{tr('Apple 로그인 중…')}</> : <><AppleLogo />{label}</>}
   </button>
   // Shown only when this build has its OAuth client (google-answer.ts); the same look as Apple's, Google's «G» as it is.
-  const googleButton = (label: string) => auth.google && <button className="button block intro-apple" type="button" disabled={busy} onClick={() => { void signInWith('google') }}>
+  const googleButton = (label: string) => auth.google && <button className="button block intro-apple" type="button" disabled={busy} onClick={() => { if (needsName()) return; void signInWith('google', creating()) }}>
     {provider === 'google' ? <><Spinner size={16} />{tr('브라우저에서 Google 로그인 중…')}</> : <><GoogleLogo />{label}</>}
   </button>
   const failed = auth.phase === 'error' || Boolean(error)
@@ -184,17 +223,27 @@ export function Intro() {
     <div className="intro-drag" />{back}
     {mode === 'create' && auth.available ? <div className="intro-step">
       <img className="intro-logo" src="/morse.png" alt="" />
-      <h1>{tr('새 Morse 계정')}</h1>
-      <p className="intro-description">{tr('ID로 새 계정을 만들고 이 데스크탑에 연결합니다.')}</p>
-      <div className={`intro-id${userId ? '' : ' empty'}`}>{userId ? <strong className="selectable">@{userId}</strong> : tr('아이디를 생성해 주세요')}</div>
-      <button className="button secondary block" type="button" disabled={busy} onClick={() => setUserId(newUserId())}>{userId ? tr('다른 ID 생성') : tr('ID로 시작하기')}</button>
-      <p className="intro-note">{tr('가입 후엔 변경할 수 없어요. (이름은 언제든 가능)')}</p>
-      <button className="button primary block" type="button" disabled={busy || !userId} onClick={() => { void create() }}>{busy && !provider ? <><Spinner size={16} />{tr('계정 만드는 중…')}</> : tr('계정 만들기')}</button>
+      <h1>{tr('새 계정')}</h1>
+      <p className="intro-description">{tr('ID로 새 계정을 만들고 이 데스크톱에 연결합니다.')}</p>
+      <label className="intro-name">
+        <input ref={nameField} className="intro-name-input" value={name} maxLength={maxProfileNameLength} placeholder={tr('이름')} aria-label={tr('이름')} autoComplete="name"
+          spellCheck={false} disabled={busy} aria-invalid={nameNotice !== null} onChange={event => setName(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void create() } }} />
+      </label>
+      {/* iOS MorseProfileNameField: the red words in place of the help line, the help line with its info mark. */}
+      {nameNotice
+        ? <p className="intro-note error" role="alert">{nameNotice}</p>
+        : <p className="intro-note tip"><Info size={13} aria-hidden />{tr('다른 사람에게 보이는 이름이에요. 나중에 바꿀 수 있어요.')}</p>}
+      <div className={`intro-id${userId ? '' : ' empty'}`}>{userId ? <strong className="selectable"><span className="intro-at">@</span>{userId}</strong> : tr('ID를 만들어 주세요')}</div>
+      <button className="button secondary block" type="button" disabled={busy} onClick={() => setUserId(newUserId())}>{userId ? tr('다른 ID 만들기') : tr('ID로 시작하기')}</button>
+      <p className="intro-note tip"><Info size={13} aria-hidden />{tr('가입 후엔 변경할 수 없어요. (이름은 언제든 가능)')}</p>
+      {/* iOS LoginView order: Apple, Google and the recovery code under the ID's help, the step's own button last. */}
       {appleButton(tr('Apple로 계정 만들기'))}
       {googleButton(tr('Google로 계정 만들기'))}
       {busy
         ? <button className="button flat block" type="button" onClick={() => { void run(() => window.morse.authentication.cancelSignIn(), false) }}>{tr('취소')}</button>
         : <button className="intro-link recovery" type="button" onClick={() => { setMode('connect'); setError('') }}>{tr('이미 계정이 있어요 · 복구 코드로 연결')}</button>}
+      <button className={`button primary block${nameReady ? '' : ' unready'}`} type="button" disabled={busy || !userId} onClick={() => { void create() }}>{busy && !provider ? <><Spinner size={16} />{tr('계정 만드는 중…')}</> : tr('계정 만들기')}</button>
       {status && <p className={`intro-status${failed ? ' error' : ''}`} role={failed ? 'alert' : 'status'}>{status}</p>}
       {tryNow}
       {auth.banned && !error && <button className="intro-link" type="button" onClick={() => { void window.morse.operatorMail(auth.account?.uid ?? '', 'banned').catch(() => {}) }}>{tr('도움')}</button>}
@@ -209,7 +258,7 @@ export function Intro() {
         </> : <>
           {/* User 12-04 (Telegram 꼴): a further account signs in on the first sign-in screen itself — tdesktop reuses Intro::Widget
               (intro_widget.cpp:110-121); only the heading with its way back, the limit notice and the welcome differ. */}
-          <p className="intro-description">{tr('기존 Morse 계정을 이 데스크탑에 연결합니다.')}</p>
+          <p className="intro-description">{tr('기존 Morse 계정을 이 데스크톱에 연결합니다.')}</p>
           <QrSignInPanel auth={auth} />
           {qrShown(auth) && <p className="intro-or">{tr('또는 복구 코드로 연결')}</p>}
           <label className="intro-code">

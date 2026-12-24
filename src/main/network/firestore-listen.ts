@@ -3,8 +3,8 @@ import { database, document, ReadFailure, type FirestoreDocument, type WireObjec
 import { object } from '../../shared/validation'
 import { recordWatch } from '../platform/connection-diagnostics'
 import { reachability } from './reachability'
-import { connectTimedOut, outageRetryDelay, unreached } from './outage-retry'
-import type { WatchEvents, WatchResumeToken } from './firestore-rpc'
+import { connectTimedOut, held, outageRetryDelay, unreached } from './outage-retry'
+import { readTimeOf, type WatchEvents, type WatchResumeToken } from './firestore-rpc'
 
 // What a FirestoreReader lends the targets of one Listen stream: its channel and sign-in, and its rest, wake-up and
 // close (FirestoreReader.listenTargets).
@@ -48,6 +48,16 @@ interface Target {
   unwait?: () => void
 }
 
+// What a target resumes from: the token of its last consistent snapshot and the documents that snapshot had (a room's
+// kept page, B87) — Firestore then sends only what changed since.
+export interface ListenResume { token: WatchResumeToken; documents: ReadonlyMap<string, FirestoreDocument> }
+// keepOpen (#294 first open): the stream stays open with no target — opened before the first one (warm) and kept when
+// the last one leaves — so the next target is added to a stream the server has already started (≈0.35 s to its first
+// documents) instead of a new one (≈1.7 s, reports/desktop/2026-12-14-first-open-ms). firebase-js-sdk keeps its idle
+// Listen stream too (PersistentStream idle close); tdesktop asks over its one connection (history_widget.cpp:4988-).
+// Empty, it is not retried when it ends: the next target opens it again.
+export interface ListenOptions { keepOpen?: boolean }
+
 const terminal = ['permission', 'index', 'data']
 const backoff = (attempt: number): number => Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)) * (0.8 + Math.random() * 0.4)
 
@@ -68,33 +78,50 @@ export class ListenTargets {
   private attempt = 0
   // Tries in a row that did not reach the server (#458): their rest is at most 4 s, the server's own refusals' up to 30 s.
   private outage = 0
+  // When this stream became current (0: not yet): the two counts end once it held so (outage-retry.ts held).
+  private since = 0
   private connected: () => void = () => {}
   private force = false
-  private woken = false
+  // The log says it went: the next current one says it is back.
+  private lost = false
   private held = false
+  // A stream being opened (host.open): a target added meanwhile is written once it is open, not by a new run.
+  private opening = false
   private retry: ReturnType<typeof setTimeout> | undefined
   private renewal: ReturnType<typeof setTimeout> | undefined
   private unwait: (() => void) | undefined
   private readonly unregister: () => void
   readonly tally: ListenTally = { fresh: 0, resumed: 0, documents: 0, refused: 0 }
 
-  constructor(private readonly host: ListenHost, signal: AbortSignal) {
+  constructor(private readonly host: ListenHost, signal: AbortSignal, private readonly options: ListenOptions = {}) {
     this.signal = host.bounded(AbortSignal.any([signal, this.local.signal]))
     this.unregister = host.register({ hold: () => this.hold(), release: () => this.release() })
     this.signal.addEventListener('abort', () => this.stop(), { once: true })
   }
 
   // Listens to one target until the returned function is called. Its events are a watch's (FirestoreReader.watch).
-  add(wire: WireObject, events: WatchEvents, maxDocuments: number, maxBytes = 32 * 1024 * 1024): () => void {
+  // resume: start from a kept snapshot — its documents are the target's, it shows as reconnecting rather than loading
+  // (as a resumed watch does), and the server is asked only for what changed since its token.
+  add(wire: WireObject, events: WatchEvents, maxDocuments: number, maxBytes = 32 * 1024 * 1024, resume?: ListenResume): () => void {
     if (this.signal.aborted || this.host.closed()) return () => {}
     const target: Target = { wire, events, maxDocuments, maxBytes, id: 0, sent: false, received: new Map(), sizes: new Map(), bytes: 0, current: false, dirty: true, everCurrent: false, attempt: 0 }
+    if (resume) {
+      target.token = resume.token; target.everCurrent = true
+      for (const [name, item] of resume.documents) { const bytes = JSON.stringify(item).length; target.received.set(name, item); target.sizes.set(name, bytes); target.bytes += bytes }
+    }
     this.targets.add(target)
     if (this.stream) this.send(target, true)
     else {
-      events.state('loading')
-      if (!this.held && this.retry === undefined && this.targets.size === 1) void this.run()
+      this.relisten(target)
+      if (!this.held && this.retry === undefined && !this.opening) void this.run()
     }
     return () => this.remove(target)
+  }
+
+  // keepOpen: opens the stream before any target, so the first one is added to a stream already started.
+  warm(): void {
+    if (!this.options.keepOpen || this.signal.aborted || this.host.closed() || this.stream || this.opening || this.held || this.retry !== undefined) return
+    void this.run()
   }
 
   get size(): number { return this.targets.size }
@@ -105,8 +132,8 @@ export class ListenTargets {
     if (!this.targets.delete(target)) return
     this.drop(target)
     if (this.stream && target.sent) this.stream.write({ database, removeTarget: target.id })
-    // Nothing left to listen to: the stream closes, and the next target opens it again.
-    if (!this.targets.size) { this.cancelRetry(); this.stopCycle() }
+    // Nothing left to listen to: the stream closes, and the next target opens it again — unless it is kept open.
+    if (!this.targets.size && !this.options.keepOpen) { this.cancelRetry(); this.stopCycle() }
   }
 
   private drop(target: Target): void {
@@ -133,6 +160,9 @@ export class ListenTargets {
 
   private stopCycle(): void {
     this.generation++
+    if (held(this.since)) { this.attempt = 0; this.outage = 0 }
+    this.since = 0
+    this.opening = false
     clearTimeout(this.renewal); this.connected()
     this.stream?.cancel(); this.stream = null
     for (const target of this.targets) {
@@ -175,7 +205,7 @@ export class ListenTargets {
     this.drop(target)
     if (reason.code === 'permission') this.tally.refused++
     target.events.state('error', reason)
-    if (!this.targets.size) { this.cancelRetry(); this.stopCycle() }
+    if (!this.targets.size && !this.options.keepOpen) { this.cancelRetry(); this.stopCycle() }
   }
 
   // The target listens again from nothing: its count disagreed with the server's (existence filter), or the server
@@ -198,7 +228,7 @@ export class ListenTargets {
   }
 
   private async run(): Promise<void> {
-    if (this.signal.aborted || this.host.closed() || !this.targets.size) return
+    if (this.signal.aborted || this.host.closed() || (!this.targets.size && !this.options.keepOpen)) return
     if (this.host.resting()) { this.hold(); return }
     this.cancelRetry()
     this.stopCycle()
@@ -213,7 +243,10 @@ export class ListenTargets {
     this.end = end
     try {
       for (const target of this.targets) this.relisten(target)
-      const { stream, renewAfter } = await this.host.open(this.signal, this.force)
+      this.opening = true
+      let opened: Awaited<ReturnType<ListenHost['open']>>
+      try { opened = await this.host.open(this.signal, this.force) } finally { if (cycle === this.generation) this.opening = false }
+      const { stream, renewAfter } = opened
       if (!active()) { stream.cancel(); return }
       this.stream = stream
       this.connected = this.host.connecting(() => end(new ReadFailure('network', connectTimedOut)))
@@ -239,11 +272,12 @@ export class ListenTargets {
     }
     this.stopCycle()
     for (const target of this.targets) this.relisten(target, reason)
+    // An empty stream (keepOpen) is not retried: the next target opens it again.
     if (this.signal.aborted || this.host.closed() || !this.targets.size) return
     const wait = unreached(error) ? outageRetryDelay(this.outage++) : backoff(this.attempt++)
-    recordWatch(error, wait, this.host.where())
+    recordWatch(error, wait, this.host.where()); this.lost = true
     this.host.observe(error)
-    const wake = (): void => { this.cancelRetry(); this.attempt = 0; this.outage = 0; this.woken = true; void this.run() }
+    const wake = (): void => { this.cancelRetry(); this.attempt = 0; this.outage = 0; void this.run() }
     this.unwait = this.host.waitFor(wake)
     this.retry = setTimeout(() => { this.unwait?.(); this.unwait = undefined; this.retry = undefined; void this.run() }, wait)
   }
@@ -312,21 +346,22 @@ export class ListenTargets {
       }
       // Publish only at a server snapshot boundary, never midway through a batch of removals/additions or before a
       // fresh target is current.
-      if (change.readTime) for (const target of targets) if (target.current && this.targets.has(target) && target.sent) this.publish(target, change.resumeToken as WatchResumeToken | undefined)
+      if (change.readTime) for (const target of targets) if (target.current && this.targets.has(target) && target.sent) this.publish(target, change.resumeToken as WatchResumeToken | undefined, change.readTime)
     }
   }
 
-  private publish(target: Target, token: WatchResumeToken | undefined): void {
+  private publish(target: Target, token: WatchResumeToken | undefined, readTime?: unknown): void {
     clearTimeout(target.timeout)
     // An added row may arrive before the matching removal from a limited query. Cardinality applies to a consistent
     // boundary.
     if (target.received.size > target.maxDocuments) { this.fail(target, new ReadFailure('data')); return }
-    if (target.dirty) { target.dirty = false; target.events.snapshot(new Map(target.received)) }
+    // The snapshot's read time, as FirestoreReader.watch gives it: a room's rows are stamped with it (history-reader stamp).
+    if (target.dirty) { target.dirty = false; target.events.snapshot(new Map(target.received), readTimeOf(readTime) ?? undefined) }
     if (!this.targets.has(target)) return
-    if (this.attempt || this.outage || this.woken) recordWatch(null, undefined, this.host.where())
-    this.woken = false
+    if (this.lost) recordWatch(null, undefined, this.host.where())
+    this.lost = false
     reachability.reached('firestore')
-    this.attempt = 0; this.outage = 0; this.force = false
+    this.since ||= Date.now(); this.force = false
     target.attempt = 0; target.everCurrent = true
     target.events.state('ready')
     if (token && this.targets.has(target)) { target.token = token; target.events.resumeToken?.(token) }

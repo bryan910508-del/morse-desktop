@@ -86,7 +86,7 @@ test('CT-4 every picture theme in both modes keeps words readable: text, time, l
     }
   }
   assert.deepEqual(chatThemePalettes.cloud.light, { out: '#FFDFCB', in: '#FFFCFA', text: '#382A23', weak: '#766358', accent: '#DC4C15', accentText: '#C02F00',
-    onAccent: '#111214', bar: 'rgba(255,246,241,.74)', barText: '#382A23', chip: 'rgba(64,46,37,.6)' }, 'the contract\'s values, the default theme to the letter')
+    onAccent: '#111214', bar: 'rgba(255,246,241,.74)', barText: '#382A23', chip: 'rgba(64,46,37,.68)' }, 'the contract\'s values, the default theme to the letter (#263 12-07 15:3x: tokens.json chip .68)')
 })
 
 test('CT-5 a group sender\'s name takes one of twenty colours by the same rule as iOS and Android (Java string hash, floorMod 20)', () => {

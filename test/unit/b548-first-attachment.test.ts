@@ -25,17 +25,18 @@ test('B548: a pending direct (never secret) is a target for pick, drop, paste, p
     assert.ok(outbox.includes(call), call)
   assert.doesNotMatch(outbox, /첫 텍스트 메시지를 보낸 뒤 첨부할 수 있습니다/)
   const pressed = body('  private async enqueuePressed(', '  pause(): void {')
-  assert.equal((pressed.match(/!this\.attachable\(chatId\)/g) ?? []).length, 2, 'both checks of the send')
+  // Review 11-21 00:1x: a third after a held file is read on its turn (attach-multi-files.test.ts).
+  assert.equal((pressed.match(/!this\.attachable\(chatId\)/g) ?? []).length, 3, 'the checks of the send')
 })
 test('B548: into a pending direct the message names its peer, as a first text does, and the first upload makes the room', () => {
   const pressed = body('  private async enqueuePressed(', '  pause(): void {')
   assert.match(pressed, /const pendingDirect = this\.context\(\)\.dialogs\.has\(chatId\) \? undefined : this\.pending\.get\(chatId\)/)
   assert.match(pressed, /wire\.peerUid = pendingDirect\.peerUid; wire\.chatType = 'direct'/)
   assert.match(pressed, /const policy = this\.newChatAutoDelete\(\)/)
-  assert.match(outbox, /signal, Boolean\(part\.url\), this\.directCreation\(intent\.chatId, intent\.wire\)\)/)
+  assert.match(outbox, /signal, Boolean\(part\.url\), this\.directCreation\(intent\.chatId, intent\.wire\)(, address)?\)/)
   const creation = body('  private directCreation(', '  private active(')
   assert.match(creation, /if \(!pending \|\| this\.context\(\)\.dialogs\.has\(chatId\)\) return undefined/, 'once the room is there, nothing to make')
-  assert.match(outbox, /\/\/ A first message naming its peer \(text, or B548 a picture or a file\) goes only into that peer's 1:1\.\n      if \(intent\.wire\.peerUid && this\.context\(\)\.dialogs\.has\(intent\.chatId\) &&/)
+  assert.match(outbox, /\/\/ A first message naming its peer \(text, or B548 a picture or a file\) goes only into that peer's 1:1\.\n {8}if \(intent\.wire\.peerUid && this\.context\(\)\.dialogs\.has\(intent\.chatId\) &&/)
 })
 test('B548: stickers, voice and round videos still wait for the chat (out of this change, as Android keeps them)', () => {
   assert.match(outbox, /첫 텍스트 메시지를 보낸 뒤 스티커를 보낼 수 있습니다/)
@@ -51,7 +52,8 @@ test('B548: the session takes the open chat or a pending direct for attachments;
   assert.match(compose, /const canAttachFiles = loaded && outgoing\.canCompose && !editing && Boolean\(dialog \|\| pending\) && !secret/)
   assert.match(compose, /aria-label=\{tr\('첨부'\)\} disabled=\{!canAttachFiles\}/)
   assert.match(compose, /if \(!files\.length \|\| !canAttachFiles \|\| editing\) return/)
-  assert.match(compose, /onSticker=\{item => \{ if \(!editing && canAttach\)/, 'stickers keep the old rule')
+  // Review 11:4x S1: the callback also carries «무음 전송»; the rule is the same.
+  assert.match(compose, /onSticker=\{\(item, silent\) => \{ if \(!editing && canAttach\)/, 'stickers keep the old rule')
   assert.match(compose, /<RecordButton choice=\{record\} disabled=\{!canAttach\}/, 'voice keeps the old rule')
   assert.match(compose, /!pending && \{ label: tr\('일정 만들기'\)/)
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')

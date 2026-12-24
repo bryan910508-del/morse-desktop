@@ -11,7 +11,10 @@ import { Spinner, Switch } from '../ui/controls'
 import { Box } from '../ui/layers'
 import { tr } from '../../../shared/i18n'
 
-const types: Record<ChannelAccessSettings['type'], string> = { public: tr('공개', [], 'type'), private: tr('비공개', [], 'type'), invite: tr('초대', [], 'type') }
+// #490: two kinds, public and private, as Telegram has. One an older app wrote as 'invite' is a private one: shown so, and
+// left as it is written while nobody changes the kind.
+const types = { public: tr('공개', [], 'type'), private: tr('비공개', [], 'type') }
+const shownType = (type: ChannelAccessSettings['type']): keyof typeof types => type === 'invite' ? 'private' : type
 const submittedStates: readonly ChannelAccessState[] = ['saving', 'joining', 'syncing']
 const rejectedText: Partial<Record<ChannelAccessState, string>> = {
   'save-rejected': tr('설정을 저장하지 못했습니다.'),
@@ -20,7 +23,7 @@ const rejectedText: Partial<Record<ChannelAccessState, string>> = {
 }
 
 function settingsText(value: ChannelAccessSettings): string {
-  return [types[value.type], channelJoinPolicies[value.joinPolicy], channelChatModes[value.chatMode], tr('이전 기록 {0}', [value.historyVisible ? tr('공개', [], 'state') : tr('숨김', [], 'state')]), value.category ? channelCategories[value.category] : ''].filter(Boolean).join(' · ')
+  return [types[shownType(value.type)], channelJoinPolicies[value.joinPolicy], channelChatModes[value.chatMode], tr('이전 기록 {0}', [value.historyVisible ? tr('공개', [], 'state') : tr('숨김', [], 'state')]), value.category ? channelCategories[value.category] : ''].filter(Boolean).join(' · ')
 }
 
 // The access record changes after the IPC call resolves; waits briefly for the
@@ -115,8 +118,9 @@ function ChannelAccessBox({ accountUid, channel, close }: { accountUid: string; 
       {state?.message && <p className="box-note">{state.message}</p>}
     </div> : !base ? <div className="empty-state">{tr('채널 정보를 확인할 수 없습니다.')}</div> : <>
       <div className="section-label">{tr('채널 유형')}</div>
-      <Choices name="access-type" options={types} value={next.type} disabled={key => locked || (key === 'public' && current?.type !== 'public')}
+      <Choices name="access-type" options={types} value={shownType(next.type)} disabled={key => locked || (key === 'public' && current?.type !== 'public')}
         onChange={type => setNext(value => ({ ...value, type, category: type === 'public' ? value.category : null }))} />
+      {next.type !== 'public' && <p className="box-note channel-access-note">{tr('초대 링크를 받은 사람만 참여할 수 있어요')}</p>}
       {current?.type !== 'public' && <p className="box-note channel-access-note">{tr('새로 공개 채널로 바꾸는 기능은 현재 잠겨 있습니다.')}</p>}
       <div className="section-label">{tr('가입 방식')}</div>
       <Choices name="access-join" options={channelJoinPolicies} value={next.joinPolicy} disabled={() => locked} onChange={joinPolicy => setNext(value => ({ ...value, joinPolicy }))} />

@@ -28,8 +28,11 @@ test('only listed renderer steps and error names reach the log', async () => {
   recordRendererVoiceStep({ surface: 'someone', step: 'sent' })
   recordRendererVoiceStep('sent')
   recordVoiceStep('inquiry-begin', 'ok')
-  await new Promise(resolve => setTimeout(resolve, 200))
-  const lines = (await readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { step: string; detail: string })
+  // The writes queue behind one another (voice-diagnostics.ts `tail`): wait until the last one listed is there, not a fixed
+  // 200 ms that a busy machine outran (rehearsal -106 take 1).
+  const read = async (): Promise<string> => readFile(file, 'utf8').catch(() => '')
+  for (const until = Date.now() + 10000; !(await read()).includes('"inquiry-begin"') && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 20))
+  const lines = (await read()).trim().split('\n').map(line => JSON.parse(line) as { step: string; detail: string })
   assert.deepEqual(lines.map(line => [line.step, line.detail]), [
     ['inquiry-renderer', 'mic-open-failed NotAllowedError'],
     ['inquiry-renderer', 'mic-open-failed'],

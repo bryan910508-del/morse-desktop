@@ -19,11 +19,11 @@ export class ReactionUpdates {
     return true
   }
   // The reactions to show for this document: the event's while it is ahead of the document, otherwise none.
-  reactions(messageId: string, doc: FirestoreDocument | undefined, uid: string, names?: Record<string, string>): ChatMessage['reactions'] | null {
+  reactions(messageId: string, doc: FirestoreDocument | undefined, uid: string, nameOf?: (uid: string) => string): ChatMessage['reactions'] | null {
     const update = this.updates.get(messageId)
     if (!update) return null
     if (doc && reactionVersion(doc) >= update.version) { this.updates.delete(messageId); return null }
-    return reactionsFromMap(update.map, uid, names)
+    return reactionsFromMap(update.map, uid, nameOf)
   }
   clear(): void { this.updates.clear() }
 }

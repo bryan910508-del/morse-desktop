@@ -11,6 +11,9 @@ export interface ChannelPostText {
   // The post was changed after it went out (its `editedAt`), written «수정됨» beside its time as Telegram writes «edited».
   edited: boolean
   likes: import('./channel-post-like').ChannelPostLikes
+  // Review 11-30 18:0x ③: it can go into chats as copies (its media shared, or its words alone) — what a subscribers-only
+  // post needs for «전달» (channel-posts.ts decodeChannelPost).
+  forwardsAsCopy?: boolean
   visibility: 'public' | 'subscribers'; id: string; revision: string; mediaCount: number; media: ChannelPostMediaItem[]; position: MessagePosition; text: string; hasMedia: boolean; pinned: boolean; likeCount: number | null; commentCount: number | null
 }
 export interface ChannelPostsSnapshot extends ChannelPostsRequest {
@@ -22,6 +25,8 @@ export interface ChannelPostsSnapshot extends ChannelPostsRequest {
   posts: ChannelPostText[]
   media: ChannelPostMediaSnapshot | null
   message: string
+  // #657: 'ready' with the posts of the last visit; the server has not answered for this one yet.
+  kept?: true
 }
 export function channelPostsRequest(raw: unknown): ChannelPostsRequest {
   const value = object(raw)

@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { PeerRowName } from '../ui/official-mark'
 import { Search, X } from 'lucide-react'
 import type { ContactSummary } from '../../../shared/contacts'
-import { searchFold } from '../../../shared/search'
+import { contactMatches } from '../../../shared/dialog-search'
 import { useDesktop } from '../app/store'
 import { AvatarScope } from '../ui/avatar'
 import { RoundCheck, Spinner } from '../ui/controls'
@@ -28,7 +28,7 @@ export function PeerPicker({ accountUid, selected, onToggle, exclude, max, disab
   const contacts = useContactList()
   const [query, setQuery] = useState('')
   const byId = useMemo(() => new Map(contacts.items.map(item => [item.uid, item])), [contacts.items])
-  const rows = useMemo(() => contacts.items.filter(item => !exclude?.has(item.uid) && (!query || searchFold(item.displayName).includes(searchFold(query)))), [contacts.items, exclude, query])
+  const rows = useMemo(() => contacts.items.filter(item => !exclude?.has(item.uid) && contactMatches(item, query)), [contacts.items, exclude, query])
   const full = max !== undefined && selected.length >= max
   return <div className="peer-picker">
     <label className="search-field"><Search size={16} /><input value={query} maxLength={200} placeholder={tr('이름으로 찾기')} data-autofocus onChange={event => setQuery(event.target.value)} /></label>

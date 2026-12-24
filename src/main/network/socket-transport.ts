@@ -1,11 +1,11 @@
 import { io, type Socket } from 'socket.io-client'
 import type { ChatMessage, ConnectionState, MessagePosition, SendAcknowledgement, SendWire } from '../../shared/model'
 import type { ReadAcknowledgement } from '../../shared/read-receipts'
-import { committedReadAck, committedSendAck, floodWaitDelay, incomingMessage, NotEmitted, ProtocolFailure, serverContract, SocketUnanswered } from './contracts'
+import { committedReadAck, committedSendAck, floodWaitDelay, FloodWaited, incomingMessage, NotEmitted, ProtocolFailure, serverContract, SocketUnanswered } from './contracts'
 import { registrationDelay, registrationOutcome } from './registration-outcome'
 import { tr } from '../../shared/i18n'
 import { reachability } from './reachability'
-import { outageRetryDelay, socketTurnedAway } from './outage-retry'
+import { held, outageRetryDelay, outageRetryMs, socketTurnedAway } from './outage-retry'
 import { serverClock, serverNow } from './server-clock'
 
 export interface SessionCredentials {
@@ -34,6 +34,14 @@ export interface TransportEvents {
 // three good attempts of four: it starts at the five measured on 2026-09-23 and grows to the same eight.
 const minConnectMs = 5000
 const maxConnectMs = 8000
+// Backlog #418: how long a connection may say nothing after something was sent on it, twice as long each time it ran out, up to 64 s, and
+// back once an answer comes in less than half of it (tdesktop session_private.cpp:37-38, :1140-1161 onSentSome, :1163-1182 onReceivedSome,
+// :1218-1240 waitReceivedFailed). Anything received ends the wait — the server's ping too. tdesktop begins at 4 s; here a line whose
+// answers take 5 to 8 s would be cut while alive and not come back (measured, review 12-20 07:5x), so it is Telegram-iOS's 12
+// (MTTcpConnection.m:677). A message does not wait for that: after handOverMs of silence it goes by the callable too (send-fallback.ts).
+const minQuietMs = 12000
+const handOverMs = 4000
+const maxQuietMs = 64000
 
 export class SocketMessageTransport {
   private socket: Socket | null = null
@@ -41,6 +49,11 @@ export class SocketMessageTransport {
   private registrationTimer?: ReturnType<typeof setTimeout>
   private registrationCycle = 0
   private registerAttempt = 0
+  // #458 rule 3: failures in a row, of connecting and of what was connected, until a registration has held (outage-retry.ts held). Socket.IO's
+  // own count ends with every connection made, so one dropped at once was made again a second later each time.
+  private failures = 0
+  private registeredAt = 0
+  private endHeld(): void { if (held(this.registeredAt)) this.failures = 0; this.registeredAt = 0 }
   private currentState: ConnectionState = 'offline'
   private credentials: SessionCredentials | null = null
   // The server ends a registration when the token it was made with expires (RailwayBackend `authTimer`) and takes a
@@ -55,6 +68,26 @@ export class SocketMessageTransport {
   // An attempt is being opened now: from its start until it connects or fails. Between attempts Socket.IO rests.
   private opening = false
   private connectMs = minConnectMs
+  private quietMs = minQuietMs
+  private quietTimer?: ReturnType<typeof setTimeout>
+  // When the first request since the last thing heard went out: how quickly the line answers.
+  private askedAt = 0
+  private asking = 0
+  // The line has said nothing for handOverMs since something was asked on it: what is sent meanwhile does not wait on it.
+  private doubted = false
+  private doubtTimer?: ReturnType<typeof setTimeout>
+  private readonly doubters = new Set<() => void>()
+  silent(): boolean { return this.doubted }
+  // Resolves once the line is in doubt — at once when it is now; never when it is heard, or the signal ends first.
+  quiet(signal: AbortSignal): Promise<void> {
+    if (this.doubted) return Promise.resolve()
+    return new Promise(resolve => {
+      const wake = (): void => { signal.removeEventListener('abort', stop); this.doubters.delete(wake); resolve() }
+      const stop = (): void => { this.doubters.delete(wake) }
+      if (signal.aborted) return
+      this.doubters.add(wake); signal.addEventListener('abort', stop, { once: true })
+    })
+  }
 
   // open: how a Socket.IO connection is made (a stand-in in unit tests).
   constructor(private readonly version: string, private readonly events: TransportEvents, private readonly open: typeof io = io) {}
@@ -87,6 +120,30 @@ export class SocketMessageTransport {
       this.waiters.add(wake); signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
     })
+  }
+  private clearQuiet(): void { clearTimeout(this.quietTimer); this.quietTimer = undefined; clearTimeout(this.doubtTimer); this.doubtTimer = undefined; this.doubted = false }
+  private endQuiet(): void { this.clearQuiet(); this.askedAt = 0 }
+  private heard(): void {
+    this.clearQuiet()
+    if (!this.askedAt) return
+    const took = Date.now() - this.askedAt; this.askedAt = 0
+    if (took * 2 < this.quietMs) this.quietMs = Math.max(took * 2, minQuietMs)
+  }
+  // A request went out (onSentSome): from now the line has quietMs to say anything at all — longer for a large one, 8 KB a second.
+  // Run out, the connection is dropped and made again at once; what waited on it ends as with any socket that closed and goes on by
+  // the callable under its own id (send-fallback.ts), which the server takes once.
+  private watchQuiet(payload: unknown): void {
+    if (!this.askedAt) this.askedAt = Date.now()
+    if (this.quietTimer) return
+    const generation = this.generation, waited = this.quietMs, size = JSON.stringify(payload)?.length ?? 0
+    this.doubtTimer = setTimeout(() => { this.doubted = true; for (const wake of [...this.doubters]) wake() }, Math.max(handOverMs, Math.round(size * handOverMs / 8192)))
+    this.quietTimer = setTimeout(() => {
+      this.quietTimer = undefined
+      if (generation !== this.generation || !this.credentials) return
+      this.quietMs = Math.min(this.quietMs * 2, maxQuietMs)
+      this.events.step?.('quiet', String(waited))
+      this.connect(this.credentials)
+    }, Math.min(maxQuietMs, Math.max(waited, Math.round(size * waited / 8192))))
   }
   private invalidateRegistration(): number {
     clearTimeout(this.registrationTimer)
@@ -196,6 +253,8 @@ export class SocketMessageTransport {
       this.opening = false
       connectTime(minConnectMs)
       this.events.step?.('transport', socket.io.engine?.transport?.name ?? '')
+      const engine = socket.io.engine as unknown as { on?(event: 'packet', heard: () => void): void } | undefined
+      engine?.on?.('packet', () => { if (active()) this.heard() })
       socket.io.engine?.once('upgrade', () => { if (active()) this.events.step?.('transport-upgraded', socket.io.engine?.transport?.name ?? '') })
       void register()
     })
@@ -205,13 +264,19 @@ export class SocketMessageTransport {
       // UNAUTHORIZED); each such request is the caller's to settle — its answer never comes and it ends unanswered.
       socket.sendBuffer = []
       this.opening = false
+      this.endQuiet()
       this.events.step?.('disconnect', String(reason))
+      // Its next rest, which Socket.IO takes right after this, begins at 1 s, 2 s, then 4 s.
+      this.endHeld()
+      socket.io.reconnectionDelay?.(Math.min(outageRetryMs, 1000 * 2 ** Math.min(this.failures++, 2)))
+      socket.io.reconnectionDelayMax?.(outageRetryDelay(5))
       this.invalidateRegistration()
       this.transition('offline')
     })
     socket.on('connect_error', error => {
       if (!active()) return
       this.opening = false
+      this.failures++
       if (error?.message === 'timeout') connectTime(maxConnectMs)
       // #458: Socket.IO rests after this — 4 s at most when the try did not reach the server, up to 30 s when the server turned it away.
       socket.io.reconnectionDelayMax?.(socketTurnedAway(error) ? 30000 : outageRetryDelay(5))
@@ -233,7 +298,7 @@ export class SocketMessageTransport {
       this.invalidateRegistration()
       this.registerAttempt = 0
       this.events.step?.(renewed ? 'renewed' : 'registered')
-      if (!renewed) this.transition('ready')
+      if (!renewed) { this.registeredAt = Date.now(); this.transition('ready') }
       // A socket that registers has the network: anything else still waiting for it goes now.
       if (!renewed) reachability.returned('socket')
       scheduleRenewal()
@@ -299,7 +364,11 @@ export class SocketMessageTransport {
     socket.connect()
   }
 
-  async send(wire: SendWire, signal: AbortSignal): Promise<SendAcknowledgement> {
+  // #427: this connection, while the server keeps the order of messages that name the one before them (contracts/401-send-after.md; it says so as it
+  // registers the connection) and the line is not in doubt. Null: a room's next message waits for the answer, as with a server that does not know it.
+  inOrder(): object | null { return this.sendable && !this.doubted && this.capabilities.includes('send-after') ? this.socket : null }
+
+  async send(wire: SendWire, signal: AbortSignal, after?: string): Promise<SendAcknowledgement> {
     const socket = this.socket
     const generation = this.generation
     if (signal.aborted || !socket || !socket.connected || !socket.io.engine?.transport?.writable || !this.ready || this.renewing ||
@@ -307,7 +376,7 @@ export class SocketMessageTransport {
     // SQLite owns replay. Socket.IO must not silently buffer this across a new
     // connection before that connection has completed application registration.
     const sentAt = Date.now()
-    const body = await this.ask(socket, generation, 'sendMessage', wire, signal, tr('전송 결과를 확인해야 합니다.'))
+    const body = await this.ask(socket, generation, 'sendMessage', after ? { ...wire, after } : wire, signal, tr('전송 결과를 확인해야 합니다.'), true)
     this.unregistered(body)
     const ack = committedSendAck(body, wire)
     // B409-2: the server dated this message as it took it (server-clock.ts).
@@ -348,7 +417,10 @@ export class SocketMessageTransport {
   // payload (the server keeps an id once) goes again after the wait it names (floodWaitDelay), on the same connection;
   // a message waiting so stays on its way, its room's later ones behind it. The connection changing meanwhile, or the
   // caller giving up, ends it as any unanswered request does (for the caller to settle as now).
-  private async ask(socket: Socket, generation: number, event: string, payload: unknown, signal: AbortSignal, unanswered: string): Promise<unknown> {
+  // Review 11-23 10:3x (plan-send-priority): a message's send hands the wait back instead (handBack, FloodWaited) — the
+  // queue holds that row and the account's next slot, and the other rooms are chosen again, as tdesktop delays only that
+  // request (mtproto/mtp_instance.cpp:1625-1634 @42f8a36d4). Reads and reactions still wait here.
+  private async ask(socket: Socket, generation: number, event: string, payload: unknown, signal: AbortSignal, unanswered: string, handBack = false): Promise<unknown> {
     for (;;) {
       // B412: a heartbeat that ran out without the socket knowing yet (a clock that jumped, a machine waking) makes
       // Socket.IO keep the request back for the next connection, where it would reach the server before `register`
@@ -356,23 +428,36 @@ export class SocketMessageTransport {
       // now; the connection is made again, and the caller goes on as with a request that never left.
       if (pingExpired(socket)) throw new NotEmitted(tr('연결을 기다리고 있습니다.'))
       const pending = socket.volatile.timeout(15000).emitWithAck(event, payload)
+      this.watchQuiet(payload); this.asking += 1
+      let waiting = true
+      const over = (): void => { if (waiting) { waiting = false; this.asking -= 1 } }
       let cancel!: () => void
       const body: unknown = await new Promise((resolve, reject) => {
         cancel = () => reject(new ProtocolFailure(unanswered))
         signal.addEventListener('abort', cancel, { once: true })
         // socket.io-client 4.8 answers an unanswered request with one of two errors: its own 15 s timer
         // (socket.js:306) or the socket closing (`_clearAcks` :487).
-        pending.then(resolve, (error: unknown) => {
+        // #427: one answered while another still waits — that one's wait is counted anew from this answer, so a line that dies
+        // now is found as quickly as when it carries one request at a time.
+        pending.then(value => { over(); if (generation === this.generation) { this.heard(); if (this.asking) this.watchQuiet(null) } resolve(value) }, (error: unknown) => {
+          over()
           const text = error instanceof Error ? error.message : ''
+          // Only its own time running out leaves the line in doubt; a socket that closed has said so.
+          if (text !== 'operation has timed out' && generation === this.generation) this.endQuiet()
           reject(new SocketUnanswered(unanswered, text === 'operation has timed out' ? 'ack-timeout' : text === 'socket has been disconnected' ? 'disconnected' : 'other'))
         })
         if (signal.aborted) cancel()
-      }).finally(() => signal.removeEventListener('abort', cancel))
+      }).finally(() => {
+        signal.removeEventListener('abort', cancel); over()
+        // Given up by its caller, and nothing else waits for an answer: a silent line is nothing to act on.
+        if (signal.aborted && !this.asking && generation === this.generation) this.endQuiet()
+      })
       if (signal.aborted) throw new ProtocolFailure(tr('연결이 변경되었습니다.'))
       if (generation !== this.generation || socket !== this.socket) throw new SocketUnanswered(tr('연결이 변경되었습니다.'), 'disconnected')
       const wait = floodWaitDelay(body)
       if (wait === null) return body
       this.events.step?.('flood-wait', `${event}:${wait}`)
+      if (handBack) throw new FloodWaited(unanswered, wait)
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve() }, wait)
         const stop = (): void => { clearTimeout(timer); reject(new ProtocolFailure(unanswered)) }
@@ -390,9 +475,11 @@ export class SocketMessageTransport {
     if (credentials) this.connect(credentials)
   }
   stop(state: ConnectionState = 'offline'): void {
+    this.endHeld()
     this.unsubscribe?.(); this.unsubscribe = null
     this.generation += 1
     this.opening = false
+    this.endQuiet()
     this.invalidateRegistration()
     this.socket?.removeAllListeners()
     this.socket?.disconnect()

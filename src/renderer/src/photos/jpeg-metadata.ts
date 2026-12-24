@@ -1,3 +1,4 @@
+import { maxPostPhotoBytes, postPhotoQualities } from '../../../shared/channel-post-photo'
 import { tr } from '../../../shared/i18n'
 // Drop ancillary JPEG headers after canvas encoding as well. Only the new pixel
 // data and decoding tables are retained, regardless of encoder metadata policy.
@@ -20,4 +21,14 @@ export function withoutMetadata(bytes: Uint8Array): Uint8Array {
   let position = 0
   for (const part of parts) { output.set(part, position); position += part.length }
   return output
+}
+// #612: a channel post's picture off a canvas, at the best quality that stays under a post picture's limit, without the colour
+// profile a canvas puts in its JPEG (background-photo-bytes.ts refuses it).
+export async function postJPEG(draw: (quality: number) => Promise<Blob>): Promise<Blob> {
+  let blob: Blob | null = null
+  for (const quality of postPhotoQualities) {
+    blob = new Blob([new Uint8Array(withoutMetadata(new Uint8Array(await (await draw(quality)).arrayBuffer())))], { type: 'image/jpeg' })
+    if (blob.size <= maxPostPhotoBytes) break
+  }
+  return blob!
 }

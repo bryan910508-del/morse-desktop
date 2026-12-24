@@ -53,6 +53,10 @@ export function dialogFlags(dialog: DialogSummary): { pinned: boolean; unread: n
   return { pinned, unread: dialog.unreadCount, marked: dialog.markedUnread && dialog.unreadCount === 0 }
 }
 
+// P2 gaps-40 R2 (data_histories.cpp:541 · :341-343): the unread a row shows, its «읽음 / 읽지 않음» override included — the folder
+// counts, the unread tab and the archive badge read this, so they move with the row.
+export function shownUnreadCount(dialog: DialogSummary): number { const flags = dialogFlags(dialog); return Math.max(flags.unread, flags.marked ? 1 : 0) }
+
 export async function setPinned(accountUid: string, dialog: DialogSummary, pinned: boolean): Promise<void> {
   const id = crypto.randomUUID()
   overrides.set(dialog.id, { ...overrides.get(dialog.id), pinned: { value: pinned, id, version: dialog.pinVersion, at: Date.now() / 1000 } }); touch()
@@ -65,6 +69,18 @@ export async function setUnread(accountUid: string, dialog: DialogSummary, marke
   overrides.set(dialog.id, { ...overrides.get(dialog.id), unread: { value: markedUnread, id, version: dialog.version } }); touch()
   try { await window.morse.setManualUnread(accountUid, { id, chatId: dialog.id, markedUnread, version: dialog.version }) }
   catch (error) { clear(dialog.id, 'unread', id); controller.toast(errorText(error, tr('읽음 표시를 바꾸지 못했습니다.')), 'error') }
+}
+
+// gaps-3 #8: a list's «모두 읽음으로 표시» reads its chats one at a time, each as the row's «읽음으로 표시» does (read to the
+// newest, the mark gone), and stops at the first refusal with one toast — false then — rather than a toast a chat.
+export async function markAllRead(accountUid: string, dialogs: DialogSummary[]): Promise<boolean> {
+  for (const dialog of dialogs) {
+    const id = crypto.randomUUID()
+    overrides.set(dialog.id, { ...overrides.get(dialog.id), unread: { value: false, id, version: dialog.version } }); touch()
+    try { await window.morse.setManualUnread(accountUid, { id, chatId: dialog.id, markedUnread: false, version: dialog.version }) }
+    catch (error) { clear(dialog.id, 'unread', id); controller.toast(errorText(error, tr('읽음 표시를 바꾸지 못했습니다.')), 'error'); return false }
+  }
+  return true
 }
 
 // B502: a dropped order shows at once, the way a pin does: each chat stands at the rank it was given until a pin copy

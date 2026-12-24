@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { HistoryReader } from '../../src/main/accounts/history-reader'
 import type { FirestoreReader, WatchEvents } from '../../src/main/network/firestore-rpc'
-import { documents, pageSize, type FirestoreDocument, type ReadDialog } from '../../src/main/network/firestore-values'
+import { documents, firstPageSize, pageSize, type FirestoreDocument, type ReadDialog } from '../../src/main/network/firestore-values'
 import type { MessagePosition } from '../../src/shared/model'
 
 // B184 (tdesktop history_widget.cpp:5083-5085 delayedShowAt — half a page each side; :4990-5001 loadMessagesDown;
@@ -38,10 +38,10 @@ function store(count = 200) {
       }
       return rows.slice(0, query.limit.value)
     },
-    watch(target: { query?: unknown; documents?: { documents: string[] } }, _signal: AbortSignal, events: WatchEvents, _max?: number, _bytes?: number, resume?: unknown) {
+    watch(target: { query?: unknown; documents?: { documents: string[] } }, _signal: AbortSignal, events: WatchEvents, max = pageSize + 1, _bytes?: number, resume?: unknown) {
       // As FirestoreReader.watch: a listen with nothing to resume says «loading» as it starts (relisten, firestore-rpc.ts).
       if (target.query && !resume) events.state('loading')
-      if (target.query) { tails.push(events); setImmediate(() => events.snapshot(new Map([...docs].sort((a, b) => compare(key(b), key(a))).slice(0, pageSize + 1).map(doc => [doc.name, doc])))) }
+      if (target.query) { tails.push(events); setImmediate(() => events.snapshot(new Map([...docs].sort((a, b) => compare(key(b), key(a))).slice(0, max).map(doc => [doc.name, doc])))) }
       else setImmediate(() => events.snapshot(new Map(docs.filter(doc => target.documents!.documents.includes(doc.name)).map(doc => [doc.name, doc]))))
       return () => {}
     }
@@ -99,12 +99,13 @@ test('B184: the read mark goes to the end only once the window reaches the newes
 test('B184: a window read up from the newest stays live — a new message is still added below', async () => {
   const { history, tails, docs } = await opened()
   await history.older(history.snapshot.before!); await tick(); await tick()
-  assert.equal(ids(history).length, 2 * pageSize)
+  // #294 ①: the first page of 30 and the whole one above it.
+  assert.equal(ids(history).length, firstPageSize + pageSize)
   docs.push(message('m201', 201))
-  tails.at(-1)!.snapshot(new Map([...docs].sort((a, b) => compare(key(b), key(a))).slice(0, pageSize + 1).map(doc => [doc.name, doc])))
+  tails.at(-1)!.snapshot(new Map([...docs].sort((a, b) => compare(key(b), key(a))).slice(0, firstPageSize + 1).map(doc => [doc.name, doc])))
   await tick()
   assert.equal(ids(history).at(-1), 'm201', 'the new message is added below')
-  assert.equal(ids(history)[0], `m${String(200 - 2 * pageSize + 1).padStart(3, '0')}`, 'the older rows stay')
+  assert.equal(ids(history)[0], `m${String(200 - firstPageSize - pageSize + 1).padStart(3, '0')}`, 'the older rows stay')
   assert.equal(history.snapshot.newerAvailable, false)
   history.close()
 })

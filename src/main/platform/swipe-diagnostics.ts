@@ -21,20 +21,35 @@ export function gestureInputsAround(from: number, until: number): string {
   return order.map(kind => `${kind}=${near.filter(input => input.kind === kind).length}`).join(' ')
 }
 
-const kinds = new Set(['back', 'reply']), reasons = new Set(['idle', 'momentum', 'leave', 'unmount'])
+const kinds = new Set(['back', 'reply']), reasons = new Set(['idle', 'lifted', 'momentum', 'leave', 'unmount'])
 const time = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
 // What the window reports of one swipe, checked before it is written.
 export function swipeDetail(value: unknown): string | null {
   if (!value || typeof value !== 'object') return null
-  const { start, end, kind, reason, finished, reachedAt, lastWheelAt, wheelsAfterReach } = value as Record<string, unknown>
+  const { start, end, kind, reason, finished, reachedAt, lastWheelAt, wheelsAfterReach, liftedAt } = value as Record<string, unknown>
   if (!time(start) || !time(end) || end < start || end - start > 600_000 || typeof kind !== 'string' || !kinds.has(kind) || typeof reason !== 'string' || !reasons.has(reason)) return null
-  if (typeof finished !== 'boolean' || (reachedAt !== null && !time(reachedAt)) || !time(lastWheelAt) || !Number.isInteger(wheelsAfterReach) || (wheelsAfterReach as number) < 0) return null
+  if (typeof finished !== 'boolean' || (reachedAt !== null && !time(reachedAt)) || !time(lastWheelAt) || !Number.isInteger(wheelsAfterReach) || (wheelsAfterReach as number) < 0 || (liftedAt !== undefined && !time(liftedAt))) return null
   return `kind=${kind} reason=${reason} finished=${finished ? 1 : 0} start-to-end=${end - start} reach-to-end=${reachedAt === null ? '-' : end - (reachedAt as number)} ` +
-    `last-wheel-to-end=${end - lastWheelAt} wheels-after-reach=${wheelsAfterReach}`
+    `last-wheel-to-end=${end - lastWheelAt} wheels-after-reach=${wheelsAfterReach}${liftedAt === undefined ? '' : ` lift-to-end=${Math.round(end - (liftedAt as number))}`}`
 }
 export function recordSwipe(value: unknown): void {
   const detail = swipeDetail(value)
   if (!detail) return
   const { start, end } = value as { start: number; end: number }
+  swipedAt = end
   recordTapStep('swipe-end', `${detail} | ${gestureInputsAround(start, end)}`)
+}
+
+// What a lift saved: from the fingers leaving (the signal) to the end of the coasting that followed, after which the old way
+// waited 120 ms more. Once per scroll that a swipe ended on; null for any other.
+let lifted: number | null = null, swipedAt: number | null = null
+export function noteScrollPhase(phase: string, at: number): string | null {
+  if (phase === 'began') { lifted = null; swipedAt = null }
+  else if (phase === 'ended' || phase === 'momentum') lifted ??= at
+  else if (phase === 'rest' && lifted !== null && swipedAt !== null && swipedAt >= lifted && at >= lifted) {
+    const detail = `coasted=${Math.round(at - lifted)} old-way=${Math.round(at - lifted) + 120}`
+    lifted = null; swipedAt = null
+    recordTapStep('swipe-coasted', detail); return detail
+  }
+  return null
 }

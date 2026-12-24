@@ -1,6 +1,7 @@
 import type { MessageKind, MessagePosition, ReplyPreview } from '../../shared/model'
-import { decodeMessage, documents, expiry, historyLimit, pageSize, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { decodeMessage, senderNameOf, documents, expiry, historyLimit, pageSize, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import type { FirestoreReader } from '../network/firestore-rpc'
+import { serverNow } from '../network/server-clock'
 import { tr } from '../../shared/i18n'
 import { messageKindLabel } from '../../shared/message-kinds'
 
@@ -25,18 +26,18 @@ export function replyOriginal(doc: FirestoreDocument, dialog: ReadDialog): Origi
   const message = decodeMessage(doc, dialog)
   const storedChatId = stringField(doc.fields, 'chatId', 160)
   if (!message || message.encrypted || (storedChatId && storedChatId !== dialog.summary.id)) return null
-  const label = message.kind === 'image' && (message.attachments?.length ?? 0) > 1 ? tr('사진 {0}장', [message.attachments!.length]) : messageKindLabel(message.kind)
+  const label = message.kind === 'image' && (message.attachments?.length ?? 0) > 1 ? tr('사진 {0}장', [message.attachments!.length]) : messageKindLabel(message.kind, message.circular)
   const detail = message.kind === 'file' ? message.attachments?.[0]?.name : message.caption
   const text = message.system ? tr('시스템 메시지') : message.kind === 'text' ? message.text : detail ? `${label} · ${detail}` : label
   return { position: message.position, senderId: message.senderId, system: message.system, kind: message.kind,
     text: text.replace(/\s+/g, ' ').trim().slice(0, 240) || tr('내용 없는 메시지'), expiresAt: expiry(doc) }
 }
 function visible(original: Original | null | undefined): original is Original {
-  return Boolean(original && (original.expiresAt === null || original.expiresAt > Date.now()))
+  return Boolean(original && (original.expiresAt === null || original.expiresAt > serverNow()))
 }
 export function originalPreview(original: Original | null | undefined, dialog: ReadDialog): ReplyPreview {
   if (!visible(original)) return { state: 'unavailable' }
-  const senderName = original.system ? tr('시스템') : original.senderId === dialog.accountUid ? tr('나') : dialog.participantNames[original.senderId] || tr('참여자')
+  const senderName = original.system ? tr('시스템') : original.senderId === dialog.accountUid ? tr('나') : senderNameOf(dialog, original.senderId)
   return { state: 'ready', senderName, kind: original.kind, text: original.text }
 }
 
@@ -114,7 +115,7 @@ export class ReplyContext {
     let next: number | null = null
     for (const original of this.known.values()) {
       const at = original.expiresAt
-      if (at !== null && at > Date.now() && (next === null || at < next)) next = at
+      if (at !== null && at > serverNow() && (next === null || at < next)) next = at
     }
     return next
   }

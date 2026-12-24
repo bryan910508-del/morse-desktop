@@ -22,9 +22,10 @@ export function executeNoteEditDraft(db: Database.Database, command: NoteEditDra
     if (command.kind === 'note-edit-draft-seed') {
       const target = noteEditDraftTarget(command.target), draft = noteEditDraft(command.draft), revision = backgroundPhotoId(command.revision), current = read(db, target)
       if (current.draft) return current // Existing work and its original server version always win over a new seed.
-      if (pendingNoteTextSave(db)?.noteId === target.noteId) return conflict()
       if (draft.title !== draft.baseTitle || draft.body !== draft.baseBody || db.prepare('SELECT 1 FROM space_note_edit_drafts WHERE revision=?').get(revision)) return conflict()
       if (!current.revision && (db.prepare('SELECT COUNT(*) AS n FROM space_note_edit_drafts').get() as { n: number }).n >= 10000) return capacity()
+      // A draft that says what its note said takes no place (#743: a save leaves one until the editor sees the saved note).
+      db.prepare("UPDATE space_note_edit_drafts SET payload=NULL WHERE payload IS NOT NULL AND note_id<>? AND json_extract(payload,'$.title')=json_extract(payload,'$.baseTitle') AND json_extract(payload,'$.body')=json_extract(payload,'$.baseBody')").run(target.noteId)
       if ((db.prepare('SELECT COUNT(*) AS n FROM space_note_edit_drafts WHERE payload IS NOT NULL').get() as { n: number }).n >= 100) return capacity()
       db.prepare('INSERT INTO space_note_edit_drafts(note_id,payload,revision) VALUES(?,?,?) ON CONFLICT(note_id) DO UPDATE SET payload=excluded.payload,revision=excluded.revision').run(target.noteId, JSON.stringify(draft), revision)
       return read(db, target)
@@ -37,8 +38,8 @@ export function executeNoteEditDraft(db: Database.Database, command: NoteEditDra
       db.prepare('UPDATE space_note_edit_drafts SET payload=?,revision=? WHERE note_id=?').run(JSON.stringify(next), request.revision, target.noteId)
       return read(db, target)
     }
+    // #743: also while a save of this note is on its way; the save has its own copy of the words it sends.
     const request = noteEditDraftWrite(command.request), target = { noteId: request.noteId }, current = read(db, target)
-    if (pendingNoteTextSave(db)?.noteId === target.noteId) return conflict()
     if (current.revision === request.revision) { if (JSON.stringify(current.draft) === JSON.stringify(request.draft)) return current; return conflict() }
     if (current.revision !== request.expected || db.prepare('SELECT 1 FROM space_note_edit_drafts WHERE revision=?').get(request.revision)) return conflict()
     if (request.draft && (!current.draft || request.draft.baseVersion !== current.draft.baseVersion || request.draft.baseTitle !== current.draft.baseTitle || request.draft.baseBody !== current.draft.baseBody)) return conflict()

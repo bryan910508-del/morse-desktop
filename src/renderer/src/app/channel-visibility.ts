@@ -3,23 +3,23 @@
 // Channel documents are observed while a channel surface is on screen (the
 // channels folder or an open channel) and the window is visible.
 const holders = new Map<string, number>()
-type Reading = 'shown' | 'resting' | 'released'
+type Reading = 'shown' | 'resting'
 const sent = new Map<string, Reading>()
-const releases = new Map<string, ReturnType<typeof setTimeout>>()
-// Switching from the channels tab to a chat and back within this time keeps the channel list read, so its rows and
-// photos stay instead of being read again (Telegram keeps loaded peers while other sections are shown).
-const releaseDelay = 30000
+const rests = new Map<string, ReturnType<typeof setTimeout>>()
+// Switching from the channels tab to a chat and back within this time does not even stop the listening.
+const restDelay = 30000
 
 // A channel surface in a hidden window rests: its reads stop and what they showed stays, and they carry on when the
-// window is seen again (Telegram Desktop keeps a channel's posts and replies while its window is hidden). A surface
-// that was left is released.
+// window is seen again (Telegram Desktop keeps a channel's posts and replies while its window is hidden). #638: so does
+// one that was left — its channels, their pictures and covers are in the first frame when it is opened again, as Telegram
+// keeps loaded peers while other sections are shown. It let them go, and every channel was read and drawn from nothing.
 function sync(accountUid: string, immediate = false): void {
-  const reading: Reading = (holders.get(accountUid) ?? 0) === 0 ? 'released' : document.hidden ? 'resting' : 'shown'
-  const pending = releases.get(accountUid)
-  if (pending) { clearTimeout(pending); releases.delete(accountUid) }
+  const left = (holders.get(accountUid) ?? 0) === 0, reading: Reading = left || document.hidden ? 'resting' : 'shown'
+  const pending = rests.get(accountUid)
+  if (pending) { clearTimeout(pending); rests.delete(accountUid) }
   if (sent.get(accountUid) === reading) return
-  if (reading === 'released' && !immediate && !document.hidden) {
-    releases.set(accountUid, setTimeout(() => { releases.delete(accountUid); sync(accountUid, true) }, releaseDelay))
+  if (left && !immediate && !document.hidden) {
+    rests.set(accountUid, setTimeout(() => { rests.delete(accountUid); sync(accountUid, true) }, restDelay))
     return
   }
   sent.set(accountUid, reading)

@@ -9,6 +9,9 @@ import { tr } from './i18n'
 export type ReportTarget = { type: 'user'; targetId: string } | { type: 'channel'; targetId: string } | { type: 'group'; targetId: string } | { type: 'post'; targetId: string; channelId: string }
   | { type: 'message'; targetId: string; chatId: string } | { type: 'comment'; targetId: string; channelId: string; postId: string }
   | { type: 'story'; targetId: string; ownerType: 'user' | 'channel'; ownerId: string }
+  // Review 11-23 11:24 (contracts/sticker-pack-link.md §7-3): a sticker pack, by its id — a pack link carries a stranger's
+  // pack (rules isValidReport stickerSet, server f25c7329: type, targetId, reporterId, category, extra, createdAt).
+  | { type: 'stickerSet'; targetId: string }
 export interface ReportRequest { target: ReportTarget; category: string; extra: string }
 
 // UserReportView UserReportCategory.
@@ -35,7 +38,7 @@ export const reportAlsoBlocksByDefault = false
 export function reportRequest(raw: unknown): ReportRequest {
   const value = object(raw), target = object(value.target)
   const type = target.type
-  if (!['user', 'channel', 'group', 'post', 'message', 'comment', 'story'].includes(type as string)) throw new Error(tr('신고 대상을 다시 선택해 주세요.'))
+  if (!['user', 'channel', 'group', 'post', 'message', 'comment', 'story', 'stickerSet'].includes(type as string)) throw new Error(tr('신고 대상을 다시 선택해 주세요.'))
   const categories = type === 'user' ? userReportCategories : contentReportCategories
   if (typeof value.category !== 'string' || !categories.some(item => item.id === value.category)) throw new Error(tr('신고 사유를 선택해 주세요.'))
   if (typeof value.extra !== 'string' || value.extra.length > maxReportExtra) throw new Error(tr('추가 설명은 {0}자까지 적을 수 있어요.', [maxReportExtra]))
@@ -44,6 +47,6 @@ export function reportRequest(raw: unknown): ReportRequest {
     : type === 'message' ? { type, targetId, chatId: identifier(target.chatId) }
       : type === 'comment' ? { type, targetId, channelId: identifier(target.channelId), postId: identifier(target.postId) }
         : type === 'story' ? { type, targetId, ownerType: target.ownerType === 'channel' ? 'channel' : target.ownerType === 'user' ? 'user' : (() => { throw new Error(tr('신고 대상을 다시 선택해 주세요.')) })(), ownerId: identifier(target.ownerId) }
-          : { type: type as 'user' | 'channel' | 'group', targetId }
+          : { type: type as 'user' | 'channel' | 'group' | 'stickerSet', targetId }
   return { target: exact, category: value.category, extra: value.extra.trim() }
 }

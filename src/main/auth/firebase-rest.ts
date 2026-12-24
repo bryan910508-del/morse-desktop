@@ -42,6 +42,8 @@ export function failureFromBody(value: Record<string, unknown>, status: number, 
   if (['TOKEN_EXPIRED', 'USER_NOT_FOUND', 'INVALID_REFRESH_TOKEN', 'INVALID_ID_TOKEN'].includes(String(code))) return new AuthenticationFailure('invalid-credential')
   if (kind === 'backup' && error.status === 'PERMISSION_DENIED') return new AuthenticationFailure('invalid-code')
   if (kind === 'creation' && error.status === 'ALREADY_EXISTS') return new AuthenticationFailure('id-taken')
+  // backlog #66: the name is the official account's (HttpsError invalid-argument {reason: 'reserved-name'}).
+  if (kind === 'creation' && details.reason === 'reserved-name') return new AuthenticationFailure('reserved-name')
   if (kind === 'creation' && error.status === 'PERMISSION_DENIED') return new AuthenticationFailure('account-limit')
   // signInWithIdp refused the identity token, its nonce or the provider.
   if ((kind === 'apple' || kind === 'google') && status === 400) return new AuthenticationFailure(kind)
@@ -162,15 +164,17 @@ export class FirebaseAuthenticationAPI {
   async qrLoginEnabled(signal: AbortSignal): Promise<boolean> {
     return qrSwitchOn(await this.publicConfig('qr_login', signal), this.config.testingBuild === true)
   }
-  // Same request as iOS AuthService.signUp: the display name starts as the ID.
-  async createAccount(input: { userId: string; backupCode: string; publicKey: string; deviceVendorId: string }, signal: AbortSignal, creatorIdToken: string | null = null): Promise<{ uid: string; customToken: string }> {
-    const result = await this.callable('createAccountWithCustomToken', { userId: input.userId, displayName: input.userId, backupCode: input.backupCode,
+  // iOS AuthService.signUp's request, with the name typed on «새 계정» (backlog #66) — the server trims it, refuses a
+  // reserved one and fills an empty one with the ID (createAccountWithCustomToken, index.js:2132-2135 @iOS 8dffa83c).
+  async createAccount(input: { userId: string; displayName: string; backupCode: string; publicKey: string; deviceVendorId: string }, signal: AbortSignal, creatorIdToken: string | null = null): Promise<{ uid: string; customToken: string }> {
+    const result = await this.callable('createAccountWithCustomToken', { userId: input.userId, displayName: input.displayName, backupCode: input.backupCode,
       publicKey: input.publicKey, deviceVendorId: input.deviceVendorId }, signal, creatorIdToken ?? undefined)
     return { uid: identifier(result.uid), customToken: string(result.token) }
   }
   // iOS AuthService.completeMorseProfile: the Morse profile of a Firebase user made by Sign in with Apple.
-  async completeProfile(input: { userId: string; backupCode: string; publicKey: string; deviceVendorId: string }, idToken: string, signal: AbortSignal): Promise<void> {
-    const result = await this.callable('completeTalkyProfile', { userId: input.userId, displayName: input.userId, backupCode: input.backupCode,
+  // The name as createAccount's (completeTalkyProfile, index.js:2296-2299): the one typed, or the ID when none was asked.
+  async completeProfile(input: { userId: string; displayName: string; backupCode: string; publicKey: string; deviceVendorId: string }, idToken: string, signal: AbortSignal): Promise<void> {
+    const result = await this.callable('completeTalkyProfile', { userId: input.userId, displayName: input.displayName, backupCode: input.backupCode,
       publicKey: input.publicKey, deviceVendorId: input.deviceVendorId }, signal, idToken)
     if (result.ok !== true) throw new AuthenticationFailure('protocol')
   }

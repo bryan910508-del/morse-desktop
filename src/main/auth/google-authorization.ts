@@ -36,7 +36,7 @@ export async function authorizeWithGoogle(signal: AbortSignal): Promise<GoogleId
   if (!googleConfigured()) return fail('not-configured')
   const attempt = newGoogleAttempt()
   const loopback = new GoogleLoopback(attempt.state, {
-    title: 'Morse', done: tr('로그인을 받았어요. 이 창을 닫고 Morse 로 돌아가세요.'), failed: tr('로그인을 마치지 못했어요. Morse 로 돌아가 다시 시도해 주세요.')
+    title: 'Morse', done: tr('로그인이 확인됐어요. 이 창을 닫고 Morse로 돌아가세요.'), failed: tr('로그인을 마치지 못했어요. Morse로 돌아가 다시 시도해 주세요.')
   })
   try {
     let redirectUri: string

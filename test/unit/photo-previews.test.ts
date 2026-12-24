@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { PreviewInterrupted } from '../../src/main/media/preview-interrupted'
 import { PhotoPreviews } from '../../src/main/media/photo-previews'
 import type { MediaResource } from '../../src/main/media/media-document'
 import type { ReadCredentials } from '../../src/main/network/firestore-rpc'
@@ -225,7 +226,7 @@ test('another failure of the copy is not remembered as «none»', async () => {
   const server = routed(url => url.includes('%40') && fail ? 500 : 200)
   try {
     const previews = new PhotoPreviews(credentials(), () => sized(), null, { since: async () => old - 86_400_000, now: () => old })
-    assert.equal(await previews.load('chat1', fitted), null)
+    await assert.rejects(previews.load('chat1', fitted), PreviewInterrupted)
     fail = false; server.urls.length = 0
     assert.ok(await previews.load('chat1', fitted))
     assert.deepEqual(server.urls.map(url => url.split('/o/')[1]), ['chat_media%2Fchat1%2Fm1%40m.jpg?alt=media'])

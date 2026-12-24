@@ -1,15 +1,18 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { Fragment, useMemo } from 'react'
+import { Fragment, useContext, useMemo } from 'react'
 import { ChevronRight, Link as LinkIcon } from 'lucide-react'
 import { channelShareCard, findTextLinks, linkTarget, type ChannelShareCard } from '../../../shared/text-links'
 import { openLink } from '../app/links'
 import { Avatar } from '../ui/avatar'
 import { tr } from '../../../shared/i18n'
+import { StickerSheetPlace } from './sticker-sheet-target'
 
 // Message text with its links pressable, as Telegram Desktop draws url and email entities.
 export function LinkedText({ accountUid, text, disabled }: { accountUid: string; text: string; disabled?: boolean }) {
   const links = useMemo(() => findTextLinks(text), [text])
+  // An inquiry room's place, so a pack link pressed there sends into the room (links.ts openLink).
+  const place = useContext(StickerSheetPlace)
   if (!links.length) return <>{text}</>
   const parts: React.ReactNode[] = []
   let at = 0
@@ -17,7 +20,7 @@ export function LinkedText({ accountUid, text, disabled }: { accountUid: string;
     if (link.start > at) parts.push(<Fragment key={`t${at}`}>{text.slice(at, link.start)}</Fragment>)
     const target = linkTarget(link)
     parts.push(<a key={`l${link.start}`} className="bubble-link" href={target} data-link={target} data-email={link.kind === 'email' ? '' : undefined}
-      onClick={event => { event.preventDefault(); if (disabled) return; event.stopPropagation(); void openLink(accountUid, target) }}>{link.text}</a>)
+      onClick={event => { event.preventDefault(); if (disabled) return; event.stopPropagation(); void openLink(accountUid, target, place) }}>{link.text}</a>)
     at = link.end
   }
   if (at < text.length) parts.push(<Fragment key={`t${at}`}>{text.slice(at)}</Fragment>)
@@ -35,11 +38,12 @@ export function linkCardFor(text: string): { share: ChannelShareCard | null; url
 
 export function LinkCard({ accountUid, text, disabled }: { accountUid: string; text: string; disabled?: boolean }) {
   const { share, url } = useMemo(() => linkCardFor(text), [text])
+  const place = useContext(StickerSheetPlace)
   if (!url) return null
   let host = url
   try { host = new URL(url).host || url } catch { /* The address is shown as written. */ }
   return <button type="button" className={`bubble-link-card${share ? ' share' : ''}`} disabled={disabled}
-    onClick={event => { event.stopPropagation(); void openLink(accountUid, url) }}>
+    onClick={event => { event.stopPropagation(); void openLink(accountUid, url, place) }}>
     {share ? <Avatar name={share.channelName} size={36} /> : <LinkIcon size={14} className="bubble-link-card-icon" />}
     <span className="bubble-link-card-text">
       <strong className="ellipsis">{share ? share.channelName : host}</strong>

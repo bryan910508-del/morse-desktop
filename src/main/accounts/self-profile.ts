@@ -9,6 +9,7 @@ import type { ProfilePhotoClear, ProfilePhotoClearResult } from '../../shared/pr
 import { ProfilePhotoUpload } from './profile-photo-upload'
 import type { ProfileUploadCommand, ProfileUploadState } from '../storage/profile-photo-upload-table'
 import type { BackgroundPhotoOwner } from '../platform/background-photos'
+import type { PrivacyRule } from '../../shared/account-tools'
 import { tr } from '../../shared/i18n'
 import { userpicCacheFor } from './userpic-cache'
 import { personalChannelIdField } from './personal-channel'
@@ -16,6 +17,14 @@ import { personalChannelIdField } from './personal-channel'
 function photoSource(doc: FirestoreDocument): string {
   const raw = doc.fields.photoURL?.stringValue
   return raw === undefined ? '' : typeof raw === 'string' && raw.length <= 10000 ? raw : 'invalid'
+}
+
+// users/{me}.privacy.lastSeen, everybody when nothing is stored (account-tools.ts privacyRule reads the same).
+export function lastSeenRuleOf(doc: FirestoreDocument): PrivacyRule {
+  type Value = { stringValue?: unknown; mapValue?: { fields?: Record<string, Value> }; arrayValue?: { values?: Value[] } }
+  const rule = (doc.fields as Record<string, Value>).privacy?.mapValue?.fields?.lastSeen?.mapValue?.fields, mode = rule?.mode?.stringValue
+  const ids = (value: Value | undefined): string[] => (value?.arrayValue?.values ?? []).map(item => item.stringValue).filter((item): item is string => typeof item === 'string').slice(0, 200)
+  return { mode: mode === 'contacts' || mode === 'nobody' ? mode : 'everybody', alwaysShareWith: ids(rule?.alwaysShareWith), neverShareWith: ids(rule?.neverShareWith) }
 }
 
 export class SelfProfileSession {
@@ -30,6 +39,8 @@ export class SelfProfileSession {
   private value: Omit<ProfileSnapshot, 'photo' | 'photoUpload'> = { status: 'loading', profile: null, message: '', saving: false, result: 'none', resultMessage: '' }
   private readonly photo: ProfilePhoto
   readonly photoUpload: ProfilePhotoUpload
+  // Whom this account shows its last seen to, as last read; null until its document is first read.
+  lastSeenRule: PrivacyRule | null = null
   // The address of my own picture now, for the album this device keeps.
   get photoAddress(): string {
     const raw = this.doc ? photoSource(this.doc) : ''
@@ -99,7 +110,7 @@ export class SelfProfileSession {
           const doc = rows.get(`${documents}/users/${this.uid}`)
           if (!doc) throw new Error('Missing profile')
           const profile = this.decode(doc)
-          this.doc = doc; this.value.profile = profile; this.value.status = 'ready'; this.value.message = ''
+          this.doc = doc; this.lastSeenRule = lastSeenRuleOf(doc); this.value.profile = profile; this.value.status = 'ready'; this.value.message = ''
           const raw = photoSource(doc)
           if (raw !== 'invalid') cache?.confirm(`user:${this.uid}`, raw || null)
           if (raw && raw !== 'invalid') this.seen(this.uid, raw)

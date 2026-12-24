@@ -17,32 +17,43 @@ export class ServerClock {
   private fine: number[] = []
   private coarse: number | null = null
   private readonly listeners = new Set<(offset: number) => void>()
-  constructor(private readonly local: () => number = () => Date.now()) {}
+  private readonly sureListeners = new Set<() => void>()
+  // When the server's time was last heard: on this computer's clock, and on one nobody sets.
+  private heard: { local: number; steady: number } | null = null
+  constructor(private readonly local: () => number = () => Date.now(), private readonly steady: () => number = () => performance.now()) {}
   // A request sent at `sentAt` and answered at `answeredAt` (this computer's ms) that the server dated `serverAt` (ms).
   answered(sentAt: number, answeredAt: number, serverAt: number): void {
     if (![sentAt, answeredAt, serverAt].every(Number.isFinite) || serverAt <= 0 || answeredAt < sentAt || answeredAt - sentAt > maxRoundTrip) return
-    const sample = serverAt - (sentAt + answeredAt) / 2, before = this.offset()
+    const sample = serverAt - (sentAt + answeredAt) / 2, before = this.offset(), sure = this.sure
     if (this.fine.length && Math.abs(sample - median(this.fine)) > jump) this.fine = []
     this.fine = [...this.fine, sample].slice(-keep)
-    this.changed(before)
+    this.heard = { local: this.local(), steady: this.steady() }
+    this.changed(before, sure)
   }
   // A token the server issued at `issuedAtSeconds` (its iat), received at `receivedAt`.
   issued(issuedAtSeconds: unknown, receivedAt: number): void {
     if (typeof issuedAtSeconds !== 'number' || !Number.isSafeInteger(issuedAtSeconds) || issuedAtSeconds <= 0 || !Number.isFinite(receivedAt)) return
-    const before = this.offset()
+    const before = this.offset(), sure = this.sure
     // The middle of the second it names; the answer's way back is within it.
     this.coarse = issuedAtSeconds * 1000 + 500 - receivedAt
     // Sends' answers that disagree with it by more than a second's width and a slow answer are from before the computer's
     // clock moved: they are dropped until the next send answers.
     if (this.fine.length && Math.abs(this.coarse - median(this.fine)) > coarseAgreement) this.fine = []
-    this.changed(before)
+    this.heard = { local: this.local(), steady: this.steady() }
+    this.changed(before, sure)
   }
   offset(): number { return this.fine.length ? Math.round(median(this.fine)) : this.coarse === null ? 0 : Math.round(this.coarse) }
   now(): number { return this.local() + this.offset() }
+  // #581: whether now() is the server's time — it was heard in this run, and this computer's clock has not been set since.
+  // Asked before anything is taken from the server because its time has passed.
+  get sure(): boolean { return this.heard !== null && Math.abs((this.local() - this.heard.local) - (this.steady() - this.heard.steady)) <= jump }
   subscribe(listener: (offset: number) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
-  private changed(before: number): void {
+  // #591: told when now() becomes the server's time again — at the first answer of a run, and after a sleep or a set clock.
+  onSure(listener: () => void): () => void { this.sureListeners.add(listener); return () => { this.sureListeners.delete(listener) } }
+  private changed(before: number, sure: boolean): void {
     const after = this.offset()
     if (after !== before) for (const listener of this.listeners) listener(after)
+    if (!sure) for (const listener of [...this.sureListeners]) listener()
   }
 }
 function median(values: readonly number[]): number {
@@ -52,6 +63,8 @@ function median(values: readonly number[]): number {
 // The one clock of the app (one server).
 export const serverClock = new ServerClock()
 export const serverNow = (): number => serverClock.now()
+// The same, or null while it is not known (ServerClock.sure).
+export const sureServerNow = (): number | null => serverClock.sure ? serverClock.now() : null
 // The issue time a JWT names, for ServerClock.issued.
 export function tokenIssuedAt(token: string): number | null {
   try {

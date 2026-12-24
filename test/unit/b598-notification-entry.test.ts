@@ -41,10 +41,11 @@ test('a message not reached for another reason settles: the room opens at the bo
   const jump = widget.slice(widget.indexOf('  const jumpEntryMessage = (messageId: string): void => {'), widget.indexOf('  const goToEntryMessage = (): void => {'))
   assert.match(jump, /if \(epoch !== entryEpoch\.current \|\| entryJump\.current !== 'message'\) return\n\s+entryJump\.current = null; firstUnread\.current = null; revisions\.current\.history = -1\n\s+void window\.morse\.history\(accountUid, chatId\)/)
   // Review 23:1x (R15): a message the server does not have ('missing') enters as an ordinary unread entry instead
-  // (entry-missing.test.ts); the page around it, or a failure, settles as before.
-  assert.match(jump, /window\.morse\.jumpMessage\(accountUid, chatId, messageId\)\.then\(next => \{\n\s+if \(epoch !== entryEpoch\.current\) return\n\s+if \(next === 'missing'\) \{[\s\S]*?\n\s+\}\n\s+applyHistory\(next\)\n\s+settle\(\)\n\s+\}, reason => \{/,
+  // (entry-missing.test.ts); review 23:4x: one that failed for good ('failed') stands held at the end (chat-entry-failure.test.ts);
+  // the page around it, or a rejection (the network's wait), settles as before.
+  assert.match(jump, /window\.morse\.jumpMessage\(accountUid, chatId, messageId\)\.then\(next => \{\n(?:\s+\/\/[^\n]*\n)*\s+if \(epoch !== entryEpoch\.current \|\| entryJump\.current !== 'message'\) return\n\s+if \(next === 'missing'\) \{[\s\S]*?\n\s+\}\n\s+if \(next === 'failed'\) \{[^\n]*\}\n\s+applyHistory\(next\)\n\s+settle\(\)\n\s+\}, reason => \{/,
     'an answer that is not the page around it (no focus) settles too')
-  assert.match(jump, /controller\.toast\(errorText\(reason, tr\('메시지로 이동하지 못했습니다\.'\)\), 'error'\)\n\s+settle\(\)/)
+  assert.match(jump, /\n\s+controller\.toast\(errorText\(reason, tr\('메시지로 이동하지 못했습니다\.'\)\), 'error'\)\n\s+settle\(\)/)
   const unread = widget.slice(widget.indexOf('  const jumpUnread = (): void => {'), widget.indexOf('  const jumpEntryMessage'))
   assert.match(unread, /entryJump\.current !== 'unread'\) return/, 'each wait settles only itself')
   // A room already open goes to the message from its history, as before; a room left drops the answer (epoch).

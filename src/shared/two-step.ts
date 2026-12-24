@@ -40,6 +40,7 @@ export function twoStepReasonText(reason: string, retryAfterSec?: number): strin
     case 'password-on': return tr('2단계 인증이 이미 켜져 있어요.')
     case 'password-off': return tr('2단계 인증이 꺼져 있어요.')
     case 'session-revoked': return tr('이 기기의 로그인이 끝났어요. 다시 로그인해 주세요.')
+    case 'password-maybe-changed': return tr('비밀번호가 이미 바뀌었을 수 있어요. 새 비밀번호를 먼저 넣어 보세요.')
     case 'hint-malformed': return tr('힌트를 확인해 주세요.')
     default: return tr('2단계 인증을 처리하지 못했어요. 잠시 뒤에 다시 해 주세요.')
   }

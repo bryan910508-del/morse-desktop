@@ -7,7 +7,8 @@ import type { NotesListPreview } from '../../../shared/space-notes'
 // - it is pinned until it is unpinned here; pinned with no time yet (never moved) it stands below the other pinned
 //   rows, pinned again or dragged it takes a time on the pin clock (seconds) and stands among them by it;
 // - unpinned it stands among the chats by its newest note (milliseconds, as a chat's last message), the one last
-//   read from the server, kept so the row keeps its place and line before the next read.
+//   read from the server, kept so the row keeps its place before the next read. Its line is a private note's words: it is
+//   held in this window only, never on the disk (#574), and shown again once the notes are read.
 // It is never archived: Telegram keeps Saved Messages out of the archive (tdesktop CanArchive, window_peer_menu.cpp
 // :4674-4676), and the three apps agreed to the same.
 export interface NotesRowState { pinned: boolean; pinnedAt: number; at: number | null; line: string }
@@ -28,7 +29,8 @@ function load(accountUid: string): NotesRowState {
       const stored = parsed as Partial<Record<keyof NotesRowState, unknown>>
       const number = (item: unknown): number | null => typeof item === 'number' && Number.isFinite(item) && item > 0 ? item : null
       const pinned = stored.pinned !== false
-      value = { pinned, pinnedAt: pinned ? number(stored.pinnedAt) ?? 0 : 0, at: number(stored.at), line: typeof stored.line === 'string' ? stored.line.slice(0, 200) : '' }
+      value = { pinned, pinnedAt: pinned ? number(stored.pinnedAt) ?? 0 : 0, at: number(stored.at), line: '' }
+      if ('line' in stored) { held.set(accountUid, value); write(accountUid, value) }
     }
   } catch { /* A window with no storage keeps the ordinary state. */ }
   held.set(accountUid, value)
@@ -37,14 +39,22 @@ function load(accountUid: string): NotesRowState {
 function save(accountUid: string, next: NotesRowState): void {
   const current = load(accountUid)
   if (current.pinned === next.pinned && current.pinnedAt === next.pinnedAt && current.at === next.at && current.line === next.line) return
-  held.set(accountUid, next)
+  held.set(accountUid, next); write(accountUid, next)
+  for (const listener of [...listeners]) listener()
+}
+function write(accountUid: string, next: NotesRowState): void {
   try {
     const stored: Partial<NotesRowState> = {}
     if (!next.pinned) stored.pinned = false
     if (next.pinned && next.pinnedAt) stored.pinnedAt = next.pinnedAt
-    if (next.at) { stored.at = next.at; stored.line = next.line }
+    if (next.at) stored.at = next.at
     if (Object.keys(stored).length) localStorage.setItem(key(accountUid), JSON.stringify(stored)); else localStorage.removeItem(key(accountUid))
   } catch { /* per-device convenience only */ }
+}
+// The account left this Desktop for good (account-window-values.ts).
+export function forgetNotesRow(accountUid: string): void {
+  try { localStorage.removeItem(key(accountUid)) } catch { /* nothing kept, nothing to forget */ }
+  held.delete(accountUid)
   for (const listener of [...listeners]) listener()
 }
 

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { object } from '../../shared/validation'
 import type { ReadCredentials } from './firestore-rpc'
 import { callMorseFunction, MorseCallableFailure } from './morse-callable'
-import { storageBucket } from '../media/media-document'
+import { placeAddress, placeURL, splitPlace } from '../media/storage-place'
 import { sendAgain } from './resend'
 import { morseFetch } from './client-agent'
 
@@ -30,14 +30,15 @@ export class MediaGone extends Error {
 // object's own description says no (not this object any more); 'response': the answer was not the object (bad, short,
 // too long, changed while read). A caller that shows it says its own words.
 export class GrantedReadFailure extends Error {
-  constructor(readonly kind: 'denied' | 'response', message: string) { super(message); this.name = 'GrantedReadFailure' }
+  // `status`: Storage's HTTP answer when that is what was wrong (#515: 429 and 5xx are asked again).
+  constructor(readonly kind: 'denied' | 'response', message: string, readonly status = 0) { super(message); this.name = 'GrantedReadFailure' }
 }
 
 async function body(response: Response, max: number, label: string, signal: AbortSignal, validate: () => void, progress?: (loaded: number, length: number | null) => void): Promise<Buffer> {
   if (response.status === 404) { await response.body?.cancel(); throw new MediaGone(label) }
   const header = response.headers.get('content-length'), length = header === null ? null : Number(header)
   if (response.status !== 200 || !response.body || (length !== null && (!Number.isSafeInteger(length) || length <= 0 || length > max))) {
-    await response.body?.cancel(); throw new GrantedReadFailure('response', `Invalid ${label} response`)
+    await response.body?.cancel(); throw new GrantedReadFailure('response', `Invalid ${label} response`, response.status === 200 ? 0 : response.status)
   }
   const reader = response.body.getReader(), chunks: Buffer[] = []
   let total = 0, lastProgress = 0
@@ -65,7 +66,7 @@ async function body(response: Response, max: number, label: string, signal: Abor
 interface Described { contentType: string; size: number | null; hash: string }
 export async function readGrantedStorageObject(auth: ReadCredentials, path: string, check: GrantedObjectCheck, signal: AbortSignal, validate: () => void,
   progress: (loaded: number, total: number) => void, timing?: (marks: string) => void): Promise<GrantedObject> {
-  const resourceURL = `gs://${storageBucket}/${path}`, started = performance.now(), marks: string[] = []
+  const resourceURL = placeAddress(path), started = performance.now(), marks: string[] = []
   const mark = (name: string): void => { marks.push(`${name}=${Math.round(performance.now() - started)}`) }
   // The grant is the one callable of a read; morse-callable.ts sends it again while the connection was never made.
   const grant = await callMorseFunction(auth, 'authorizeMorseMediaRead', { resourceURL }, signal, { validate, limit: 64 * 1024 }).catch(error => {
@@ -79,7 +80,7 @@ export async function readGrantedStorageObject(auth: ReadCredentials, path: stri
   signal.throwIfAborted(); validate()
   // Either request failing stops the other.
   const both = new AbortController(), bounded = AbortSignal.any([signal, both.signal])
-  const endpoint = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(path)}`
+  const endpoint = placeURL(path), stored = splitPlace(path)
   const fetchOnce = (url: string) => morseFetch(url, { signal: bounded, redirect: 'error', credentials: 'omit', cache: 'no-store',
     headers: { Authorization: `Firebase ${authorization.idToken}`, 'X-Firebase-AppCheck': authorization.appCheckToken } })
   const get = (url: string) => check.resend ? sendAgain(bounded, () => fetchOnce(url)) : fetchOnce(url)
@@ -88,7 +89,7 @@ export async function readGrantedStorageObject(auth: ReadCredentials, path: stri
     const payload = await body(await get(endpoint), 64 * 1024, check.label, bounded, validate)
     try {
       const value = object(JSON.parse(payload.toString('utf8'))), custom = object(value.metadata)
-      if (value.bucket !== storageBucket || value.name !== path || Object.entries(check.custom).some(([key, expected]) => custom[key] !== expected) ||
+      if (value.bucket !== stored.bucket || value.name !== stored.path || Object.entries(check.custom).some(([key, expected]) => custom[key] !== expected) ||
           !allowedType(value.contentType) ||
           typeof value.size !== 'string' || !/^\d{1,10}$/.test(value.size) || Number(value.size) <= 0 || Number(value.size) > check.maxBytes ||
           typeof value.generation !== 'string' || !/^\d{1,30}$/.test(value.generation) ||

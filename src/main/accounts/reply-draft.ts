@@ -81,7 +81,8 @@ export class ReplyDraft {
             const expire = (): void => {
               if (!current()) return
               if (at > Date.now()) owner.timer = setTimeout(expire, Math.min(2147483647, Math.max(1, at - Date.now())))
-              else this.publish(owner)
+              // P2 gaps-63 #337: the original's auto-delete time came — the reply goes, as a deleted one does (history_widget.cpp:8387-8393).
+              else { owner.original = null; this.publish(owner); void this.cancel(owner.dialog.summary.id, selection.selectionId).catch(() => {}) }
             }
             expire()
           }

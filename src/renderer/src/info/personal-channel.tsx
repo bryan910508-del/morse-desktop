@@ -47,14 +47,17 @@ export function useOwnedChannels(accountUid: string): OwnedChannelList | null {
 // channels of the account's list, so the list is read first to tell the two apart.
 export async function openPersonalChannel(accountUid: string, channelId: string): Promise<void> {
   const release = retainChannels(accountUid)
+  // The rows kept since the channels were left may be old by now (left on the phone meanwhile): the list as read again decides, and they do only
+  // where a slow line does not bring it soon.
+  const rows = (): boolean => { const channels = desktop.value?.channels; return channels?.status === 'ready' && channels.items.some(item => item.id === channelId && (item.owned || item.subscriptionListed)) }
   let listed = false
   try {
     listed = await waitFor(() => {
       const channels = desktop.value?.channels
       if (channels?.status === 'error') return false
-      return channels?.status === 'ready' ? channels.items.some(item => item.id === channelId && (item.owned || item.subscriptionListed)) : null
-    }, 10000)
-  } catch { /* A list that cannot be read leaves the link's own way. */ }
+      return channels?.status === 'ready' && !channels.kept ? rows() : null
+    }, desktop.value?.channels?.kept ? 3000 : 10000)
+  } catch { listed = rows() /* A list that cannot be read leaves the link's own way. */ }
   finally { release() }
   openChannelOrPreview(accountUid, channelId, listed)
 }

@@ -7,6 +7,8 @@ import { controller, useUi } from '../app/ui'
 import { dialogTime, errorText, positionTime } from '../app/format'
 import { Spinner } from '../ui/controls'
 import { adoptNotesRequest, openNotesList, useNotesRequest } from './notes-state'
+import { noteRowMenu } from './note-actions'
+import { pointFor } from '../ui/popup-menu'
 import { showNewNoteBox } from './new-note-box'
 import { waitFor } from '../app/contacts'
 import '../styles/notes.css'
@@ -86,7 +88,8 @@ export function NotesWidget({ accountUid }: { accountUid: string }) {
             : <>
               {rows.map(row => {
                 const time = positionTime(row.updated)
-                return <button key={row.id} type="button" className={`note-row${selected === row.id ? ' active' : ''}`} onClick={() => controller.openNote(row.id)}>
+                return <button key={row.id} type="button" className={`note-row${selected === row.id ? ' active' : ''}`} onClick={() => controller.openNote(row.id)}
+                  onContextMenu={event => { event.preventDefault(); noteRowMenu(accountUid, requestId, row, pointFor(event, event.currentTarget)) }}>
                   <span className="note-row-line"><strong className="ellipsis">{row.title.trim() || row.preview.trim() || tr('제목 없는 노트')}</strong>{row.pinned === true && <Pin size={13} className="note-row-pin" aria-label={tr('고정됨')} />}<time>{dialogTime(time)}</time></span>
                   <span className="note-row-preview ellipsis">{row.preview || tr('내용 없음')}</span>
                 </button>

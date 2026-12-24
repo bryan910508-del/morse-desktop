@@ -62,6 +62,8 @@ function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(
       if (outcome.ok) { setSettings(outcome.settings); return outcome.settings }
       // A wrong current password goes back to asking for it (input.cpp PASSWORD_HASH_INVALID).
       if (outcome.reason === 'password-wrong' && (request.action === 'verify' || request.action === 'change' || request.action === 'disable')) { setCurrent(''); setStep({ kind: 'current' }) }
+      // #751: which password it is now is not known: it is asked for, and the new one is tried first.
+      if (outcome.reason === 'password-maybe-changed') { setCurrent(''); setStep({ kind: 'current' }) }
       if (outcome.reason === 'password-off') { setCurrent(''); setStep({ kind: 'start' }); setSettings(state => state && { ...state, enabled: false, hint: '', resetAt: null }) }
       setError(outcome.message)
       return null

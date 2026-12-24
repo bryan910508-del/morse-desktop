@@ -7,6 +7,7 @@ import { holdsImage, rememberedImage, rememberImage } from './userpic-images'
 import { autoDownloadFor } from './auto-download-limits'
 import { mediaCacheFor } from './media-cache'
 import { writeOnce } from '../media/shared-downloads'
+import { lineFailure } from '../media/preview-interrupted'
 import { photoSizeMissMs, photoSizePath, photoSizesFrom, pickPhotoSize, type PhotoSizeName } from '../../shared/photo-sizes'
 
 // The pictures of channel posts: the first one of every post in the channel tab's feed, and the ones a post shows in
@@ -22,14 +23,24 @@ import { photoSizeMissMs, photoSizePath, photoSizesFrom, pickPhotoSize, type Pho
 export interface PictureSource { path: string; video: boolean; postId: string; blur: string; width: number; height: number
   sizing?: { need: number; longEdge: number | null; createdAt: number | null } }
 interface ImageEntry { key: string; path: string; video: boolean; postId: string; blur: string; width: number; height: number; token: string; abort: AbortController; started: boolean; value: ChannelHomeImage
+  // The person pressed its arrow: no automatic-download limit holds it back.
+  asked: boolean
+  dropped?: boolean
+  // #619 S16: the need a larger copy was last asked for, while the smaller one stays drawn.
+  larger?: number
+  // How long its reading may take; `late`: the time was up once, and it was begun again by itself.
+  timer?: AbortSignal; late?: boolean
   sizing?: PictureSource['sizing'] }
 // A picture already shown: what its address stands for, so the window may draw it again at any time this run. `object`
 // is the object its bytes are — the original's path, or a server copy's (B364).
-interface DrawnPicture { path: string; object: string; mime: string; width: number; height: number }
+// `address`: what its URL ends with — the same one again when its channel is opened again (#638), or the window draws it anew.
+interface DrawnPicture { path: string; object: string; mime: string; width: number; height: number; address: string }
 const idleImage = (source: { video: boolean; blur?: string; width?: number; height?: number }): ChannelHomeImage =>
   ({ status: 'idle', url: null, width: source.width ?? 0, height: source.height ?? 0, video: source.video, blur: source.blur ?? '' })
 const maxImageBytes = 4 * 1024 * 1024, maxImagePixels = 50 * 1024 * 1024
 const maxDrawnPictures = 512
+// How many are read at once; the ones on screen come first (setWanted's order).
+const maxReads = 4
 const displayLimits = { maxBytes: maxImageBytes, maxPixels: maxImagePixels }
 
 // ChannelFeedTimelineCachedImage: the first picture of each post in the feed, read like channel photos
@@ -57,35 +68,77 @@ export class ChannelPostPictures {
     if (this.closed || this.entries.get(entry.key) !== entry || !this.wanted.includes(entry.key) || this.source(entry.key).path !== entry.path) throw new Error('Post picture changed')
   }
   private release(entry: ImageEntry): void { entry.abort.abort() }
+  // #619 S11: whether the place that shows it is here now. A channel left while its pictures were on their way is no failure of
+  // theirs (tdesktop: the loader belongs to the photo, not to the view, data_photo.cpp:335-350); they are asked for again there.
+  private shows(entry: ImageEntry): boolean { try { return !this.closed && this.source(entry.key).path === entry.path } catch { return false } }
+  // #616: not here, and not asked for by itself again: the picture draws the download arrow, whose press asks for it. «error»
+  // is one the person asked for that did not come; it is drawn without the arrow, and a press opens the post.
+  private hold(entry: ImageEntry, pressed = false): void { if (entry.value.status !== 'ready') entry.value = { ...idleImage(entry), status: pressed ? 'error' : 'held' } }
+  fetch(key: string): void {
+    const entry = this.entries.get(key)
+    if (this.closed || !entry || entry.value.status !== 'held') return
+    entry.asked = true; entry.started = false; entry.value = { ...idleImage(entry), status: 'loading' }
+    this.wanted = [key, ...this.wanted.filter(each => each !== key)]
+    this.pump(); this.changed()
+  }
+  // Automatic download was turned on or raised: what it held back is asked for (as a chat's photos are, photo-load.ts).
+  allowedMore(): void {
+    let more = false
+    for (const entry of this.entries.values()) if (entry.value.status === 'held') { entry.started = false; entry.value = idleImage(entry); more = true }
+    if (more) { this.pump(); this.changed() }
+  }
+  // The keys in the order they are read. An empty list is a place left: what was coming stops, and what failed is forgotten.
   setWanted(keys: string[]): void { if (this.closed) return; this.wanted = [...new Set(keys)]; this.prune() }
+  // A place left that keeps what it shows (#638, the channels tab): the pictures here stay, the rest goes as with an empty list.
+  rest(): void {
+    if (this.closed) return
+    for (const [key, entry] of this.entries) if (entry.value.status !== 'ready') { this.entries.delete(key); this.release(entry) }
+    this.wanted = this.wanted.filter(key => this.entries.has(key))
+  }
   prune(): void {
     if (this.closed) return
     const sources = new Map<string, PictureSource>()
     for (const key of this.wanted) { try { sources.set(key, this.source(key)) } catch { /* no picture */ } }
     for (const [key, entry] of this.entries) if (sources.get(key)?.path !== entry.path) { this.entries.delete(key); this.release(entry) }
+    for (const entry of this.entries.values()) if (entry.dropped) { entry.dropped = false; entry.started = false; if (entry.value.status !== 'ready') entry.value = idleImage(entry) }
     for (const [key, source] of sources) if (!this.entries.has(key)) {
       const token = photoToken('post-picture', source.path)
-      const entry: ImageEntry = { key, ...source, token, abort: new AbortController(), started: false, value: idleImage(source) }
+      const entry: ImageEntry = { key, ...source, token, abort: new AbortController(), started: false, asked: false, value: idleImage(source) }
       // PhotoMedia: a picture still in memory is drawn in the same frame, without a read of any kind.
       const shown = this.drawn.get(token)
       if (shown && shown.path === source.path && holdsImage(shown.object)) {
         entry.started = true
-        entry.value = { status: 'ready', url: `morse://app/${this.route}/${token}`, width: shown.width, height: shown.height, video: source.video, blur: source.blur }
+        entry.value = { status: 'ready', url: `morse://app/${this.route}/${shown.address}`, width: shown.width, height: shown.height, video: source.video, blur: source.blur }
       }
       this.entries.set(key, entry)
     }
+    for (const [key, source] of sources) this.outgrown(this.entries.get(key)!, source)
     this.pump()
+  }
+  // #619 S16: the place grew (a wider list, a sharper screen) past the server copy drawn in it: a larger one is read, and the one drawn stays until
+  // it is here (tdesktop makes its picture anew from the Large when the size × the scale changes, history_view_photo.cpp:574-593). Never a smaller one.
+  private outgrown(entry: ImageEntry, source: PictureSource): void {
+    entry.sizing = source.sizing
+    const need = source.sizing?.need ?? 0, shown = this.drawn.get(entry.token)
+    if (entry.value.status !== 'ready' || !shown || shown.object === entry.path || Math.max(shown.width, shown.height) >= need || (entry.larger ?? 0) >= need) return
+    entry.larger = need; entry.started = false
   }
   private pump(): void {
     if (this.closed) return
     for (const key of this.wanted) {
-      if (this.jobs.size >= 2) break
+      if (this.jobs.size >= maxReads) break
       const entry = this.entries.get(key)
-      if (!entry || entry.started) continue
-      entry.started = true; entry.value = { ...idleImage(entry), status: 'loading' }
-      const task = Promise.resolve().then(() => this.download(entry)).catch(() => {
+      if (!entry || entry.started || !this.shows(entry)) continue
+      entry.started = true; if (entry.value.status !== 'ready') entry.value = { ...idleImage(entry), status: 'loading' }
+      const task = Promise.resolve().then(() => this.download(entry)).catch(error => {
         if (this.entries.get(key) !== entry || entry.abort.signal.aborted) return
-        entry.value = { ...idleImage(entry), status: 'error' }
+        if (!this.shows(entry)) { entry.started = false; if (entry.value.status !== 'ready') entry.value = idleImage(entry); return }
+        // One whose time was up is a slow line, not a refusal: begun once more at once, with more time, then as a line that dropped.
+        const slow = entry.timer?.aborted === true
+        if (slow && !entry.late) { entry.late = true; entry.started = false; if (entry.value.status !== 'ready') entry.value = idleImage(entry); return }
+        // A line that dropped is asked again with the next list the server sends (prune), and by a press before that.
+        entry.dropped = slow || lineFailure(error)
+        this.hold(entry, entry.asked && !entry.dropped); entry.asked = false
       }).finally(() => { this.jobs.delete(task); if (!this.closed) { this.pump(); this.changed() } })
       this.jobs.add(task)
     }
@@ -94,6 +147,7 @@ export class ChannelPostPictures {
   // is read through the same grant the opened post uses (authorizeMorseMediaRead). Without it Storage refuses, and the
   // feed drew «첨부 N개» where the picture belongs.
   private async download(entry: ImageEntry): Promise<void> {
+    entry.timer = undefined
     this.validate(entry)
     const size = await this.choose(entry)
     this.validate(entry)
@@ -109,11 +163,12 @@ export class ChannelPostPictures {
     }
     // B360: a channel's pictures follow the person's «채널» automatic download limit, as tdesktop's broadcast channels do
     // (SourceFromPeer → Source::Channel, data_auto_download.cpp:50-58). Off asks the server for nothing (the picture
-    // stays its placeholder); a limit under the feed's own cap lowers it, and the object's size is weighed before its
+    // stays its placeholder, under a download arrow, #616); a limit under the feed's own cap lowers it, and the object's size is weighed before its
     // bytes (channel-post-media.ts). What is kept above is shown whatever the limit.
-    const limit = autoDownloadFor(this.auth, 'channel', maxImageBytes)
-    if (limit <= 0) { entry.value = idleImage(entry); return }
-    const signal = AbortSignal.any([this.auth.signal, entry.abort.signal, AbortSignal.timeout(45000)])
+    const limit = entry.asked ? maxImageBytes : autoDownloadFor(this.auth, 'channel', maxImageBytes)
+    if (limit <= 0) { this.hold(entry); return }
+    entry.timer = AbortSignal.timeout(entry.late ? 120_000 : 45_000)
+    const signal = AbortSignal.any([this.auth.signal, entry.abort.signal, entry.timer])
     // B364: the chosen server copy through the same grant (authorizeMorseMediaRead allows a copy of the post's own
     // picture); one that is not there — or not given (403), or failing in any way but a cancel — is remembered for a while
     // and the original is read instead (§4-5 6; review 11-30 01:0x: before, only MediaGone fell back).
@@ -149,19 +204,23 @@ export class ChannelPostPictures {
   private accept(entry: ImageEntry, bytes: Buffer, object: string): void {
     const info = backgroundImageInfo(bytes)
     if (info.width * info.height > maxImagePixels) throw new Error('Post picture dimensions too large')
+    const before = entry.value.status === 'ready' ? Math.max(entry.value.width, entry.value.height) : 0
+    if (before && Math.max(info.width, info.height) <= before) return
     rememberImage(object, bytes, info.type)
+    // The address stands for the post's picture; a larger copy of it says so, or the window would keep the one it has.
+    const shown = this.drawn.get(entry.token), address = shown?.width === info.width ? shown.address : `${entry.token}${before ? `/${info.width}` : ''}`
     this.drawn.delete(entry.token)
-    this.drawn.set(entry.token, { path: entry.path, object, mime: info.type, width: info.width, height: info.height })
+    this.drawn.set(entry.token, { path: entry.path, object, mime: info.type, width: info.width, height: info.height, address })
     while (this.drawn.size > maxDrawnPictures) {
       const oldest = this.drawn.keys().next().value!
       if (oldest === entry.token) break
       this.drawn.delete(oldest)
     }
-    entry.value = { status: 'ready', url: `morse://app/${this.route}/${entry.token}`, width: info.width, height: info.height, video: entry.video, blur: entry.blur }
+    entry.value = { status: 'ready', url: `morse://app/${this.route}/${address}`, width: info.width, height: info.height, video: entry.video, blur: entry.blur }
   }
   async response(token: string, request: Request): Promise<Response> {
     try {
-      const shown = this.drawn.get(token)
+      const shown = this.drawn.get(token.split('/')[0]!)
       if (this.closed || !shown || !['GET', 'HEAD'].includes(request.method)) throw new Error('Unavailable post picture')
       const held = rememberedImage(shown.object, displayLimits) ?? await this.stored(shown)
       if (!held) throw new Error('Unavailable post picture')

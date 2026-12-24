@@ -5,6 +5,7 @@ import { noteCreationRequest, type NoteCreationPrepare, type NoteCreationSnapsho
 import type { NoteCreationCommand } from '../storage/space-note-creation-table'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { NoteCreationFailure } from '../network/space-note-creation-write'
+import { NoteCarry } from './note-carry'
 import { tr } from '../../shared/i18n'
 export class NoteCreation {
   private closed = false
@@ -12,9 +13,16 @@ export class NoteCreation {
   private abort: AbortController | null = null
   private observation: NoteCreationObservation | null = null
   private observationTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly carry = new NoteCarry(async () => {
+    if (this.closed || this.job || this.value.status !== 'ready' || !this.onItsWay()) return false
+    try { this.validate(true) } catch { return false } // resume() comes back with the connection and the lock.
+    await this.run(signal => this.deliver(signal)); return this.onItsWay()
+  })
   private value: NoteCreationSnapshot = { observation: null, canCheck: false, status: 'loading', busy: false, canSend: false, pending: null, message: '' }
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: (network: boolean) => void,
-    private readonly store: <T>(command: NoteCreationCommand, validate: () => void) => Promise<T>, private readonly changed: () => void) {}
+    private readonly store: <T>(command: NoteCreationCommand, validate: () => void) => Promise<T>, private readonly changed: () => void,
+    private readonly open: () => Pick<FirestoreReader, 'getDocument' | 'createSpaceNote' | 'close'> = () => new FirestoreReader(auth)) {}
+  private onItsWay(): boolean { return !this.closed && (this.value.pending?.state === 'prepared' || this.value.pending?.state === 'submitted') }
   private validate(network = false): void { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); this.auth.signal.throwIfAborted(); this.allowed(network) }
   get snapshot(): NoteCreationSnapshot {
     let canSend = false
@@ -25,7 +33,9 @@ export class NoteCreation {
     return { ...this.value, observation, canCheck, canSend, pending: this.value.pending ? { ...this.value.pending } : null }
   }
   private clearObservation(): void { this.observation = null; if (this.observationTimer) clearTimeout(this.observationTimer); this.observationTimer = null }
-  pause(): void { this.abort?.abort(); this.clearObservation() }
+  pause(): void { this.abort?.abort(); this.clearObservation(); this.carry.pause() }
+  // A record not read yet (the account connected under the lock) or whose store failed is read first; refresh() goes on from it.
+  resume(): void { if (this.value.status === 'ready' || this.job) this.carry.resume(); else void (async () => this.refresh())().catch(() => {}) }
   private publish(): void { if (!this.closed) this.changed() }
   private run(operation: (signal: AbortSignal) => Promise<void>): Promise<void> {
     this.validate()
@@ -42,7 +52,7 @@ export class NoteCreation {
       const validate = (): void => { signal.throwIfAborted(); this.validate() }
       const pending = await this.store<PendingNoteCreation | null>({ kind: 'note-creation-read' }, validate)
       validate(); this.value.pending = pending; this.value.status = 'ready'
-    })
+    }).then(() => { this.carry.resume() })
   }
   prepare(input: NoteCreationPrepare): Promise<void> {
     if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('이전 노트 저장 기록을 먼저 확인해 주세요.'))
@@ -76,23 +86,33 @@ export class NoteCreation {
         this.value.pending = await this.store<null>({ kind: 'note-creation-state', id: pending.id, expected: pending.state, state: 'dismissed' }, validate)
         this.value.message = tr('이 기기의 저장 기록을 닫았습니다. 서버 노트를 삭제하거나 시작된 요청을 취소하지 않습니다.'); return
       }
-      this.validate(true)
-      this.value.pending = await this.store<PendingNoteCreation>({ kind: 'note-creation-state', id: pending.id, expected: 'prepared', state: 'submitted' }, validate)
-      let outcome: 'confirmed' | 'rejected' | null = null, reader: FirestoreReader | null = null
-      try {
-        reader = new FirestoreReader(this.auth)
-        const { state: _state, ...request } = pending
-        await reader.createSpaceNote(this.uid, request, signal, () => { validate(); this.validate(true) })
-        outcome = 'confirmed'
-      } catch (error) {
-        if (error instanceof NoteCreationFailure && !error.uncertain) outcome = 'rejected'
-        else this.value.message = tr('노트 생성 결과 미확인입니다. 요청 식별자와 초안을 보존하며 자동 재전송하지 않습니다.')
-      } finally { reader?.close() }
-      if (outcome) {
-        this.value.pending = await this.store<PendingNoteCreation>({ kind: 'note-creation-state', id: pending.id, expected: 'submitted', state: outcome }, validate)
-        this.value.message = outcome === 'confirmed' ? tr('새 노트 생성 응답을 확인하고 해당 기기 초안을 비웠습니다. 현재 노트 목록은 별도로 조회해 주세요.') : tr('저장을 시작하지 못했거나 서버가 거절했습니다. 초안은 유지됩니다.')
-      }
-    })
+      await this.deliver(signal)
+    }).then(() => { if (action.action === 'send' && this.onItsWay()) this.carry.later() })
+  }
+  // #742: one attempt. A note whose answer was lost stays «submitted», and is there or not: only what is not there goes, under its
+  // one id, which the server takes once.
+  private async deliver(signal: AbortSignal): Promise<void> {
+    const pending = this.value.pending
+    if (!pending) return
+    const validate = (): void => { signal.throwIfAborted(); this.validate() }, online = (): void => { signal.throwIfAborted(); this.validate(true) }
+    this.validate(true)
+    const reader = this.open(), { state, ...request } = pending
+    let outcome: 'confirmed' | 'rejected' | null = null
+    try {
+      const there = async (): Promise<boolean> => Boolean(await reader.getDocument(`${documents}/users/${this.uid}/spaceNotes/${pending.id}`, signal, online))
+      if (state === 'prepared') this.value.pending = await this.store<PendingNoteCreation>({ kind: 'note-creation-state', id: pending.id, expected: 'prepared', state: 'submitted' }, validate)
+      if (state === 'prepared' || !await there()) await reader.createSpaceNote(this.uid, request, signal, online).catch(async error => {
+        if (!(error instanceof NoteCreationFailure && error.delivery === 'unknown' && error.answered && await there())) throw error
+      })
+      outcome = 'confirmed'
+    } catch (error) {
+      if (error instanceof NoteCreationFailure && error.delivery === 'refused') outcome = 'rejected'
+      else if (this.value.pending?.state !== 'submitted') throw error // The record itself could not be written.
+      else this.value.message = tr('노트를 저장하는 중입니다. 연결되면 자동으로 저장합니다.')
+    } finally { reader.close() }
+    if (!outcome) return
+    this.value.pending = await this.store<PendingNoteCreation>({ kind: 'note-creation-state', id: pending.id, expected: 'submitted', state: outcome }, validate)
+    this.value.message = outcome === 'confirmed' ? tr('노트를 만들었습니다.') : tr('노트를 저장하지 못했습니다. 작성한 내용은 «새 노트»에 남아 있습니다.')
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.job?.catch(() => {}); this.value.pending = null }
 }

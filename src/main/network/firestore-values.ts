@@ -1,8 +1,11 @@
 import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
 import { autoDeleteNoticeText, autoDeleteWirePrefix, type AutoDeleteNotice } from '../../shared/auto-delete-notice'
 import { chatListPreviewText } from '../../shared/chat-list-preview'
+import { memoNoteListLine } from '../../shared/memo-note'
+import { findTextLinks } from '../../shared/text-links'
 import { memberServiceKinds, memberServiceText, type MemberServiceEvent, type MemberServiceKind } from '../../shared/member-service'
 import { messageStorySource } from './message-story-source'
+import { serverNow } from './server-clock'
 import type { ChatMessage, DialogSummary, ForwardInfo, MessagePoll, MessagePosition } from '../../shared/model'
 import { forwardInfoFrom } from '../../shared/forward'
 import { positionMilliseconds, wholeMilliseconds, withinCutoff } from '../../shared/model'
@@ -21,14 +24,31 @@ export interface FirestoreDocument { name: string; fields: Record<string, WireOb
 // topExpiresAt (B163 ④): when the message the row shows is to be deleted (lastMessageDeleteAt, ms) — the row stops
 // showing it then, before the server's line follows.
 export interface ReadDialog { summary: DialogSummary; cutoff: MessagePosition | null; participantNames: Record<string, string>; accountUid: string; noticeless?: boolean; topExpiresAt?: number
+  // #445b: a channel's discussion room — the account that speaks there as the channel (its owner), and that channel. The room
+  // shows it as the channel everywhere: participantNames holds the room's name for it, whatever this account saved it as.
+  channelVoice?: { uid: string; channelId: string }
   // B440a: the room's newest line is a member service line (lastSystemEvent); its words are drawn again once contact
   // names are known (session.ts applyNames).
   memberEvent?: MemberServiceEvent
   // B509: a 1:1 or secret room the server made with no message yet (hidden-chats.ts unwrittenDirect).
-  unwritten?: boolean }
+  unwritten?: boolean
+  // #294 first open D (review 18:3x · 18:5x): the room's last message as the list has it, when it is a plain text line
+  // whose words the list holds whole (roomTopLine) — drawn in the room before its history comes (history-reader start).
+  topLine?: RoomTopLine
+  // #704: the name of a writer the room holds no copy of (they left), and the asking for it (accounts/left-names.ts); '' while
+  // it is not known. Set by the session, which knows whom not to ask.
+  leftName?: (uid: string) => string }
+// Who wrote something in a group, the same on every screen: as the room holds them, else as one who left.
+export function senderNameOf(dialog: Pick<ReadDialog, 'participantNames' | 'leftName'>, uid: string): string {
+  return dialog.participantNames[uid] || dialog.leftName?.(uid) || unnamedParticipant(uid)
+}
+export function unnamedParticipant(uid: string): string { return tr('참여자({0})', [uid.slice(0, 4)]) }
+export interface RoomTopLine { id: string; text: string; senderId: string }
 export const database = 'projects/talky-a38c3/databases/(default)'
 export const documents = `${database}/documents`
 export const pageSize = 80
+// #294 ①: the first page of a room opened at its end — tdesktop kMessagesPerPageFirst (history_widget.cpp:225).
+export const firstPageSize = 30
 export const historyLimit = 320
 export class ReadFailure extends Error {
   // reason: what the transport said (firestore-rpc.ts failure), for connection-check.log only.
@@ -52,21 +72,22 @@ export function documentVersion(doc: FirestoreDocument): string {
   const at = timestamp(doc.updateTime, '')
   return `${at.seconds}:${at.nanoseconds}`
 }
-export function messageReactions(doc: FirestoreDocument, uid: string, names: Record<string, string> = {}): ChatMessage['reactions'] {
+export function messageReactions(doc: FirestoreDocument, uid: string, nameOf: (uid: string) => string = () => tr('참여자')): ChatMessage['reactions'] {
   const map = mapField(doc.fields, 'reactions')
   return reactionsFromMap(Object.fromEntries(Object.entries(map).map(([emoji, value]) => {
     const users = object(value.arrayValue ?? {}).values
     return [emoji, Array.isArray(users) ? users.map(item => object(item).stringValue) : null]
-  })), uid, names)
+  })), uid, nameOf)
 }
 // A message's reactions as {emoji: [uid…]} — the document's map, or the full state a reactionUpdated event carries.
-export function reactionsFromMap(map: Record<string, unknown>, uid: string, names: Record<string, string> = {}): ChatMessage['reactions'] {
+export function reactionsFromMap(map: Record<string, unknown>, uid: string, nameOf: (uid: string) => string = () => tr('참여자')): ChatMessage['reactions'] {
   return Object.entries(map).flatMap(([emoji, users]) => {
     if (!emoji.length || emoji.length > 32 || !Array.isArray(users)) return []
     const ids = new Set(users.filter((id): id is string => typeof id === 'string' && Boolean(id) && id.length <= 160))
-    const people = [...ids].sort((a, b) => a === uid ? -1 : b === uid ? 1 : 0).slice(0, 50).map(id => ({ uid: id, name: id === uid ? tr('나') : names[id] || tr('참여자') }))
+    const people = [...ids].sort((a, b) => a === uid ? -1 : b === uid ? 1 : 0).slice(0, 50).map(id => ({ uid: id, name: id === uid ? tr('나') : nameOf(id) }))
     return ids.size ? [{ emoji, count: ids.size, selected: ids.has(uid), users: people }] : []
-  }).sort((a, b) => b.count - a.count || (a.emoji < b.emoji ? -1 : 1))
+  // P2 gaps-58 R1 (history_view_reactions.cpp:190-206): ordered by the count without one's own, so a chip pressed stays in place.
+  }).sort((a, b) => (b.count - (b.selected ? 1 : 0)) - (a.count - (a.selected ? 1 : 0)) || (a.emoji < b.emoji ? -1 : 1))
 }
 // reactionVersion on a message document: how many reaction writes it has had.
 export function reactionVersion(doc: FirestoreDocument): number {
@@ -122,6 +143,22 @@ function timeField(fields: Record<string, WireObject>, key: string, id: string):
   const value = field(fields, key).timestampValue
   return value === undefined ? null : timestamp(value, id)
 }
+// #87 (contracts/read-times.md §1-1): chats/{c}/readTimes/{uid}'s moves, oldest first — the read position then (at · id)
+// and when it moved (readAt, server ms). One that does not read whole is left out; at most the last 64 are looked at.
+export function readMovesOf(doc: FirestoreDocument): { at: import('../../shared/read-receipts').ReadCursor; readAt: number }[] {
+  const values = (doc.fields.moves as { arrayValue?: { values?: WireObject[] } } | undefined)?.arrayValue?.values ?? []
+  const moves: { at: import('../../shared/read-receipts').ReadCursor; readAt: number }[] = []
+  for (const value of values.slice(-64)) {
+    try {
+      const fields = mapOf(value), id = stringField(fields, 'id', 160)
+      if (!id) continue
+      const at = timeField(fields, 'at', identifier(id)), readAt = timeField(fields, 'readAt', '')
+      if (at && readAt) moves.push({ at: readCursor(at), readAt: positionMilliseconds(readAt) })
+    } catch { /* Not a move this app reads. */ }
+  }
+  return moves
+}
+function mapOf(value: WireObject): Record<string, WireObject> { return object(object((value as { mapValue?: unknown }).mapValue ?? {}).fields ?? {}) as Record<string, WireObject> }
 export function positionValue(position: MessagePosition): WireObject {
   return { timestampValue: { seconds: String(position.seconds), nanos: position.nanoseconds } }
 }
@@ -147,6 +184,10 @@ export function roomRestricted(fields: FirestoreDocument['fields']): boolean {
   const value = fields.restriction as { nullValue?: unknown; booleanValue?: boolean; stringValue?: string; mapValue?: unknown } | undefined
   if (!value || value.nullValue !== undefined || value.booleanValue === false) return false
   return value.stringValue !== undefined ? value.stringValue !== '' : true
+}
+function withdrawnOf(participants: readonly string[], info: Record<string, WireObject>): { withdrawnUids?: string[] } {
+  const gone = participants.filter(id => boolField(mapField(info, id), 'accountDeleted'))
+  return gone.length ? { withdrawnUids: gone } : {}
 }
 // Backlog #176 (P1, review 12-02 21:1x — the app's own layer): Saved Messages is chats/memo_{me} with me alone. The server
 // once took a memo_{uid} someone else made first as a room of two (closed by the 12-08 server release); any other memo_ room
@@ -174,12 +215,15 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
   if (!participants.includes(uid)) throw new ReadFailure('permission')
   if (service && (participants.length !== 2 || !participants.includes(systemNoticeUid) || id !== `system_${uid}`)) throw new ReadFailure('data')
   // #176: a memo_ room that is not this account's own Saved Messages is left out, as a document this build cannot read.
+  // ② (review 12-02 21:5x): likewise a system_ room that is not the official notice room above (type system, me and the
+  // official account, system_{me}) — someone else's room under that name is never drawn as the notices.
+  if (id.startsWith('system_') && !service) throw new ReadFailure('data')
   if (id.startsWith('memo_') && !ownMemoRoom(doc, uid)) throw new ReadFailure('data')
   const other = participants.find(value => value !== uid)
   const info = mapField(f, 'participantInfo')
   const participantNames = Object.fromEntries(participants.map(id => {
     const participant = mapField(info, id)
-    return [id, boolField(participant, 'accountDeleted') ? tr('탈퇴한 계정') : displayField(participant, 'displayName', 512) || tr('참여자')]
+    return [id, boolField(participant, 'accountDeleted') ? tr('탈퇴한 계정') : displayField(participant, 'displayName', 512) || unnamedParticipant(id)]
   }))
   const peer = other ? mapField(info, other) : {}
   const title = id === `memo_${uid}` ? tr('내 메모') : kind === 'group' ? displayField(f, 'name', 512) || tr('이름 없는 그룹') :
@@ -190,7 +234,8 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
   // writes the channel's name and picture into participantInfo.{ownerId}). A room whose copy was never
   // written would otherwise show the owner's own name on every post.
   const discussionOwner = boolField(f, 'isChannelDiscussion') || id.startsWith('channel_discuss_') ? stringField(f, 'createdBy', 160) : ''
-  if (discussionOwner && participantNames[discussionOwner]) participantNames[discussionOwner] = title
+  if (discussionOwner) participantNames[discussionOwner] = title
+  const channelVoice = discussionOwner ? { uid: discussionOwner, channelId: stringField(f, 'channelId', 160) || id.replace(/^channel_discuss_/, '') } : null
   // F-SY-002: «기록 모두 지우기» holds for every kind of room — a group, a channel's discussion room — as it does on
   // Android and in Telegram (messages.deleteHistory with revoke reaches every participant and session). Only
   // leaving an emptied room out of the list is a rule for private chats (hidden-chats.ts emptyRevokedDirect).
@@ -212,7 +257,7 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
   // B509: no line and no message id — prepareMorseChatMedia makes the room before a first media message is sent.
   const unwritten = (kind === 'direct' || kind === 'secret') && preview === '' && !stringField(f, 'lastMessageId', 160)
   const noticeless = service && !preview && f.lastSystemEvent === undefined
-  const autoDeleteLine = service ? null : autoDeleteLineText(f)
+  const autoDeleteLine = service ? null : autoDeleteLineText(f, channelVoice && { uid: channelVoice.uid, name: title })
   const memberLine = kind === 'group' ? memberEventOfLine(f) : null
   const expires = kind === 'secret' ? null : timeField(f, 'lastMessageDeleteAt', id), topExpiresAt = expires ? positionMilliseconds(expires) : null
   if (kind === 'secret') preview = tr('비밀 대화')
@@ -231,9 +276,12 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
     if (event) preview = systemNoticeText(event, preview)
   }
   else { preview = chatListPreviewText(preview, stringField(f, 'lastMessageType', 64)); lineSender = groupLineSender(f, kind) }
+  const topLine = kind === 'secret' || service || memberLine || autoDeleteLine !== null || expires || !top || (cutoff && withinCutoff(top, cutoff)) ? undefined : roomTopLine(f, participants)
   return { summary: { id, version: documentVersion(doc), kind: kind as DialogSummary['kind'], title, participantUids: participants, ...(roomRestricted(f) ? { restricted: true } : {}),
     // B52: whether a 1:1 peer withdrew (the «unknown person» bar is not offered then).
     ...(kind === 'direct' && boolField(peer, 'accountDeleted') ? { peerDeleted: true } : {}),
+    // gaps-4 #14: a group's withdrawn members, left out of who has read a message (participantInfo.{uid}.accountDeleted).
+    ...(kind === 'group' ? withdrawnOf(participants, info) : {}),
     // B113: read-only — only the server writes there (rules, talky READ_ONLY_CHAT), so nothing is offered to send.
     ...(service ? { service: true as const, composeAccess: false } : {}),
     preview: preview.slice(0, 300), top, ...topSender(f, uid, kind), ...(lineSender ? { topSenderId: lineSender } : {}), unreadCount: Math.max(0, Math.trunc(numberField(mapField(f, 'unreadCounts'), uid))),
@@ -241,8 +289,24 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
     // isArchived / isMuted in the shared room document are another person's choice as often as this one's;
     // this device's own flags are applied by the session (ChatFlags).
     pinned: false, pinVersion: '', archived: false, muted: false,
-    discussion: boolField(f, 'isChannelDiscussion'), channelId: stringField(f, 'channelId', 160) || undefined, autoDeleteSeconds: autoDeleteSecondsValue(numberField(f, 'autoDeleteSeconds')), autoDeleteMyOnly: boolField(f, 'autoDeleteMyOnly'), createdBy: stringField(f, 'createdBy', 160), pinnedForAll: pinnedMessageIds(f), unseenReaction: unseenReaction(f, uid), forum: kind === 'group' ? forumState(f) : undefined }, cutoff, participantNames, accountUid: uid, ...(noticeless ? { noticeless: true } : {}), ...(memberLine ? { memberEvent: memberLine } : {}),
-    ...(topExpiresAt !== null ? { topExpiresAt } : {}), ...(unwritten ? { unwritten: true } : {}) }
+    discussion: boolField(f, 'isChannelDiscussion'), channelId: stringField(f, 'channelId', 160) || undefined, autoDeleteSeconds: autoDeleteSecondsValue(numberField(f, 'autoDeleteSeconds')), autoDeleteMyOnly: boolField(f, 'autoDeleteMyOnly'), createdBy: stringField(f, 'createdBy', 160), pinnedForAll: pinnedMessageIds(f), unseenReaction: unseenReaction(f, uid), forum: kind === 'group' ? forumState(f) : undefined }, cutoff, participantNames, accountUid: uid, ...(noticeless ? { noticeless: true } : {}), ...(memberLine ? { memberEvent: memberLine } : {}), ...(topLine ? { topLine } : {}),
+    // #100: a public group (chats.isPublic, B390) — its creator pins for everyone (shared/pin-permission.ts).
+    ...(kind === 'group' && boolField(f, 'isPublic') ? { publicGroup: true } : {}),
+    ...(topExpiresAt !== null ? { topExpiresAt } : {}), ...(unwritten ? { unwritten: true } : {}), ...(channelVoice ? { channelVoice } : {}) }
+}
+// #294 first open D (review 18:3x · 18:5x): the line the server wrote with the room's newest message (lastMessage, its whole
+// text for a text message — talky morse-message-authority.js preview) is that message's bubble only when nothing else
+// draws in it: a text message, by a member, with an id, words shorter than the list's cut (300, below) so none were cut,
+// and no link (a link grows a preview card). A note in the memo room and any marked line are left out. Its edited mark,
+// reactions come with the stream's document of the same id.
+function roomTopLine(f: Record<string, WireObject>, participants: string[]): RoomTopLine | undefined {
+  const id = stringField(f, 'lastMessageId', 160), text = stringField(f, 'lastMessage', 100000), senderId = stringField(f, 'lastSenderId', 160)
+  // Review 19:1x: a reply's quote or a forward's header would grow the bubble when the stream's document comes, so only a
+  // line the server marks as neither (lastMessageQuoted false) is drawn; a document from before that mark draws nothing.
+  if (field(f, 'lastMessageQuoted').booleanValue !== false) return undefined
+  if (stringField(f, 'lastMessageType', 64) !== 'text' || !id || !senderId || !participants.includes(senderId) || stringField(f, 'lastSenderType', 32) === 'channel_post') return undefined
+  if (!text.trim() || text.length >= 300 || text.startsWith('__') || text.startsWith(autoDeleteWirePrefix) || memoNoteListLine(text) !== null || findTextLinks(text).length) return undefined
+  return { id, text, senderId }
 }
 // B291 (contract «서버 가지» 17:2x): a channel post's mirror is the channel's, not its writer's; then lastSenderId says
 // whether the row's message is this account's. A secret chat's row shows no state.
@@ -317,7 +381,7 @@ export function roomMediaNames(doc: FirestoreDocument, dialog: ReadDialog): stri
   return declared ? [...new Set([...names, declared])] : names
 }
 
-export function decodeMessage(doc: FirestoreDocument, dialog: ReadDialog, now = Date.now()): ChatMessage | null {
+export function decodeMessage(doc: FirestoreDocument, dialog: ReadDialog, now = serverNow()): ChatMessage | null {
   if (!historyReadable(dialog)) return null
   const position = rawPosition(doc, dialog.summary.id), f = doc.fields
 // 투표는 만들 때 굳은 값과 서버가 쓰는 집계를 함께 담는다. 집계는 클라이언트가 정하지 못하므로
@@ -369,6 +433,8 @@ function messagePoll(f: Record<string, WireObject>): MessagePoll | undefined {
   const senderId = stringField(f, 'senderId', 160)
   const system = !notice && (messageFlag(f, 'isSystem') || text.startsWith(autoDeleteWirePrefix))
   const member = system && dialog.summary.kind === 'group' ? memberEventOfMessage(f) : null
+  // Who wrote it as the channel, in its discussion room (#444 · #572).
+  const voice = senderId && dialog.channelVoice?.uid === senderId ? senderId : ''
   if (!senderId && !system) throw new ReadFailure('data')
   const replyId = encrypted || system ? '' : stringField(f, 'replyToId', 160).trim() || stringField(f, 'reply_to', 160).trim()
   if (replyId) identifier(replyId)
@@ -379,26 +445,28 @@ function messagePoll(f: Record<string, WireObject>): MessagePoll | undefined {
   const attachments = system && !card ? [] : mediaResources(doc, roomMediaNames(doc, dialog), kind, encrypted).map(resource => resource.summary)
   const circular = messageFlag(f, 'isCircleVideo')
   return { id: position.id, chatId: dialog.summary.id, senderId,
-    senderName: dialog.summary.kind === 'group' && !system ? dialog.participantNames[senderId] || tr('참여자') : undefined,
+    senderName: dialog.summary.kind === 'group' && !system ? senderNameOf(dialog, senderId) : undefined,
     ...(notice ? { notice } : {}),
     // B113: a notice reads in this window's language (the language changes only with a restart, so drawn here it is drawn
     // as it is shown); its text is the server's fallback for a kind this build does not know.
-    kind: kind as ChatMessage['kind'], text: encrypted ? '' : member ? memberServiceText(member, uid => dialog.participantNames[uid] ?? '') : system ? autoDeleteNoticeText(autoDeleteNoticeFields(f), text) || tr('시스템 메시지') : notice ? systemNoticeText(notice, text) : ['image', 'video', 'voice', 'file', 'sticker'].includes(kind) ? '' : text,
+    kind: kind as ChatMessage['kind'], text: encrypted ? '' : member ? memberServiceText(member, uid => dialog.participantNames[uid] ?? '') : system ? roomNoticeText(f, text, voice ? dialog.participantNames[voice] ?? '' : '') || tr('시스템 메시지') : notice ? systemNoticeText(notice, text) : ['image', 'video', 'voice', 'file', 'sticker'].includes(kind) ? '' : text,
     ...(card?.channelId && card.postId ? { channelPost: card } : {}),
     ...(member ? { memberService: member.kind } : {}),
     // B569: a channel post's card keeps its picture's blur and size (channelPostCardMetadata); any other system line none.
     attachments, mediaMetadata: encrypted ? null : card ? (attachments.length ? channelPostCardMetadata(doc) : null) : system ? null : messageMediaMetadata(doc, kind, attachments.length, circular),
     caption: encrypted || system ? '' : mediaCaption(doc, kind),
+    // P2 gaps-23 ★10 (tdesktop history_view_location.cpp:144-156): the place's name a location message carries.
+    ...(kind === 'location' && !encrypted && !system && stringField(f, 'locationName', 512).trim() ? { place: stringField(f, 'locationName', 512).trim() } : {}),
     position, serverConfirmed: true, encrypted, silent: messageFlag(f, 'isSilent'), circular, state: 'sent', edited: messageFlag(f, 'isEdited'),
     // B467b's server mark of a message it sent at the time set for it (talky-scheduled-online-messages.js wasScheduled).
     ...(messageFlag(f, 'wasScheduled') ? { wasScheduled: true as const } : {}),
-    version: documentVersion(doc), system, reactions: encrypted ? [] : messageReactions(doc, dialog.accountUid, dialog.participantNames),
+    version: documentVersion(doc), system, reactions: encrypted ? [] : messageReactions(doc, dialog.accountUid, id => senderNameOf(dialog, id)),
     storySource: encrypted || system ? null : messageStorySource(doc),
     replyToId: replyId || undefined,
     categoryId: encrypted || system ? undefined : stringField(f, 'categoryId', 160) || undefined,
     ...(kind === 'poll' ? { poll: messagePoll(f) } : {}),
     ...(kind === 'sticker' && !encrypted ? stickerReference(f) : {}),
-    ...(!encrypted && !system ? messageForward(f) : {}),
+    ...(!encrypted && !system ? messageForward(f, voice) : {}),
     // B452: what the server counts as unread is what is read — its systemLineCounts (talky-server morse-read-marker.js:53-54:
     // a post copy, an auto-delete notice, and B440a's member lines) — as iOS countsAsUnreadMessage keeps one rule
     // (MorseAccountMessageDatabase.swift:102-116) and tdesktop reads to the last server message whatever it is
@@ -409,7 +477,9 @@ function messagePoll(f: Record<string, WireObject>): MessagePoll | undefined {
       (!declaredChat || roomNames(dialog).includes(declaredChat)) }
 }
 // B263: the «Forwarded from» header the server wrote (forwardInfo map; its date a Timestamp), as a ChatMessage carries it.
-export function messageForward(f: Record<string, WireObject>): { forward?: ForwardInfo } {
+// #572: `voice` — who wrote this message as a channel, if someone did. What they forwarded of their own has no header, as the server writes none
+// (forwardInfoFor, 1-19): it would name the person behind the channel and open their profile.
+export function messageForward(f: Record<string, WireObject>, voice = ''): { forward?: ForwardInfo } {
   const map = mapField(f, 'forwardInfo')
   if (!Object.keys(map).length) return {}
   const plain: Record<string, unknown> = {}
@@ -419,7 +489,7 @@ export function messageForward(f: Record<string, WireObject>): { forward?: Forwa
   const at = field(map, 'date').timestampValue
   if (at !== undefined) { try { const date = timestamp(at, ''); plain.date = date.seconds * 1000 + Math.floor(date.nanoseconds / 1e6) } catch { /* no date */ } }
   const forward = forwardInfoFrom(plain)
-  return forward ? { forward } : {}
+  return forward && !(voice && forward.fromUid === voice) ? { forward } : {}
 }
 // B195: a sticker sent as a reference names the server's document of it (morse-message-authority stickerReferenceShape).
 export function stickerReference(f: Record<string, WireObject>): { sticker?: { id: string; kind: 'png' | 'gif' | 'mp4'; setId?: string } } {
@@ -445,12 +515,13 @@ export function systemEventOf(event: Record<string, WireObject>): SystemNotice |
 // service message's own text in the chat list (HistoryItem::toPreview → notificationText, history_item.cpp:4797-4812).
 // The server writes lastMessage '' with lastMessageType 'autoDeletePolicy' and the notice's values in lastSystemEvent;
 // those are read only for that kind. Without them — an older server — this says nothing and the row is as before.
-export function autoDeleteLineText(f: Record<string, WireObject>): string | null {
+export function autoDeleteLineText(f: Record<string, WireObject>, voice: { uid: string; name: string } | null = null): string | null {
   if (stringField(f, 'lastMessageType', 64) !== 'autoDeletePolicy') return null
   const event = mapField(f, 'lastSystemEvent')
   if (stringField(event, 'kind', 40) !== 'autoDeletePolicy') return null
   // The period as written: one this app does not offer reads as the plain sentence below, never as «turned off».
-  const notice = { actorName: stringField(event, 'actorName', 512).trim(), seconds: Math.trunc(numberField(event, 'seconds')), myOnly: boolField(event, 'myOnly') }
+  const spoken = voice && ['', voice.uid].includes(stringField(event, 'actorUid', 160))
+  const notice = { actorName: spoken ? voice.name : stringField(event, 'actorName', 512).trim(), seconds: Math.trunc(numberField(event, 'seconds')), myOnly: boolField(event, 'myOnly') }
   return autoDeleteNoticeText(notice, '') || tr('자동 삭제 설정이 바뀌었어요.')
 }
 // B440a (server contract §2-1·§2-2): a member service line's people — from the message (systemKind, systemActorUid,
@@ -475,6 +546,13 @@ export function memberEventOfLine(f: Record<string, WireObject>): MemberServiceE
   if (stringField(event, 'kind', 64) !== kind) return null
   return memberEvent(kind, stringField(event, 'actorUid', 160), event.targetUids, mapField(event, 'names'))
 }
+// #572: in a discussion room the owner's change is the channel's — a notice from before the server wrote the channel's name (index.js
+// onChatAutoDeletePolicyUpdated), or its stored sentence, would name the person.
+function roomNoticeText(f: Record<string, WireObject>, text: string, voice: string): string {
+  const notice = autoDeleteNoticeFields(f)
+  if (!voice || (stringField(f, 'systemKind', 64) !== 'autoDeletePolicy' && !text.startsWith(autoDeleteWirePrefix))) return autoDeleteNoticeText(notice, text)
+  return autoDeleteNoticeText(notice && { ...notice, actorName: voice }, '') || tr('자동 삭제 설정이 바뀌었어요.')
+}
 export function autoDeleteNoticeFields(f: Record<string, WireObject>): AutoDeleteNotice | null {
   if (stringField(f, 'systemKind', 64) !== 'autoDeletePolicy') return null
   const actorName = stringField(f, 'autoDeleteActorName', 512).trim()
@@ -492,9 +570,17 @@ export function newerMessagesQuery(dialog: ReadDialog, after: MessagePosition, l
   if (!historyReadable(dialog)) throw new ReadFailure('permission')
   return pageQuery(`${documents}/chats/${dialog.summary.id}`, after, 'newer', dialog.cutoff, limit)
 }
-export function messagesQuery(dialog: ReadDialog, before?: MessagePosition): WireObject {
+export function messagesQuery(dialog: ReadDialog, before?: MessagePosition, limit = pageSize + 1): WireObject {
   if (!historyReadable(dialog)) throw new ReadFailure('permission')
-  return pageQuery(`${documents}/chats/${dialog.summary.id}`, before, 'older', dialog.cutoff, pageSize + 1)
+  return pageQuery(`${documents}/chats/${dialog.summary.id}`, before, 'older', dialog.cutoff, limit)
+}
+// #387 (contracts/387-room-media-query.md): the room's photos and videos alone, from the cursor on. Fewer than it asked for is the end.
+export const mediaPageSize = 50
+export function roomMediaQuery(dialog: ReadDialog, cursor: MessagePosition, direction: 'older' | 'newer'): WireObject {
+  if (!historyReadable(dialog)) throw new ReadFailure('permission')
+  const query = pageQuery(`${documents}/chats/${dialog.summary.id}`, cursor, direction, dialog.cutoff, mediaPageSize)
+  const kinds: WireObject = { fieldFilter: { field: { fieldPath: 'type' }, op: 'IN', value: { arrayValue: { values: [{ stringValue: 'image' }, { stringValue: 'video' }] } } } }
+  return { ...query, where: query.where ? { compositeFilter: { op: 'AND', filters: [kinds, query.where] } } : kinds }
 }
 // Plan 2026-11-15-inquiry-older-pages S0: one page of a room's messages under `parent` (a chat's or an inquiry room's
 // document) on the (createdAt, document id) cursor — 'older' newest first from before the cursor, 'newer' oldest first

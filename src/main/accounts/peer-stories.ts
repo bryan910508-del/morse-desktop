@@ -85,6 +85,8 @@ export class PeerStories {
   // Whether a person's stories are open in the viewer (story-preloader.ts waits while they are).
   get isOpen(): boolean { return !this.closed && this.opened !== null }
   close(id: string): void { if (this.opened?.id === id) this.opened = null }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { this.opened = null }
   // B423, applyDeleted (data_stories.cpp:899): a deleted story leaves the open list — its media is no longer fetched, and
   // the viewer, told by `deleted`, closes if it is the one on screen (media_stories_controller.cpp:1025-1032) and
   // otherwise only drops it.

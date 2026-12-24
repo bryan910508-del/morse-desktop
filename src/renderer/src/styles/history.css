@@ -10,7 +10,15 @@
 .peer-story-ring { display: grid; place-items: center; padding: 2px; border-radius: 50%; background: var(--divider) }
 .peer-story-avatar.unseen .peer-story-ring { padding: 2.5px; background: linear-gradient(135deg, var(--accent), #6985C1) }
 .peer-story-ring > .avatar { box-shadow: 0 0 0 2px var(--card) }
-.top-bar-selection { flex: 1; padding: 0 8px; font-size: var(--t-body); font-weight: 600 }
+.selection-bar { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px }
+.selection-bar-actions { display: flex; flex: 1; min-width: 0; gap: 4px }
+/* tdesktop defaultActiveButton: filled, upper-case, the outer corners rounder (history_view_top_bar_widget.cpp:1181-1210). */
+.selection-bar-button { min-width: 0; height: 32px; padding: 0 14px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit;
+  font-size: var(--t-caption); font-weight: 600; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer }
+.selection-bar-button:hover { background: var(--accent-pressed) }
+.selection-bar-button:first-child { border-top-left-radius: 16px; border-bottom-left-radius: 16px }
+.selection-bar-button:last-child { border-top-right-radius: 16px; border-bottom-right-radius: 16px }
+.selection-bar-cancel { flex: none }
 .history-banner { flex: none; margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--divider); background: var(--sheet); font-size: var(--t-caption); color: var(--text-medium) }
 
 .history { position: relative; flex: 1; min-height: 0; overflow: hidden }
@@ -98,7 +106,24 @@ button.bubble-name:hover { text-decoration: underline }
 button.bubble-forward { cursor: pointer }
 button.bubble-forward:hover { text-decoration: underline }
 .history-message.own .bubble-forward { color: inherit; opacity: .9 }
-.history-message .bubble.round .bubble-forward { width: fit-content; margin-bottom: 4px; padding: 2px 8px; border-radius: 10px; background: rgb(0 0 0 / .45); color: #fff; opacity: 1 }
+.history-message .bubble.round .bubble-forward { width: fit-content; max-width: 100%; margin-bottom: 0; padding: 2px 8px; border-radius: 10px; background: rgb(0 0 0 / .45); color: #fff; opacity: 1 }
+/* #493 (iOS 089daa69e MorseChatStandaloneReplyLayout; Telegram's reply `.standalone` beside a round video): the forward
+   header and the reply of a round video or a sticker stand beside it, 6 px off, on the side away from the row's edge,
+   8 px down from its top; as wide as they need up to the room beside it (the row is their container), hidden while
+   the video plays. White on the date chip's fill, 4 px corners. */
+.history-message:has(.bubble-beside) { container-type: inline-size }
+.bubble-beside { position: absolute; z-index: 1; top: 8px; left: calc(100% + 6px); container-type: inline-size; display: grid; gap: 2px; justify-items: start; align-content: start; width: calc(100cqw - 100% - 6px); pointer-events: none }
+.bubble-beside > * { pointer-events: auto; max-width: 100% }
+/* Under 40 px of room there is no room for a name: nothing beside is drawn (iOS MorseChatStandaloneReplyHeader minimumWidth). */
+@container (max-width: 39.98px) { .history-message .bubble-beside > * { display: none } }
+.history-message.own .bubble-beside { left: auto; right: calc(100% + 6px); justify-items: end }
+/* A group's gutter (the sender's picture) takes its width off the room. */
+.history-message:not(.own):has(> .history-photo) .bubble-beside { width: calc(100cqw - 100% - 6px - var(--msg-photo-skip)) }
+.bubble-beside .bubble-quote, .history-message.own .bubble-beside .bubble-quote { width: auto; max-width: 100%; margin: 0; padding: 2px 8px 2px 7px; border-left: 2px solid #fff; border-radius: 4px; background: rgb(0 0 0 / .32); color: #fff; backdrop-filter: blur(8px) }
+:root[data-theme=light] .bubble-beside .bubble-quote { background: rgb(20 21 23 / .6) }
+.bubble-beside .bubble-quote strong, .history-message.own .bubble-beside .bubble-quote strong { color: #fff }
+.bubble-beside .bubble-quote span { opacity: 1 }
+.bubble.round:has(.round-video.playing) .bubble-beside { visibility: hidden }
 .bubble-text { white-space: pre-wrap }
 /* A note kept in the memo room's own messages (MorseChatUIKitNativeBubbleRow memoContentRow): a title
    behind a small note mark, then the body, both inside the ordinary bubble. */
@@ -174,6 +199,8 @@ button.bubble-forward:hover { text-decoration: underline }
 .round-video-ring circle { fill: none; stroke: rgb(255 255 255 / .85); stroke-width: 2.5; stroke-linecap: round; transition: stroke-dashoffset .2s linear }
 .round-video.idle .round-video-ring, .round-video.loading .round-video-ring, .round-video.error .round-video-ring { opacity: 0 }
 .round-video-icon { position: relative; z-index: 2; display: grid; place-items: center; width: 54px; height: 54px; border-radius: 50%; background: rgb(0 0 0 / .45) }
+/* #631: playing by itself, silent (tdesktop historyVideoMessageMuteSize 25px at the top). */
+.round-video-muted { position: absolute; z-index: 2; left: 50%; top: 8px; transform: translateX(-50%); display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; background: rgb(0 0 0 / .45) }
 .round-video-time { position: absolute; z-index: 2; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 1px 8px; border-radius: 9px; background: rgb(0 0 0 / .45); font-size: 12px; white-space: nowrap }
 
 .bubble-quote {
@@ -186,19 +213,24 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .history-message.own .bubble-quote { border-left-color: #fff; background: rgb(255 255 255 / .16) }
 .history-message.own .bubble-quote strong { color: #fff }
 
-.media-grid { display: grid; gap: 2px; width: 320px; margin: -4px -7px 4px; overflow: hidden; border-radius: 12px }
+.media-grid { position: relative; display: grid; gap: 2px; width: 320px; margin: -4px -7px 4px; overflow: hidden; border-radius: 12px }
 /* B331 (tdesktop Photo::countCurrentSize(newWidth)): media is sized inside the width its bubble is given where it is
    shown — the chat, a channel's comments pane, an inquiry pane — not by the window's; its height follows (aspect-ratio). */
 .media-grid { max-width: 100% }
 .media-grid.count-1 { grid-template-columns: 1fr }
 .media-grid.count-2, .media-grid.count-3, .media-grid.count-4 { grid-template-columns: 1fr 1fr }
-.media-tile { display: grid; place-content: center; justify-items: center; gap: 6px; aspect-ratio: 4 / 3; background: rgb(0 0 0 / .08); color: inherit; font-size: 12px }
+.media-tile { display: grid; place-content: center; justify-items: center; gap: 6px; aspect-ratio: 4 / 3; background: var(--media-empty); color: inherit; font-size: 12px }
+/* #510 (user 12-21: an album's photos not here were empty holes on the dark chat): a place with no picture and no placeholder is
+   filled and outlined by the theme, the same in a bubble with or without a frame, a card, an inquiry and the shared media grid. */
+.media-tile:not(.previewed):not(.placeholder) { background: var(--media-empty); box-shadow: inset 0 0 0 1px var(--media-empty-line); color: var(--text-medium) }
+.media-tile:not(.previewed):not(.placeholder):hover:not(:disabled) { background: color-mix(in srgb, var(--media-empty) 90%, var(--text)) }
+/* All of them empty: the line follows the group's rounded corners, where the pictures' corners will be. */
+.media-grid:not(:has(.previewed, .placeholder))::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--media-empty-line); pointer-events: none }
 .media-grid.count-1 .media-tile { aspect-ratio: 16 / 10 }
 /* B310 (Ui::LayoutMediaGroup, shared/grouped-layout.ts): an album is a mosaic — the group keeps its computed shape and each
    photo its place in it, so none runs past the bubble. */
 .media-grid.mosaic { display: block; position: relative; gap: 0 }
 .media-grid.mosaic .media-tile, .media-grid.mosaic .media-tile.previewed { position: absolute; aspect-ratio: auto; overflow: hidden }
-.media-tile:hover:not(:disabled) { background: rgb(0 0 0 / .15) }
 /* Telegram's stripped placeholder: the tiny picture that came with the message, blurred, until the
    picture itself is fetched - or for as long as automatic download stays off. */
 .media-tile.placeholder { position: relative }
@@ -224,8 +256,6 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
    it arrives — Telegram settles a photo's geometry from the size the message carried, once. */
 .media-grid.count-1 .media-tile.single { max-height: 420px; min-height: 120px }
 .media-grid.count-1 .media-tile.previewed.single img { max-height: 420px; object-fit: contain }
-.history-message.own .media-tile { background: rgb(255 255 255 / .16) }
-.history-message.own .media-tile:hover:not(:disabled) { background: rgb(255 255 255 / .24) }
 
 .voice-message { display: flex; align-items: center; gap: 10px; min-width: 220px; padding: 2px 0 14px }
 .voice-message-play { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff }
@@ -255,6 +285,16 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .file-message-icon { position: relative }
 .file-message-icon .sending-ring:not(.over-media) { position: absolute; inset: 4px; width: auto; height: auto }
 .file-message-stop { position: relative }
+/* #539 (contracts/539-file-thumb.md «iOS 1.0.34 수치»; tdesktop msgFileThumbLayout, chat.style:388-395): a file with its
+   picture — a 74 px tile at (8, 8) in the bubble, corner 8, the name from 86; the 44 px button in the tile's middle, black
+   45 % with a white arrow, while the file is not here. */
+.file-message.thumbed { gap: 4px; margin: calc(8px - var(--msg-pad-y)) 0 0 calc(8px - var(--msg-pad-x)); padding: 0 0 16px }
+.bubble.media-only .file-message.thumbed { margin: 4px 0 0 4px }
+.file-message-thumb { position: relative; flex: none; width: 74px; height: 74px; display: grid; place-items: center; overflow: hidden; border-radius: 8px; background: rgb(0 0 0 / .08) }
+.file-message-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none }
+.file-message-thumb.blurred img { filter: blur(6px); transform: scale(1.12) }
+.file-thumb-button { position: relative; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: rgb(0 0 0 / .45); color: #fff }
+.file-thumb-button .sending-ring:not(.over-media) { position: absolute; inset: 4px; width: auto; height: auto }
 
 .bubble-reactions { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 14px }
 /* The date as the reaction rows' last item (iOS 4d764434 / Telegram): on the last row when it fits, below otherwise. */
@@ -287,6 +327,9 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 
 /* chat_helpers.style historyToDownPosition 12/10, historyToDownBadgeSize 22 */
 .history-down { position: absolute; right: 12px; bottom: 10px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--card); color: var(--icon); box-shadow: var(--shadow-elevated) }
+.history-reaction { position: absolute; right: 12px; bottom: 10px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--card); color: var(--danger); box-shadow: var(--shadow-elevated) }
+/* Above ↓ while ↓ shows, as tdesktop stacks its corner buttons. */
+.history-reaction.raised { bottom: 64px }
 .history-down span { position: absolute; top: -8px; left: 50%; transform: translateX(-50%); min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; line-height: 22px }
 
 .drop-overlay { position: absolute; inset: 0; z-index: 20; display: grid; grid-template-rows: 1fr 1fr; gap: 10px; padding: 12px; background: color-mix(in srgb, var(--window-bg) 90%, transparent) }
@@ -298,6 +341,14 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .drop-zone.disabled { grid-row: span 2 }
 
 .compose { flex: none; border-top: 1px solid var(--divider); background: var(--card) }
+/* gaps-4 #11: the stickers of the one emoji in the field, a row over it (tdesktop's FieldAutocomplete sticker strip). */
+.emoji-suggest { display: flex; gap: 2px; padding: 4px 8px; overflow-x: auto; border-bottom: 1px solid var(--divider) }
+.emoji-suggest-item { flex: none; width: 36px; height: 36px; font-size: 24px; line-height: 36px; text-align: center; border-radius: 8px }
+.emoji-suggest-item:hover, .emoji-suggest-item.selected { background: var(--card-pressed) }
+.sticker-suggest { display: flex; gap: 4px; padding: 6px 8px; overflow-x: auto; border-bottom: 1px solid var(--divider) }
+.sticker-suggest-item { flex: none; width: 64px; height: 64px; padding: 4px; border-radius: 10px }
+.sticker-suggest-item:hover { background: var(--card-pressed) }
+.sticker-suggest-item img, .sticker-suggest-item video { width: 100%; height: 100%; object-fit: contain }
 /* B113: a read-only chat's bar in the composer's place (tdesktop muteUnmute). B186: the whole bar is the one button,
    as historyComposeButton — the composer row's height, no corners, the compose area's background, windowBgOver on hover. */
 .compose-readonly { display: flex; align-items: stretch; min-height: 54px; padding: 0 }
@@ -311,6 +362,23 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .compose-bar-text span { font-size: var(--t-caption); color: var(--text-medium) }
 .compose-bar.warning .compose-bar-icon, .compose-bar.warning .compose-bar-text strong { color: var(--warning) }
 .compose-bar.warning .compose-bar-text { border-left-color: var(--warning) }
+/* F-forward: the forward bar opens its options on a click (tdesktop ForwardPanel → editDraftOptions). */
+.compose-bar-text.clickable { cursor: pointer; border-radius: 0 6px 6px 0 }
+.compose-bar-text.clickable:hover { background: var(--card-pressed) }
+.compose-bar-text.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+/* F-forward «검토 정함 4»: the options box (tdesktop EditDraftOptions) — the preview, then the option rows. */
+.forward-options-box .box-content { padding-left: 0; padding-right: 0 }
+.forward-options-preview { max-height: 46vh; overflow-y: auto; padding: 8px 0; background: var(--window-bg) }
+.forward-options-rows { pointer-events: none }
+.forward-options-preview .history-message.own { padding-left: 40px; padding-right: 14px }
+.forward-options-rows > .box-note { padding: 0 22px }
+.forward-options-loading { display: flex; justify-content: center; padding: 18px 0 }
+.forward-options-actions { display: grid }
+.forward-options-actions button { display: flex; align-items: center; gap: 14px; min-height: 44px; padding: 0 22px; text-align: left; font-size: var(--t-body); color: var(--text) }
+.forward-options-actions button svg { flex: none; color: var(--icon-muted) }
+.forward-options-actions button:hover, .forward-options-actions button:focus-visible { background: var(--card-pressed); outline: none }
+.forward-options-actions button.danger, .forward-options-actions button.danger svg { color: var(--danger) }
+.forward-options-box .box-content > .box-note { padding: 0 22px }
 .compose-hint { margin: 0; padding: 6px 16px 0; font-size: var(--t-caption); color: var(--text-weak) }
 .compose-row { display: flex; align-items: flex-end; gap: 4px; min-height: 54px; padding: 7px 8px }
 .compose-row .icon-button { width: 40px; height: 40px }
@@ -323,10 +391,13 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .compose-field:focus { border-color: var(--accent-border) }
 .compose-send { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff }
 .compose-send:hover:not(:disabled) { background: var(--accent-pressed) }
+.compose-unblock { display: block; width: 100%; min-height: 54px; padding: 8px 16px; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; text-transform: uppercase; cursor: pointer }
+.compose-unblock:hover:not(:disabled) { background: var(--card-pressed) }
+.compose-unblock:disabled { opacity: .6; cursor: default }
 .compose-blocked { display: grid; place-items: center; min-height: 54px; padding: 8px 16px; font-size: var(--t-caption); color: var(--text-weak); text-align: center }
 
 .voice-record-bar { display: flex; align-items: center; gap: 10px; min-height: 54px; padding: 7px 8px 7px 20px }
-.voice-record-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--danger); transition: transform .1s }
+.voice-record-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--danger-fill); transition: transform .1s }
 .voice-record-time { min-width: 64px; font-size: var(--t-body); font-weight: 600; font-variant-numeric: tabular-nums }
 .voice-record-hint { flex: 1; min-width: 0; font-size: var(--t-caption); color: var(--text-weak) }
 
@@ -350,11 +421,27 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .round-record { position: relative }
 .round-record-circle { position: absolute; left: 50%; bottom: calc(100% + 16px); width: min(280px, 60vw); aspect-ratio: 1; transform: translateX(-50%); overflow: hidden; display: grid; place-items: center;
   border-radius: 50%; background: #000; box-shadow: 0 8px 32px rgb(0 0 0 / .35); z-index: 5 }
+.round-record-circle img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
 .round-record-circle video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1) }
 .voice-preview-play { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff }
 .voice-preview-play:disabled { opacity: .7 }
 .voice-preview-track { flex: 1; min-width: 40px; height: 4px; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, var(--accent) 22%, transparent) }
 .voice-preview-track i { display: block; height: 100%; background: var(--accent) }
+/* #532: the stopped recording's waveform, and the handles that cut its ends (tdesktop ListenWrap): the «from» handle sits
+   just before the range, the «to» handle just after it, joined by a frame; what is outside is dimmed. */
+.voice-trim-wave { position: relative; flex: 1; min-width: 60px; height: 34px; display: flex; align-items: center }
+.voice-trim-wave.trimmable { margin: 0 14px }
+.voice-trim-bars { width: 100%; height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 1px }
+.voice-trim-bars i { flex: 1; max-width: 3px; min-height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 38%, transparent) }
+.voice-trim-bars i.played { background: var(--accent) }
+.voice-trim-bars i.out { background: color-mix(in srgb, var(--text-weak) 30%, transparent) }
+.voice-trim-frame { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border-block: 2px solid var(--accent); pointer-events: none }
+.voice-trim-handle { position: absolute; top: 0; bottom: 0; width: 14px; padding: 0; background: var(--accent); cursor: ew-resize; touch-action: none }
+.voice-trim-handle.from { translate: -100% 0; border-radius: 7px 0 0 7px }
+.voice-trim-handle.to { border-radius: 0 7px 7px 0 }
+.voice-trim-handle::after { content: ''; position: absolute; top: 11px; bottom: 11px; left: 6px; width: 2px; border-radius: 1px; background: #fff }
+.voice-trim-handle:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px }
+.voice-trim-handle:disabled { cursor: default; opacity: .7 }
 .voice-draft-label { flex: none; font-size: var(--t-caption); color: var(--text-weak) }
 button.voice-message-play:disabled { opacity: .7 }
 
@@ -373,6 +460,9 @@ button.voice-message-play:disabled { opacity: .7 }
 .pinned-bar-row { position: relative; display: flex }
 .pinned-bar-row .pinned-bar { padding-right: 48px }
 .pinned-bar-close { position: absolute; right: 8px; top: 50%; transform: translateY(-50%) }
+.pinned-list-row { display: flex; align-items: center; gap: 6px; padding: 4px 12px }
+.pinned-list-open { flex: 1; min-width: 0; display: grid; gap: 2px; padding: 6px 0; text-align: left; color: var(--text) }
+.pinned-list-open:hover:not(:disabled) .pinned-bar-preview { text-decoration: underline }
 .pinned-bar-line { flex: none; width: 3px; height: 26px; border-radius: 2px; background: var(--accent) }
 .pinned-bar-text { flex: 1; min-width: 0; display: grid; gap: 2px }
 .pinned-bar-label { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--accent) }
@@ -393,14 +483,18 @@ button.voice-message-play:disabled { opacity: .7 }
 /* N-36: queued messages of this chat (scheduled / when online) — a clock in the composer, and their box. */
 .compose-deferred { position: relative; color: var(--text-weak) }
 .compose-deferred:hover { color: var(--accent) }
-.compose-deferred-dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--window-bg) }
+.compose-deferred-dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger-fill); box-shadow: 0 0 0 2px var(--window-bg) }
 .deferred-list { display: grid; gap: 4px; max-height: 360px; overflow-y: auto }
 .deferred-group { display: grid }
 .deferred-row { border-bottom: 1px solid var(--divider) }
 .deferred-row-main { display: grid; gap: 2px; width: 100%; min-width: 0; padding: 8px 4px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer }
 .deferred-row-main:hover { background: var(--card-pressed) }
 .deferred-row-main small { font-size: var(--t-caption); color: var(--text-weak) }
+/* P2 gaps-37 ④: a silent message's mark before its time. */
+.deferred-silent { margin-right: 4px; vertical-align: -2px }
 .deferred-row-main small.error { color: var(--danger) }
+.deferred-row-main small.deferred-refusal { white-space: normal; overflow-wrap: anywhere }
+.deferred-forwarded { font-size: var(--t-caption); color: var(--accent) }
 .deferred-row-actions { display: flex; justify-content: flex-end; gap: 4px; padding: 0 4px 8px }
 .schedule-input { width: 100%; margin-top: 8px }
 
@@ -456,9 +550,18 @@ button.service-pill { cursor: pointer }
 .entity-tabs { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--divider) }
 .entity-tabs button { flex: 1; height: 30px; border-radius: 8px; font-size: 13px; color: var(--text-weak) }
 .entity-tabs button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600 }
-.entity-emoji { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; padding: 8px; overflow-y: auto }
+.entity-emoji { position: relative; display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; padding: 8px; overflow-y: auto }
 .entity-emoji button { height: 38px; border-radius: 8px; font-size: 24px; line-height: 1 }
 .entity-emoji button:hover { background: var(--card-pressed) }
+/* #70: a cell with skin tones (a held press or a right click opens them), and the tones over it (tdesktop EmojiColorPicker). */
+.entity-emoji-picker { position: absolute; z-index: 2; display: grid; grid-template-columns: repeat(6, 38px); gap: 2px; padding: 4px; border-radius: 10px;
+  background: var(--popup-bg, var(--card)); box-shadow: 0 6px 24px rgb(0 0 0 / 22%) }
+.entity-emoji-picker button.active { background: var(--card-pressed) }
+/* Review 12-02 15:0x ③: the «기본 피부색» button at the end of the «이모지» label (tdesktop's color-all button), its picker's label. */
+.entity-emoji .entity-emoji-all { float: right; height: 20px; padding: 0 4px; border-radius: 6px; font-size: 15px }
+.entity-emoji-picker-label { grid-column: 1 / -1; padding: 2px 4px 4px; font-size: 12px; font-weight: 600; color: var(--text-weak) }
+.entity-emoji button.toned { position: relative }
+.entity-emoji button.toned::after { content: ''; position: absolute; right: 3px; bottom: 3px; border: 3px solid transparent; border-right-color: var(--text-weak); border-bottom-color: var(--text-weak); opacity: .6 }
 .entity-emoji-label, .entity-section-label { grid-column: 1 / -1; padding: 6px 4px 2px; font-size: 12px; font-weight: 600; color: var(--text-weak) }
 .entity-stickers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px; overflow-y: auto; align-content: start }
 .entity-sticker, .entity-create { aspect-ratio: 1; border-radius: 10px; display: grid; place-items: center; padding: 4px }
@@ -481,6 +584,14 @@ button.service-pill { cursor: pointer }
 .sticker-pack-item:hover:not(:disabled) { background: var(--card-pressed) }
 .sticker-pack-item.highlighted { background: var(--accent-soft) }
 .sticker-pack-item img, .sticker-pack-item video { width: 100%; height: 100%; object-fit: contain }
+/* #369: a pack's cell before its sticker has come — the outline, or a rounded square over the picture's own square (a fixed 10 px corner as Telegram-iOS GenerateStickerPlaceholderImage.swift:558, the three apps one number; still, no shimmer), then the thumbnail, then the sticker. */
+.sticker-cell { position: relative; display: block; width: 100%; height: 100% }
+.sticker-cell > * { position: absolute; inset: 0; width: 100%; height: 100% }
+.sticker-cell img, .sticker-cell video { width: 100%; height: 100%; object-fit: contain }
+.sticker-outline path { fill: var(--divider) }
+.sticker-placeholder { border-radius: 10px; background: var(--divider) }
+.sticker-thumb, .sticker-original { opacity: 0 }
+.sticker-thumb.shown, .sticker-original.shown { opacity: 1 }
 .sticker-crop { background-color: #d9d9d9; background-repeat: no-repeat }
 .sticker-crop-video { position: relative; overflow: hidden }
 .sticker-crop-video video { position: absolute; max-width: none; pointer-events: none }
@@ -547,3 +658,6 @@ button.service-pill { cursor: pointer }
 /* B113: a notice's shortcut inside its bubble, as Telegram's inline button under a service message. */
 .bubble-notice-action { display: block; width: 100%; margin-top: 8px; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-weight: 600; text-align: center }
 .bubble-notice-action:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 20%, transparent) }
+/* #81 ⓑ: a speed other than 1× is on, as tdesktop draws the speed button active; the menu's unmarked rows keep the icon's room. */
+.playback-bar-rate.active { color: var(--accent) }
+.popup-menu-icon-space { display: inline-block; width: 18px; height: 18px; flex: none }

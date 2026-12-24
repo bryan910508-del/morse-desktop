@@ -7,10 +7,11 @@ import type { StickerPackItem } from '../../shared/sticker-packs'
 export function ownedStickerPacksQuery(uid: string, limit: number): WireObject {
   return { from: [{ collectionId: 'stickerSets' }], where: { fieldFilter: { field: { fieldPath: 'ownerUid' }, op: 'EQUAL', value: { stringValue: uid } } }, limit: { value: limit } }
 }
-export function stickerPackCreateWrite(setId: string, uid: string, ownerName: string, title: string): WireObject {
+// #573: the maker's name is not written — everyone signed in reads a pack, and one sent as a channel would name its operator (iOS e541f2931).
+export function stickerPackCreateWrite(setId: string, uid: string, title: string): WireObject {
   return {
     update: { name: `${documents}/stickerSets/${setId}`, fields: {
-      ownerUid: { stringValue: uid }, ownerName: { stringValue: ownerName }, title: { stringValue: title },
+      ownerUid: { stringValue: uid }, title: { stringValue: title },
       stickers: { arrayValue: { values: [] } }, count: { integerValue: '0' }
     } },
     updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }, { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
@@ -28,6 +29,11 @@ export function stickerPackAddWrite(setId: string, item: StickerPackItem): WireO
     { fieldPath: 'count', increment: { integerValue: '1' } },
     { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }
   ] }, currentDocument: { exists: true } }
+}
+// #369 §6-2: an older mp4's first frame is up — that one mark, nothing else of the set.
+export function stickerStillMarkWrite(setId: string, itemId: string): WireObject {
+  return { update: { name: `${documents}/stickerSets/${setId}`, fields: { stills: { mapValue: { fields: { [itemId]: { booleanValue: true } } } } } },
+    updateMask: { fieldPaths: [`stills.\`${itemId}\``] }, currentDocument: { exists: true } }
 }
 // stickerIndex/{sha256}: created once; another set that already claims the bytes keeps them.
 export function stickerIndexCreateWrite(hash: string, setId: string, uid: string): WireObject {

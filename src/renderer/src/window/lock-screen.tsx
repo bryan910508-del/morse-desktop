@@ -43,7 +43,7 @@ export function LockScreen() {
     finally { setBusy(false) }
   }
   async function signOut(): Promise<void> {
-    if (!await confirmBox({ title: tr('로그아웃'), text: tr('이 기기의 로그인, 로컬 초안과 미완료 전송 기록을 지우고 로컬 암호를 끕니다. 계정과 서버에 저장된 대화는 삭제하지 않습니다.'), confirm: tr('로그아웃'), danger: true })) return
+    if (!await confirmBox({ title: tr('로그아웃'), text: tr('이 컴퓨터에 저장된 모든 계정에서 로그아웃하고 로컬 암호를 꺼요. 이 컴퓨터에 있는 초안과 아직 보내지 못한 메시지는 지워져요. 서버에 있는 대화는 남아요.\n\n다시 로그인하려면 계정마다 그 계정으로 로그인된 휴대폰(QR 코드 스캔용), 복구 코드, 연결해 둔 Apple이나 Google 계정 중 하나가 필요해요.'), confirm: tr('로그아웃'), danger: true })) return
     try { await window.morse.appLock.signOut() }
     catch (reason) { controller.toast(errorText(reason, tr('로그아웃하지 못했습니다.')), 'error') }
   }

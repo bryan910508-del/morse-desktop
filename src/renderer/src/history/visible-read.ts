@@ -6,6 +6,7 @@ import { compareReadCursor, readCursor, type ReadCursor } from '../../../shared/
 import { tr } from '../../../shared/i18n'
 import { reactionPlaceShown } from '../../../shared/reaction-seen'
 import { onReadingResumed, windowReading } from '../app/reading-window'
+import { atEnd } from './keep-bottom'
 
 // B617 (reports/desktop/2026-11-13-b615-crosscheck.md F1, contract B610 «덧 6»): when the open room may read. Besides the
 // history being there and nothing over it, the tail an unread entry draws after waiting 15 s for the network (#5-D) is not
@@ -86,7 +87,9 @@ export function useVisibleRead(scroll: RefObject<HTMLDivElement | null>, display
     const readBottom = (view: Display): void => {
       const newest = view.history.messages.at(-1)?.id, key = `${newest}:${view.history.revision}`
       if (view.serverUnread <= 0 || view.history.newerAvailable || !newest || bottomAsked === key) return
-      if (element.scrollHeight - element.scrollTop - element.clientHeight > 80) return
+      // Review 19:5x (O2): at the end only — tdesktop reads a new message at the bottom only when nothing is left below
+      // (history_widget.cpp:4659-4671, keep-bottom.ts atEnd); further up, what is shown is read (markVisibleRead).
+      if (!atEnd(element.scrollHeight - element.scrollTop - element.clientHeight)) return
       bottomAsked = key; busy = true
       void window.morse.markBottomRead(view.accountUid, view.chatId, view.history.revision)
         .catch(() => { if (!disposed) { failed = true; setError(tr('읽음 위치를 저장하지 못했습니다. 앱을 다시 열어 주세요.')) } })

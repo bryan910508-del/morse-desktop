@@ -47,10 +47,10 @@ test('moved in between, left, or a second failure: nothing more, nothing said', 
   await none.live(); assert.deepEqual(none.calls, { unread: 1, jumps: 0 })
 })
 
-test('main answers «wait» for the network and keeps the entry; anything else is as before', () => {
+test('main answers «wait» for the network and keeps the entry; anything else is «failed» (review 23:4x)', () => {
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   const body = session.slice(session.indexOf('  async jumpUnread(chatId: string)'), session.indexOf('  async jumpMessage('))
-  assert.match(body, /Promise<HistorySnapshot \| null \| 'wait'>/)
+  assert.match(body, /Promise<HistorySnapshot \| null \| 'wait' \| 'failed'>/)
   // Review 19:3x ② (self-review 15 F1): the wait also knows whether the room is still unread, to go to its read position.
   assert.match(body, /if \(this\.selected === history && entryNetworkFailure\(error\)\) \{ done\('wait'\); this\.entryWait\.armUnread\(history, cursor, this\.profile\.uid, stillUnread\); return 'wait' \}/)
   assert.ok(body.indexOf('this.entryWait.drop()') < body.indexOf('await liveOrLater(history)'), 'a new entry replaces the waiting one')

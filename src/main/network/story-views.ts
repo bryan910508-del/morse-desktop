@@ -51,7 +51,7 @@ export function callableStories(result: unknown, ownerType: 'user' | 'channel', 
       if (createdAt === null || expiresAt === null || expiresAt <= createdAt || !mediaURL) continue
       const caption = item.caption === undefined ? '' : str(item.caption, 8000)
       if (caption === null) continue
-      const authorId = identifier(item.authorId), media = str(item.mediaType, 16), thumbnailURL = str(item.thumbnailURL, 10000), audioURL = item.audioURL === undefined ? null : str(item.audioURL, 10000)
+      const authorId = identifier(item.authorId ?? (ownerType === 'channel' ? ownerId : undefined)), media = str(item.mediaType, 16), thumbnailURL = str(item.thumbnailURL, 10000), audioURL = item.audioURL === undefined ? null : str(item.audioURL, 10000)
       out.push({ ownerType, ownerId, storyId, authorId, collection: collection as FeedCollection,
         privacy: collection === 'channel' ? 'channel' : collection === 'stories' ? 'contacts' : collection === 'publicStories' ? 'everyone' : 'closeFriends',
         storyPath: storyDocumentPath(ownerType, ownerId, collection as FeedCollection, storyId), source: 'peer', createdAt, expiresAt, caption,

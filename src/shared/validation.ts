@@ -1,6 +1,6 @@
 import { isChatThemeId } from './chat-themes'
 import { motionStrengths } from './chat-motion'
-import { autoDownloadLimits } from './auto-download'
+import { autoDownloadLimits, autoDownloadVideoLimits } from './auto-download'
 import { autoDeleteSecondsValue } from './chat-auto-delete'
 import type { MessagePosition, Preferences } from './model'
 import { chatBackground } from './chat-background'
@@ -48,15 +48,15 @@ export function historyPosition(value: unknown): MessagePosition | undefined {
   return { seconds, nanoseconds, id: identifier(record.id) }
 }
 type BooleanPreference = { [K in keyof Preferences]: Preferences[K] extends boolean ? K : never }[keyof Preferences]
-const booleanPreferences = new Set<BooleanPreference>(['storyStealth', 'enterToSend', 'notifications', 'showNotificationPreview', 'showUnreadBadge', 'badgeIncludeMuted',
+const booleanPreferences = new Set<BooleanPreference>(['storyStealth', 'enterToSend', 'notifications', 'showNotificationPreview', 'showNotificationName', 'showUnreadBadge', 'badgeIncludeMuted',
   'autoTranslateChats', 'recordVideoMessages', 'sendTypingIndicator', 'disableTypingIndicators',
-  'notifyPersonal', 'notifyGroup', 'notifyChannel', 'notificationSound', 'inAppNotifications', 'flashOnNotification', 'autoStart', 'startMinimized', 'spellCheck', 'powerSavingAuto', 'powerSavingAlwaysOn', 'compressMediaUploads', 'reduceMessageAnimations', 'mainMenuAccountsShown'])
+  'notifyPersonal', 'notifyGroup', 'notifyChannel', 'notificationSound', 'inAppNotifications', 'notifyAllAccounts', 'flashOnNotification', 'autoStart', 'startMinimized', 'spellCheck', 'powerSavingAuto', 'powerSavingAlwaysOn', 'compressMediaUploads', 'reduceMessageAnimations', 'mainMenuAccountsShown'])
 export function preferencePatch(value: unknown): Partial<Preferences> {
   const record = object(value)
   const result: Partial<Preferences> = {}
   for (const key of Object.keys(record)) {
     if (key === 'language') {
-      if (record.language !== null && record.language !== 'ko' && record.language !== 'en' && record.language !== 'ru') throw new Error(tr('언어를 다시 선택해 주세요.'))
+      if (record.language !== null && record.language !== 'ko' && record.language !== 'en' && record.language !== 'ru' && record.language !== 'ja') throw new Error(tr('언어를 다시 선택해 주세요.'))
       result.language = record.language
     } else if (key === 'theme') {
       if (typeof record.theme !== 'string' || !['system', 'dark', 'black', 'light'].includes(record.theme)) throw new Error(tr('지원하지 않는 테마입니다.'))
@@ -77,6 +77,8 @@ export function preferencePatch(value: unknown): Partial<Preferences> {
       result.autoDeleteDefaultSeconds = record.autoDeleteDefaultSeconds
     } else if (key === 'autoDownloadPhotos') {
       result.autoDownloadPhotos = autoDownloadLimits(record.autoDownloadPhotos)
+    } else if (key === 'autoDownloadVideos') {
+      result.autoDownloadVideos = autoDownloadVideoLimits(record.autoDownloadVideos)
     } else if (key === 'closeToTrayChoice') {
       if (record.closeToTrayChoice !== null && typeof record.closeToTrayChoice !== 'boolean') throw new Error(tr('잘못된 설정입니다.'))
       result.closeToTrayChoice = record.closeToTrayChoice
@@ -99,3 +101,6 @@ export function preferencePatch(value: unknown): Partial<Preferences> {
   }
   return result
 }
+// Review 11-28 15:2x ③ (tdesktop suggestStickersByEmoji): added here rather than in the list above, whose lines other branches change.
+booleanPreferences.add('suggestStickersByEmoji')
+booleanPreferences.add('largeEmoji')

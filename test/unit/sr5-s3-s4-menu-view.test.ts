@@ -17,13 +17,13 @@ const doc = (id: string, at: number): FirestoreDocument => ({
   name: `${documents}/channelInquiries/${inquiryId}/messages/${id}`, updateTime: { seconds: '1', nanos: 0 },
   fields: { senderId: { stringValue: 'peer' }, createdAt: { timestampValue: { seconds: String(1_750_000_000 + at), nanos: 0 } }, text: { stringValue: id }, type: { stringValue: 'text' } }
 } as unknown as FirestoreDocument)
-type Thread = { request: { requestId: string; inquiryId: string }; rows: Map<string, FirestoreDocument>; view: { seenId: string | null; atBottom: boolean } | null; marked: string; marking: boolean }
+type Thread = { request: { requestId: string; inquiryId: string }; rows: Map<string, FirestoreDocument>; view: { seenId: string | null; atBottom: boolean } | null; marked: { at: number; id: string } | null; sending: { at: number; id: string } | null }
 const room = (foreground: () => boolean, away: () => boolean) => {
   const credentials = { signal: new AbortController().signal, authorize: async () => { throw new Error('offline') } }
   const inquiries = new ChannelInquiries('me', credentials as never, () => {}, () => ({ authorName: '나', authorPhotoURL: null }), foreground, () => {}, async () => {}, async () => {},
     undefined, undefined, away)
   const rows = new Map([doc('a1', 1), doc('a2', 2)].map(row => [row.name, row]))
-  const thread: Thread = { request: { requestId: 'r1', inquiryId }, rows, view: { seenId: 'a1', atBottom: true }, marked: 'a1', marking: false }
+  const thread: Thread = { request: { requestId: 'r1', inquiryId }, rows, view: { seenId: 'a1', atBottom: true }, marked: { at: 1_750_000_001_000, id: 'a1' }, sending: null }
   ;(inquiries as unknown as { thread: Thread }).thread = thread
   return { inquiries, thread }
 }
@@ -33,9 +33,9 @@ test('S3: a menu over the focused window keeps the room\'s view; it is read with
   const { inquiries, thread } = room(() => !menu, () => false)
   menu = true; inquiries.activity()
   assert.deepEqual(thread.view, { seenId: 'a1', atBottom: true }, 'the window was not left: its view stays')
-  assert.equal(thread.marking, false, 'nothing is read while the menu is open')
+  assert.equal(thread.sending !== null, false, 'nothing is read while the menu is open')
   menu = false; inquiries.activity()
-  assert.equal(thread.marking, true, 'the menu closed: the room at its end reads a2')
+  assert.equal(thread.sending !== null, true, 'the menu closed: the room at its end reads a2')
 })
 
 test('S3: a window really left still loses its view', () => {
@@ -52,7 +52,7 @@ test('S4: a view that arrives while the window is not one to read in is dropped'
   inquiries.readView(thread.request, { seenId: 'a2', atBottom: true })
   assert.equal(thread.view, null, 'not kept for the next focus')
   away = false; inquiries.activity()
-  assert.equal(thread.marking, false, 'the focus reads nothing before the window says what it shows')
+  assert.equal(thread.sending !== null, false, 'the focus reads nothing before the window says what it shows')
 })
 
 test('main tells a window really away from a menu over it', () => {

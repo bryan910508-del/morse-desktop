@@ -4,6 +4,7 @@ import { channelShareText, channelShareURL, publicChannelLinkTarget, type Public
 import { ChannelMembershipReader } from './channel-membership-info'
 import type { ChannelPostLikeRequest } from '../../shared/channel-post-like'
 import { PublicChannelComments } from './channel-public-comments'
+import type { CommentSource } from './channel-comments'
 import type { ChannelCommentsRequest } from '../../shared/channel-comments'
 import { ChannelPostMediaSession } from './channel-post-media'
 import type { ChannelPostMediaRequest } from '../../shared/channel-post-media'
@@ -13,15 +14,22 @@ import type { PublicChannelPreviewRequest, PublicChannelPreviewSnapshot } from '
 import { comparePosition } from '../../shared/model'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { documents, documentVersion } from '../network/firestore-values'
-import { linkedChannelMetadata, publicChannelMetadata } from './channel-discovery-values'
+import { linkedChannelMetadata, publicChannelMetadata, shareableChannelMetadata } from './channel-discovery-values'
 import { decodeChannelPost } from './channel-posts'
 import { tr } from '../../shared/i18n'
+import { closedChannelMetadata, previewMorseChannel, type ChannelPreviewAnswer } from '../api/channel-preview-api'
 type PreviewSelection = Omit<PublicChannelPreviewRequest, 'searchRequestId'> & { searchRequestId: string | null; linkedPostId?: string | null }
-interface PreviewOwner { root: FirestoreDocument | null; request: PreviewSelection; reader: FirestoreReader; abort: AbortController; stopRoot: (() => void) | null; stopPosts: (() => void) | null; feedGeneration: number }
+// answered: a closed channel shown from previewMorseChannel's answer, whose document is not read (A8 S-a); its photo is the
+// answer's, held as the one field the photo reader looks at.
+interface PreviewOwner { root: FirestoreDocument | null; answered: FirestoreDocument | null; request: PreviewSelection; reader: FirestoreReader; abort: AbortController; stopRoot: (() => void) | null; stopPosts: (() => void) | null; feedGeneration: number }
 // Telegram's channel preview before joining. A channel found by search is public, and shows its posts. A channel named
 // by its plain share link may be any channel, as on iOS (ChannelDetailView opens it and joinMorseChannel decides): a
 // closed one shows what its document says — name, pictures, description, subscribers — and never its posts, which
-// only its members may read (canReadChannelPost), so no read of them is made for anyone.
+// only its members may read (canReadChannelPost), so no read of them is made for anyone. Review 11-30 21:0x C (A8 S-a,
+// contracts/A8-stage3-private-channel-doc.md §4): a link asks the server first (previewMorseChannel, as Telegram asks
+// checkChatInvite before joining — JoinLink.swift:174-192); a closed channel this account is not in is shown from that
+// answer and its document is not read, so the S-b rule leaves this screen working. A public channel, or one this account
+// is in, is read and watched as before.
 export class ChannelPublicPreview {
   readonly avatars: ChannelImages
   readonly cover: ChannelImages
@@ -58,17 +66,18 @@ export class ChannelPublicPreview {
   }
   shareLink(request: ChannelShareRequest): string {
     const source = this.membershipSource(request.channelId)
-    // Only a public channel is offered for sharing, as from the channel screen (ChannelsSession.shareLink).
-    publicChannelMetadata(source.doc)
+    // Only a public channel the operator has not closed is offered for sharing, as from the channel screen (ChannelsSession.shareLink).
+    shareableChannelMetadata(source.doc)
     if (this.owner?.request.requestId !== request.requestId || documentVersion(source.doc) !== request.channelVersion) throw new Error(tr('현재 공개 채널이 변경되었습니다. 링크를 다시 선택해 주세요.'))
     if (request.post && channelPostRevision(this.creationSource({ channelId: request.channelId, postId: request.post.id })) !== request.post.revision) throw new Error(tr('현재 공개 게시물이 변경되었습니다. 링크를 다시 선택해 주세요.'))
     return channelShareURL(request.channelId, request.post?.id)
   }
-  private membershipSource(channelId: string): { doc: FirestoreDocument; reader: FirestoreReader } {
+  private membershipSource(channelId: string): { doc: FirestoreDocument; reader: FirestoreReader; answered?: true } {
     const owner = this.owner, value = this.value
-    if (!owner || !this.current(owner) || !owner.root || !value || value.status !== 'ready' || !value.metadata || value.channelId !== channelId) throw new Error(tr('현재 공개 채널 정보를 먼저 확인해 주세요.'))
-    return { doc: owner.root, reader: owner.reader }
+    if (!owner || !this.current(owner) || !(owner.root || owner.answered) || !value || value.status !== 'ready' || !value.metadata || value.channelId !== channelId) throw new Error(tr('현재 공개 채널 정보를 먼저 확인해 주세요.'))
+    return owner.root ? { doc: owner.root, reader: owner.reader } : { doc: owner.answered!, reader: owner.reader, answered: true }
   }
+  currentDocument(channelId: string): FirestoreDocument | null { try { return this.membershipSource(channelId).doc } catch { return null } }
   creationSource(target: { channelId: string; postId: string }): FirestoreDocument {
     const owner = this.owner, value = this.value
     if (!owner || !this.current(owner) || !value || value.status !== 'ready' || !value.metadata || value.postStatus !== 'ready' || value.channelId !== target.channelId) throw new Error(tr('현재 공개 미리보기의 게시물을 다시 불러와 주세요.'))
@@ -81,13 +90,13 @@ export class ChannelPublicPreview {
     this.creationSource(target)
     return JSON.stringify(['public-preview', this.owner!.request.requestId, this.owner!.feedGeneration, target.channelId, target.postId])
   }
-  private commentSource(request: ChannelCommentsRequest, exact: boolean): { reader: FirestoreReader; post: FirestoreDocument } {
+  private commentSource(request: ChannelCommentsRequest, exact: boolean): CommentSource {
     const owner = this.owner, value = this.value
     if (!owner || !this.current(owner) || !value || value.status !== 'ready' || !value.metadata || value.postStatus !== 'ready' || value.requestId !== request.requestId || value.channelId !== request.channelId) throw new Error('Public comment scope changed')
     const doc = this.rows.get(`${documents}/channels/${request.channelId}/posts/${request.postId}`)
     if (!doc || (exact && channelPostRevision(doc) !== request.revision)) throw new Error('Public parent post changed')
     decodeChannelPost(doc, request.channelId, 'public', this.uid)
-    return { reader: owner.reader, post: doc }
+    return { reader: owner.reader, post: doc, ...(owner.root ? { channel: owner.root } : {}) }
   }
   private mediaSource(request: ChannelPostMediaRequest): string {
     const owner = this.owner, value = this.value
@@ -108,6 +117,8 @@ export class ChannelPublicPreview {
   }
   pause(): void { this.clearPhotos(); const lookup = this.linkLookup; this.linkLookup = null; lookup?.abort.abort(); lookup?.reader.close(); this.membership.clear(); const owner = this.owner; if (this.value) this.owner = null; this.value = null; this.rows.clear(); this.media.clear(); this.comments.clear(); if (owner) { owner.abort.abort(); owner.stopRoot?.(); owner.stopPosts?.(); owner.reader.close() }; this.publish() }
   dismiss(requestId: string): void { if (this.value?.requestId === requestId || this.linkLookup?.requestId === requestId) this.pause() }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { this.pause() }
   open(request: PublicChannelPreviewRequest): void {
     if (this.closed || !this.allowed()) throw new Error(tr('현재 계정과 잠금을 확인해 주세요.'))
     this.selection(request)
@@ -122,7 +133,10 @@ export class ChannelPublicPreview {
     const signal = AbortSignal.any([this.auth.signal, lookup.abort.signal, AbortSignal.timeout(40000)])
     const validate = (): void => { signal.throwIfAborted(); if (this.closed || !this.allowed() || this.linkLookup !== lookup) throw new Error(tr('채널 링크 조회 범위가 변경되었습니다.')) }
     try {
-      const doc = await lookup.reader.getDocument(`${documents}/channels/${channelId}`, signal, validate)
+      const answer = await this.ask(channelId, signal, request.inviteCode)
+      validate()
+      if (answer && !answer.isPublic && !answer.joined) { this.beginAnswered(request.requestId, answer); return }
+      const doc = await this.readRoot(lookup.reader, channelId, signal, validate)
       validate()
       let metadata: ReturnType<typeof linkedChannelMetadata>
       try {
@@ -134,9 +148,26 @@ export class ChannelPublicPreview {
       this.begin({ requestId: request.requestId, searchRequestId: null, channelId, linkedPostId: metadata.access === 'public' ? postId : null, version: metadata.version })
     } finally { if (this.linkLookup === lookup) this.linkLookup = null; lookup.abort.abort(); lookup.reader.close() }
   }
+  // previewMorseChannel's answer; a field, so a check can stand in for the server.
+  private readonly ask = (channelId: string, signal: AbortSignal, inviteCode?: string): Promise<ChannelPreviewAnswer | null> => previewMorseChannel(this.auth, channelId, signal, inviteCode)
+  private readRoot(reader: FirestoreReader, channelId: string, signal: AbortSignal, validate: () => void): Promise<FirestoreDocument | null> {
+    return reader.getDocument(`${documents}/channels/${channelId}`, signal, validate)
+  }
+  // A closed channel before joining, from the answer alone: its name, description, photo and subscribers, the join state
+  // from this account's own records (ChannelMembershipReader, answered), and never its posts or its document.
+  private beginAnswered(requestId: string, answer: ChannelPreviewAnswer): void {
+    this.pause()
+    const path = `${documents}/channels/${answer.channelId}`
+    const answered: FirestoreDocument = { name: path, fields: answer.photoURL ? { photoURL: { stringValue: answer.photoURL } } : {} }
+    const request: PreviewSelection = { requestId, searchRequestId: null, channelId: answer.channelId, linkedPostId: null, version: '0:0' }
+    const owner: PreviewOwner = { root: null, answered, request, reader: new FirestoreReader(this.auth), abort: new AbortController(), stopRoot: null, stopPosts: null, feedGeneration: 0 }
+    this.owner = owner
+    this.value = { ...request, photos: null, linkedPostId: null, membership: null, comments: null, media: null, status: 'ready', metadata: closedChannelMetadata(answer), message: '', postsRequested: false, postStatus: 'idle', posts: [], postMessage: '' }
+    this.publish()
+  }
   private begin(request: PreviewSelection): void {
     this.pause()
-    const owner: PreviewOwner = { root: null, request, reader: new FirestoreReader(this.auth), abort: new AbortController(), stopRoot: null, stopPosts: null, feedGeneration: 0 }
+    const owner: PreviewOwner = { root: null, answered: null, request, reader: new FirestoreReader(this.auth), abort: new AbortController(), stopRoot: null, stopPosts: null, feedGeneration: 0 }
     this.owner = owner
     this.value = { ...request, photos: null, linkedPostId: request.linkedPostId ?? null, membership: null, comments: null, media: null, status: 'loading', metadata: null, message: tr('선택한 채널의 현재 공개 정보를 확인하고 있습니다.'), postsRequested: Boolean(request.linkedPostId), postStatus: 'idle', posts: [], postMessage: '' }
    
@@ -202,7 +233,7 @@ export class ChannelPublicPreview {
           else {
             value.posts = [...rows.values()].map(doc => {
               const p = decodeChannelPost(doc, value.channelId, 'public', this.uid)
-              return { id: p.id, revision: p.revision, likes: p.likes, media: p.media, text: p.text, position: p.position, hasMedia: p.hasMedia, mediaCount: p.mediaCount, likeCount: p.likeCount, commentCount: p.commentCount }
+              return { id: p.id, own: p.own, revision: p.revision, likes: p.likes, media: p.media, text: p.text, position: p.position, hasMedia: p.hasMedia, mediaCount: p.mediaCount, likeCount: p.likeCount, commentCount: p.commentCount }
             }).sort((a, b) => comparePosition(b.position, a.position))
             this.rows = new Map(rows); value.postStatus = 'ready'; value.postMessage = ''; this.media.prune(); this.comments.prune();
           }

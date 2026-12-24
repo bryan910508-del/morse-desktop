@@ -35,7 +35,7 @@ export function QrSignInPanel({ auth }: { auth: AuthenticationSnapshot }) {
     </div>
     <ol className="intro-qr-steps">
       {/* The path as Android writes it (DesktopLinkSteps.kt:27); Telegram Desktop writes «Settings > Devices > Link Desktop Device». */}
-      <li>{tr('휴대폰에서 Morse 를 엽니다')}</li>
+      <li>{tr('휴대폰에서 Morse를 엽니다')}</li>
       <li>{tr('«설정 › 개인 계정 및 보안 › 활성 세션 › 데스크톱 연결»로 갑니다')}</li>
       <li>{tr('이 코드를 스캔합니다')}</li>
     </ol>

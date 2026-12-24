@@ -1,3 +1,5 @@
+import { postVideoSize } from '../../src/main/media/post-video-size'
+import { trimAacVoice } from '../../src/shared/aac-trim'
 import { defaultPreferences, type ChatMessage, type DesktopEvent, type HistorySnapshot, type MessagePosition } from '../../src/shared/model'
 
 // A small in-memory Morse account: one 1:1 chat with numbered messages and three pinned ones.
@@ -38,11 +40,33 @@ void Promise.resolve().then(async () => {
   ;(messages[total - 10]!.mediaMetadata as { thumbData?: string }).thumbData = url.slice('data:image/jpeg;base64,'.length)
 })
 
+// #539: files sent as files — a PDF and a photo that came with their small picture (thumbData) and a zip that has none,
+// so the 74 px tile and the round button can be looked at side by side. The pictures are drawn here, as the others are.
+const fileMessage = (index: number, senderId: string, name: string, size: number): void => {
+  messages[index] = { ...messages[index]!, senderId, senderName: senderId === me ? '나' : '상대', kind: 'file', text: name, mediaMetadata: {},
+    attachments: [{ index: 0, kind: 'file', name, size, available: true, blind: false }] } as unknown as ChatMessage
+}
+fileMessage(total - 18, peer, '분기 보고서.pdf', 2_480_000)
+fileMessage(total - 19, me, '바다 사진.jpg', 3_150_000)
+fileMessage(total - 20, peer, '자료 묶음.zip', 12_600_000)
+void Promise.resolve().then(async () => {
+  ;(messages[total - 18]!.mediaMetadata as { thumbData?: string }).thumbData = (await drawnJPEG(226, 320, 'page')).slice('data:image/jpeg;base64,'.length)
+  ;(messages[total - 19]!.mediaMetadata as { thumbData?: string }).thumbData = (await drawnJPEG(320, 213, 'sea')).slice('data:image/jpeg;base64,'.length)
+})
+
 // A round video message (원형 영상), drawn as a circle that plays in the bubble.
 messages[total - 12] = { ...messages[total - 12]!, kind: 'video', text: '', caption: ' \u200B ', circular: true,
   mediaMetadata: { videoWidthPx: 480, videoHeightPx: 480, videoDuration: 2, isCircleVideo: true,
     thumbData: (messages[total - 4]!.mediaMetadata as { thumbData: string }).thumbData },
-  attachments: [{ index: 0, kind: 'video', name: '동영상', available: true, blind: false }] } as unknown as ChatMessage
+  attachments: [{ index: 0, kind: 'video', name: '동영상', available: true, blind: false }],
+  // #493: a round video sent as a reply, so its reply header can be looked at.
+  reply: { state: 'ready', senderName: '상대', kind: 'text', text: '지금 어디쯤이야? 사진 하나 보내줘' } } as unknown as ChatMessage
+
+// ?rounds=N: that many round videos, one after another, to look at them playing by themselves (#631).
+for (let more = 1; more < Number(new URLSearchParams(location.search).get('rounds') ?? 0); more++) {
+  const { reply: _reply, ...round } = messages[total - 12]! as ChatMessage & { reply?: unknown }, place = total - more
+  messages[place] = { ...round, id: messages[place]!.id, createdAt: messages[place]!.createdAt, own: more % 2 === 0, caption: '' } as unknown as ChatMessage
+}
 
 // A photo the way iOS sends one: no placeholder travels with it, which is the case Telegram answers
 // by fetching a small size whatever the automatic download preference says.
@@ -101,6 +125,7 @@ let typingUntil = 0
 let listTyping: Record<string, { until: number; names: string[] }> = {}
 let forumSelected: string | null = null
 // chat_id -> the unsent text of that room, as local_drafts holds it.
+const fieldDrafts = new Map<string, { messageId: string; text: string } | null>()
 const localDrafts = new Map<string, string>()
 let selfPhoto: string | null = null
 let pickVideo: string | null = null
@@ -129,7 +154,7 @@ function loading(): HistorySnapshot {
 }
 
 // The channel tab (iOS ChannelFeedView) with my channel, subscriptions, posts and the discover rail.
-const photo = (hue: number): string => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><defs><linearGradient id="g"><stop offset="0" stop-color="hsl(${hue},70%,55%)"/><stop offset="1" stop-color="hsl(${hue + 60},70%,45%)"/></linearGradient></defs><rect width="800" height="600" fill="url(#g)"/></svg>`)}`
+const photo = (hue: number, width = 800, height = 600): string => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 800 600" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="g"><stop offset="0" stop-color="hsl(${hue},70%,55%)"/><stop offset="1" stop-color="hsl(${hue + 60},70%,45%)"/></linearGradient></defs><rect width="800" height="600" fill="url(#g)"/></svg>`)}`
 // Channel stories as ChannelStories publishes them: my channel's own story and a subscribed channel with one unseen.
 const channelStory = (id: string, minutes: number, viewed: boolean, authorId = 'harness-owner') =>
   ({ id, authorId, mediaType: 'image', hasThumbnail: true, audio: false, caption: `${id} 설명`, createdAt: Date.now() - minutes * 60000, expiresAt: Date.now() + 3600000, viewed, reaction: null as string | null, viewCount: 7 })
@@ -137,19 +162,24 @@ const channelStories: Record<string, { channelId: string; stories: ReturnType<ty
   'ch-mine': { channelId: 'ch-mine', stories: [channelStory('mine-1', 30, true, me)], unread: false },
   'ch-a': { channelId: 'ch-a', stories: [channelStory('a-1', 120, true), channelStory('a-2', 10, false)], unread: true }
 }
+// #557: a feed card of several pictures — a tall one and a video among them; the last is still being read.
+const feedPages = [[20, 800, 600, false], [140, 600, 900, false], [260, 720, 1280, true], [0, 800, 600, false]].map(([hue, width, height, video], index) =>
+  ({ status: index === 3 ? 'loading' : 'ready', url: index === 3 ? null : photo(hue as number, width as number, height as number), width, height, video, blur: '' }))
 function harnessChannelHome(): unknown {
   const channel = (id: string, name: string, subscriberCount: number, listed = true, owned = false) => ({ id, name, description: `${name} 채널 소개`, subscriberCount, avatar: null, listed, owned })
   const mine = channel('ch-mine', '내 채널', 1234, true, true)
   const subscribed = [channel('ch-a', '구독 중인 채널', 58), channel('ch-b', '개발 이야기', 12500), channel('ch-c', '맛집 지도', 830)]
   const promotedChannel = channel('ch-p', '홍보 채널', 4200, false)
   const at = (minutes: number) => { const ms = Date.now() - minutes * 60000; return { seconds: Math.floor(ms / 1000), nanoseconds: 0, id: `p${minutes}` } }
-  const post = (id: string, channelId: string, minutes: number, text: string, image: unknown, mediaCount: number, promoted = false) =>
-    ({ channelId, id, text, position: at(minutes), mediaCount, image, likeCount: 12, commentCount: 3, liked: false, visibility: 'public', promoted })
+  const post = (id: string, channelId: string, minutes: number, text: string, image: unknown, mediaCount: number, promoted = false, pages?: unknown[]) =>
+    ({ channelId, id, text, position: at(minutes), mediaCount, image, pages, own: false, revision: 'a'.repeat(64),
+      // #621: what the viewer opens straight from the feed.
+      media: (pages ?? (image ? [image] : [])).map((item, index) => { const { video, width, height } = item as { video: boolean; width: number; height: number }; return { index, kind: video ? 'video' : 'image', available: true, videoAvailable: false, blur: '', width, height } }), likeCount: 12, commentCount: 3, liked: false, visibility: 'public', promoted })
   return {
     status: 'ready', message: '', mine, subscribed,
     posts: [
       post('post-p', 'ch-p', 300, '홍보 게시물입니다.', { status: 'ready', url: photo(200), width: 800, height: 600, video: false }, 1, true),
-      post('post-1', 'ch-a', 5, '새 소식을 전합니다. 이번 주 모임은 토요일 오후 3시에 열립니다.\n많은 참여 부탁드려요!', { status: 'ready', url: photo(20), width: 800, height: 600, video: false }, 3),
+      post('cpost-2', 'ch-a', 5, '새 소식을 전합니다. 이번 주 모임은 토요일 오후 3시에 열립니다.\n많은 참여 부탁드려요!', { status: 'ready', url: photo(20), width: 800, height: 600, video: false }, 4, false, feedPages),
       post('post-2', 'ch-b', 90, '텍스트만 있는 게시물', null, 0),
       post('post-3', 'ch-c', 60 * 30, '영상 게시물', { status: 'loading', url: null, width: 0, height: 0, video: true }, 1)
     ],
@@ -161,12 +191,17 @@ function harnessChannelHome(): unknown {
 
 // The channel screen (iOS ChannelDetailView): one channel with picture posts for the grid, text-only
 // posts for the cards, a pinned post and a cover, so the whole screen can be looked at.
+// ?held: pictures automatic download holds back (#616); a press gets one.
+const heldPictures = new Set(new URLSearchParams(location.search).has('held') ? [10, 40, 70, 150, 190, 230, 320] : [])
 let channelPostsRequest: { requestId: string; channelId: string } | null = null
+// #535: the picture a channel post's viewer asks for, drawn here — a reel's shape for cpost-4, 4:3 for the rest.
+let channelPostMedia: Record<string, unknown> | null = null
+let channelHomeMedia: Record<string, unknown> | null = null
 function harnessChannels(): unknown {
   const at = (minutes: number) => { const ms = Date.now() - minutes * 60000; return { seconds: Math.floor(ms / 1000), nanoseconds: 0, id: `cp-${minutes}` } }
   const revision = (index: number) => String(index).padStart(2, '0').repeat(32).slice(0, 64)
-  const picture = (index: number, hue: number, video = false) => ({ index, kind: video ? 'video' : 'image', available: true, videoAvailable: video,
-    blur: '', width: 800, height: 600, picture: { status: 'ready', url: photo(hue), width: 800, height: 600, video, blur: '' } })
+  const picture = (index: number, hue: number, video = false, width = 800, height = 600) => ({ index, kind: video ? 'video' : 'image', available: true, videoAvailable: video,
+    blur: '', width, height, picture: heldPictures.has(hue) ? { status: 'held', url: null, width, height, video, blur: '' } : { status: 'ready', url: photo(hue), width, height, video, blur: '' } })
   const post = (index: number, minutes: number, text: string, media: unknown[], pinFlag = 'unpinned') => ({
     pinFlag, own: true, editableText: text, edited: index === 2, visibility: 'public', id: `cpost-${index}`, revision: revision(index),
     likes: { status: 'ready', selected: index % 3 === 0, count: 4 + index, storedCount: 4 + index, message: '' },
@@ -177,7 +212,7 @@ function harnessChannels(): unknown {
     id: 'ch-mine', version: '4:0', publicSharing: { name: 'mine', version: '4:0' }, hasAvatar: true, hasCover: true,
     avatar: { status: 'ready', url: photo(280), message: '' }, cover: { status: 'ready', url: photo(200), message: '' },
     status: 'ready', access: null, editableAccess: null, discussion: { status: 'known', chatId: 'harness-discussion' },
-    tags: ['모스', '소식'], name: '내 채널', description: '사진과 글을 올리는 채널입니다.', owned: true,
+    tags: ['모스', '소식'], name: '내 채널', description: '사진과 글을 올리는 채널입니다.\n월 · 수 · 금 저녁에 올립니다.\n댓글은 언제나 환영합니다.\n문의는 1:1 문의로 보내 주세요.\n좋아하는 글은 친구에게 보내 주세요.\n여섯째 줄입니다.', owned: true,
     subscriptionListed: true, type: 'public', subscriberCount: 1234, postCount: 9, updated: at(5)
   }, {
     // Somebody else's channel, the way it is subscribed to: this screen is opened from the chat list's 1:1
@@ -185,14 +220,15 @@ function harnessChannels(): unknown {
     id: 'ch-a', version: '2:0', publicSharing: { name: 'a', version: '2:0' }, hasAvatar: true, hasCover: true,
     avatar: { status: 'ready', url: photo(120), message: '' }, cover: { status: 'ready', url: photo(340), message: '' },
     status: 'ready', access: null, editableAccess: null, discussion: { status: 'known', chatId: 'harness-discussion' },
-    tags: ['소식'], name: '구독 중인 채널', description: '다른 사람이 운영하는 채널입니다.', owned: false,
+    tags: ['소식'], name: '구독 중인 채널', description: '다른 사람이 운영하는 채널입니다.\n둘째 줄\n셋째 줄\n넷째 줄까지는 다 보입니다.', owned: false,
     subscriptionListed: true, type: 'public', subscriberCount: 58, postCount: 4, updated: at(12)
   }]
   const posts = [
     post(1, 5, '고정된 게시물입니다.', [picture(0, 10)], 'pinned'),
-    post(2, 20, '사진 여러 장을 올린 게시물', [picture(0, 40), picture(1, 70), picture(2, 110)]),
+    post(2, 20, '사진 여러 장을 올린 게시물', [picture(0, 20), picture(1, 140, false, 600, 900), picture(2, 260, true, 720, 1280), picture(3, 0)]),
     post(3, 60, '영상 게시물', [picture(0, 150, true)]),
-    post(4, 120, '', [picture(0, 190)]),
+    // #535: a reel's shape (9:16), set down on the viewer's bottom block.
+    post(4, 120, '릴스 모양 사진', [picture(0, 190, false, 720, 1280)]),
     post(5, 300, '글만 있는 게시물입니다. 이 탭에서는 카드로 보입니다.', []),
     post(6, 600, '짧은 글', []),
     post(7, 900, '사진 한 장', [picture(0, 230)]),
@@ -204,7 +240,7 @@ function harnessChannels(): unknown {
   return {
     status: 'ready', message: '', items, admins: null, subscribers: null, joinRequests: null, membership: null,
     posts: channelPostsRequest ? {
-      ...channelPostsRequest, status: 'ready', message: '', media: null, scope: 'member',
+      ...channelPostsRequest, status: 'ready', message: '', media: channelPostMedia, scope: 'member',
       posts: owned ? posts : posts.map(post => ({ ...post, own: false, editableText: '' })),
       authoring: { channelId: open.id, channelVersion: open.version, role: owned ? 'owner' : 'subscriber', permission: owned ? 'allowed' : 'denied',
         permissionSource: owned ? 'owner' : 'none', adminVersion: null, discussion: { status: 'known', chatId: 'harness-discussion' }, publicChannel: true },
@@ -216,7 +252,7 @@ function harnessChannels(): unknown {
 
 // The notes page as SpaceNotesReader publishes it: a few notes, one of them pinned, one selected.
 const noteAt = (seconds: number, id: string) => ({ seconds, nanoseconds: 0, id })
-const noteRows = [
+const noteRows: { id: string; version: string; title: string; preview: string; body?: string; updated: ReturnType<typeof noteAt>; created: ReturnType<typeof noteAt>; pinned: boolean }[] = [
   { id: 'note-1', version: '3:0', title: '장보기', preview: '우유, 달걀, 빵', updated: noteAt(1_750_003_000, 'note-1'), created: noteAt(1_750_000_000, 'note-1'), pinned: true },
   { id: 'note-2', version: '2:0', title: '회의 메모', preview: '금요일 회의: 배포 일정 확인', updated: noteAt(1_750_002_000, 'note-2'), created: noteAt(1_750_001_000, 'note-2'), pinned: false },
   { id: 'note-3', version: '1:0', title: '', preview: '제목 없는 노트', updated: noteAt(1_750_001_500, 'note-3'), created: noteAt(1_750_001_400, 'note-3'), pinned: false },
@@ -227,11 +263,49 @@ function notesSnapshot(): unknown {
   const row = noteRows.find(item => item.id === notesSelected) ?? null
   return { revision: '1', page: { number: 1, canPrevious: false, older: null }, requestId: notesRequestId,
     status: notesRequestId ? 'ready' : 'idle', message: '', limited: false, rows: notesRequestId ? noteRows : [],
-    selected: row ? { ...row, body: `${row.title}\n\n${row.preview}` } : null }
+    selected: row ? { ...row, body: row.body ?? `${row.title}\n\n${row.preview}` } : null }
+}
+// The two note journals (space-note-creation.ts, space-note-text-save.ts) and the drafts under them. window.noteAnswer: how
+// long the server takes, or 'lost' while the connection is down (set it to a number and it is carried on).
+type NotePending = { id: string; state: string; noteId?: string; draftId?: string; title?: string; body?: string; draft?: { baseVersion: string; baseTitle: string; baseBody: string; title: string; body: string } }
+const noteJournals: Record<'creation' | 'text', { busy: boolean; pending: NotePending | null }> = { creation: { busy: false, pending: null }, text: { busy: false, pending: null } }
+const noteJournal = (kind: 'creation' | 'text'): unknown => ({ observation: null, canCheck: true, canSend: true, status: 'ready', message: '', ...noteJournals[kind] })
+const noteDrafts = new Map<string, { title: string; body: string; pinned: boolean; revision: string }>(), noteEdits = new Map<string, { revision: string; draft: NotePending['draft'] | null }>()
+const noteAnswer = (): number | 'lost' => (window as unknown as { noteAnswer?: number | 'lost' }).noteAnswer ?? 300
+function settleNote(kind: 'creation' | 'text'): void {
+  const journal = noteJournals[kind], pending = journal.pending!, at = 1_760_000_000 + ++revision, version = `${at}:0`
+  if (kind === 'creation') {
+    noteRows.unshift({ id: pending.id, version, title: pending.title!, preview: pending.body!, body: pending.body!, updated: noteAt(at, pending.id), created: noteAt(at, pending.id), pinned: false })
+    noteDrafts.set(pending.draftId!, { title: '', body: '', pinned: false, revision: crypto.randomUUID() })
+  } else {
+    const row = noteRows.find(item => item.id === pending.noteId)!, edit = noteEdits.get(row.id), sent = pending.draft!
+    Object.assign(row, { version, title: sent.title, body: sent.body, preview: sent.body, updated: noteAt(at, row.id) })
+    if (edit?.draft) noteEdits.set(row.id, { revision: crypto.randomUUID(), draft: { ...edit.draft, baseVersion: version, baseTitle: sent.title, baseBody: sent.body } })
+  }
+  pending.state = 'confirmed'
+}
+async function sendNote(kind: 'creation' | 'text'): Promise<void> {
+  const journal = noteJournals[kind], answer = noteAnswer()
+  journal.pending!.state = 'submitted'; journal.busy = true; refresh()
+  await new Promise(resolve => setTimeout(resolve, answer === 'lost' ? 300 : answer))
+  journal.busy = false
+  if (noteAnswer() === 'lost') { const again = setInterval(() => { if (noteAnswer() === 'lost') return; clearInterval(again); if (journal.pending) settleNote(kind); refresh() }, 200) } else settleNote(kind)
+  refresh()
+}
+const noteAction = (kind: 'creation' | 'text') => async (_uid: unknown, action: unknown): Promise<void> => {
+  if ((action as { action: string }).action === 'dismiss') { noteJournals[kind].pending = null; refresh() } else await sendNote(kind)
 }
 function snapshot(): unknown {
   return {
-    revision: ++revision, appVersion: 'harness', platform: 'macOS', preferences: { ...preferences }, systemDark: false,
+    revision: ++revision, appVersion: 'harness', platform: 'macOS', preferences: { ...preferences }, systemDark: new URLSearchParams(location.search).has('dark'), channelOperations: [],
+    // The rest of what main's snapshot carries (index.ts), empty, so the screens that read them draw as with nothing open.
+    openDialogs: [], inquirySends: [], unlistedDirects: [], recentStickers: null, stickerPack: null, stickerPacks: null, postLikers: null,
+    onDevice: { translation: false, voiceToText: false, backgroundRemoval: false, videoTrim: false }, translationRoute: 'none', swipeBack: false,
+    personalChannels: null, channelJoinDecisions: null, channelAccess: null, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null,
+    ownStories: null, channelDiscovery: null, appUpdate: { available: false, status: 'idle', version: null, progress: 0 }, versionGate: { blocked: false, message: null, storeUrl: '' },
+    peerStoryPhoto: null, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null,
+    storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, noteRemoval: null, storyCaptionSave: null, noteTextSave: noteJournal('text'), noteCreation: noteJournal('creation'),
+    channelCreation: null, postCreation: { observation: null, canCheck: false, status: 'ready', busy: false, canSend: true, pending: null, message: '' } as never, commentCreation: null, canReadCommentDrafts: false, discussionJoin: null,
     accounts: [{ uid: me, userId: 'harness1', displayName: '테스트' }], activeAccountUid: me, connection: 'ready', link: 'ready',
     dialogs: [{ id: chatId, version: '1:0', kind: 'direct', title: '상대', participantUids: [me, peer], preview: messages.at(-1)!.text, unreadCount: 0,
       markedUnread: false, readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false,
@@ -248,13 +322,18 @@ function snapshot(): unknown {
       // My own channel's discussion room: not a row of its own — the channel's row stands for it and counts it.
       { id: 'channel_discuss_ch-mine', version: '2:0', kind: 'group', title: '내 채널', participantUids: [me, peer], preview: '토론방에 새 글이 올라왔어요', unreadCount: 3,
         markedUnread: false, readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false,
-        top: messages.at(-1)!.position, avatar: null, pinnedForAll: [], discussion: true, channelId: 'ch-mine', createdBy: me }],
+        top: messages.at(-1)!.position, avatar: null, pinnedForAll: [], discussion: true, channelId: 'ch-mine', createdBy: me },
+      // ?secret: secret chats beside ordinary ones (#423), with made-up names only.
+      ...(new URLSearchParams(location.search).has('secret') ? ([['민지', 'secret', 2], ['민지', 'direct', 3], ['이름이 아주 길어서 한 줄에 다 들어가지 않는 비밀 대화 상대', 'secret', 4]] as const).map(([title, kind, back], at) => (
+        { id: `harness-secret-${at}`, version: '1:0', kind, title, participantUids: [me, `someone-${at}`], preview: '내일 봐', unreadCount: 0, markedUnread: false, readPositions: {}, readSync: { status: 'ready' },
+          pinned: false, pinVersion: '', muted: at === 2, archived: false, top: messages.at(-back)!.position, avatar: null, pinnedForAll: [], ...(at === 2 ? { official: 'support' } : {}) })) : [])],
     spaceNotes: notesSnapshot(),
     dialogStatus: 'ready', dialogMessage: '', dialogPin: null, manualUnread: null, dialogActionsAvailable: true, signInAvailable: true,
     authentication: { available: true, phase: 'signed-in', account: null, message: '' },
     // ?intro previews the sign-in screens as «Add Account» shows them.
     ...(new URLSearchParams(location.search).has('intro') ? { authentication: { available: true, phase: 'signed-out', account: null, message: '' } } : {}),
     appLock: { enabled: false, locked: false, autoLock: 0, systemUnlock: 'none', systemUnlockEnabled: false, systemUnlockAllowed: false },
+    openDialogs: [], postLikers: null, recentStickers: [], stickerPack: null, stickerPacks: [], inquirySends: [], channelOperations: [], personalChannels: { cards: [], owned: null }, unlistedDirects: [],
     accountStates: [], addingAccount: new URLSearchParams(location.search).has('intro'), maxAccounts: 2, presence: {}, chatFolders: liveFolders,
     // Premium limit, so pinning one more message opens the "나에게만 고정 / 모두에게 고정" choice.
     pinnedMessages: { chatId, limit: 10, items: pinnedIds.map(id => {
@@ -273,7 +352,7 @@ function snapshot(): unknown {
     notifications: { supported: true, message: '' }, platformIntegration: { trayAvailable: false, message: '' },
     selfProfile: selfPhoto ? { status: 'ready', profile: { uid: me, userId: 'harness1', displayName: '테스트', bio: '', premium: false, hasPhoto: true }, message: '',
       photo: { url: selfPhoto, status: 'ready', message: '' } } : null, contacts: { status: 'ready', items: harnessContacts, message: '' }, channels: harnessChannels(), participants: null, contactSearch: contactSearch, pendingDirects: [],
-    channelHome: harnessChannelHome(), channelStories
+    channelHome: harnessChannelHome(), channelHomeMedia: { postId: channelHomeMedia?.postId ?? null, media: channelHomeMedia }, channelStories
   }
 }
 
@@ -300,6 +379,55 @@ async function jpegDataURL(width: number, height: number): Promise<string> {
   if (!context) throw new Error('캔버스를 만들지 못했습니다.')
   context.fillStyle = '#c2410c'; context.fillRect(0, 0, width, height)
   context.fillStyle = '#fde68a'; context.fillRect(0, 0, Math.round(width / 2), height)
+  const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: .5 })
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let text = ''
+  for (const value of bytes) text += String.fromCharCode(value)
+  return `data:image/jpeg;base64,${btoa(text)}`
+}
+// #545: a picked video — three seconds of a moving sea with a tone, 1920×1080, recorded once as MP4 and played by its URL.
+const videoURLs = new Map<number, Promise<string>>(), videoLength = new Map<string, number>()
+function drawnVideo(seconds: number): Promise<string> {
+  if (!videoURLs.has(seconds)) videoURLs.set(seconds, (async () => {
+    const canvas = document.createElement('canvas'); canvas.width = 1920; canvas.height = 1080
+    const context = canvas.getContext('2d')!, audio = new AudioContext(), tone = audio.createOscillator(), out = audio.createMediaStreamDestination()
+    tone.frequency.value = 440; tone.connect(out); tone.start()
+    const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...out.stream.getAudioTracks()])
+    const recorder = new MediaRecorder(stream, { mimeType: 'video/mp4' }), chunks: Blob[] = []
+    recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
+    const started = performance.now()
+    const draw = (): void => {
+      const t = (performance.now() - started) / 1000
+      const sky = context.createLinearGradient(0, 0, 0, 1080); sky.addColorStop(0, '#0ea5e9'); sky.addColorStop(1, '#1e3a8a')
+      context.fillStyle = sky; context.fillRect(0, 0, 1920, 1080)
+      context.fillStyle = '#fde68a'; context.beginPath(); context.arc(300 + (t * 400) % 1400, 300, 120, 0, Math.PI * 2); context.fill()
+      context.fillStyle = '#ffffff'; context.font = 'bold 120px sans-serif'; context.fillText(`${t.toFixed(1)} s`, 1300, 900)
+      if (t < seconds) requestAnimationFrame(draw)
+    }
+    recorder.start(); draw()
+    await new Promise(resolve => setTimeout(resolve, seconds * 1000 + 100))
+    await new Promise<void>(resolve => { recorder.onstop = () => resolve(); recorder.stop() })
+    stream.getTracks().forEach(track => track.stop()); tone.stop(); void audio.close()
+    return URL.createObjectURL(new Blob(chunks, { type: 'video/mp4' }))
+  })())
+  return videoURLs.get(seconds)!
+}
+// #539: a PDF's first page or a photo, drawn as the small JPEG a file is sent with.
+async function drawnJPEG(width: number, height: number, look: 'page' | 'sea'): Promise<string> {
+  const canvas = new OffscreenCanvas(width, height), context = canvas.getContext('2d')
+  if (!context) throw new Error('캔버스를 만들지 못했습니다.')
+  if (look === 'page') {
+    context.fillStyle = '#ffffff'; context.fillRect(0, 0, width, height)
+    context.fillStyle = '#1d4ed8'; context.fillRect(18, 22, width - 36, 26)
+    context.fillStyle = '#cbd5e1'
+    for (let y = 68; y < height - 20; y += 14) context.fillRect(18, y, (y / 14) % 3 ? width - 36 : width - 90, 6)
+    context.fillStyle = '#f59e0b'; context.fillRect(18, 150, 80, 60)
+  } else {
+    const sky = context.createLinearGradient(0, 0, 0, height)
+    sky.addColorStop(0, '#60a5fa'); sky.addColorStop(.55, '#bfdbfe'); sky.addColorStop(.56, '#0e7490'); sky.addColorStop(1, '#164e63')
+    context.fillStyle = sky; context.fillRect(0, 0, width, height)
+    context.fillStyle = '#fde68a'; context.beginPath(); context.arc(width * .72, height * .3, 22, 0, Math.PI * 2); context.fill()
+  }
   const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: .5 })
   const bytes = new Uint8Array(await blob.arrayBuffer())
   let text = ''
@@ -372,6 +500,47 @@ const refresh = (): void => { resync(); clearTimeout(refreshAgain); refreshAgain
 
 // Every bridge method answers; the ones the chat screen reads return realistic shapes.
 const implemented: Record<string, (...args: unknown[]) => unknown> = {
+  // #544: the channel post's photo pick hands back drawn pictures — a tall one, a wide one and a page — so the
+  // «새 게시물» step can be looked at with shapes that must not be cut.
+  // #545: and a drawn three-second video, 1920×1080, after the first picture — played as the app plays a picked file.
+  pickChannelPostMedia: async (_uid: unknown, remaining: unknown) => {
+    // S4: `?long` in the address picks a 64-second video as well, to drag the minute it sends.
+    const long = location.search.includes('long')
+    const shapes: [number, number, 'page' | 'sea' | 'video' | 'long'][] = [[720, 1280, 'sea'], [1920, 1080, 'video'], ...(long ? [[1920, 1080, 'long'] as [number, number, 'long']] : []), [1280, 720, 'sea'], [600, 800, 'page']]
+    const out: unknown[] = []
+    for (const [width, height, look] of shapes.slice(0, Number(remaining) || 0)) {
+      if (look === 'video' || look === 'long') { const id = crypto.randomUUID(); videoLength.set(id, look === 'long' ? 64 : 3); out.push({ kind: 'video', id, name: 'clip.mp4', size: 1 }); continue }
+      const url = await drawnJPEG(width, height, look), raw = atob(url.slice('data:image/jpeg;base64,'.length))
+      out.push({ kind: 'image', bytes: Uint8Array.from(raw, char => char.charCodeAt(0)) })
+    }
+    return out
+  },
+  // #609: what is dropped or pasted onto the post box, read here as main reads it (pictures only).
+  addChannelPostMedia: async (_uid: unknown, remaining: unknown, files: unknown) => Promise.all((files as File[]).slice(0, Number(remaining) || 0).map(async file => ({ kind: 'image', bytes: new Uint8Array(await file.arrayBuffer()) }))),
+  previewChannelPostVideo: async (_uid: unknown, id: unknown) => drawnVideo(videoLength.get(String(id)) ?? 3),
+  // #532: a chat voice as VoiceCaptures keeps it — the recording under a preview address, cut by the same aac-trim as main.
+  finishVoiceCapture: async (_uid: unknown, target: unknown, bytes: unknown) => keptVoice(target as { id: string; chatId: string }, new Uint8Array(bytes as Uint8Array)),
+  trimVoiceCapture: async (_uid: unknown, target: unknown, _sha: unknown, from: unknown, to: unknown) => {
+    const cut = trimAacVoice(voiceKept!, Number(from), Number(to))
+    return { capture: await keptVoice(target as { id: string; chatId: string }, cut.bytes), duration: cut.duration }
+  },
+  sendVoiceCapture: async (_uid: unknown, request: unknown) => { (window as unknown as { __lastVoice: unknown }).__lastVoice = { request, bytes: voiceKept } },
+  originalChannelPostVideo: async () => null,
+  releaseChannelPostVideo: async () => {},
+  // What would go to main: kept for the page to read, the video's size read by main's own reader.
+  preparePostCreation: async (_uid: unknown, request: unknown, media: unknown) => {
+    const list = (media as unknown[] | undefined) ?? []
+    ;(window as unknown as { __lastPost: unknown }).__lastPost = { request, media: list.map(item => item instanceof Uint8Array ? { kind: 'image', size: item.byteLength }
+      : (({ video, poster, duration }: { video: Uint8Array; poster: Uint8Array; duration: number }) => ({ kind: 'video', size: video.byteLength, poster: poster.byteLength, duration,
+        head: Array.from(video.subarray(4, 8), code => String.fromCharCode(code)).join(''), track: (() => { try { return postVideoSize(video) } catch (error) { return String(error) } })(),
+        sound: new TextDecoder('latin1').decode(video.subarray(0, Math.min(video.length, 65536))).includes('soun') }))(item as never)) }
+    ;(window as unknown as { __lastPostVideos: Uint8Array[] }).__lastPostVideos = list.filter(item => !(item instanceof Uint8Array)).map(item => (item as { video: Uint8Array }).video)
+    throw new Error('harness: not sent')
+  },
+  readPostDraft: async (_uid: unknown, target: unknown) => ({ ...(target as object), text: '', visibility: 'public', revision: null }),
+  savePostDraft: async (_uid: unknown, request: unknown) => { const { expected: _e, ...rest } = request as Record<string, unknown>; return rest },
+  // #539: the files above are not here yet (their download button shows), except the one this account sent.
+  fileState: async (_uid: unknown, _chat: unknown, request: unknown) => (request as { messageId: string }).messageId === messages[total - 19]!.id ? { state: 'ready' } : { state: 'remote' },
   snapshot: async () => snapshot(),
   // The forward box: chats to forward into and the 1:1 inquiry rooms beside them. Saved Messages is
   // deliberately not first here — the box hoists it, as Telegram's peerListPartitionRows(isSelf) does.
@@ -385,6 +554,26 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   ],
   openChannelPosts: async (_uid: unknown, request: unknown) => { channelPostsRequest = request as { requestId: string; channelId: string }; refresh() },
   closeChannelPosts: async () => { channelPostsRequest = null; refresh() },
+  openChannelHomeMedia: async (_uid: unknown, request: unknown) => {
+    channelHomeMedia = { ...(request as object), status: 'loading', url: null, message: '', loaded: 0, total: null }; refresh()
+    const { index } = request as { index: number }, page = feedPages[index]!, url = await drawnJPEG(page.width as number, page.height as number, 'sea')
+    await new Promise(done => setTimeout(done, new URLSearchParams(location.search).has('manual') ? 60000 : 1500))
+    if (channelHomeMedia?.selectionId === (request as { selectionId: string }).selectionId) { channelHomeMedia = { ...channelHomeMedia, status: 'ready', url }; refresh() }
+  },
+  prefetchChannelHomeMedia: async () => {},
+  closeChannelHomeMedia: async () => { channelHomeMedia = null; refresh() },
+  openChannelPostMedia: async (_uid: unknown, request: unknown) => {
+    const value = request as { postId: string }
+    const url = value.postId === 'cpost-4' ? await drawnJPEG(360, 640, 'sea') : await drawnJPEG(800, 600, 'sea')
+    channelPostMedia = { ...(request as object), status: 'ready', url, message: '', loaded: 1, total: 1 }
+    refresh()
+  },
+  closeChannelPostMedia: async () => { channelPostMedia = null; refresh() },
+  showChannelPostPictures: async (_uid: unknown, _requestId: unknown, posts: unknown) => { (window as unknown as { shownPosts: unknown }).shownPosts = posts },
+  fetchChannelPicture: async (_uid: unknown, _place: unknown, target: unknown) => {
+    const { postId, index } = target as { postId: string; index: number }
+    heldPictures.delete(({ 'cpost-1': [10], 'cpost-2': [40, 70, 110], 'cpost-3': [150], 'cpost-4': [190], 'cpost-7': [230], 'cpost-8': [320] } as Record<string, number[]>)[postId]![index]!); refresh()
+  },
   openSpaceNotes: async (_uid: unknown, requestId: unknown) => { notesRequestId = String(requestId); notesSelected = null; refresh() },
   closeSpaceNotes: async () => { notesRequestId = null; notesSelected = null; refresh() },
   selectSpaceNote: async (_uid: unknown, request: unknown) => { notesSelected = (request as { noteId: string | null }).noteId; refresh() },
@@ -395,13 +584,35 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     return { requestId: notesRequestId, outcome: row ? 'found' : 'absent', noteId: row?.id ?? null, version: row?.version ?? null, page: { number: 1, canPrevious: false, older: null }, message: '' }
   },
   // The draft a new note is written into: read first, as the outbox requires, then saved.
-  readNoteDraft: async (_uid: unknown, target: unknown) => ({ ...(target as object), title: '', body: '', pinned: false, revision: null }),
-  saveNoteDraft: async (_uid: unknown, request: unknown) => ({ ...(request as object), revision: (request as { revision: string }).revision }),
+  readNoteDraft: async (_uid: unknown, target: unknown) => { const { id } = target as { id: string }; return { id, title: '', body: '', pinned: false, revision: null, ...noteDrafts.get(id) } },
+  openNoteDraft: async () => {
+    const kept = [...noteDrafts].reverse().find(([id, draft]) => (draft.title || draft.body) && noteJournals.creation.pending?.draftId !== id)
+    return kept ? { id: kept[0], ...kept[1] } : { id: crypto.randomUUID(), title: '', body: '', pinned: false, revision: null }
+  },
+  saveNoteDraft: async (_uid: unknown, request: unknown) => {
+    const { id, title, body, revision: next } = request as { id: string; title: string; body: string; revision: string }
+    noteDrafts.set(id, { title, body, pinned: false, revision: next }); return { id, title, body, pinned: false, revision: next }
+  },
   refreshNoteCreation: async () => {},
-  prepareNoteCreation: async () => {},
-  noteCreationAction: async () => {},
+  prepareNoteCreation: async (_uid: unknown, input: unknown) => { noteJournals.creation.pending = { ...(input as NotePending), state: 'prepared' }; refresh() },
+  noteCreationAction: noteAction('creation'),
+  readNoteEditDraft: async (_uid: unknown, target: unknown) => { const { noteId } = target as { noteId: string }; return { noteId, revision: null, draft: null, ...noteEdits.get(noteId) } },
+  startNoteEditDraft: async (_uid: unknown, target: unknown) => {
+    const { noteId, version } = target as { noteId: string; version: string }, row = noteRows.find(item => item.id === noteId)!, body = row.body ?? `${row.title}\n\n${row.preview}`
+    if (!noteEdits.get(noteId)?.draft) noteEdits.set(noteId, { revision: crypto.randomUUID(), draft: { baseVersion: version, baseTitle: row.title, baseBody: body, title: row.title, body } })
+    return { noteId, ...noteEdits.get(noteId)! }
+  },
+  saveNoteEditDraft: async (_uid: unknown, request: unknown) => {
+    const { noteId, expected, revision: next, draft } = request as { noteId: string; expected: string; revision: string; draft: NotePending['draft'] | null }
+    if (noteEdits.get(noteId)?.revision !== expected) throw new Error('Note edit draft changed')
+    noteEdits.set(noteId, { revision: next, draft }); return { noteId, revision: next, draft }
+  },
+  refreshNoteTextSave: async () => {},
+  prepareNoteTextSave: async (_uid: unknown, input: unknown) => { noteJournals.text.pending = { ...(input as NotePending), state: 'prepared' }; refresh() },
+  noteTextSaveAction: noteAction('text'),
   onEvent: (listener: unknown) => { listeners.add(listener as (event: DesktopEvent) => void); return () => listeners.delete(listener as (event: DesktopEvent) => void) },
   // Like HistoryReader.older: a `before` cursor returns the page just older than that message.
+  storyBar: async () => ({ entries: [], observedAt: Date.now(), partial: false }),
   history: async (_uid: unknown, _chat: unknown, before: unknown) => {
     const cursor = before as MessagePosition | undefined
     if (!cursor) return page(total - 1)
@@ -439,7 +650,7 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   },
   deleteInquiryRoom: async () => 'done',
   // A very tall picture, so the full-size view can be checked for letterboxing rather than cropping.
-  openMedia: async (_uid: unknown, _chat: unknown, request: unknown) => (request as { messageId: string }).messageId === messages[total - 12]!.id
+  openMedia: async (_uid: unknown, _chat: unknown, request: unknown) => messages.find(each => each.id === (request as { messageId: string }).messageId)?.circular
     ? { requestId: (request as { requestId: string }).requestId, url: await recordedVideo(2), presentation: 'video', name: '원형 영상.webm', size: 1 } : ({
     requestId: (request as { requestId: string }).requestId, url: await pngDataURL(120, 1600), presentation: 'image', name: '사진.png', size: (await pngBytes(120, 1600)).byteLength
   }),
@@ -447,13 +658,25 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   // Main answers with nothing when this room's limit holds the picture back; a press asks without one.
   photoPreview: async (_uid: unknown, _chatId: unknown, request: unknown, asked: unknown) => {
     if (asked !== true && !Object.values(preferences.autoDownloadPhotos).some(limit => limit > 0)) return null
+    // #496: «?slowphoto» — a picture that never comes, so the loading circle can be looked at.
+    if (new URLSearchParams(location.search).has('slowphoto')) return new Promise<never>(() => {})
     fetchedPhotos.add((request as { messageId: string }).messageId)
     return pngDataURL()
   },
   // The placeholder the main process makes for a message that carried none: base64 JPEG, no prefix.
   // A placeholder is kept only from a picture that was fetched to be shown; nothing is fetched for one.
+  viewerWindow: async (step: string) => { await (window as unknown as { probe?: { viewer(step: string): Promise<void> } }).probe?.viewer(step) },
   photoThumb: async (_uid: unknown, _chatId: unknown, request: unknown) =>
     fetchedPhotos.has((request as { messageId: string }).messageId) ? (await jpegDataURL(32, 21)).slice('data:image/jpeg;base64,'.length) : null,
+  // ?frames: a video's own frame, drawn over its small blurred picture (#613).
+  videoFrame: async () => new URLSearchParams(location.search).has('frames') ? { frame: (await jpegDataURL(640, 360)).slice('data:image/jpeg;base64,'.length) } : null,
+  // #631: what a round video plays from by itself; a script that looks at them serves the address (`probe`), else none does.
+  openRoundLoop: async (_uid: string, _chatId: string, request: unknown, whole: boolean) =>
+    await (window as unknown as { probe?: { roundLoop?(request: unknown, whole: boolean): Promise<string | null> } }).probe?.roundLoop?.(request, whole) ?? null,
+  closeRoundLoop: async (_uid: string, requestId: string) => { (window as unknown as { probe?: { roundClosed?(id: string): void } }).probe?.roundClosed?.(requestId) },
+  cancelVideoFrame: async () => {},
+  keepVideoFrame: async () => null,
+  storyBar: async () => ({ entries: [], observedAt: Date.now(), partial: false }),
   // The app calls updatePreferences(patch) and gets the new snapshot; older harness scripts pass (uid, patch).
   relaunchApp: async () => { location.reload() },
   updatePreferences: async (first: unknown, second: unknown) => { Object.assign(preferences, (second ?? first) as Record<string, unknown>); refresh(); return snapshot() },
@@ -461,6 +684,7 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   // The sets this account made, for the sticker editor's destination step.
   ownedStickerPacks: async () => [{ id: 'SET-MINE', ownerUid: me, ownerName: '테스트', title: '내 첫 팩', items: [] }],
   createStickerPack: async (_uid: unknown, title: unknown) => ({ id: 'SET-NEW', ownerUid: me, ownerName: '테스트', title: String(title), items: [] }),
+  addStickerStill: async () => {},
   addStickerToPack: async (_uid: unknown, setId: unknown) => ({ id: setId, ownerUid: me, ownerName: '테스트', title: '팩', items: [] }),
   addSticker: async () => 'b'.repeat(64),
   channelStoryMedia: async (_uid: unknown, _channelId: unknown, storyId: unknown) => ({ url: photo(String(storyId).length * 40), audioUrl: null }),
@@ -508,6 +732,10 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   // shows «작성 중: …» on every room that has one (Telegram RowPainter::Paint lng_from_draft).
   // 「저장한 메시지」 opens chats/memo_{uid}, which Session.prepareMemoChat names.
   prepareMemoChat: async () => `memo_${me}`,
+  // #713 · #714: kept while the page is, as the store keeps them.
+  saveFieldDraft: async (_uid: unknown, field: unknown, room: unknown, draft: unknown) => { fieldDrafts.set(`${field}/${room}`, draft as { messageId: string; text: string } | null) },
+  fieldDraft: async (_uid: unknown, field: unknown, room: unknown) => fieldDrafts.get(`${field}/${room}`) ?? null,
+  editDraft: async (_uid: unknown, room: unknown) => { const draft = fieldDrafts.get(`edit/${room}`); return draft ? { ...draft, message: null } : null },
   loadDraft: async () => '', draft: async (_uid: unknown, chat: unknown) => localDrafts.get(String(chat)) ?? '',
   saveDraft: async (_uid: unknown, chat: unknown, text: unknown) => {
     const value = String(text)
@@ -528,7 +756,7 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
 function method(name: string): (...args: unknown[]) => unknown {
   return (...args: unknown[]) => {
     harness.calls.push({ method: name, args })
-    return implemented[name] ? implemented[name]!(...args) : Promise.resolve(undefined)
+    return implemented[name] ? implemented[name]!(...args) : name === 'leftPlace' ? Promise.resolve(null) : new Promise(() => {})
   }
 }
 function bridge(prefix = ''): unknown {
@@ -540,6 +768,27 @@ function bridge(prefix = ''): unknown {
     return method(`${prefix}${key}`)
   } })
 }
+let voiceKept: Uint8Array | null = null, voiceUrl = ''
+async function keptVoice(target: { id: string; chatId: string }, bytes: Uint8Array) {
+  if (voiceUrl) URL.revokeObjectURL(voiceUrl)
+  voiceKept = bytes; voiceUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'audio/mp4' }))
+  const sha256 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource))].map(byte => byte.toString(16).padStart(2, '0')).join('')
+  return { ...target, expiresAt: Date.now() + 600000, url: voiceUrl, bytes: bytes.byteLength, sha256 }
+}
+// ?tone: the microphone is a test tone in bursts (a word, a pause), so the recorder and its waveform can be seen without one.
+function toneMicrophone(): void {
+  const devices = navigator.mediaDevices, open = devices.getUserMedia.bind(devices)
+  devices.getUserMedia = async constraints => {
+    if (!constraints?.audio || constraints.video) return open(constraints)
+    const context = new AudioContext({ sampleRate: 48000 }), destination = context.createMediaStreamDestination()
+    const tone = context.createOscillator(), gain = context.createGain()
+    tone.frequency.value = 330; gain.gain.value = 0
+    for (let at = 0; at < 70; at += .5) gain.gain.setValueAtTime([0, .6, .25, .8, 0, 0, .5, .9, .3, 0][Math.floor(at * 2) % 10]!, context.currentTime + at)
+    tone.connect(gain).connect(destination); tone.start()
+    return destination.stream
+  }
+}
 export function installMockBridge(): void {
+  if (new URLSearchParams(location.search).has('tone')) toneMicrophone()
   ;(window as unknown as { morse: unknown }).morse = bridge()
 }

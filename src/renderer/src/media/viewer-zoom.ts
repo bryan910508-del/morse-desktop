@@ -32,11 +32,12 @@ export function snapped(placed: Placed, area: Size): Placed {
   return { ...placed, x: Math.min(xmax, Math.max(xmin, placed.x)), y: Math.min(ymax, Math.max(ymin, placed.y)) }
 }
 
-// Opening (:2812-2829): fitted when larger than the area, at its own size otherwise; centred.
-export function opened(natural: Size, area: Size): Placed {
-  const level = natural.width > area.width || natural.height > area.height ? zoomToScreenLevel : 0
+// Opening (:2812-2829): fitted when larger than the area, at its own size otherwise; centred. #535: a channel reel (iOS
+// 1.0.34 scaledToFit) is fitted larger or smaller and rests on the area's foot, the ♥ row's top.
+export function opened(natural: Size, area: Size, reel = false): Placed {
+  const level = reel || natural.width > area.width || natural.height > area.height ? zoomToScreenLevel : 0
   const size = sized(natural, level, fitLevel(natural, area))
-  return { level, ...size, x: (area.width - size.width) / 2, y: (area.height - size.height) / 2 }
+  return { level, ...size, x: (area.width - size.width) / 2, y: reel ? area.height - size.height : (area.height - size.height) / 2 }
 }
 
 // zoomIn / zoomOut (:2915-2947).
@@ -79,10 +80,10 @@ export function zoomReset(placed: Placed, natural: Size, area: Size): Placed {
 }
 
 // The area changed (the window resized, full screen): a fitted picture fits again; any other keeps its size, snapped.
-export function resized(placed: Placed, natural: Size, area: Size): Placed {
+export function resized(placed: Placed, natural: Size, area: Size, reel = false): Placed {
   if (placed.level !== zoomToScreenLevel) return snapped(placed, area)
   const size = sized(natural, placed.level, fitLevel(natural, area))
-  return { ...placed, ...size, x: (area.width - size.width) / 2, y: (area.height - size.height) / 2 }
+  return { ...placed, ...size, x: (area.width - size.width) / 2, y: reel ? area.height - size.height : (area.height - size.height) / 2 }
 }
 
 // Dragging (:8216-8234): the picture follows the pointer, snapped.
@@ -101,4 +102,15 @@ export function wheelSteps(deltaY: number, carried: { pinch: number; wheel: numb
   while (pinch >= pinchZoomStep) { pinch -= pinchZoomStep; steps++ }
   while (pinch <= -pinchZoomStep) { pinch += pinchZoomStep; steps-- }
   return { steps, pinch, wheel: 0 }
+}
+// P2 gaps-4 #8: tdesktop's rotate button, a quarter to the left each press (playbackControlsRotate,
+// media_view_overlay_widget.cpp:5493-5500); degrees counter-clockwise, 0 · 90 · 180 · 270. A quarter turn is fitted with
+// the picture's sides swapped, and the image keeps its own sides centred in that box, turned by CSS.
+export const rotatedLeft = (rotation: number): number => (rotation + 270) % 360
+const quarter = (rotation: number): boolean => rotation % 180 !== 0
+export const turned = (natural: Size, rotation: number): Size => quarter(rotation) ? { width: natural.height, height: natural.width } : natural
+export function imageBox(placed: Placed, rotation: number): { left: number; top: number; width: number; height: number } {
+  if (!quarter(rotation)) return { left: placed.x, top: placed.y, width: placed.width, height: placed.height }
+  const cx = placed.x + placed.width / 2, cy = placed.y + placed.height / 2
+  return { left: cx - placed.height / 2, top: cy - placed.width / 2, width: placed.height, height: placed.width }
 }

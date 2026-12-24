@@ -57,6 +57,14 @@ export class UserpicCache {
     if (this.closed || !bytes.length || bytes.length > maxUserpicBytes) return
     void this.store({ kind: 'userpic-write', key: UserpicCache.key(raw), mime, data: new Uint8Array(bytes) }).catch(() => {})
   }
+  // #505: a picture drawn from memory, which every account of the app shares, is kept in this account's file too — another
+  // account may be the one that fetched it, and the start screen has only this file to draw from.
+  async keep(raw: string, bytes: Buffer, mime: string): Promise<void> {
+    if (this.closed || !bytes.length) return
+    const copy = Buffer.from(bytes), stored = await this.read(raw)
+    if (stored) stored.bytes.fill(0); else this.write(raw, copy, mime)
+    copy.fill(0)
+  }
   usage(): Promise<number> { return this.closed ? Promise.resolve(0) : this.store<number>({ kind: 'userpic-usage' }).catch(() => 0) }
   async clear(): Promise<void> {
     if (this.closed) return

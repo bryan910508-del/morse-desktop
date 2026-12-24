@@ -2,12 +2,29 @@ import type { ChatMessage, ForwardInfo } from './model'
 import { identifier, object, outgoingText } from './validation'
 import { maxAlbumPhotos } from './uploads'
 import { tr } from './i18n'
+import { maxQueuedMessages } from './delivery'
 
-export const maxForwardTargets = 10
+// #2 상한 풂 (handoff/analysis-forward-limit-1126.md §4 · §7, user «권장대로» 11-26 23:08): a message forward chooses chats with
+// no bound of its own, as Telegram does — tdesktop's share box takes every chat checked (ShareBox::Inner::changePeerCheckState,
+// boxes/share_box.cpp:1593-1600 @42f8a36d4) and the server's FLOOD_WAIT paces the sends, which the outbox waits out and goes
+// on after (outbox.ts FloodWaited, a written message first: nextIntent). The one bound left is the device queue's: every chat
+// takes a copy at least, so no chat is chosen that could not be queued. Was twenty (review 11-26 09:4x, 0fc1445).
+// Review 12-23 (1-21 rejoin): the lift waits for the server's pacing in production (backlog #2, the March line); 1-21 keeps
+// twenty, as 0fc1445 set it and iOS and Android choose — it fits the server as it is now. b0121-forward-cap-as-shipped.
+export const maxForwardTargets = Math.min(20, maxQueuedMessages)
 export interface ForwardSource { chatId: string; messageId: string; version: string }
 // official: a 1:1 whose other person is an official account (B178 §2-2).
 export interface ForwardTarget { chatId: string; title: string; kind: 'direct' | 'group'; preview: string; official?: import('./model').OfficialKind }
-export interface ForwardRequest { id: string; source: ForwardSource; targets: { chatId: string; messageId: string }[] }
+// tdesktop Data::ForwardOptions (data_types.h:392-396): PreserveInfo (absent here), NoSenderNames, NoNamesAndCaptions.
+// Names dropped is a copy without isForwarded and forwardSource, so the server writes no «Forwarded from» header (B263;
+// F-forward decision 3 — the server is not changed); captions dropped leaves the caption out as well.
+export type ForwardDrop = 'names' | 'namesAndCaptions'
+export function forwardDrop(raw: unknown): ForwardDrop | null {
+  if (raw === undefined || raw === null) return null
+  if (raw === 'names' || raw === 'namesAndCaptions') return raw
+  throw new Error(tr('전달 옵션을 다시 선택해 주세요.'))
+}
+export interface ForwardRequest { id: string; source: ForwardSource; targets: { chatId: string; messageId: string }[]; drop?: ForwardDrop }
 export interface ForwardProgress { operationId: string; phase: 'preparing' | 'saving'; current: number; count: number; loaded: number; total: number | null }
 export function forwardSource(raw: unknown): ForwardSource {
   const value = object(raw)
@@ -25,10 +42,16 @@ export function forwardRequest(raw: unknown): ForwardRequest {
   // and so is the room the message is already in (B282). A copy never takes the original's id.
   if (new Set(targets.map(item => item.chatId)).size !== targets.length || new Set(targets.map(item => item.messageId)).size !== targets.length ||
       targets.some(item => item.messageId === source.messageId || !chatTarget(item.chatId))) throw new Error(tr('전달할 다른 대화를 확인해 주세요.'))
-  return { id: identifier(value.id), source, targets: targets.sort((a, b) => a.chatId.localeCompare(b.chatId, 'en')) }
+  // The option is carried only when names are dropped, so a request made before it keeps its identity (its digest).
+  const drop = forwardDrop(value.drop)
+  return { id: identifier(value.id), source, targets: targets.sort((a, b) => a.chatId.localeCompare(b.chatId, 'en')), ...(drop ? { drop } : {}) }
 }
+// An app wire (an old memo-room note `__TALKY_MEMO__:{…}`, or any `__TALKY_` / `__MORSE_` text) is not forwarded: it
+// would arrive as its raw text, since every app draws a memo note as a note only in the memo room. Android forwards
+// none (TextForwardPolicy.text).
 export function canForwardText(message: ChatMessage): boolean {
   if (message.kind !== 'text' || !message.serverConfirmed || !message.readEligible || message.encrypted || message.system || !message.version) return false
+  if (message.text.startsWith('__TALKY_') || message.text.startsWith('__MORSE_')) return false
   try { outgoingText(message.text); return true } catch { return false }
 }
 export function canForwardMedia(message: ChatMessage): boolean {

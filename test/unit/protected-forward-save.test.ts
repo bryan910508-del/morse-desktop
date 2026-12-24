@@ -30,10 +30,8 @@ test('the session decides it once: the list’s mark, the menu’s «전달» ch
   assert.match(session, /private roomContentProtected\(dialog: DialogSummary\): boolean \{/)
   assert.match(session, /const contentProtected = this\.roomContentProtected\(dialog\)/)
   assert.match(session, /forward: !this\.locked && !dialog\.summary\.service && canForwardMessage\(message, this\.roomContentProtected\(dialog\.summary\)\)/)
-  // 0.241.57 (review 12-06 22:2x): this version has no forward drafts (they came with 1-07); every forward here goes
-  // through contextMessage's check above.
-  assert.doesNotMatch(session, /readForwardDraft/)
-  assert.match(session, /new MediaSession\(credentials, \(chatId, request\) => this\.mediaResourceFor\(chatId, request\),\n\s+\(requestId, loaded, total\) => \{ if \(!this\.closed\) events\.mediaProgress\(requestId, loaded, total\) \},\n\s+chatId => \{ const dialog = this\.index\.get\(chatId\)\?\.summary; return !dialog \|\| !this\.roomContentProtected\(dialog\) \}\)/)
+  assert.match(session, /!message\.serverConfirmed \|\| !canForwardMessage\(message, this\.roomContentProtected\(dialog\.summary\)\)\) return null/)
+  assert.match(session, /new MediaSession\(credentials, \(chatId, request\) => this\.mediaResourceFor\(chatId, request\) \?\? this\.mediaResourceNow\(chatId, request\),\n\s+\(requestId, loaded, total\) => \{ if \(!this\.closed\) events\.mediaProgress\(requestId, loaded, total\) \},\n\s+chatId => \{ const dialog = this\.index\.get\(chatId\)\?\.summary; return !dialog \|\| !this\.roomContentProtected\(dialog\) \}\)/)
   const media = readFileSync('src/main/media/media-session.ts', 'utf8')
   assert.match(media, /private readonly savable: \(chatId: string\) => boolean = \(\) => true\) \{\}/)
   assert.match(media, /if \(!this\.savable\(owner\.chatId\)\) throw new MediaFailure\(tr\('이 대화의 미디어는 저장할 수 없습니다\.'\)\)/)
@@ -41,12 +39,13 @@ test('the session decides it once: the list’s mark, the menu’s «전달» ch
   assert.ok(en['이 대화의 미디어는 저장할 수 없습니다.'])
 })
 
-test('the discussion group’s menu and viewer: no «전달», «저장» or «이미지 복사»; «폴더에서 보기» and sticker favourites stay', () => {
+// Decide-86 F1 (review 12-16 08:4x; iOS file.protectedNotOpened): «폴더에서 보기» goes as well — a file shown there could be copied.
+test('the discussion group’s menu and viewer: no «전달», «저장», «이미지 복사» or «폴더에서 보기»; sticker favourites stay', () => {
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(history, /canForwardMessage\(message, copyProtected\) \? \{ label: tr\('전달'\)/)
   assert.match(history, /savable && !copyProtected && message\.kind !== 'sticker' \? \{ label: message\.kind === 'voice' \? tr\('파일로 저장'\) : tr\('저장'\)/)
   assert.match(history, /savable\?\.kind === 'image' && !copyProtected \? \{ label: tr\('이미지 복사'\)/)
-  assert.match(history, /savable \? showInFolderItem\(accountUid, chatId, message, savable\.index\) : null/)
+  assert.match(history, /savable && !copyProtected \? showInFolderItem\(accountUid, chatId, message, savable\.index\) : null/)
   assert.match(history, /message\.kind === 'sticker' && savable \? \(favourite\?\.favourite/)
   const viewer = readFileSync('src/renderer/src/media/media-viewer.tsx', 'utf8')
   assert.match(viewer, /\{!copyProtected && <button className="media-viewer-button" aria-label=\{tr\('저장'\)\}/)

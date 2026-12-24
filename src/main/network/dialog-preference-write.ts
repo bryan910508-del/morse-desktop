@@ -27,22 +27,30 @@ interface CommitClient {
 // (ALREADY_EXISTS), the masked write goes once more.
 const definite = new Set([status.PERMISSION_DENIED, status.UNAUTHENTICATED, status.FAILED_PRECONDITION, status.INVALID_ARGUMENT, status.NOT_FOUND, status.ALREADY_EXISTS])
 export const muteForever = 0x7fffffff
-export type DialogPreferenceChange = 'archived' | 'muted'
-export interface DialogPreferenceWrite { chatId: string; muted: boolean; archived: boolean; operationId?: string; changed: readonly DialogPreferenceChange[] }
+// gaps-3 #10: a mute for a while carries its muteUntil (seconds, as the phones write a period); the chat's own sound off is
+// sound "none" and on again removes it (iOS soundToggle, Sound.silent = "none"; Android Sound.NONE).
+export type DialogPreferenceChange = 'archived' | 'muted' | 'sound'
+export interface DialogPreferenceWrite { chatId: string; muted: boolean; archived: boolean; operationId?: string; changed: readonly DialogPreferenceChange[]; muteUntil?: number; silent?: boolean }
+// What a chat's settings are, for the whole document made where there is none yet: the mute's end with it whatever was changed (review 12-24: an archive
+// made there wrote an hour's mute as one for ever).
+export const preferenceState = (flags: { muted: boolean; archived: boolean; mutedUntil?: number }): Pick<DialogPreferenceWrite, 'muted' | 'archived' | 'muteUntil'> =>
+  ({ muted: flags.muted, archived: flags.archived, ...(flags.muted && flags.mutedUntil ? { muteUntil: flags.mutedUntil } : {}) })
 const stamp = [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
 
 // The masked write of what changed, and the whole document made when there is none.
-export function dialogPreferenceWrites(name: string, chatId: string, input: Required<Pick<DialogPreferenceWrite, 'muted' | 'archived' | 'operationId' | 'changed'>>): { masked: WireObject; create: WireObject } {
+export function dialogPreferenceWrites(name: string, chatId: string, input: Required<Pick<DialogPreferenceWrite, 'muted' | 'archived' | 'operationId' | 'changed'>> & Pick<DialogPreferenceWrite, 'muteUntil' | 'silent'>): { masked: WireObject; create: WireObject } {
+  const until = input.muted ? input.muteUntil ?? muteForever : 0
   const common: Record<string, WireObject> = { kind: { stringValue: 'dialogPreference' }, chatId: { stringValue: chatId }, operationId: { stringValue: input.operationId } }
   const fields: Record<string, WireObject> = { ...common }, paths = Object.keys(common)
   if (input.changed.includes('archived')) { fields.isArchived = { booleanValue: input.archived }; paths.push('isArchived') }
   if (input.changed.includes('muted')) {
     fields.isMuted = { booleanValue: input.muted }; paths.push('isMuted', 'muteUntil')
     // In the mask and not in the fields: deleted.
-    if (input.muted) fields.muteUntil = { integerValue: String(muteForever) }
+    if (input.muted) fields.muteUntil = { integerValue: String(until) }
   }
+  if (input.changed.includes('sound')) { paths.push('sound'); if (input.silent) fields.sound = { stringValue: 'none' } }
   const whole: Record<string, WireObject> = { ...common, isMuted: { booleanValue: input.muted }, isArchived: { booleanValue: input.archived },
-    ...(input.muted ? { muteUntil: { integerValue: String(muteForever) } } : {}) }
+    ...(input.muted ? { muteUntil: { integerValue: String(until) } } : {}), ...(input.changed.includes('sound') && input.silent ? { sound: { stringValue: 'none' } } : {}) }
   return {
     masked: { update: { name, fields }, updateMask: { fieldPaths: paths }, currentDocument: { exists: true }, updateTransforms: stamp },
     create: { update: { name, fields: whole }, currentDocument: { exists: false }, updateTransforms: stamp }
@@ -53,9 +61,12 @@ export async function writeDialogPreference(client: CommitClient, auth: Metadata
   const chatId = identifier(input.chatId)
   identifier(uid)
   if (typeof input.muted !== 'boolean' || typeof input.archived !== 'boolean' || !Array.isArray(input.changed) || !input.changed.length
-    || input.changed.some(item => item !== 'archived' && item !== 'muted')) throw new DialogPreferenceWriteFailure(false)
+    || input.changed.some(item => item !== 'archived' && item !== 'muted' && item !== 'sound')
+    || (input.muteUntil !== undefined && (!Number.isInteger(input.muteUntil) || input.muteUntil < 0 || input.muteUntil > muteForever))
+    || (input.silent !== undefined && typeof input.silent !== 'boolean')) throw new DialogPreferenceWriteFailure(false)
   const name = `${documents}/users/${uid}/settings/dialog_${chatId}`
-  const writes = dialogPreferenceWrites(name, chatId, { muted: input.muted, archived: input.archived, operationId: input.operationId ?? randomUUID(), changed: input.changed })
+  const writes = dialogPreferenceWrites(name, chatId, { muted: input.muted, archived: input.archived, operationId: input.operationId ?? randomUUID(), changed: input.changed,
+    ...(input.muteUntil !== undefined ? { muteUntil: input.muteUntil } : {}), ...(input.silent !== undefined ? { silent: input.silent } : {}) })
   const send = (write: WireObject): Promise<void> => {
     signal.throwIfAborted(); validate()
     return new Promise((done, reject) => {

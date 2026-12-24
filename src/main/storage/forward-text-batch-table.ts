@@ -2,7 +2,8 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { createHash } from 'node:crypto'
 import { textForwardBatchRequest, type TextForwardBatchRequest } from '../../shared/forward-text-batch'
 import { outgoingText } from '../../shared/validation'
-import { maxQueuedMessages } from '../../shared/delivery'
+import { maxForwardCopies } from '../../shared/forward-batch'
+import { copiesQueued } from './queued-counts'
 import type { TextSendWire } from '../../shared/model'
 import { textDigest } from '../messaging/text-identity'
 import { storageNow } from './storage-clock'
@@ -22,8 +23,7 @@ export function executeForwardTexts(db: Database.Database, uid: string, command:
     for (const source of command.content) { outgoingText(source.text); if (typeof source.isSilent !== 'boolean') throw new Error('Invalid forward source') }
     const contentDigest = hash(command.content)
     if (old) { if (old.content_digest !== contentDigest) throw conflict(); return }
-    const count = db.prepare('SELECT COUNT(*) AS count FROM intents WHERE wire IS NOT NULL').get() as { count: number }
-    if (count.count + request.sources.length * request.targets.length > maxQueuedMessages) throw Object.assign(new Error('Forward batch capacity'), { deliveryCode: 'capacity' })
+    if (copiesQueued(db) + request.sources.length * request.targets.length > maxForwardCopies) throw Object.assign(new Error('Forward batch capacity'), { deliveryCode: 'capacity' })
     for (const target of request.targets) for (const id of target.messageIds) if (db.prepare('SELECT 1 FROM intents WHERE id=?').get(id)) throw conflict()
     const insert = db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,forward_operation_id) VALUES(?,?,?,?,?,'queued',?)")
     const now = storageNow()

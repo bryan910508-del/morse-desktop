@@ -4,16 +4,22 @@ import { showInviteBox } from '../boxes/invite-box'
 import { confirmBox, informBox } from '../ui/layers'
 import { showSettingsBox } from '../settings/settings-box'
 import { errorText } from './format'
-import { controller } from './ui'
+import { controller, ui } from './ui'
+import { showStickerPackSheetById } from '../history/sticker-pack-sheet'
+import type { StickerSheetTarget } from '../history/sticker-sheet-target'
 import { tr } from '../../../shared/i18n'
 
 // A link pressed in a message or a story. Morse's own addresses open inside the app like the iOS router (an invite, a
 // channel preview, a profile); anything else goes to the browser, and a lookalike domain is confirmed first as Telegram does.
-export async function openLink(accountUid: string, url: string): Promise<void> {
+// place: where the link was pressed when that is a room of its own (an inquiry room's StickerSheetPlace).
+export async function openLink(accountUid: string, url: string, place: StickerSheetTarget | null = null): Promise<void> {
   const target = classifyLink(url)
   if (target.kind === 'invite') return showInviteBox(accountUid, target.url)
   if (target.kind === 'channel') return showChannelDiscoveryBox(accountUid, target.url)
   if (target.kind === 'profile') return openProfileLink(accountUid, target.morseId)
+  // Review 11-23 11:24: a sticker pack's sheet, sending where the link was pressed, as tdesktop's set box sends into its
+  // window's peer: an inquiry room (11:4x O-a, B246), else the chat on screen; with neither it sends nowhere.
+  if (target.kind === 'stickerSet') return showStickerPackSheetById(accountUid, target.setId, place ?? (ui().chatId ? { kind: 'chat', chatId: ui().chatId! } : null))
   if (suspiciousLink(url) && !await confirmBox({ title: tr('링크 열기'), text: tr('이 링크를 열까요?\n{0}', [encodedForDisplay(url)]), confirm: tr('열기') })) return
   try { await window.morse.openMessageLink(url) }
   catch (reason) { controller.toast(errorText(reason, tr('링크를 열지 못했습니다.')), 'error') }

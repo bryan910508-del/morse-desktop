@@ -13,6 +13,8 @@ export interface AuthenticationSnapshot {
   banned?: boolean
   // The server turned this version away (update-required): the screen offers «업데이트», as tdesktop's box does.
   updateRequired?: boolean
+  // Review 11-21 23:1x: the saved sign-in does not open on this device; its row offers «지우고 다시 로그인».
+  vaultUnreadable?: boolean
   // A13: the QR sign-in on screen — the code to draw (a morse://login link; the attempt's secret never leaves main),
   // or what it waits for. Absent when no QR sign-in runs.
   qr?: QrSignIn
@@ -41,9 +43,10 @@ export function qrLoginLink(token: string): string {
 // No credential, App Check token or session secret is part of the public model.
 export interface AuthenticationBridge {
   signInWithBackupCode(code: string): Promise<void>
-  signInWithApple(): Promise<void>
+  // backlog #66: «새 계정»'s buttons give the name typed there; the connect screen's give none.
+  signInWithApple(displayName?: string): Promise<void>
   // 3-1c: Sign in with Google in the person's browser.
-  signInWithGoogle(): Promise<void>
+  signInWithGoogle(displayName?: string): Promise<void>
   // A13: show a QR code while the sign-in screen is in front; stop it quietly when it is not.
   startQrSignIn(): Promise<void>
   stopQrSignIn(): Promise<void>
@@ -58,11 +61,11 @@ export interface AuthenticationBridge {
   addAccount(): Promise<void>
   cancelAddAccount(): Promise<void>
   switchAccount(uid: string): Promise<void>
-  createAccount(userId: string): Promise<AccountCreationResult | null>
+  createAccount(userId: string, displayName: string): Promise<AccountCreationResult | null>
 }
 
 // One saved account on this device: connection phase, whether its session runs, whether the window shows it.
-export interface AccountAuthState { uid: string; userId: string; displayName: string; phase: AuthPhase; message: string; connected: boolean; active: boolean; unread: number; unreadMuted: boolean; photo: string | null; banned?: boolean; updateRequired?: boolean }
+export interface AccountAuthState { uid: string; userId: string; displayName: string; phase: AuthPhase; message: string; connected: boolean; active: boolean; unread: number; unreadMuted: boolean; photo: string | null; banned?: boolean; updateRequired?: boolean; vaultUnreadable?: boolean }
 
 // The recovery code is shown once; `connected` is false when the account exists but this device could not finish connecting.
 export interface AccountCreationResult { userId: string; backupCode: string; connected: boolean }

@@ -27,3 +27,5 @@ export function autoDeleteSummary(seconds: number): string {
   if (!option) return tr('자동 삭제 꺼짐')
   return tr('메시지가 {0} 후 삭제됨', [option.short])
 }
+// The set period alone, beside the words «자동 삭제».
+export function autoDeleteShort(seconds: number): string { return autoDeleteOptions.find(item => item.seconds > 0 && item.seconds === seconds)?.short ?? tr('꺼짐') }

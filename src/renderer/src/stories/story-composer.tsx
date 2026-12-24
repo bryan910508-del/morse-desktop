@@ -1,3 +1,4 @@
+import { OwnWords } from '../../../shared/own-words'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Film, Globe, Image as ImageIcon, ImagePlus, Star, Users, Volume2, X } from 'lucide-react'
 import { storyPrivacyNames, type StoryPrivacy } from '../../../shared/own-stories'
@@ -91,7 +92,7 @@ async function publishStory(accountUid: string, request: { draftId: string; draf
   if (!initial || (initial.status === 'loading' && !initial.busy)) await window.morse.refreshStoryPublication(accountUid).catch(() => {})
   let state = await waitFor(idle, 10000, waiting)
   if (state.status === 'error') { await window.morse.refreshStoryPublication(accountUid); state = await waitFor(idle, 10000, waiting) }
-  if (state.status !== 'ready') throw new Error(state.message || waiting)
+  if (state.status !== 'ready') throw new OwnWords(state.message || waiting)
   const previous = state.pending
   if (previous?.state === 'submitted') {
     offerRecovery(`story-photo:${previous.id}`, async () => {

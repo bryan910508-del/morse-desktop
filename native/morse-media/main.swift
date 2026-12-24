@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
@@ -60,6 +61,20 @@ func uprightSize(_ track: AVAssetTrack) async throws -> CGSize {
     return CGSize(width: abs(size.width), height: abs(size.height))
 }
 
+// #563, as iOS (MorseVideoExportMetadata.swift): the file sent says nothing of how the picked one was made — not where, not
+// when, not with which device. An export carries its source's metadata over (measured on this helper: the place as udta/loci and
+// the capture time). forSharing() takes the place out, a timed one beside the picture too, but keeps the capture time; a
+// session given metadata of its own writes that instead (an empty list counts as none given), so it gets one neutral line.
+func leaveOutCaptureMetadata(_ session: AVAssetExportSession) {
+    session.metadataItemFilter = .forSharing()
+    let software = AVMutableMetadataItem()
+    software.identifier = .quickTimeMetadataSoftware
+    software.dataType = kCMMetadataBaseDataType_UTF8 as String
+    software.value = "Morse" as NSString
+    software.extendedLanguageTag = "und"
+    session.metadata = [software]
+}
+
 // Editor::VideoEditor's from/till: with `start` and `end` only that part of the picked file is exported. With an
 // `overlay` picture (iOS MorseVideoMarkupExporter), the drawing is laid over every frame of that part at the upright
 // video size through AVVideoCompositionCoreAnimationTool, the sound kept.
@@ -83,6 +98,7 @@ func compressVideo(input: URL, output: URL, preset: String, maxSeconds: Double, 
         session = made
     }
     session.shouldOptimizeForNetworkUse = true
+    leaveOutCaptureMetadata(session)
     try? FileManager.default.removeItem(at: output)
     do { try await session.export(to: output, as: .mp4) } catch { try? FileManager.default.removeItem(at: output); return ["status": "failed"] }
     let result = AVURLAsset(url: output)
@@ -165,7 +181,10 @@ func cropGIF(_ data: Data, rect: CGRect, side: Int) throws -> Data {
 }
 
 // The same for an MP4: the picture turned upright, cut to the square and drawn at the sticker size, without sound.
-func cropVideo(_ data: Data, rect: CGRect, side: Int, start: Double, seconds: Double) async throws -> Data {
+// backlog #368: written as Telegram's editor makes a sticker — at most `fps` frames a second (30, MediaEditorValues.swift:1991-1996)
+// at an average of `bitrate` (240 kbps, MediaEditorVideoFFMpegWriter.swift:49), H.264 in an MP4 — not the highest-quality
+// preset, which gave 2–3 Mbps stickers (contracts/sticker-encode-limits-368.md).
+func cropVideo(_ data: Data, rect: CGRect, side: Int, start: Double, seconds: Double, fps: Int, bitrate: Int) async throws -> Data {
     let folder = FileManager.default.temporaryDirectory
     let input = folder.appendingPathComponent("morse-sticker-\(UUID().uuidString).mp4"), output = folder.appendingPathComponent("morse-sticker-\(UUID().uuidString).mp4")
     try data.write(to: input, options: [.atomic])
@@ -190,12 +209,40 @@ func cropVideo(_ data: Data, rect: CGRect, side: Int, start: Double, seconds: Do
     instruction.layerInstructions = [layer]
     let videoComposition = AVMutableVideoComposition()
     videoComposition.renderSize = CGSize(width: side, height: side)
-    videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(min(60, max(1, rate.isFinite && rate > 0 ? rate.rounded() : 30))))
+    let frames = min(fps, max(1, rate.isFinite && rate > 0 ? Int(rate.rounded()) : fps))
+    videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(frames))
     videoComposition.instructions = [instruction]
-    guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else { throw HelperFailure.failed }
-    session.videoComposition = videoComposition
-    session.shouldOptimizeForNetworkUse = true
-    try await session.export(to: output, as: .mp4)
+    let reader = try AVAssetReader(asset: composition)
+    let pictures = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+    pictures.videoComposition = videoComposition
+    pictures.alwaysCopiesSampleData = false
+    guard reader.canAdd(pictures) else { throw HelperFailure.failed }
+    reader.add(pictures)
+    let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+    writer.shouldOptimizeForNetworkUse = true
+    let encoded = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: side, AVVideoHeightKey: side,
+        AVVideoCompressionPropertiesKey: [
+            AVVideoAverageBitRateKey: bitrate, AVVideoExpectedSourceFrameRateKey: frames, AVVideoMaxKeyFrameIntervalKey: frames,
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel, AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
+        ] as [String: Any],
+    ])
+    encoded.expectsMediaDataInRealTime = false
+    guard writer.canAdd(encoded) else { throw HelperFailure.failed }
+    writer.add(encoded)
+    guard reader.startReading(), writer.startWriting() else { reader.cancelReading(); writer.cancelWriting(); throw HelperFailure.failed }
+    writer.startSession(atSourceTime: .zero)
+    let copied: Bool = await withCheckedContinuation { finished in
+        encoded.requestMediaDataWhenReady(on: DispatchQueue(label: "morse.sticker.encode")) {
+            while encoded.isReadyForMoreMediaData {
+                guard let sample = pictures.copyNextSampleBuffer() else { encoded.markAsFinished(); finished.resume(returning: reader.status == .completed); return }
+                if !encoded.append(sample) { reader.cancelReading(); encoded.markAsFinished(); finished.resume(returning: false); return }
+            }
+        }
+    }
+    guard copied else { writer.cancelWriting(); throw HelperFailure.failed }
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in writer.finishWriting { done.resume() } }
+    guard writer.status == .completed else { throw HelperFailure.failed }
     return try Data(contentsOf: output)
 }
 
@@ -271,6 +318,11 @@ struct MorseMedia {
                     await output.send(["id": id, "status": "ok", "locales": locales, "region": Locale.current.region?.identifier ?? ""])
                     continue
                 }
+                // #466: the clipboard's own count of its changes; nothing on it is read.
+                if op == "clipboard-count" {
+                    await output.send(["id": id, "status": "ok", "count": NSPasteboard.general.changeCount])
+                    continue
+                }
                 guard op == "compress-video" || (!data.isEmpty && data.count <= 20 * 1024 * 1024) else { continue }
                 Task {
                     if op == "compress-video" {
@@ -284,8 +336,9 @@ struct MorseMedia {
                     } else if op == "crop-gif" || op == "crop-mp4" {
                         let rect = CGRect(x: request["x"] as? Double ?? 0, y: request["y"] as? Double ?? 0, width: request["size"] as? Double ?? 0, height: request["size"] as? Double ?? 0)
                         let side = min(1024, max(64, request["side"] as? Int ?? 512))
+                        let fps = min(60, max(1, request["fps"] as? Int ?? 30)), bitrate = min(4_000_000, max(64_000, request["bitrate"] as? Int ?? 240_000))
                         do {
-                            let cropped = op == "crop-gif" ? try cropGIF(data, rect: rect, side: side) : try await cropVideo(data, rect: rect, side: side, start: request["start"] as? Double ?? 0, seconds: request["seconds"] as? Double ?? 0)
+                            let cropped = op == "crop-gif" ? try cropGIF(data, rect: rect, side: side) : try await cropVideo(data, rect: rect, side: side, start: request["start"] as? Double ?? 0, seconds: request["seconds"] as? Double ?? 0, fps: fps, bitrate: bitrate)
                             await output.send(["id": id, "status": "ok", "data": cropped.base64EncodedString()])
                         } catch { await output.send(["id": id, "status": "failed"]) }
                     } else if op == "cutout" {

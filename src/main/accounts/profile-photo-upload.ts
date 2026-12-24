@@ -1,3 +1,4 @@
+import { ownText } from '../../shared/own-words'
 import { createHash, randomUUID } from 'node:crypto'
 import { maxProfilePhotoHistory, profilePhotoBytes, type ProfilePhotoHistoryAction, type ProfilePhotoUploadAction, type ProfilePhotoUploadSnapshot } from '../../shared/profile-photo-upload'
 import { backgroundPhotoId } from '../../shared/chat-background'
@@ -7,6 +8,7 @@ import type { ReadCredentials } from '../network/firestore-rpc'
 import { ProfileDisplayWriteFailure } from '../network/profile-display-write'
 import { tr } from '../../shared/i18n'
 import { foreignError } from '../platform/foreign-error'
+import { lineCut, UploadLine } from '../network/upload-again'
 
 interface Owner {
   validate(version?: string): void
@@ -22,6 +24,8 @@ export class ProfilePhotoUpload {
   private closed = false
   private job: Promise<void> | null = null
   private abort: AbortController | null = null
+  // Its upload goes on over a cut line, another chat being opened, and the message line going (#465).
+  private readonly line = new UploadLine()
   private token: string = randomUUID()
   private message = ''
   private progress = 0
@@ -105,15 +109,15 @@ export class ProfilePhotoUpload {
         } else if (request.action === 'upload') {
           if (photo.stage !== 'upload') throw new Error(tr('업로드 가능한 사진 대기 작업이 아닙니다.'))
           this.progress = 0
-          const url = await uploadProfilePhoto(this.auth, this.uid, photo, signal, async session => {
-            await this.change({ kind: 'profile-upload-state', id: photo.id, from: 'upload', stage: 'upload', session }, validate)
-          }, progress => { this.progress = progress; this.owner.changed() }, validate)
+          const url = await this.line.run(signal, validate, (part, allowed) => uploadProfilePhoto(this.auth, this.uid, photo, part, async session => {
+            await this.change({ kind: 'profile-upload-state', id: photo.id, from: 'upload', stage: 'upload', session }, allowed); photo.session = session
+          }, progress => { this.progress = progress; this.owner.changed() }, allowed))
           await this.change({ kind: 'profile-upload-state', id: photo.id, from: 'upload', stage: 'ready', url }, validate)
           this.message = tr('업로드를 확인했습니다. 현재 프로필에 사진 적용을 선택해 주세요.')
         } else {
           if (photo.stage !== 'ready' || !photo.url) throw new Error(tr('사진 적용 결과 확인 또는 업로드를 먼저 마쳐 주세요.'))
           this.owner.validate(request.version)
-          const confirmed = await uploadProfilePhoto(this.auth, this.uid, photo, signal, async () => { throw new Error(tr('업로드했던 사진이 없습니다.')) }, () => {}, validate)
+          const confirmed = await this.line.run(signal, validate, (part, allowed) => uploadProfilePhoto(this.auth, this.uid, photo, part, async () => { throw new Error(tr('업로드했던 사진이 없습니다.')) }, () => {}, allowed))
           if (confirmed !== photo.url) throw new Error(tr('사진 URL이 변경되었습니다. 대기 작업을 정리한 뒤 다시 선택해 주세요.'))
           try {
             await this.owner.apply(photo.id, photo.url, request.version, signal, async () => {
@@ -133,7 +137,7 @@ export class ProfilePhotoUpload {
           this.owner.completed()
         }
       } finally { photo.bytes.fill(0); if (this.abort === controller) this.abort = null }
-    })
+    }, request.action === 'upload')
   }
   private async change(command: ProfileUploadCommand, validate?: () => void): Promise<void> {
     let validationRejected = false
@@ -142,19 +146,20 @@ export class ProfilePhotoUpload {
     catch (error) { if (!validationRejected) this.failed = true; throw error }
   }
   private async discard(id: string): Promise<void> { await this.change({ kind: 'profile-upload-discard', id }) }
-  private async run(work: () => Promise<void>): Promise<void> {
+  // uploading: the work is the upload, and what it says when its time is over is the upload's (review 11-21 23:0x #3).
+  private async run(work: () => Promise<void>, uploading = false): Promise<void> {
     if (this.closed || this.job) throw new Error(tr('진행 중인 사진 작업을 먼저 마쳐 주세요.'))
     const task = Promise.resolve().then(work)
     this.job = task; this.message = ''; this.owner.changed()
     try { await task }
     // Review 11-21 21:4x #1: a dropped line, a timeout or a stop says the upload stopped, as a part refused does (…-upload-api.ts).
     catch (error) {
-      const failure = foreignError(error) ? new Error(tr('사진 업로드가 중단되었습니다. 업로드 계속을 선택하면 서버 위치부터 확인합니다.')) : error instanceof Error ? error : new Error(tr('사진 작업을 완료하지 못했습니다.'))
+      const failure = foreignError(error) || lineCut(error) ? new Error(uploading ? tr('사진 업로드가 중단되었습니다. 연결을 확인한 뒤 다시 시도해 주세요.') : tr('사진 작업을 완료하지 못했습니다.')) : error instanceof Error && ownText(error) !== null ? error : new Error(tr('사진 작업을 완료하지 못했습니다.'))
       this.message = failure.message; throw failure
     }
     finally { if (this.job === task) this.job = null; this.owner.changed() }
   }
-  pause(): void { this.abort?.abort(); this.token = randomUUID() }
+  pause(): void { if (!this.line.cut()) this.abort?.abort(); this.token = randomUUID() }
   response(token: string, request: Request): Response {
     return this.photoResponse(token, request, this.record?.bytes)
   }
@@ -173,5 +178,5 @@ export class ProfilePhotoUpload {
       } })
     } catch { return new Response(null, { status: 403 }) }
   }
-  async close(): Promise<void> { this.closed = true; this.pause(); await this.job?.catch(() => {}); this.replace({ pending: null, history: [] }) }
+  async close(): Promise<void> { this.closed = true; this.abort?.abort(); this.pause(); await this.job?.catch(() => {}); this.replace({ pending: null, history: [] }) }
 }

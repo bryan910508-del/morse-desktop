@@ -60,15 +60,12 @@ test('CP-4 Settings › Chat settings: the strip then the mode, where the four m
 })
 
 // User 12-06 22:4x «매우 마음에 든다» — the picker as decided (contracts/chat-themes-decisions.md 22:2x · 22:4x): a preview
-// above, the strip with each card half light and half dark, «지금 모습» under «클래식» (theme.caption.classic), the modes.
-test('CP-5 the decided picker: a preview above the strip, each card half light and half dark, «지금 모습» under «클래식»', () => {
+// above, the strip with each card half light and half dark, the modes (#491 took «지금 모습» away).
+test('CP-5 the decided picker: a preview above the strip, each card half light and half dark', () => {
   const picker = readFileSync('src/renderer/src/settings/chat-theme-picker.tsx', 'utf8'), css = readFileSync('src/renderer/src/styles/info.css', 'utf8')
   assert.match(picker, /<div className="chat-theme-preview"/)
   assert.match(picker, /backgroundImage: `url\(\/themes\/\$\{id\}-light-thumb\.webp\), url\(\/themes\/\$\{id\}-dark-thumb\.webp\)`/)
   assert.match(css, /\.chat-theme-thumb \{[^}]*background-size: 50% 100%, 50% 100%[^}]*background-position: left, right/)
-  assert.match(picker, /\{id === 'classic' && <span className="chat-theme-caption">\{tr\('지금 모습'\)\}<\/span>\}/)
-  const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')), ru = JSON.parse(readFileSync('src/shared/i18n/ru.json', 'utf8'))
-  assert.equal(en['지금 모습'], 'Current look'); assert.equal(ru['지금 모습'], 'Текущая')
 })
 
 // «클래식» stays as it is but for the fixes told to the user (decisions 22:2x): the small text (#240 — light #636E7D ·

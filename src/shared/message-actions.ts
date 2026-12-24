@@ -1,10 +1,13 @@
 import { identifier, object, outgoingText } from './validation'
 import { tr } from './i18n'
 import { maxPollOptions } from './poll-draft'
+import { maxMessageContent } from './message-content'
 
 export type MessageActionKind = 'edit' | 'delete' | 'reaction' | 'poll-vote'
 // users: who reacted (Telegram's WhoReacted, iOS MorseReactionPeer), up to 50, the viewer first.
-export interface ReactionSummary { emoji: string; count: number; selected: boolean; users?: { uid: string; name: string }[] }
+// channel: this person speaks here as a channel (an inquiry room's operator, to the one who asked) — its name, picture and page.
+export interface ReactionPerson { uid: string; name: string; channel?: { id: string; photo: string | null } }
+export interface ReactionSummary { emoji: string; count: number; selected: boolean; users?: ReactionPerson[] }
 export interface MessageActionRequest {
   id: string
   messageId: string
@@ -14,10 +17,14 @@ export interface MessageActionRequest {
   reactions?: string[]
   // Which options this account is choosing. An empty list takes the vote back, as the server reads it.
   options?: number[]
+  // #456: the content of the message as the person saw it (message-content.ts); the queue keeps its digest.
+  seen?: string
 }
 export interface MessageActionItem {
   id: string; messageId: string; kind: MessageActionKind; preview: string
   state: 'queued' | 'uncertain' | 'failed'; reason: string; busy: boolean
+  // Refused because the message is no longer what the person saw: an edit opens again on what is there now.
+  changed?: true
 }
 export interface MessageActionsSnapshot { revision: number; ready: boolean; message: string; items: MessageActionItem[] }
 export function reactionSelection(raw: unknown): string[] {
@@ -34,8 +41,10 @@ export function pollVoteSelection(raw: unknown): number[] {
 export function actionRequest(raw: unknown): MessageActionRequest {
   const value = object(raw)
   if (!['edit', 'delete', 'reaction', 'poll-vote'].includes(String(value.kind)) || typeof value.version !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(value.version)) throw new Error(tr('메시지를 다시 선택해 주세요.'))
+  if (value.seen !== undefined && (typeof value.seen !== 'string' || value.seen.length > maxMessageContent)) throw new Error(tr('메시지를 다시 선택해 주세요.'))
   return { id: identifier(value.id), messageId: identifier(value.messageId), version: value.version, kind: value.kind as MessageActionKind,
     ...(value.kind === 'edit' ? { text: outgoingText(value.text) } : {}),
     ...(value.kind === 'reaction' ? { reactions: reactionSelection(value.reactions) } : {}),
-    ...(value.kind === 'poll-vote' ? { options: pollVoteSelection(value.options) } : {}) }
+    ...(value.kind === 'poll-vote' ? { options: pollVoteSelection(value.options) } : {}),
+    ...(value.seen !== undefined ? { seen: value.seen as string } : {}) }
 }

@@ -53,7 +53,7 @@ test('②-a the waits after wrong passcodes are iOS\'s: every fifth, 1 → 5 →
 
 test('②-b the wrong tries outlive a restart', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'morse-lock-'))
-  const realNow = Date.now
+  const realNow = Date.now, realSteady = performance.now.bind(performance)
   try {
     const first = new lockModule.AppLock(dir)
     await first.create('1234', false); first.lock()
@@ -63,12 +63,13 @@ test('②-b the wrong tries outlive a restart', async () => {
     const again = new lockModule.AppLock(dir)
     await again.load()
     assert.equal(await again.unlock('1234'), 'flood', 'started again: still waiting')
-    Date.now = () => realNow() + 61_000
+    // 12-01 12:3x: in a run the wait is the steady clock's (b0121-passcode-steady-clock.test.ts), so both move on.
+    Date.now = () => realNow() + 61_000; performance.now = () => realSteady() + 61_000
     assert.equal(await again.unlock('1234'), 'correct')
     const third = new lockModule.AppLock(dir)
     await third.load()
     assert.equal(await third.unlock('0000'), 'wrong', 'a right passcode starts the count again')
-  } finally { Date.now = realNow; rmSync(dir, { recursive: true, force: true }) }
+  } finally { Date.now = realNow; performance.now = realSteady; rmSync(dir, { recursive: true, force: true }) }
 })
 
 test('②-c the lock\'s note says the passcode also wraps the data key', () => {

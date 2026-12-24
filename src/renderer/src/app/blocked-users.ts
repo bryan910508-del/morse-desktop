@@ -1,6 +1,17 @@
 import { useSyncExternalStore } from 'react'
 import type { BlockTarget, BlockedUser } from '../../../shared/account-tools'
 import { trackWrite } from './drafts'
+import { desktop, useDesktop } from './store'
+
+// Self-review 11-20 18:4x: the people this account blocked as main listens to them (contacts snapshot) — what the field,
+// the drop and the share box decide by. null: not read yet. The list above is the settings screen's, with names.
+const blockedOf = (snapshot: typeof desktop.value, accountUid: string): string[] | null =>
+  snapshot?.activeAccountUid === accountUid ? snapshot.contacts?.blocked ?? null : null
+export function useBlockedUids(accountUid: string): string[] | null {
+  return useDesktop(snapshot => blockedOf(snapshot, accountUid))
+}
+// At the moment a press is handled, not the render the menu was opened in.
+export function blockedUidsNow(accountUid: string): string[] | null { return blockedOf(desktop.value, accountUid) }
 
 // users/{uid}/blocked as last read for the signed-in account.
 let state: { accountUid: string; users: BlockedUser[] } | null = null

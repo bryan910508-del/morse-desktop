@@ -31,7 +31,12 @@ test('off unless one says true', () => {
 })
 
 test('the server\'s names', () => {
-  assert.deepEqual(featureSwitches, { qr_login: 'qrLogin', two_step: 'twoStep', system_notices: 'systemNotices', sticker_reference_send: 'stickerReferenceSend', server_translation: 'serverTranslation' })
+  assert.deepEqual(featureSwitches, { qr_login: 'qrLogin', two_step: 'twoStep', system_notices: 'systemNotices', sticker_reference_send: 'stickerReferenceSend', server_translation: 'serverTranslation',
+    forward_media_share: 'forwardMediaShare',
+    // Backlog #37 ①-가: the server's table names it so (morse-feature-switch.js:22 @d0d3ed17).
+    channel_forward_media: 'channelForwardMedia', channel_invite_approval: 'channelInviteApproval',
+    // #181 (contracts/chat-media-token.md 끝 덧): the server's name for gs:// chat objects.
+    chat_media_gs_send: 'chatMediaGsSend' })
   assert.equal(featureAccessPath('u1'), 'users/u1/featureAccess/state')
 })
 

@@ -21,9 +21,11 @@ function api(): FirebaseAuthenticationAPI {
     platform: process.platform === 'win32' ? 'Windows' : 'macOS', proof: { getProof: async () => ({ token: 'proof', appId, expiresAt: Date.now() + 3600000 }) } }
   return new FirebaseAuthenticationAPI(configuration)
 }
+// P3 (review 11-28 13:0x 2): one expiry for the file, so two tokens made a second apart are still the same token.
+const tokenExpiry = Math.floor(Date.now() / 1000) + 3600
 function idToken(uid: string): string {
   const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url')
-  return `${part({ alg: 'none' })}.${part({ sub: uid, aud: 'talky-a38c3', iss: 'https://securetoken.google.com/talky-a38c3', auth_time: 1700000000, exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`
+  return `${part({ alg: 'none' })}.${part({ sub: uid, aud: 'talky-a38c3', iss: 'https://securetoken.google.com/talky-a38c3', auth_time: 1700000000, exp: tokenExpiry })}.sig`
 }
 interface Sent { url: string; headers: Record<string, string>; body: Record<string, unknown> }
 function serve(answers: Array<[number, object]>): Sent[] {
@@ -54,7 +56,7 @@ test('a refused Apple token and the server answers of completeTalkyProfile becom
   serve([[400, { error: { code: 400, message: 'INVALID_IDP_RESPONSE : nonce', status: 'INVALID_ARGUMENT' } }]])
   await assert.rejects(api().signInWithIdp({ provider: 'apple.com', idToken: 'a.b.c', rawNonce: 'raw' }, new AbortController().signal),
     (error: unknown) => error instanceof AuthenticationFailure && error.code === 'apple')
-  const input = { userId: 'abcdefgh', backupCode: 'CODE-AAAA-BBBB-CCCC', publicKey: 'key', deviceVendorId: '00000000-0000-4000-8000-000000000000' }
+  const input = { userId: 'abcdefgh', displayName: 'abcdefgh', backupCode: 'CODE-AAAA-BBBB-CCCC', publicKey: 'key', deviceVendorId: '00000000-0000-4000-8000-000000000000' }
   const sent = serve([[400, { error: { message: 'stale_apple_auth_identity', status: 'FAILED_PRECONDITION', details: { morseCode: 'stale_apple_auth_identity' } } }]])
   await assert.rejects(api().completeProfile(input, idToken('appleUid'), new AbortController().signal),
     (error: unknown) => error instanceof AuthenticationFailure && error.code === 'stale-identity')

@@ -75,7 +75,7 @@ test('a channel\'s pictures: «채널» off asks nothing (the picture stays its 
     off.setWanted(['ch1/post1/0'])
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.deepEqual(asked, [], 'nothing asked of the server')
-    assert.equal(off.snapshot('ch1/post1/0')?.status, 'idle', 'its placeholder, not an error')
+    assert.equal(off.snapshot('ch1/post1/0')?.status, 'held', 'its placeholder under an arrow (#616), not an error')
     off.close()
     channel = 1 << 20
     const limited = new ChannelPostPictures(auth, () => ({ path, video: false, postId: 'post1' }), () => {}, '__channel-post-picture')

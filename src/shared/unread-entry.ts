@@ -1,4 +1,4 @@
-import { wholeMilliseconds, type ChatMessage } from './model'
+import { compareTop, wholeMilliseconds, type ChatMessage, type DialogSummary } from './model'
 import { readCovers, readCursor, type PostReadMark, type ReadCursor } from './read-receipts'
 
 // F-MB-003: where a room with unread messages opens — tdesktop's ShowAtUnreadMsgId. The first unread message goes to the
@@ -34,7 +34,7 @@ export function postCovered(message: ChatMessage, mark: PostReadMark | null | un
 }
 
 export function unreadEntry(page: { messages: ChatMessage[]; hasMore: boolean }, unreadCount: number, cursor: ReadCursor | null | undefined, self: string,
-  postMark?: PostReadMark | null): UnreadEntry {
+  postMark?: PostReadMark | null, row?: Pick<DialogSummary, 'top' | 'topMessageId'> | null): UnreadEntry {
   if (!page.messages.length) return { kind: 'bottom' }
   if (cursor) {
     // B610-D: with a read position the messages decide, not the count. The list's count is bumped by the server after
@@ -46,7 +46,13 @@ export function unreadEntry(page: { messages: ChatMessage[]; hasMore: boolean },
     if (!reaches) return unreadCount > 0 || first ? { kind: 'around' } : { kind: 'bottom' }
     return first ? { kind: 'message', id: first.id } : { kind: 'bottom' }
   }
-  if (!(unreadCount > 0)) return { kind: 'bottom' }
+  if (!(unreadCount > 0)) {
+    // #408: 0 speaks of the row's newest line and what is before it (one room document); what the page holds after that line
+    // came since and is unread — tdesktop adds one to the count with each message it adds (History::newItemAdded,
+    // history.cpp:1719-1727). A row that is up to date has nothing after it: all read, or a talk from before one was added.
+    const since = row ? page.messages.find(message => compareTop(row, message.position) < 0 && unreadCandidate(message, null, self, postMark)) : undefined
+    return since ? { kind: 'message', id: since.id } : { kind: 'bottom' }
+  }
   // No read position: within the page the count picks the message — counted over the messages the server counts
   // (B604 덧 #2, iOS firstUnreadIdWithoutReadPosition), not over my own or service lines it does not count. B602: more
   // unread than the page holds used to open at the bottom; the first unread is read from before the room's first

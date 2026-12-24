@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Reac
 import { Pause, Pencil, Play, Redo2, Undo2 } from 'lucide-react'
 import { controller } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
+import { letterKey } from '../../../shared/shortcuts'
 import { duration as formatDuration, errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
 import type { VideoSendPreset } from '../../../shared/photo-quality'
@@ -235,7 +236,7 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
   return <div className="video-editor" role="dialog" aria-modal="true" aria-label={tr('동영상 편집')} tabIndex={-1}
     onKeyDown={event => {
       if (event.key === ' ' && event.target === event.currentTarget) { event.preventDefault(); toggle() }
-      if (drawing && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); if (event.shiftKey) redoStroke(); else undoStroke() }
+      if (drawing && (event.metaKey || event.ctrlKey) && letterKey(event, 'z')) { event.preventDefault(); if (event.shiftKey) redoStroke(); else undoStroke() }
     }}>
     <div ref={stage} className="video-editor-stage" onClick={toggle}>
       <video ref={video} src={source} playsInline preload="auto" />

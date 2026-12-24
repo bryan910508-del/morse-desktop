@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { useSurface } from '../media/viewer-surface'
 import { X } from 'lucide-react'
 import { controller, useUi } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
@@ -6,7 +8,7 @@ import { tr } from '../../../shared/i18n'
 
 const focusable = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
-function LayerFrame({ top, dismissible, onDismiss, children }: { top: boolean; dismissible: boolean; onDismiss(): void; children: ReactNode }) {
+function LayerFrame({ top, dismissible, keepOnOutsideClick, onDismiss, children }: { top: boolean; dismissible: boolean; keepOnOutsideClick?: boolean; onDismiss(): void; children: ReactNode }) {
   const frame = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -26,7 +28,7 @@ function LayerFrame({ top, dismissible, onDismiss, children }: { top: boolean; d
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
   }
   return <div ref={frame} className="layer" inert={!top} onKeyDown={trap}
-    onMouseDown={event => { if (top && dismissible && event.target === event.currentTarget) onDismiss() }}>{children}</div>
+    onMouseDown={event => { if (top && dismissible && !keepOnOutsideClick && event.target === event.currentTarget) onDismiss() }}>{children}</div>
 }
 
 // Ui::LayerManager: boxes stack above the window; Esc closes the top one.
@@ -37,25 +39,27 @@ export function LayerHost() {
     if (command === 'back') controller.closeTopLayer()
     return true
   })
-  return <>{layers.map((layer, index) => <LayerFrame key={layer.id} top={index === layers.length - 1} dismissible={layer.dismissible} onDismiss={() => controller.closeLayer(layer.id)}>
+  return <>{layers.map((layer, index) => <LayerFrame key={layer.id} top={index === layers.length - 1} dismissible={layer.dismissible} keepOnOutsideClick={layer.keepOnOutsideClick} onDismiss={() => controller.closeLayer(layer.id)}>
     {layer.render(() => controller.closeLayer(layer.id))}
   </LayerFrame>)}</>
 }
 
-export function Box({ title, children, buttons, width = 380, onClose, className }: { title?: ReactNode; children?: ReactNode; buttons?: ReactNode; width?: number; onClose?(): void; className?: string }) {
+// actions: buttons in the title row before the close button (tdesktop GenericBox::addTopButton).
+export function Box({ title, children, buttons, width = 380, onClose, className, actions }: { title?: ReactNode; children?: ReactNode; buttons?: ReactNode; width?: number; onClose?(): void; className?: string; actions?: ReactNode }) {
   return <section className={`box${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" style={{ width }}>
-    {(title || onClose) && <header className="box-title">{title && <h2>{title}</h2>}{onClose && <button className="icon-button small" aria-label={tr('닫기')} onClick={onClose}><X size={18} /></button>}</header>}
+    {(title || onClose) && <header className="box-title">{title && <h2>{title}</h2>}{actions}{onClose && <button className="icon-button small" aria-label={tr('닫기')} onClick={onClose}><X size={18} /></button>}</header>}
     <div className="box-content">{children}</div>
     {buttons && <footer className="box-buttons">{buttons}</footer>}
   </section>
 }
 
 // Confirmation is reserved for destructive or irreversible actions.
-export function confirmBox(options: { title?: string; text: string; confirm?: string; cancel?: string; danger?: boolean }): Promise<boolean> {
+export function confirmBox(options: { title?: string; text: string; confirm?: string; cancel?: string; danger?: boolean; other?: { label: string; run(): void } }): Promise<boolean> {
   return new Promise(resolve => {
     let settled = false
     const settle = (value: boolean): void => { if (!settled) { settled = true; resolve(value) } }
     controller.showLayer(close => <Box title={options.title} width={360} buttons={<>
+      {options.other && <button className="button flat" onClick={() => { settle(false); close(); options.other!.run() }}>{options.other.label}</button>}
       <button className="button flat" onClick={() => { settle(false); close() }}>{options.cancel ?? tr('취소')}</button>
       <button className={`button flat${options.danger ? ' danger' : ''}`} data-autofocus onClick={() => { settle(true); close() }}>{options.confirm ?? tr('확인')}</button>
     </>}><p className="box-text">{options.text}</p></Box>, { onClose: () => settle(false) })
@@ -70,8 +74,8 @@ export function informBox(options: { title?: string; text: string }): void {
 
 export function ToastHost() {
   const toasts = useUi(state => state.toasts)
-  return <div className="toasts" aria-live="polite">{toasts.map(toast => <div key={toast.id} className={`toast ${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
+  return createPortal(<div className="toasts" aria-live="polite">{toasts.map(toast => <div key={toast.id} className={`toast ${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
     <span>{toast.text}</span>
     {toast.action && <button onClick={() => { toast.action!.run(); controller.dismissToast(toast.id) }}>{toast.action.label}</button>}
-  </div>)}</div>
+  </div>)}</div>, useSurface())
 }

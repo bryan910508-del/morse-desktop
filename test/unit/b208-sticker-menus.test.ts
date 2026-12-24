@@ -8,7 +8,7 @@ import type { StickerPack } from '../../src/shared/sticker-packs'
 // made offers what only its owner may do.
 const labels = (entries: MenuEntry[]) => entries.filter((entry): entry is MenuAction => Boolean(entry) && entry !== 'separator').map(entry => entry.label)
 const item = { id: 'a'.repeat(64), kind: 'png' as const, path: 'sticker_sets/s/x.png', emoji: '', bytes: 1 }
-const pack = (ownerUid: string): StickerPack => ({ id: 'set1', ownerUid, ownerName: '', title: 'P', items: [item] })
+const pack = (ownerUid: string): StickerPack => ({ id: 'set1', ownerUid, title: 'P', items: [item] })
 
 test('a favourite: send or take it out of the favourites', () => {
   assert.deepEqual(labels(favouriteStickerMenu('me', { id: 'b'.repeat(64), kind: 'png', size: 1, url: '' }, () => {})), ['보내기', '즐겨찾기에서 삭제'])

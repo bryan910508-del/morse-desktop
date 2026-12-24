@@ -13,8 +13,8 @@
 // pointer. With natural scrolling off both Qt's and the DOM's signs turn, so this stays the same as Telegram.
 //
 // The DOM has no scroll phases, and Chromium's gesture events mark scroll sequences, not the fingers lifting (Qt
-// ScrollEnd) or the momentum after (ScrollMomentum, :373-382): a pause in the wheel events (swipeIdleEndMs) ends the
-// swipe, or a fling where one is reported — the platform's limit, written down in the B58 design note.
+// ScrollEnd) or the momentum after (ScrollMomentum, :373-382). A Mac's are asked of AppKit (#293, scroll-phases.ts); where
+// nothing tells, a pause in the wheel events (swipeIdleEndMs) ends the swipe, or a fling where one is reported.
 export const swipeSlow = 0.2
 export const swipeThreshold = 50
 export const swipeBackSpeedRatio = 0.35

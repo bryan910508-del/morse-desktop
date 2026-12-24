@@ -7,11 +7,20 @@ export function keepBottomOnResize(box: ScrollBox, previousHeight: number, atBot
   if (atBottom && height < previousHeight) box.scrollTop = box.scrollHeight
   return height
 }
+// Review 19:5x (O2): a list is at its end only when nothing is left below it — tdesktop's `wasScrollTop >=
+// _scroll->scrollTopMax()` (history_widget.cpp:8661-8662 · :8763-8764), the one test its follow (:8712-8713 · :8771-8773),
+// a new message read at the bottom (:4659-4671) and the bar dropped on close (:4622) use. Qt scrolls by whole pixels;
+// Chromium's scrollTop can be fractional (zoom, HiDPI), so less than one pixel left is the end. The chat's and the inquiry
+// room's follow, their bottom reads (visible-read.ts B104, the room's B618) and the room's «end chosen» (R4 · R5) all ask
+// this. Only ↓ keeps its own 480 px (historyToDownShownAfter, chat_helpers.style:1213).
+export function atEnd(distance: number): boolean {
+  return distance < 1
+}
 // B184: only a window that reaches the newest message follows its bottom. One read down from a jump is at its
 // bottom only until the next page comes, and that page is added below with the view kept where it is — tdesktop's
 // loadMessagesDown adds rows and scrolls nowhere until the history is loadedAtBottom (history_widget.cpp:4990-5001).
 export function followsBottom(distance: number, newerAvailable: boolean): boolean {
-  return distance < 80 && !newerAvailable
+  return atEnd(distance) && !newerAvailable
 }
 // B307 (tdesktop HistoryWidget::updateListSize, history_widget.cpp:8661-8713): when the list changes with nothing asked
 // of the scroll — a message grows by a reaction shown at once, shrinks by one taken back — a history followed at its

@@ -152,9 +152,12 @@ test('at most ten; one item is picked as before', async () => {
 
 test('the box: a tile opens its editor, the round mark chooses, a mixed send goes message by message and stops at a refusal', () => {
   const box = readFileSync('src/renderer/src/boxes/send-files-box.tsx', 'utf8')
-  assert.match(box, /groups = draft\.kind === 'media' \? sendGroups\(going\)/)
-  assert.match(box, /await sender\.send\(at === 0 \? text : '', group, video, \{ hd: pick, first: at === 0 \}\)/)
-  assert.match(box, /itemIds: groups\.slice\(at\)\.flat\(\)/)
+  // Review 11-20 23:1x (D1): several files go message by message the same way (attach-multi-files.test.ts).
+  assert.match(box, /groups = draft\.kind === 'media' \|\| draft\.kind === 'file' \? sendGroups\(going\)/)
+  // Review 11:4x S3: «무음 전송» goes with every message of the selection.
+  // Contract attach-schedule (11-21): the same line now also carries the queue's kind and time (attach-schedule.test.ts).
+  assert.match(box, /how = \{ \.\.\.\(silent \? \{ silent: true as const \} : \{\}\),[\s\S]*await sender\.send\(words, group, video, \{ hd: pick, first: at === 0, \.\.\.how \}\)/)
+  assert.match(box, /const left = steps\.slice\(at\); [\s\S]*itemIds: left\.flatMap\(step => step\.group \?\? \[\]\)/) // #653
   assert.match(box, /className=\{`send-files-check/)
   assert.match(box, /showPhotoEditor\(item\.originalUrl \?\? urls\[item\.id\] \?\? item\.previewUrl!, photoEdits\[item\.id\] \?\? null/)
   assert.match(box, /if \(first\) await window\.morse\.pressAttachment/)

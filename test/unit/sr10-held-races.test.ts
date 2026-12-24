@@ -74,9 +74,9 @@ function rig(owner: (n: number) => boolean = n => n % 2 === 1) {
   const live = async () => { tails().at(-1)!.events.state('ready'); await settle() }
   type Shown = { entryWait?: true; entryEnd?: true; entryHeld?: string; entryFound?: { id: string; seq: number }; items: Array<{ id: string }>; newerAvailable: boolean }
   const value = () => inquiries.snapshot!.thread! as unknown as Shown
-  const state = () => (inquiries as unknown as { thread: { marking: boolean } }).thread
-  // A read sent is seen as `marking` (the call itself fails here, with no credentials); it is let go after.
-  const marks = () => { const now = state().marking; state().marking = false; return now }
+  const state = () => (inquiries as unknown as { thread: { sending: unknown } }).thread
+  // A read sent is seen as `sending` (the call itself fails here, with no credentials); it is let go after.
+  const marks = () => { const now = state().sending !== null; state().sending = null; return now }
   const hold = (only: (query: WireObject) => boolean = () => true) => { let release = () => {}; const open = new Promise<void>(resolve => { release = resolve }); gate = { open, release, only }; return () => { gate = null; release() } }
   return { hold, setFront: (on: boolean) => { front = on }, all, queries, inquiries, thread, tails, open, live, settle, value, marks, sent, fail: (error: Error | null) => { failing = error } }
 }

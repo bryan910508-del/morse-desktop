@@ -1,7 +1,8 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { positionMilliseconds, type MessagePosition } from '../../../shared/model'
-import { locale, tr } from '../../../shared/i18n'
+import { isKey, locale, tr } from '../../../shared/i18n'
+import { ownText, ownWordsName } from '../../../shared/own-words'
 
 const clock = new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit' })
 const weekday = new Intl.DateTimeFormat(locale(), { weekday: 'short' })
@@ -64,7 +65,12 @@ export function errorText(error: unknown, fallback: string): string {
   // Electron prefixes invoke errors with the IPC channel; keep the product message.
   // A silent error already told the user what happened (see offerRecovery).
   if (error instanceof Error && error.name === 'SilentError') return ''
-  // A message worded in Korean by a worker or the preload is shown in the app's language. Review 11-21 21:4x (A): the
-  // invoke's words carry the error's name too (TypeError, AbortError, AuthenticationFailure …), not only «Error»; it goes.
-  return error instanceof Error && error.message ? tr(error.message.replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]+: )?/u, '')) : fallback
+  if (!(error instanceof Error)) return fallback
+  // #476: only this app's own words are shown; anyone else's (fetch's, an abort's, Electron's, our own English for the
+  // log) is the caller's words. What comes from main says which it is by its name (main/platform/window-errors.ts).
+  const crossed = /^Error invoking remote method '[^']+': (?:([A-Za-z]+): )?/u.exec(error.message)
+  if (crossed) return crossed[1] === ownWordsName ? error.message.slice(crossed[0].length) || fallback : fallback
+  // A message worded in Korean by a worker or the preload is shown in the app's language; the bridge may put «Uncaught» before it.
+  const message = error.message.replace(/^Uncaught (?:[A-Za-z]+: )?/u, '')
+  return isKey(message) ? tr(message) : ownText(error) ?? fallback
 }

@@ -6,7 +6,7 @@ import { secretChatIdPattern } from '../../shared/chat-folders'
 // with kind «dialogPreference» (Android AccountDialogPreferenceSync, iOS MorseDialogMuteSync, which listens to
 // this same query). Telegram keeps peer notification settings on the account and each client follows
 // updateNotifySettings, so a chat muted on the phone is muted here too.
-export interface DialogPreference { chatId: string; muted: boolean; archived: boolean | null; operationId: string | null; version: string; muteUntil: number | null }
+export interface DialogPreference { chatId: string; muted: boolean; archived: boolean | null; operationId: string | null; version: string; muteUntil: number | null; silent: boolean }
 export const maxDialogPreferences = 5000
 // This device's own write that has not come back yet. Another device may overwrite it before it is seen,
 // so the wait ends after a while and the account document is followed again.
@@ -28,7 +28,9 @@ export function dialogPreferences(uid: string, rows: Iterable<FirestoreDocument>
     if (doc.name !== `${documents}/users/${uid}/settings/dialog_${chatId}`) continue
     const archived = f.isArchived?.booleanValue, muteUntil = muteUntilOf(f.muteUntil)
     result.set(chatId, { chatId, muted: muteUntil !== null ? muteUntil > nowSeconds : f.isMuted?.booleanValue === true, archived: typeof archived === 'boolean' ? archived : null,
-      operationId: typeof f.operationId?.stringValue === 'string' ? f.operationId.stringValue : null, version: documentVersion(doc), muteUntil })
+      operationId: typeof f.operationId?.stringValue === 'string' ? f.operationId.stringValue : null, version: documentVersion(doc), muteUntil,
+      // gaps-3 #10: the chat's own sound, "none" silent (iOS Sound.silent, Android Sound.NONE).
+      silent: f.sound?.stringValue === 'none' })
   }
   return result
 }
@@ -52,7 +54,7 @@ export class DialogPreferenceWatch {
   private expiry: (() => void) | null = null
 
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void,
-    private readonly apply: (chatId: string, patch: { muted: boolean; archived?: boolean }) => void, private readonly now = Date.now,
+    private readonly apply: (chatId: string, patch: { muted: boolean; until?: number; archived?: boolean; silent?: true }) => void, private readonly now = Date.now,
     private readonly timer: (run: () => void, ms: number) => () => void = (run, ms) => { const id = setTimeout(run, ms); return () => clearTimeout(id) },
     // backlog #255 (review 12-07 01:1x (a)): a secret chat's document an earlier version wrote is taken away, once.
     private readonly forget: (chatId: string) => void = () => {}) {}
@@ -86,6 +88,8 @@ export class DialogPreferenceWatch {
   // A change made here is already in the list; until the account document shows it, older snapshots
   // must not take it back.
   wrote(chatId: string, operationId: string): void { this.pending.set(chatId, { operationId, at: this.now() }) }
+  // #668: it goes again when the line is back; until then the account's document, older than this device's choice, does not take it back.
+  unsent(chatId: string, operationId: string): void { if (this.pending.get(chatId)?.operationId === operationId) this.pending.set(chatId, { operationId, at: Infinity }) }
   writeFailed(chatId: string, operationId: string): void { if (this.pending.get(chatId)?.operationId === operationId) this.pending.delete(chatId) }
 
   private receive(rows: Iterable<FirestoreDocument>): void {
@@ -110,12 +114,14 @@ export class DialogPreferenceWatch {
       if (seen?.version === preference.version) {
         // 0.241.55 delta-3 review: the same document, only time has passed — a timed mute that ended ends the mute alone
         // (tdesktop data_notify_settings.cpp:476-487 unmuteByFinished → history->setMuted). Its isArchived is not applied
-        // again: a local archive whose write failed stays this device's choice (session.ts syncDialogPreference).
-        if (seen.muted !== preference.muted) { seen.muted = preference.muted; this.apply(preference.chatId, { muted: preference.muted }) }
+        // again: a local archive whose write failed stays this device's choice (session.ts syncDialogPreference). Its sound off
+        // goes with it: the session takes a patch without silent as the sound on again (setSilent(chatId, patch.silent === true)).
+        if (seen.muted !== preference.muted) { seen.muted = preference.muted; this.apply(preference.chatId, { muted: preference.muted, ...(preference.silent ? { silent: true } : {}) }) }
         continue
       }
       this.applied.set(preference.chatId, { version: preference.version, muted: preference.muted })
-      this.apply(preference.chatId, { muted: preference.muted, ...(preference.archived === null ? {} : { archived: preference.archived }) })
+      const until = preference.muteUntil !== null && preference.muteUntil > nowSeconds && preference.muteUntil < 0x7fffffff ? preference.muteUntil : 0
+      this.apply(preference.chatId, { muted: preference.muted, ...(until ? { until } : {}), ...(preference.archived === null ? {} : { archived: preference.archived }), ...(preference.silent ? { silent: true } : {}) })
     }
     this.scheduleExpiry(preferences, nowSeconds)
   }

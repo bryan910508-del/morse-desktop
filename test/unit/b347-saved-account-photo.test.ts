@@ -73,7 +73,7 @@ test('B347-2 no photo kept, a wrong key, a missing account or a bad uid: letters
 
 test('B347-3 the accounts list takes a saved account\'s photo from its cache when it has no session, and the picture route answers it', () => {
   const main = readFileSync('src/main/index.ts', 'utf8')
-  assert.match(main, /const savedAccountPhotos = new SavedAccountPhotos\(join\(app\.getPath\('userData'\), 'accounts'\), \(\) => localKey\?\.ready \? localKey\.hex\(\) : null\)/)
+  assert.match(main, /const savedAccountPhotos = new SavedAccountPhotos\(join\(app\.getPath\('userData'\), 'accounts'\), \(\) => localKey\?\.ready \? localKey\.hex\(\) : null, \(\) => \{ void publish\(\) \}\)/)
   assert.match(main, /const hidden = Boolean\(session\) \|\| !appLock \|\| appLock\.locked\n\s+if \(hidden\) savedAccountPhotos\.drop\(state\.uid\)\n\s+const url = photo\?\.status === 'ready' \? photo\.url : hidden \? null : savedAccountPhotos\.url\(state\.uid\)/)
   assert.match(main, /for \(const session of accounts\.all\) holders\.push\(\(\) => session\.selfProfile\.photoResponse\(token, request\)\)\n\s+holders\.push\(\(\) => savedAccountPhotos\.response\(token, request\)\)/)
 })

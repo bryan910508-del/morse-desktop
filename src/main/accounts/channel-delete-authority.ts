@@ -15,4 +15,12 @@ export function channelDeleteRole(uid: string, channel: FirestoreDocument, admin
       mapField(admin.fields, 'permissions').canDeleteMessages?.booleanValue === true) return 'moderator'
   return authorId === uid ? 'author' : 'none'
 }
+// #100: whether this account pins in a channel's discussion — the channel's owner, or an admin of it with canPinMessages,
+// checked as channelDeleteRole checks its admin document (tdesktop data_peer.cpp:683-695, a channel's creator or right).
+export function channelPinsMessages(uid: string, channel: FirestoreDocument, admin: FirestoreDocument | undefined): boolean {
+  if (stringField(channel.fields, 'ownerId', 160) === uid) return true
+  return Boolean(admin && admin.name === `${channel.name}/admins/${uid}` && documentVersion(admin) &&
+    (admin.fields.userId === undefined || stringField(admin.fields, 'userId', 160) === uid) &&
+    mapField(admin.fields, 'permissions').canPinMessages?.booleanValue === true)
+}
 export const adminPath = (channelId: string, uid: string): string => `${documents}/channels/${channelId}/admins/${uid}`

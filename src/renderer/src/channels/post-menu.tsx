@@ -1,0 +1,30 @@
+import { EyeOff, Flag, LogOut } from 'lucide-react'
+import { tr } from '../../../shared/i18n'
+import { trackWrite } from '../app/drafts'
+import { errorText } from '../app/format'
+import { desktop } from '../app/store'
+import { controller, ui } from '../app/ui'
+import { showReportBox } from '../boxes/report-box'
+import { confirmBox } from '../ui/layers'
+import type { MenuEntry } from '../ui/popup-menu'
+import { hidePost } from './hide-post'
+import { channelPostMenuRows } from './post-menu-rows'
+
+// «채널 나가기» with its confirm box, from the channel's info and from a post's «구독 취소» (#451).
+export async function leaveChannel(accountUid: string, channelId: string, name: string): Promise<void> {
+  if (!await confirmBox({ title: tr('채널 나가기'), text: tr('{0} 채널 구독을 취소할까요?', [name]), confirm: tr('나가기', [], 'channel'), danger: true })) return
+  try {
+    const result = await trackWrite(window.morse.leaveChannel(accountUid, channelId))
+    if (result === 'done') { controller.toast(tr('채널에서 나갔습니다.')); if (ui().channelId === channelId) controller.closeChat() }
+    else controller.toast(tr('나가기 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.'))
+  } catch (reason) { controller.toast(errorText(reason, tr('채널에서 나가지 못했습니다.')), 'error') }
+}
+
+// #451 §3: the same rows wherever a post has its menu — the first list, the enlarged picture, the channel's screen, a channel's preview.
+export function postSafetyItems(accountUid: string, channel: { id: string; name: string }, post: { id: string; own?: boolean }): MenuEntry[] {
+  const item = desktop.value?.channels?.items.find(entry => entry.id === channel.id)
+  const rows = channelPostMenuRows({ own: post.own === true, owned: item?.owned === true, subscribed: item?.status === 'ready' && !item.owned })
+  return rows.map(row => row === 'hide' ? { label: tr('이 게시물 숨기기'), icon: <EyeOff size={18} />, onSelect: () => hidePost(accountUid, channel.id, post.id) }
+    : row === 'unsubscribe' ? { label: tr('구독 취소'), icon: <LogOut size={18} />, onSelect: () => { void leaveChannel(accountUid, channel.id, channel.name) } }
+      : { label: tr('신고'), icon: <Flag size={18} />, danger: true, onSelect: () => showReportBox(accountUid, { type: 'post', targetId: post.id, channelId: channel.id }, tr('신고')) })
+}

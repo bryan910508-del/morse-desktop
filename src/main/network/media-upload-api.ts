@@ -1,5 +1,5 @@
 import type { ReadCredentials } from './firestore-rpc'
-import { callMorseFunction, MorseCallableFailure } from './morse-callable'
+import { callMorseFunction, MorseCallableFailure, transientAnswers } from './morse-callable'
 import type { UploadDescriptor } from '../storage/upload-protocol'
 import { storageBucket } from '../media/media-document'
 import { object } from '../../shared/validation'
@@ -15,14 +15,16 @@ async function json(response: Response): Promise<Record<string, unknown>> {
   let size = 0
   try {
     while (true) {
-      const chunk = await reader.read()
+      // backlog #274: the connection cut off while the answer is read refuses nothing — the attachment waits with the clock and
+      // goes on when it is back, as one cut off at any other step does (outbox.ts waitingUpload).
+      const chunk = await reader.read().catch((): never => { throw new UploadFailure('upload-network') })
       if (chunk.done) break
       size += chunk.value.byteLength
       if (size > 2 * 1024 * 1024) throw new UploadFailure('upload-metadata')
       chunks.push(chunk.value)
     }
     return object(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-  } catch { throw new UploadFailure('upload-metadata') }
+  } catch (error) { throw error instanceof UploadFailure ? error : new UploadFailure('upload-metadata') }
   finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
 }
 function sessionURL(raw: string, upload: UploadDescriptor): string {
@@ -34,11 +36,16 @@ function sessionURL(raw: string, upload: UploadDescriptor): string {
   } catch { /* reject before supplying credentials */ }
   throw new UploadFailure('upload-metadata')
 }
-function confirmedURL(raw: Record<string, unknown>, upload: UploadDescriptor, uid: string): string {
+// Review 11-30 21:0x E (#10, contracts/chat-media-token.md §3): 'gs' names the object by its gs:// address, read by the
+// room's participants through Storage with their sign-in (storage.rules isChatParticipant) — no download token, which
+// anyone holding the link could read. Telegram has no portable file link (upload.getFile by a signed-in session).
+export type ChatMediaAddress = 'gs' | 'token'
+function confirmedURL(raw: Record<string, unknown>, upload: UploadDescriptor, uid: string, address: ChatMediaAddress): string {
   const metadata = object(raw.metadata ?? {})
   if (raw.bucket !== storageBucket || raw.name !== upload.path || Number(raw.size) !== upload.size ||
       raw.contentType !== upload.contentType || raw.md5Hash !== upload.md5 || metadata.ownerUid !== uid ||
       metadata.morseUploadId !== upload.id || metadata.morseSourceSHA256 !== upload.sha256 || typeof raw.generation !== 'string') throw new UploadFailure('upload-conflict')
+  if (address === 'gs') return `gs://${storageBucket}/${upload.path}`
   // Same downloadURL contract used by the existing iOS sender. Never mint a
   // token or weaken Storage rules when the server omits it.
   const token = typeof raw.downloadTokens === 'string' ? raw.downloadTokens.split(',')[0]?.trim() : ''
@@ -49,6 +56,8 @@ function confirmedURL(raw: Record<string, unknown>, upload: UploadDescriptor, ui
 // B185: a picture of up to this size goes in one request (the resumable protocol's last chunk may be any size); a larger
 // file keeps 1 MiB chunks, so its progress moves and a lost connection resumes near where it stopped.
 export const singleRequestBytes = 8 * 1024 * 1024
+// #465: a request has 65 s, so a picture that did not get through whole goes on in parts a slow line can carry (tdesktop kMaxUploadPartSize, 512 KB).
+export const resumedPartBytes = 512 * 1024
 // B185 A5: how long each step of one upload took, one line in connection-check.log — no path, chat or token.
 export function uploadTimingLine(steps: readonly [string, number][], size: number, requests: number): string {
   return `${steps.map(([name, ms]) => `${name}=${ms}`).join(' ')} total=${steps.reduce((sum, [, ms]) => sum + ms, 0)} kb=${Math.round(size / 1024)} req=${requests}`
@@ -68,7 +77,7 @@ export function prepareChatMediaRequest(chatId: string, uid: string, create?: { 
 }
 export async function uploadAttachment(auth: ReadCredentials, uid: string, upload: UploadDescriptor, bytes: Buffer,
   saveSession: (url: string) => Promise<void>, progress: (loaded: number) => void, ownerSignal: AbortSignal, wasConfirmed = false,
-  create?: { peerUid: string; autoDeleteSeconds?: number }): Promise<string> {
+  create?: { peerUid: string; autoDeleteSeconds?: number }, address: ChatMediaAddress = 'token'): Promise<string> {
   const signal = AbortSignal.any([ownerSignal, auth.signal])
   const steps: [string, number][] = []
   let mark = Date.now(), requests = 0
@@ -89,10 +98,11 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
     throw new UploadFailure('upload-network')
   }
   // prepareMorseChatMedia checks the room and this account before any byte goes up. One that never left or whose
-  // outcome is unknown is a network failure the queue resumes; an answer from the function is a refusal.
+  // outcome is unknown is a network failure the queue resumes, and so is an answer that only puts it off (#274: the proof had
+  // just expired, the server is busy — transientAnswers, B40); any other answer from the function is a refusal.
   let prepared: Record<string, unknown>
   try { prepared = await callMorseFunction(auth, 'prepareMorseChatMedia', prepareChatMediaRequest(upload.chatId, uid, create), signal, { limit: 2 * 1024 * 1024, refreshUnauthenticated: true }) }
-  catch (error) { throw new UploadFailure(error instanceof MorseCallableFailure && error.delivery === 'answered' ? 'upload-permission' : 'upload-network') }
+  catch (error) { throw new UploadFailure(error instanceof MorseCallableFailure && error.delivery === 'answered' && !transientAnswers.has(error.status) ? 'upload-permission' : 'upload-network') }
   if (prepared.ok !== true || prepared.chatId !== upload.chatId) throw new UploadFailure('upload-permission')
   lap('prepare')
   const objectURL = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(upload.path)}`
@@ -100,7 +110,7 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
     const response = await request(objectURL, { method: 'GET' })
     if (response.status === 404) { await response.body?.cancel(); return null }
     if (response.status !== 200) { await response.body?.cancel(); throw new UploadFailure('upload-network') }
-    return confirmedURL(await json(response), upload, uid)
+    return confirmedURL(await json(response), upload, uid, address)
   }
   // B185 A3: a send that has never started an upload session has put no byte up (the session is saved before the first
   // byte), so there is nothing to look for first; only a resumed one asks what is already there.
@@ -111,8 +121,7 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
     if (existing) { progress(upload.size); return existing }
     if (wasConfirmed) throw new UploadFailure('upload-conflict')
   }
-  let url = upload.session ? sessionURL(upload.session, upload) : ''
-  if (!url) {
+  const begin = async (): Promise<string> => {
     const start = await request(`https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o?name=${encodeURIComponent(upload.path)}`, {
       method: 'POST', headers: { 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
         'X-Goog-Upload-Header-Content-Length': String(upload.size), 'X-Goog-Upload-Header-Content-Type': upload.contentType, 'Content-Type': 'application/json; charset=utf-8' },
@@ -122,11 +131,13 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
     const raw = start.headers.get('X-Goog-Upload-URL')
     await start.body?.cancel()
     if (start.status !== 200 || start.headers.get('X-Goog-Upload-Status') !== 'active' || !raw) throw new UploadFailure('upload-network')
-    url = sessionURL(raw, upload)
+    const place = sessionURL(raw, upload)
     // No bytes are issued until the resumable identity is durably committed.
-    await saveSession(url)
+    await saveSession(place)
     lap('start')
+    return place
   }
+  let url = upload.session ? sessionURL(upload.session, upload) : await begin()
   signal.throwIfAborted()
   // A session just started has received nothing; only one saved by an earlier attempt is asked how far it got.
   let status: string | null = 'active', received: string | null = '0'
@@ -134,8 +145,11 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
     const query = await request(url, { method: 'POST', headers: { 'X-Goog-Upload-Command': 'query' } })
     status = query.headers.get('X-Goog-Upload-Status'); received = query.headers.get('X-Goog-Upload-Size-Received')
     await query.body?.cancel()
-    if (query.status === 404 || query.status === 410) throw new UploadFailure('upload-expired')
-    if (query.status !== 200 || !['active', 'final'].includes(status ?? '') || received === null || !/^\d+$/.test(received)) throw new UploadFailure('upload-network')
+    // #587: a place lives about a week. One that has ended is left for a new one, once, and the bytes — still in the queue —
+    // go up from the start (nothing is at the path: metadata() above).
+    const ended = query.status === 404 || query.status === 410
+    if (ended) { url = await begin(); status = 'active'; received = '0' }
+    else if (query.status !== 200 || !['active', 'final'].includes(status ?? '') || received === null || !/^\d+$/.test(received)) throw new UploadFailure('upload-network')
     lap('query')
   }
   let offset = Number(received)
@@ -145,7 +159,7 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
   // answer — what the iOS SDK reads too): checked as a separate read would be. Without it, the separate read.
   let confirmed: string | null = null
   if (status !== 'final') {
-    const chunk = bytes.length <= singleRequestBytes ? bytes.length : 1024 * 1024
+    const chunk = !fresh ? resumedPartBytes : bytes.length <= singleRequestBytes ? bytes.length : 1024 * 1024
     while (true) {
       signal.throwIfAborted()
       const end = Math.min(bytes.length, offset + chunk), final = end === bytes.length
@@ -156,7 +170,7 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
       if (part.status !== 200 || uploadStatus !== (final ? 'final' : 'active')) { await part.body?.cancel(); throw new UploadFailure('upload-network') }
       if (final) {
         // Anything short of a full match — no token, or a field this answer leaves out — is settled by the separate read.
-        try { confirmed = confirmedURL(await json(part), upload, uid) } catch { confirmed = null }
+        try { confirmed = confirmedURL(await json(part), upload, uid, address) } catch { confirmed = null }
       } else await part.body?.cancel()
       offset = end; progress(offset)
       if (final) break

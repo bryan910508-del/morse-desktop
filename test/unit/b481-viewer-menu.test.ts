@@ -28,5 +28,5 @@ test('#481 wired: the viewer opens it on a right-click, with the chat\'s own del
   assert.match(viewer, /onContextMenu=/)
   assert.match(viewer, /popupMenu\.open\(/)
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /showMediaViewer\([^\n]*removableMessage\(message\)/)
+  assert.match(widget, /showMediaViewer\([^\n]*\n\s+\{ removable: item => removableMessage\(item\), remove: item => \{ void removeMessages\(\[item\]\) \} \}\)/)
 })

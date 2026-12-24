@@ -11,6 +11,12 @@ import { reachability } from './reachability'
 // 4 s later, for as long as it takes, so a network that opens for a few seconds is caught (session_private.cpp:38 kOutageRetryInterval,
 // :1214-1216); a server that answered and turned the try away keeps the longer, doubling wait each of them had.
 export const outageRetryMs = 4000
+// What has registered — a listen that is current, a socket the server took — has held once it stayed so this long; one that went sooner is one
+// more failure in the same row, so a network that opens and closes at once is not knocked at every second (contracts/458 rule 3, 12-23).
+// Telegram counts from nothing only once real data came (MTTcpConnectionBehaviour.m connectionValidDataReceived), or 4 s after it did
+// (tgnet Connection.cpp:410).
+export const heldMs = 5000
+export const held = (since: number): boolean => since > 0 && Date.now() - since >= heldMs
 // A connection being made is given this long (session_private.cpp:37 kMaxConnectedTimeout).
 export const connectMs = 8000
 // A little scattered, never past the 4 s.

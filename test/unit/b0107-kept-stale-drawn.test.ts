@@ -74,3 +74,15 @@ test('#294 a kept page that ends with the room\'s newest message is not stale, t
   const first = room.published.at(-1) as Stale | undefined
   assert.equal(first?.status, 'ready'); assert.equal(first?.kept, true); assert.equal(first?.keptStale, undefined, 'nothing came while it was closed')
 })
+
+test('#294 a room left again before the listen answered keeps the page it was opened with, so the next opening is not an empty window', () => {
+  // Phase1 12-19: a room opened and left within the half second its listen took came back empty for as long as the next one took.
+  const room = opened(3, [1, 2, 3])
+  const again = room.history.keep()
+  assert.deepEqual(again?.documents.map(value => value.name), [3, 2, 1].map(index => doc(index).name))
+  assert.equal(again?.token as unknown, 'token', 'resumed from where that page stood')
+  const stale = opened(5, [1, 2, 3])
+  assert.equal(stale.history.keep()?.documents.length, 3, 'a page that lacks what came since, too')
+  const fresh = opened(3, [1, 2, 3]); fresh.events().snapshot(rows(1, 2)); fresh.events().resumeToken?.('later' as unknown as WatchResumeToken)
+  assert.deepEqual([fresh.history.keep()?.documents.length, fresh.history.keep()?.token as unknown], [2, 'later'], 'once answered, what the listen said')
+})

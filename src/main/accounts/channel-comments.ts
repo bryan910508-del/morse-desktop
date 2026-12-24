@@ -8,6 +8,7 @@ import { identifier } from '../../shared/validation'
 import type { FirestoreReader, ReadCredentials } from '../network/firestore-rpc'
 import { childId, documents, numberField, stringField, timestamp, type FirestoreDocument } from '../network/firestore-values'
 import type { PeoplePhotoResolver } from './channel-people-photos'
+import type { GroupPhotoImage } from '../../shared/group-photo'
 import { PeerProfiles } from './peer-profiles'
 import { tr } from '../../shared/i18n'
 import { recordHistoryStep } from '../platform/history-diagnostics'
@@ -43,8 +44,16 @@ export function decodeChannelComments(docs: Iterable<FirestoreDocument>, request
   items.sort((a, b) => a.position && b.position ? comparePosition(a.position, b.position) : a.position ? -1 : b.position ? 1 : a.id.localeCompare(b.id))
   return items
 }
-export function channelCommentReplyName(doc: FirestoreDocument | undefined, request: ChannelCommentsRequest, uid: string, parent: CommentReplyTarget): string {
+// #447 (contracts/447-owner-comments.md): a channel's owner is the channel on its posts — on a comment and in the list of
+// who liked one, to everyone and to the owner, before a saved contact's name — as in its discussion and inquiry rooms.
+export interface ChannelVoice { ownerId: string; name: string }
+export function channelVoiceOf(doc: FirestoreDocument | null | undefined): ChannelVoice | null {
+  const ownerId = doc ? stringField(doc.fields, 'ownerId', 160) : ''
+  return ownerId ? { ownerId, name: stringField(doc!.fields, 'name', 512).trim() || tr('채널') } : null
+}
+export function channelCommentReplyName(doc: FirestoreDocument | undefined, request: ChannelCommentsRequest, uid: string, parent: CommentReplyTarget, voice: ChannelVoice | null): string {
   if (!doc || channelPostRevision(doc) !== parent.revision || decode(doc, request, uid).parent !== 'none') throw new Error(tr('현재 목록에서 원댓글을 확인할 수 없습니다.'))
+  if (voice && stringField(doc.fields, 'authorId', 160) === voice.ownerId) return voice.name
   const name = doc.fields.authorName?.stringValue
   if (typeof name !== 'string' || !name.trim() || name.length > 512) throw new Error(tr('원댓글에 저장된 작성자 이름을 확인할 수 없습니다.'))
   return name
@@ -94,9 +103,28 @@ export class CommentAuthors {
   }
   clear(): void { this.profiles.clear() }
 }
+// A post's comments as they are shown: each author by CommentAuthors, the channel's owner as the channel.
+export function shownComments(items: readonly ChannelCommentItem[], authors: CommentAuthors, people: PeoplePhotoResolver | null, voice: ChannelVoice | null, picture: GroupPhotoImage | null): ChannelCommentItem[] {
+  const byId = new Map(items.map(item => [item.id, item]))
+  const name = (uid: string, written: string): string => uid === voice?.ownerId ? voice.name : authors.name(uid, written)
+  return items.map(item => {
+    const parent = item.parentId ? byId.get(item.parentId) : undefined, channel = item.authorId === voice?.ownerId
+    return { ...item, authorName: name(item.authorId, item.authorName), ...(channel ? { channel: true as const } : {}),
+      parentAuthorName: parent && item.parentAuthorName ? name(parent.authorId, item.parentAuthorName) : item.parentAuthorName,
+      photo: channel ? picture : people?.(item.authorId, authors.photo(item.authorId)) ?? null, position: item.position ? { ...item.position } : null }
+  })
+}
+// The people whose public profiles the comments need: not the owner, who is never shown as a person here.
+export function commentPeople(items: readonly ChannelCommentItem[], voice: ChannelVoice | null): Set<string> {
+  return new Set(items.map(item => item.authorId).filter(uid => uid !== voice?.ownerId))
+}
+// `channel`: the channel's document as it is now, for its owner and name.
+export interface CommentSource { reader: FirestoreReader; post: FirestoreDocument; channel?: FirestoreDocument }
 export class ChannelComments {
   // Photos of the people listed, from the photo address this record keeps (see ChannelPeoplePhotos).
   people: PeoplePhotoResolver | null = null
+  // The channel's own picture, for its owner's comments (#447).
+  picture: ((channelId: string) => GroupPhotoImage | null) | null = null
   private rows = new Map<string, FirestoreDocument>()
   private value: ChannelCommentsSnapshot | null = null
   private reader: FirestoreReader | null = null
@@ -105,11 +133,11 @@ export class ChannelComments {
   private readonly received = new ReceivedComments()
   readonly authors: CommentAuthors
   constructor(private readonly uid: string, private readonly auth: ReadCredentials,
-    private readonly source: (request: ChannelCommentsRequest, exact: boolean) => { reader: FirestoreReader; post: FirestoreDocument }, private readonly changed: () => void) {
+    private readonly source: (request: ChannelCommentsRequest, exact: boolean) => CommentSource, private readonly changed: () => void) {
     this.authors = new CommentAuthors(uid, auth, () => { if (this.value) this.changed() })
   }
   forget(): void { this.received.forget() }
-  private validate(request: ChannelCommentsRequest, exact = false): { reader: FirestoreReader; post: FirestoreDocument } {
+  private validate(request: ChannelCommentsRequest, exact = false): CommentSource {
     this.auth.signal.throwIfAborted()
     const source = this.source(request, exact), reader = source.reader
     if (this.reader && this.reader !== reader) throw new Error('Comment read lifetime changed')
@@ -118,21 +146,15 @@ export class ChannelComments {
   replySource(target: CommentDraftTarget, parent: CommentReplyTarget): string {
     const value = this.value
     if (!value || value.status !== 'ready' || value.channelId !== target.channelId || value.postId !== target.postId) throw new Error(tr('현재 게시물의 댓글 목록을 다시 읽어 주세요.'))
-    this.validate(value)
+    const { channel } = this.validate(value)
     const doc = this.rows.get(`${documents}/channels/${target.channelId}/posts/${target.postId}/comments/${parent.id}`)
-    return channelCommentReplyName(doc, value, this.uid, parent)
+    return channelCommentReplyName(doc, value, this.uid, parent, channelVoiceOf(channel))
   }
   get snapshot(): ChannelCommentsSnapshot | null {
     if (!this.value) return null
     try {
-      this.validate(this.value)
-      const byId = new Map(this.value.items.map(item => [item.id, item]))
-      return { ...this.value, items: this.value.items.map(item => {
-        const parent = item.parentId ? byId.get(item.parentId) : undefined
-        return { ...item, authorName: this.authors.name(item.authorId, item.authorName),
-          parentAuthorName: parent && item.parentAuthorName ? this.authors.name(parent.authorId, item.parentAuthorName) : item.parentAuthorName,
-          photo: this.people?.(item.authorId, this.authors.photo(item.authorId)) ?? null, position: item.position ? { ...item.position } : null }
-      }) }
+      const { channel } = this.validate(this.value)
+      return { ...this.value, items: shownComments(this.value.items, this.authors, this.people, channelVoiceOf(channel), this.picture?.(this.value.channelId) ?? null) }
     }
     catch { return { ...this.value, status: 'blocked', items: [], message: tr('현재 게시물의 댓글 접근 범위를 확인할 수 없습니다.') } }
   }
@@ -145,7 +167,7 @@ export class ChannelComments {
     const show = (rows: Map<string, FirestoreDocument>): void => {
       const items = decodeChannelComments(rows.values(), request, this.uid, commentsSkipped)
       this.rows = new Map(rows); this.value!.items = items; this.value!.status = 'ready'; this.value!.message = ''; this.value!.waiting = false
-      this.authors.bind(this.reader, new Set(items.map(item => item.authorId)))
+      this.authors.bind(this.reader, commentPeople(items, channelVoiceOf(this.validate(request).channel)))
     }
     // What this post's comments were when last received stays on screen until the first answer replaces it.
     let earlier = false
@@ -182,5 +204,7 @@ export class ChannelComments {
     catch { const request = this.value; this.clear(); this.value = { ...request, status: 'blocked', items: [], message: tr('게시물이나 읽기 범위가 변경되었습니다. 댓글을 다시 열어 주세요.') } }
   }
   dismiss(selectionId: string): void { if (this.value?.selectionId === selectionId) { this.clear(); this.changed() } }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { if (this.value) this.dismiss(this.value.selectionId) }
   clear(): void { if (this.value) this.rows.clear(); this.generation++; this.stop?.(); this.stop = null; this.reader = null; this.value = null; this.authors.clear() }
 }

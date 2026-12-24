@@ -57,10 +57,19 @@ export function unpackSlice(data: Buffer, sizes: number[]): (Buffer | null)[] | 
   return at === data.length ? parts : null
 }
 
+// #163: whether every part of this object is on the disk already — then nothing is fetched ahead for it.
+export async function keptWhole(store: Pick<Store, 'read'>, path: string): Promise<boolean> {
+  const raw = await store.read(`${path}#b371/meta`, 64 * 1024)
+  if (!raw) return false
+  try { const meta = JSON.parse(raw.toString('utf8')) as Meta; return meta.total > 0 && meta.parts.length === Math.ceil(meta.total / partBytes) } catch { return false }
+}
+
 export class RangedVideo {
   total = 0
   // The container as the first box says it (format() in media-session.ts reads the same brand).
   mime = 'video/mp4'
+  // How far past the player's place is fetched meanwhile; nothing for one frame (#613, video-frames.ts).
+  readAhead = aheadBytes
   private version = ''
   private digest = ''
   private readonly slices = new Map<number, Slice>()
@@ -76,6 +85,7 @@ export class RangedVideo {
   private whole: Buffer | null = null
   private finishing: Promise<Buffer> | null = null
   private closed = false
+  private filling = false
 
   constructor(private readonly account: object, private readonly path: string, private readonly fetchRange: RangeFetch,
     private readonly store: Store | null, private readonly current: () => void,
@@ -93,14 +103,16 @@ export class RangedVideo {
   private slicePath(slice: number): string { return `${this.path}#b371/${this.total}/${this.version}/s${slice}` }
 
   // The first part tells the object's size and version and whether it can be streamed. 'whole': download it whole.
-  async start(): Promise<'stream' | 'whole'> {
+  // fits: whether an object of this size may stream here (the caller's cap). It is asked before any part is put in a slice:
+  // a video the caller then reads whole (or refuses) leaves nothing in the cache (release review 11-30 D4).
+  async start(fits: (total: number) => boolean = () => true): Promise<'stream' | 'whole'> {
     const first = await this.fetchRange(0, partBytes - 1, this.abort.signal)
     this.current()
     if (first.status !== 206 || !first.total || first.bytes.toString('latin1', 4, 8) !== 'ftyp') { first.bytes.fill(0); return 'whole' }
     this.total = first.total; this.version = first.version; this.digest = first.digest ?? ''
     if (first.bytes.toString('latin1', 8, 12) === 'qt  ') this.mime = 'video/quicktime'
     const expected = this.partSize(0)
-    if (first.bytes.length !== expected) { first.bytes.fill(0); return 'whole' }
+    if (first.bytes.length !== expected || !fits(this.total)) { first.bytes.fill(0); return 'whole' }
     // §7-5: what was kept of this object is used only while it is still the same object.
     const raw = await this.store?.read(this.metaPath(), 64 * 1024) ?? null
     let meta: Meta | null = null
@@ -146,7 +158,7 @@ export class RangedVideo {
     const slice = await this.slice(Math.floor(index / partsInSlice)), at = index % partsInSlice
     if (!slice.parts[at]) { slice.parts[at] = bytes; slice.dirty = true; this.have.add(index) } else bytes.fill(0)
     if (slice.parts.every(Boolean)) this.keep(Math.floor(index / partsInSlice), slice)
-    if (this.have.size === this.parts) void this.finish().catch(() => {})
+    if (this.have.size === this.parts && !this.filling) void this.finish().catch(() => {})
   }
 
   // One part: from memory, the disk, or Storage — a request asks for this part only (≥ 1 MiB, the last one shorter).
@@ -202,7 +214,8 @@ export class RangedVideo {
   }
   // Up to 8 MiB after `offset` is fetched meanwhile (§7-2).
   private ahead(offset: number): void {
-    const first = Math.floor(offset / partBytes) + 1, last = Math.min(this.parts - 1, Math.floor((offset + aheadBytes - 1) / partBytes))
+    if (!this.readAhead) return
+    const first = Math.floor(offset / partBytes) + 1, last = Math.min(this.parts - 1, Math.floor((offset + this.readAhead - 1) / partBytes))
     for (let index = first; index <= last; index++) {
       if (this.have.has(index)) continue
       // A part already asked takes the current priority again (Reader::loadAtOffset → PriorityQueue::add).
@@ -236,6 +249,12 @@ export class RangedVideo {
     })()
     this.finishing.catch(() => { this.finishing = null })
     return this.finishing
+  }
+
+  // #163: every part to the disk and no more — a large video fetched ahead is not put together in memory.
+  async fill(): Promise<void> {
+    this.filling = true
+    for (let index = 0; index < this.parts; index++) if (!this.have.has(index)) await this.part(index, false)
   }
 
   // The window's range request, answered as the parts come (a body that ends early is read again by the player).

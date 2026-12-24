@@ -1,11 +1,11 @@
 // Main-process unit tests: each test/unit/*.test.ts is bundled with esbuild (Electron replaced by
 // test/unit/electron-stub.ts, native modules left external) and run with Node's test runner.
 // B379: esbuild is called through its JavaScript API rather than node_modules/.bin/esbuild, which on Windows is a shell
-// script spawnSync cannot start (the first Windows run ended at once with no output). The test files are named relative
-// to the project, which keeps the one `node --test` command line well inside Windows' 32,767 characters.
+// script spawnSync cannot start (the first Windows run ended at once with no output). 12-24: Node is given one pattern
+// for them all: 843 names in one command line had grown past Windows' 32,767 characters, and no test ran there.
 const { spawnSync } = require('node:child_process')
 const { mkdirSync, readdirSync, rmSync } = require('node:fs')
-const { join, relative, resolve } = require('node:path')
+const { join, resolve } = require('node:path')
 const esbuild = require('esbuild')
 // The bundles stay inside the project so that a module left external (@grpc/proto-loader for the
 // wire-format tests) still resolves from node_modules when Node runs them.
@@ -18,7 +18,6 @@ const unknown = named.filter(name => !all.includes(name))
 if (unknown.length) { console.error(`not a test file in test/unit: ${unknown.join(', ')}`); process.exit(1) }
 const tests = named.length ? named : all
 rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true })
-const outputs = []
 for (const name of tests) {
   const file = join(out, name.replace(/\.ts$/, '.cjs'))
   try {
@@ -28,8 +27,7 @@ for (const name of tests) {
     console.error(`${name}: ${error instanceof Error ? error.message : error}`)
     process.exit(1)
   }
-  outputs.push(relative(root, file))
 }
-const run = spawnSync(process.execPath, ['--test', ...outputs], { cwd: root, stdio: 'inherit' })
+const run = spawnSync(process.execPath, ['--test', '.build-cache/unit-tests/*.test.cjs'], { cwd: root, stdio: 'inherit' })
 if (run.error) console.error(run.error.message)
 process.exit(run.status ?? 1)

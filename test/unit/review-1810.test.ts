@@ -74,8 +74,9 @@ test('(가) the room is read to this side\'s own newest at its end, and to its o
   const doc = (id: string, at: number, sender: string) => ({ name: `${room}/messages/${id}`,
     fields: { senderId: { stringValue: sender }, createdAt: { timestampValue: { seconds: String(base + at), nanos: 0 } } } }) as unknown as FirestoreDocument
   const rows = [doc('a1', 1, 'owner1'), doc('mine', 2, 'me')]
-  assert.deepEqual(inquiryReadTarget(rows, 'me', { seenId: null, atBottom: true }, 'a1'), { id: 'mine' }, 'at its end after its own message: to it')
-  assert.deepEqual(inquiryReadTarget(rows, 'me', { seenId: 'mine', atBottom: false }, ''), { id: 'mine' }, 'its own on screen')
+  const a1 = inquiryReadTarget(rows, 'me', { seenId: 'a1', atBottom: false }, null)
+  assert.equal(inquiryReadTarget(rows, 'me', { seenId: null, atBottom: true }, a1)?.id, 'mine', 'at its end after its own message: to it')
+  assert.equal(inquiryReadTarget(rows, 'me', { seenId: 'mine', atBottom: false }, null)?.id, 'mine', 'its own on screen')
 })
 
 test('(가) a message on its way is not read to; once the server has it, the room at its end is read to it', () => {
@@ -84,13 +85,13 @@ test('(가) a message on its way is not read to; once the server has it, the roo
   const inquiries = new ChannelInquiries('me', { signal: new AbortController().signal, authorize: () => new Promise(() => {}) } as never, () => {},
     () => ({ authorName: '나', authorPhotoURL: null }), () => true, () => {}, async () => {}, async () => {}, undefined, undefined, () => false)
   const thread = { request: { requestId: 'r1', inquiryId }, rows: new Map([doc('a1', 1, 'owner1')].map(row => [row.name, row])),
-    view: { seenId: 'a1', atBottom: true }, marked: 'a1', marking: false }
+    view: { seenId: 'a1', atBottom: true }, marked: { at: (base + 1) * 1000, id: 'a1' }, sending: null as unknown }
   ;(inquiries as unknown as { thread: typeof thread }).thread = thread
   inquiries.activity()
-  assert.equal(thread.marking, false, 'sending: the server has no new message yet — the read position stays')
+  assert.equal(thread.sending !== null, false, 'sending: the server has no new message yet — the read position stays')
   const mine = doc('mine', 2, 'me'); thread.rows.set(mine.name, mine)
   inquiries.activity()
-  assert.equal(thread.marking, true, 'its own message acknowledged at the end: read to it')
+  assert.equal(thread.sending !== null, true, 'its own message acknowledged at the end: read to it')
 })
 
 test('(가) the window says its own message is on screen; a chat reads as before', () => {
@@ -106,7 +107,8 @@ test('D2: a send from the composer lets the chat\'s held unread tail go, as the 
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(widget, /    sentRelease\.current = release\n/)
   assert.match(widget, /return \(\) => \{ sentRelease\.current = null; for \(const name of events\) element\.removeEventListener\(name, release\) \}/)
-  assert.match(widget, /onSent=\{\(\) => \{ sentRelease\.current\?\.\(\); bottom\.current = true; if \(current\.current\.newerAvailable\) void jumpLatest\(\) \}\}/)
+  // SR16 G (send-cuts-unread-jump.test.ts): a first jump still on its way is dropped first, and the newest window asked for.
+  assert.match(widget, /onSent=\{\(\) => \{ const cut = cutEntryJump\(\); sentRelease\.current\?\.\(\); bottom\.current = true; if \(cut \|\| current\.current\.newerAvailable\) void jumpLatest\(cut\) \}\}/)
 })
 
 // ③: the room's own read failing for the network left «문의를 열지 못했습니다» and nothing came back by itself.

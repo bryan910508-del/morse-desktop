@@ -64,6 +64,12 @@ export function forgetInquiryRows(accountUid: string, ids: readonly string[]): v
   try { localStorage.setItem(key(accountUid), JSON.stringify(value)) } catch { /* per-device convenience only */ }
   for (const listener of [...listeners]) listener()
 }
+// The account left this Desktop for good (account-window-values.ts).
+export function forgetAllInquiryRows(accountUid: string): void {
+  try { localStorage.removeItem(key(accountUid)) } catch { /* nothing kept, nothing to forget */ }
+  if (cache?.account === accountUid) cache = null
+  for (const listener of [...listeners]) listener()
+}
 // The asking side's rooms this device keeps row state for (owner rows are a channel's folder, not a room).
 export function storedSubscriberRooms(accountUid: string): string[] {
   return Object.keys(all(accountUid)).flatMap(id => id.startsWith(subscriberRowPrefix) ? [id.slice(subscriberRowPrefix.length)] : [])

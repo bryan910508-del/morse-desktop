@@ -10,7 +10,7 @@ import type { ReadCredentials } from './firestore-rpc'
 import { callMorseFunction, MorseCallableFailure } from './morse-callable'
 import { interruptedStatus, RangeInterrupted, rangeRetryMs, retryingRange } from './range-retry'
 import { GrantedReadFailure, MediaGone } from './granted-storage-read'
-import { storageBucket } from '../media/media-document'
+import { placeAddress, placeURL } from '../media/storage-place'
 import { morseFetch } from './client-agent'
 import { idleTimeout, mediaIdleMs } from '../../shared/media-limits'
 import type { RangeFetch } from '../media/ranged-video'
@@ -35,23 +35,37 @@ export function sleepAwareClock(mono: () => number = () => performance.now(), wa
 }
 const grantAge = sleepAwareClock()
 
+// A part's wait on the shared grant: its own signal ends only this wait. The grant's outcome is always taken here, so a
+// grant every part has left still has its failure handled.
+function waitOn(task: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const leave = (): void => reject(signal.reason)
+    if (signal.aborted) leave(); else signal.addEventListener('abort', leave, { once: true })
+    task.then(() => { signal.removeEventListener('abort', leave); resolve() }, (error: unknown) => { signal.removeEventListener('abort', leave); reject(error) })
+  })
+}
+
 export function grantedRange(auth: ReadCredentials, path: string, check: GrantedRangeCheck, now: () => number = grantAge,
   retries: readonly number[] = rangeRetryMs): RangeFetch {
-  const resourceURL = `gs://${storageBucket}/${path}`
-  const endpoint = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(path)}?alt=media`
+  const resourceURL = placeAddress(path)
+  const endpoint = `${placeURL(path)}?alt=media`
   let grant: { at: number; task: Promise<void> } | null = null
   // One grant for every part asked while it lives; a part asked after ≈50 s, or after a 403, asks for a new one.
+  // Release review 11-30 D6: the grant is asked under the account's signal and its own idle time, not under the part that
+  // asked first, and each part waits on it alone — a part that leaves leaves only its own wait, as tdesktop asks a file
+  // reference once for an origin and drops only the leaving loader's handler (apiwrap.cpp:2784-2820, :2841 crl::guard).
   const granted = (signal: AbortSignal, fresh: boolean): Promise<void> => {
-    if (!fresh && grant && now() - grant.at < grantReuseMs) return grant.task
+    if (!fresh && grant && now() - grant.at < grantReuseMs) return waitOn(grant.task, signal)
     const current = { at: now(), task: Promise.resolve() }
-    current.task = callMorseFunction(auth, 'authorizeMorseMediaRead', { resourceURL }, signal, { validate: () => {}, limit: 64 * 1024 }).then(answer => {
+    const idle = idleTimeout(mediaIdleMs, () => new RangeInterrupted(`${check.label} grant stopped`))
+    current.task = callMorseFunction(auth, 'authorizeMorseMediaRead', { resourceURL }, AbortSignal.any([auth.signal, idle.signal]), { validate: () => {}, limit: 64 * 1024 }).then(answer => {
       if (answer.ok !== true || answer.resourceURL !== resourceURL) throw new GrantedReadFailure('denied', `${check.label} authorization denied`)
     }).catch(error => {
       if (grant === current) grant = null
       throw error instanceof MorseCallableFailure && error.delivery === 'answered' && error.status === 'NOT_FOUND' ? new MediaGone(check.label) : error
-    })
+    }).finally(() => idle.stop())
     grant = current
-    return current.task
+    return waitOn(current.task, signal)
   }
   const once: RangeFetch = async (start, end, ownerSignal) => {
     const idle = idleTimeout(mediaIdleMs, () => new RangeInterrupted(`${check.label} stopped`))

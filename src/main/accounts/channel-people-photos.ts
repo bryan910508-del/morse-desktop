@@ -4,13 +4,15 @@ import { avatarDisplayLimits, ProfilePhoto } from './profile-photo'
 import { userpicURL } from './userpic-cache'
 
 export type PeoplePhotoResolver = (uid: string, raw: string | null) => GroupPhotoImage | null
+// #567 · #598 · #632 (the review 12-23 · 12-24, iOS MorseChannelPersonAvatar): in the lists only a channel's owner sees — subscribers, who asks to
+// join, admins, who wrote to the channel (the list and the room's head) — a contact is drawn by the contacts' own rule and anyone else by a first letter: the address the list's record keeps may be one their rule hides.
+export const listedPeoplePhotos = (self: string, contactPhoto: (uid: string) => string | undefined, image: PeoplePhotoResolver): PeoplePhotoResolver =>
+  (uid, raw) => image(uid, uid === self ? raw : contactPhoto(uid) || null)
 interface Entry { photo: ProfilePhoto; raw: string; started: boolean }
 const retainedPhotos = 96
 
-// Photos of people on channel screens (subscribers, administrators, comment authors, inquiries).
-// Telegram shows every member's userpic there, and iOS draws them from the photo address the
-// channel record keeps (AvatarView photoURL). Profile photos are readable by any signed-in user
-// in storage.rules, so no contact relationship is needed. Recently shown photos stay cached.
+// Photos of people on channel screens (subscribers, administrators, comment authors, inquiries). Which address of a person may be
+// drawn is the caller's to say (listedPeoplePhotos, CommentAuthors.photo); this only reads it. Recently shown photos stay cached.
 export class ChannelPeoplePhotos {
   private readonly entries = new Map<string, Entry>()
   private readonly jobs = new Set<Promise<void>>()

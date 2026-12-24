@@ -65,5 +65,6 @@ test('one path: both menus call translationMenuEntry, main reads the open inquir
   assert.doesNotMatch(widget + panel, /tr\('원문 보기'\)/, 'the row is built in one place (translations.ts)')
   assert.match(panel, /autoTranslate=\{false\} translationRoom=\{inquiryQueueChatId\(inquiryId\)\}/)
   const source = session.slice(session.indexOf('  translationSource(chatId: string, messageId: string): string {'))
-  assert.match(source.slice(0, source.indexOf('\n  }\n')), /channelInquiries\.openMessage\(room\.roomId, messageId\)[\s\S]*menuTranslatable\(item, 'inquiry'\)/)
+  // Review 11-21 23:0x #2: through the window's own mapping (inquiryChatMessage), the same rule.
+  assert.match(source.slice(0, source.indexOf('\n  }\n')), /channelInquiries\.openMessage\(room\.roomId, messageId\)[\s\S]*inquiryChatMessage\(item, room\.roomId\)[\s\S]*menuTranslatable\(shown, 'inquiry'\)/)
 })

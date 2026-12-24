@@ -41,13 +41,26 @@ export interface SavedCredential {
   authTime: number
   // How this device signed in, for the server's session list (iOS sends the Firebase provider ID).
   provider?: 'apple.com' | 'google.com' | 'qr'
+  // #715: the scopes this account's store may still be written under, newest first: a sign-in over a saved one that was only
+  // disconnected. A sign-out takes the record, and these with it.
+  earlierScopes?: string[]
 }
-export type AuthFailureCode = 'unavailable' | 'busy' | 'signing-out' | 'update-required' | 'app-proof' | 'app-proof-refused' | 'invalid-code' | 'rate-limited' | 'invalid-credential' | 'revoked' | 'network' | 'storage' | 'protocol' | 'cancelled' | 'id-taken' | 'account-limit' | 'saved-account' | 'already-added' | 'device-limit' | 'apple' | 'google' | 'account-exists' | 'stale-identity' | 'banned' | 'qr-disabled' | 'qr-expired' | 'password-needed'
+export const maxEarlierScopes = 16
+export function storageScopeOf(record: Pick<SavedCredential, 'sessionId' | 'authTime'>): string { return `${record.sessionId}:${record.authTime}` }
+export function earlierScopesOf(previous: SavedCredential | null, next: Pick<SavedCredential, 'profile' | 'sessionId' | 'authTime'>): Pick<SavedCredential, 'earlierScopes'> {
+  if (!previous || previous.profile.uid !== next.profile.uid) return {}
+  const list = [...new Set([storageScopeOf(previous), ...(previous.earlierScopes ?? [])])].filter(scope => scope !== storageScopeOf(next)).slice(0, maxEarlierScopes)
+  return list.length ? { earlierScopes: list } : {}
+}
+export type AuthFailureCode = 'unavailable' | 'busy' | 'signing-out' | 'vault-unreadable' | 'update-required' | 'app-proof' | 'app-proof-refused' | 'invalid-code' | 'rate-limited' | 'invalid-credential' | 'revoked' | 'network' | 'storage' | 'protocol' | 'cancelled' | 'id-taken' | 'reserved-name' | 'account-limit' | 'saved-account' | 'already-added' | 'device-limit' | 'apple' | 'google' | 'account-exists' | 'stale-identity' | 'banned' | 'qr-disabled' | 'qr-expired' | 'password-needed'
 const messages: Record<AuthFailureCode, string> = {
   unavailable: tr('현재 이 버전에서는 계정을 연결할 수 없습니다.'),
   // Review 11-21 21:4x #3: this account is busy with other sign-in work, or signing out — said as it is.
   busy: tr('계정 작업이 진행 중이에요. 끝난 뒤 다시 시도해 주세요.'),
   'signing-out': tr('로그아웃하는 중이에요. 끝난 뒤 다시 시도해 주세요.'),
+  // Review 11-21 23:1x: a saved sign-in this device cannot open (its Keychain / DPAPI key gone after a reinstall, another
+  // signer) — not «could not save»; trying again only meets it again, so it is removed and signed in anew.
+  'vault-unreadable': tr('이 기기에 저장된 로그인을 열 수 없어요. 지우고 다시 로그인해 주세요.'),
   // The server needs a newer Morse. What was waiting to go is still here, and goes once it is updated.
   'update-required': tr('최신 버전의 Morse로 업데이트해야 연결할 수 있습니다. 보내지 않은 메시지와 초안은 그대로 있습니다.'),
   'app-proof': tr('보안 확인을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.'),
@@ -62,6 +75,7 @@ const messages: Record<AuthFailureCode, string> = {
   protocol: tr('계정 정보를 확인할 수 없습니다. 다시 시도해 주세요.'),
   cancelled: tr('계정 연결을 취소했습니다.'),
   'id-taken': tr('이미 사용 중인 ID예요. 다른 ID를 만들어 주세요.'),
+  'reserved-name': tr('쓸 수 없는 이름이에요.'),
   'account-limit': tr('이 기기에서 만들 수 있는 계정 수에 도달했어요. 기존 계정은 복구 코드로 연결해 주세요.'),
   'saved-account': tr('이 기기에 저장된 로그인이 있어요. 저장된 로그인을 지운 뒤 새 계정을 만들어 주세요.'),
   'already-added': tr('이미 이 기기에 추가된 계정이에요. 계정 목록에서 선택해 주세요.'),

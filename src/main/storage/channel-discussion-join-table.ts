@@ -50,7 +50,7 @@ export function guardDiscussionJoin(db: Database.Database, command: DeliveryComm
   let targets: string[] = [], channelId: string | null = null
   switch (command.kind) {
     case 'enqueue': case 'enqueue-attachment': targets = [command.wire.chatId]; break
-    case 'enqueue-forward': case 'enqueue-forward-media': case 'enqueue-forward-texts': case 'enqueue-forward-batch': targets = command.request.targets.map(target => target.chatId); break
+    case 'enqueue-forward': case 'enqueue-forward-media': case 'enqueue-forward-texts': case 'enqueue-forward-batch': case 'enqueue-share-text': targets = command.request.targets.map(target => target.chatId); break
     case 'action-enqueue': targets = [command.action.chatId]; break
     case 'reply-select': targets = [command.chatId]; break
     case 'voice-draft-write':if(command.request.voice)targets=[command.request.chatId];break

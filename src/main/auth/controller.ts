@@ -13,9 +13,9 @@ import { documents, ReadFailure, stringField } from '../network/firestore-values
 import { SocketMessageTransport } from '../network/socket-transport'
 import { watchSignIn } from './sign-in-watch'
 import { callMorseFunction } from '../network/morse-callable'
-import { markReadWithFallback, sendWithFallback, type CallablePath, type PathNote, type SocketPath } from '../messaging/send-fallback'
+import { markReadWithFallback, RoomTurns, sendWithFallback, type CallablePath, type PathNote, type SocketPath } from '../messaging/send-fallback'
 import { purgesAccountData, registrationOutcome, rejectionFailure } from '../network/registration-outcome'
-import { AuthenticationFailure, PasswordNeeded, asAuthFailure, tokenFailureEffect, type AuthFailureCode, type AuthTokens, type DesktopAuthConfiguration, type SavedCredential } from './contracts'
+import { AuthenticationFailure, PasswordNeeded, asAuthFailure, tokenFailureEffect, type AuthFailureCode, type AuthTokens, type DesktopAuthConfiguration, type SavedCredential, earlierScopesOf, storageScopeOf } from './contracts'
 import { CredentialVault } from './credential-vault'
 import { DeviceIdentity } from './device-identity'
 import { generateBackupCode } from './backup-code'
@@ -27,6 +27,7 @@ import { newQrAttempt, qrAttemptLifetimeMs, qrPollMs, type QrRedeem } from './qr
 import { recordConnectionStep, recordRetry, recordSignOutBasis } from '../platform/connection-diagnostics'
 import { endingOutcome, type EndingSession } from './session-enders'
 import { tr } from '../../shared/i18n'
+import { optionalSignupName, signupName } from '../../shared/signup-name'
 import { TwoStepApi } from '../api/two-step'
 import { passPassword as runPasswordStep, profileAfterPassword, type PasswordAction, type PasswordPassed } from './password-gate'
 import { serverNow } from '../network/server-clock'
@@ -53,9 +54,13 @@ interface CredentialOwner {
   // B488: this account's saved sign-in is written one write after another (writeRecord), and a new name waits a second.
   writing: Promise<void>
   nameWrite?: ReturnType<typeof setTimeout>
+  // #587: the saved sign-in is behind the one in use (a full disk); written again after a wait that grows.
+  unsaved?: { tries: number; timer: ReturnType<typeof setTimeout> }
 }
 // B488: tdesktop writes the account's own user a second after it changes (storage_account.cpp:52, :625-628).
 export const profileWriteDelayMs = 1000
+// #587: the first wait before a saved sign-in that could not be written is written again; it doubles to ten minutes.
+export const credentialWriteDelayMs = 5000
 
 export interface AuthenticatedAccountHooks {
   activated(profile: AccountProfile, credentials: AccountAuthorization): void
@@ -105,6 +110,8 @@ export class AuthenticationController {
   private closed = false
   private loggingOut = false
   private operationTask: Promise<void> | null = null
+  // A sign-in of an account this device did not have, on its way: cancelled, its record goes again. One over a saved account
+  // (#715) leaves the account saved, as it was before — and so its store.
   private newlySavedOperation: AbortController | null = null
   private logoutTask: Promise<void> | null = null
   private logoutAbort: AbortController | null = null
@@ -151,9 +158,10 @@ export class AuthenticationController {
   private showQr(qr: QrSignIn | null): void { this.qr = qr; this.changed() }
   private set(phase: AuthenticationSnapshot['phase'], message: string, owner: CredentialOwner | null = null): void {
     const banned = phase === 'error' && this.failure === 'banned', updateRequired = phase === 'error' && this.failure === 'update-required'
+    const vaultUnreadable = phase === 'error' && this.failure === 'vault-unreadable'
     const account = owner ? owner.record.profile : banned ? this.known : null
     this.value = { available: this.api !== null, phase, message, account: account ? { ...account } : null, ...(banned ? { banned: true } : {}),
-      ...(updateRequired ? { updateRequired: true } : {}) }
+      ...(updateRequired ? { updateRequired: true } : {}), ...(vaultUnreadable ? { vaultUnreadable: true } : {}) }
     this.changed()
   }
   private requireAPI(): FirebaseAuthenticationAPI {
@@ -185,7 +193,7 @@ export class AuthenticationController {
           if (failure.code === 'revoked' || failure.code === 'invalid-credential') noteSignOut(`${restoring ? 'restore' : 'sign-in'} ${failure.code}`)
           if (failure.code === 'revoked' || failure.code === 'invalid-credential' ||
               (failure.code === 'cancelled' && this.newlySavedOperation === controller)) {
-            try { if (this.boundUid) await this.vault.remove(this.boundUid) }
+            try { if (this.boundUid) await this.vault.remove(this.boundUid, failure.code === 'cancelled') }
             catch { this.set('error', new AuthenticationFailure('storage').message); return }
           }
           this.failure = failure.code
@@ -222,13 +230,14 @@ export class AuthenticationController {
       this.assertCurrent(controller)
       const record: SavedCredential = { version: 1, profile: verified.profile,
         sessionId: await this.identity.sessionId(verified.profile.uid, previous?.sessionId), refreshToken: tokens.refreshToken, authTime: tokens.authTime }
+      Object.assign(record, earlierScopesOf(previous, record))
       const left = await this.leaveBehind(previous, record)
       // The stable session ID must survive an unknown startSession response.
       // A stored credential is only a restore candidate, never authorization.
       await this.vault.save(record)
       if (left) this.accounts.endSessionsNow?.()
       this.boundUid = record.profile.uid
-      this.newlySavedOperation = controller
+      if (!previous) this.newlySavedOperation = controller
       this.assertCurrent(controller)
       await this.establish(api, controller, record, tokens)
     })
@@ -293,12 +302,14 @@ export class AuthenticationController {
         // installation's for the account from now on (A6 §4). A saved one of the same account — this row's, or a
         // disconnected row this new one replaces — is left behind for its own credential to end.
         const record: SavedCredential = { version: 1, profile, sessionId, refreshToken: tokens.refreshToken, authTime: tokens.authTime, provider: 'qr' }
-        const left = await this.leaveBehind(stored ?? await this.vault.read(profile.uid).catch(() => null), record)
+        const previous = stored ?? await this.vault.read(profile.uid).catch(() => null)
+        Object.assign(record, earlierScopesOf(previous, record))
+        const left = await this.leaveBehind(previous, record)
         await this.vault.save(record)
         void this.identity.sessionId(profile.uid, sessionId).catch(() => {})
         if (left) this.accounts.endSessionsNow?.()
         this.boundUid = record.profile.uid
-        this.newlySavedOperation = controller
+        if (!previous) this.newlySavedOperation = controller
         this.assertCurrent(controller)
         await this.establish(api, controller, record, tokens)
         return
@@ -351,8 +362,9 @@ export class AuthenticationController {
   // Onboarding sign-up (iOS AuthService.signUp): the server creates the user from an
   // eight-character ID, a new recovery code and a Curve25519 public key, then returns
   // a custom token that signs in like a recovery code.
-  async createAccount(rawUserId: unknown): Promise<AccountCreationResult | null> {
-    const userId = morseUserId(rawUserId)
+  // backlog #66: with the name typed on «새 계정» (tdesktop intro_signup.cpp:160-187 asks for one before it sends).
+  async createAccount(rawUserId: unknown, rawName: unknown): Promise<AccountCreationResult | null> {
+    const userId = morseUserId(rawUserId), displayName = signupName(rawName)
     let created: AccountCreationResult | null = null
     await this.operationScope(false, async (api, controller) => {
       // Main::Domain::addActivated: a new account must fit the device's account limit.
@@ -365,15 +377,17 @@ export class AuthenticationController {
       // A signed-in account's token lets the server apply that account's premium slots (iOS additionalAccount).
       const creator = await this.admission?.creationToken(controller.signal).catch(() => null) ?? null
       this.assertCurrent(controller)
-      const account = await api.createAccount({ userId, backupCode, publicKey: pair.publicKey, deviceVendorId }, controller.signal, creator)
+      const account = await api.createAccount({ userId, displayName, backupCode, publicKey: pair.publicKey, deviceVendorId }, controller.signal, creator)
       // From here the account exists: the recovery code must reach the user even if connecting fails.
       const result: AccountCreationResult = { userId, backupCode, connected: false }
       created = result
+      // #579: and stay until the person says it is written down.
+      await this.vault.keepShown({ uid: account.uid, code: backupCode, userId }).catch(() => {})
       await this.identity.saveKeypair(account.uid, pair).catch(() => {})
       this.assertCurrent(controller)
       const tokens = await api.exchange(account.customToken, account.uid, controller.signal)
       this.assertCurrent(controller)
-      const record: SavedCredential = { version: 1, profile: { uid: account.uid, userId, displayName: userId },
+      const record: SavedCredential = { version: 1, profile: { uid: account.uid, userId, displayName },
         sessionId: await this.identity.sessionId(account.uid), refreshToken: tokens.refreshToken, authTime: tokens.authTime }
       await this.vault.save(record)
       this.boundUid = record.profile.uid
@@ -384,14 +398,15 @@ export class AuthenticationController {
     }, tr('Morse 계정을 만들고 있습니다.'))
     return created
   }
-  async signInWithApple(): Promise<void> { await this.signInWithProvider('apple.com') }
-  async signInWithGoogle(): Promise<void> { await this.signInWithProvider('google.com') }
+  // A name comes from «새 계정»'s buttons only; it is used when the sign-in makes a new account (complete()).
+  async signInWithApple(rawName?: unknown): Promise<void> { await this.signInWithProvider('apple.com', optionalSignupName(rawName)) }
+  async signInWithGoogle(rawName?: unknown): Promise<void> { await this.signInWithProvider('google.com', optionalSignupName(rawName)) }
   // iOS OnboardingView.handleAppleSignIn, and Android continueWithGoogle the same way: the provider's sign-in, then
   // Firebase. A Firebase user that already has a Morse profile connects as that account; otherwise the server makes one
   // with a new anonymous ID, key pair and recovery code, and iOS keeps that code without showing it
   // (AuthService.completeAppleSignupProfile). Apple signs in in a window of its own (apple-authorization.ts); Google in
   // the person's browser (google-authorization.ts). The rest is one path (3-1c).
-  private async signInWithProvider(provider: 'apple.com' | 'google.com'): Promise<void> {
+  private async signInWithProvider(provider: 'apple.com' | 'google.com', name: string | null = null): Promise<void> {
     const apple = provider === 'apple.com'
     await this.operationScope(false, async (api, controller) => {
       if (this.boundUid) throw new AuthenticationFailure('saved-account')
@@ -428,9 +443,10 @@ export class AuthenticationController {
         const complete = async (): Promise<AccountProfile> => {
           let userId = ''
           while (userId.length < 8) userId += morseUserIdAlphabet[randomInt(morseUserIdAlphabet.length)]
+          const displayName = name ?? userId
           const pair = newKeypair(), backupCode = generateBackupCode(), deviceVendorId = await this.identity.vendorId()
           this.assertCurrent(controller)
-          try { await api.completeProfile({ userId, backupCode, publicKey: pair.publicKey, deviceVendorId }, tokens.idToken, controller.signal) }
+          try { await api.completeProfile({ userId, displayName, backupCode, publicKey: pair.publicKey, deviceVendorId }, tokens.idToken, controller.signal) }
           catch (error) {
             if (asAuthFailure(error).code !== 'id-taken') throw error
             const existing = await this.morseProfile(api, tokens, controller.signal)
@@ -439,7 +455,7 @@ export class AuthenticationController {
           }
           await this.identity.saveKeypair(tokens.uid, pair).catch(() => {})
           await this.vault.saveBackupCode(tokens.uid, backupCode).catch(() => {})
-          return { uid: tokens.uid, userId, displayName: userId }
+          return { uid: tokens.uid, userId, displayName }
         }
         try { profile = await complete() }
         catch (error) {
@@ -461,11 +477,12 @@ export class AuthenticationController {
       this.assertCurrent(controller)
       const record: SavedCredential = { version: 1, profile, sessionId: await this.identity.sessionId(profile.uid, previous?.sessionId),
         refreshToken: tokens.refreshToken, authTime: tokens.authTime, provider }
+      Object.assign(record, earlierScopesOf(previous, record))
       const left = await this.leaveBehind(previous, record)
       await this.vault.save(record)
       if (left) this.accounts.endSessionsNow?.()
       this.boundUid = record.profile.uid
-      this.newlySavedOperation = controller
+      if (!previous) this.newlySavedOperation = controller
       this.assertCurrent(controller)
       await this.establish(api, controller, record, tokens)
     }, apple ? tr('Apple 로그인 창에서 계속해 주세요.') : tr('브라우저에서 Google 로그인을 계속해 주세요.'))
@@ -545,11 +562,14 @@ export class AuthenticationController {
         progress.stage = 'token'
         const tokens = await api.refresh(record.refreshToken, record.profile.uid, record.authTime, controller.signal)
         this.assertCurrent(controller)
-        // Commit rotated credentials before any later network operation can fail.
-        record.refreshToken = tokens.refreshToken
-        progress.stage = 'saved'
-        await this.vault.save(record)
-        this.assertCurrent(controller)
+        // Commit rotated credentials before any later network operation can fail. One that cannot be written — a full disk —
+        // still opens the account (#587): establish writes it again, and goes on trying.
+        if (record.refreshToken !== tokens.refreshToken) {
+          record.refreshToken = tokens.refreshToken
+          progress.stage = 'saved'
+          await this.vault.save(record).catch(() => {})
+          this.assertCurrent(controller)
+        }
         // A16: the saved sign-in proves the app while it is restored — the server checks its session — so a restart on a
         // network where reCAPTCHA scores low (B99, a VPN exit) still opens. The open account takes this over (establish);
         // a session the server refuses leaves it to the hidden page as before.
@@ -573,9 +593,11 @@ export class AuthenticationController {
         if (!(error instanceof PasswordNeeded)) throw error
         this.assertCurrent(controller)
         tokens = (await this.passPassword(api, controller, tokens, error)).tokens
+        const before = { ...record }
         record.refreshToken = tokens.refreshToken
         record.authTime = tokens.authTime
-        await this.vault.save(record)
+        Object.assign(record, earlierScopesOf(before, record))
+        await this.vault.save(record).catch(() => {})
         this.assertCurrent(controller)
         this.set('connecting', tr('이 기기의 로그인을 확인하고 있습니다.'))
       }
@@ -613,7 +635,7 @@ export class AuthenticationController {
     // window (tdesktop window/window_connecting_widget.cpp:31, 307-345; history/view/history_view_top_bar_widget.cpp
     // :276-296, 770-786).
     progress.stage = 'save'
-    await this.writeRecord(owner)
+    await this.writeRecord(owner).catch(() => { this.assertCurrent(controller); this.writeAgain(owner) })
     this.assertCurrent(controller)
     owner.established = true
     // A15: sending no longer waits for the socket — a message the socket cannot carry goes through the callable
@@ -636,9 +658,13 @@ export class AuthenticationController {
       return authorization
     }
     const socket: SocketPath = {
+      turns: new RoomTurns(),
       whenSendable: (ms, signal) => owner.transport.whenSendable(ms, signal),
       notSendableSince: () => owner.transport.notSendableSince(),
-      send: (wire, signal) => owner.transport.send(wire, signal),
+      quiet: signal => owner.transport.quiet(signal),
+      silent: () => owner.transport.silent(),
+      inOrder: () => owner.transport.inOrder(),
+      send: (wire, signal, after) => owner.transport.send(wire, signal, after),
       markRead: (chatId, target, signal) => owner.transport.markRead(chatId, record.profile.uid, target, signal)
     }
     // Which way a send or read went past the socket, once per run (send-fallback.ts PathNote).
@@ -646,9 +672,11 @@ export class AuthenticationController {
     const callable: CallablePath = (name, data, signal) => callMorseFunction({ signal: controller.signal, authorize }, name, data, signal, { timeout: 30000 })
     this.accounts.activated({ ...record.profile }, {
       signal: controller.signal,
-      storageScope: `${record.sessionId}:${record.authTime}`,
+      storageScope: storageScopeOf(record),
+      ...(record.earlierScopes ? { earlierScopes: record.earlierScopes } : {}),
       sender: {
         get ready() { return isCurrent() },
+        get inOrder() { return isCurrentSender() && owner.transport.inOrder() !== null },
         send: (wire, signal) => {
           if (!isCurrent() || wire.senderId !== record.profile.uid) throw new NotEmitted(tr('계정 연결이 변경되었습니다.'))
           return sendWithFallback(wire, AbortSignal.any([signal, controller.signal]), socket, callable, pathNote)
@@ -657,7 +685,10 @@ export class AuthenticationController {
           if (!isCurrent()) throw new NotEmitted(tr('계정 연결이 변경되었습니다.'))
           return markReadWithFallback(chatId, record.profile.uid, target, AbortSignal.any([signal, controller.signal]), socket, callable, pathNote)
         },
-        get reactions() { return isCurrentSender() && owner.transport.reactionsReady },
+        // #418: a reaction is not put on a line that has fallen silent. One already out there waits for its answer or the line's end
+        // and never goes both ways at once as a message does: the server remembers an account's last revision only
+        // (talky morse-message-reactions.js:133), so a late copy would put an older reaction back over a newer one.
+        get reactions() { return isCurrentSender() && owner.transport.reactionsReady && !owner.transport.silent() },
         react: (payload, signal) => {
           if (!isCurrentSender() || payload.expectedUid !== record.profile.uid) throw new NotEmitted(tr('계정 연결이 변경되었습니다.'))
           return owner.transport.setReaction(payload, AbortSignal.any([signal, controller.signal]))
@@ -744,7 +775,7 @@ export class AuthenticationController {
     const task = (async () => {
       const tokens = await this.requireAPI().refresh(owner.tokens.refreshToken, owner.record.profile.uid, owner.record.authTime, owner.controller.signal)
       if (this.owner !== owner || owner.controller.signal.aborted) throw new AuthenticationFailure('cancelled')
-      await this.writeRecord(owner, { refreshToken: tokens.refreshToken })
+      await this.keepRenewed(owner, tokens.refreshToken)
       if (this.owner !== owner || owner.controller.signal.aborted) throw new AuthenticationFailure('cancelled')
       owner.tokens = tokens
       return tokens.idToken
@@ -772,6 +803,28 @@ export class AuthenticationController {
     })
     owner.writing = task.catch(() => {})
     return task
+  }
+  // #587: a renewed token this device could not write down is still the account's: it goes on with it in memory — the saved one
+  // stays, which the server takes too — and the write is tried again. Unchanged, as it mostly comes back, there is nothing to write.
+  private async keepRenewed(owner: CredentialOwner, refreshToken: string): Promise<void> {
+    if (refreshToken === owner.record.refreshToken) return
+    try { await this.writeRecord(owner, { refreshToken }) }
+    catch (error) {
+      if (this.owner !== owner || owner.controller.signal.aborted) throw error
+      owner.record = { ...owner.record, refreshToken }
+      this.writeAgain(owner)
+    }
+  }
+  private writeAgain(owner: CredentialOwner): void {
+    const tries = (owner.unsaved?.tries ?? 0) + 1
+    if (owner.unsaved) clearTimeout(owner.unsaved.timer)
+    recordConnectionStep('credential-save', 'waits')
+    const timer = setTimeout(() => {
+      if (this.owner !== owner || owner.controller.signal.aborted) return
+      void this.writeRecord(owner).then(() => { owner.unsaved = undefined }, () => { if (this.owner === owner && !owner.controller.signal.aborted) this.writeAgain(owner) })
+    }, Math.min(600000, credentialWriteDelayMs * 2 ** (tries - 1)))
+    timer.unref?.()
+    owner.unsaved = { tries, timer }
   }
   // B488 (tdesktop main_session.cpp:205-224): the open account's session read its own profile. Its name and userId are
   // taken at once — the accounts list and the next sign-in screen show them — and the saved sign-in follows a second

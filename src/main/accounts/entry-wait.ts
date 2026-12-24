@@ -27,28 +27,41 @@ export interface WaitingHistory {
   // and lets go once it is not, however the wait ended.
   unreadWaiting(waiting: boolean): void
   // Self-review 16 F4: the person moved while this wait's late jump is on its way — it is cut, as ↓ cuts one (latest).
-  letEntryGo?(): void
+  // Self-review 17 F-A (review 21:2x): only that jump, named by the move it made (`moves` right after jump() starts) —
+  // tdesktop answers only its one jump request (_delayedShowAtRequest, history_widget.cpp:4804 · :4823 · :4897).
+  letEntryGo?(jump: number): void
 }
 interface Wait { history: WaitingHistory; find: () => Promise<MessagePosition | null>; moves: number; entry?: 'unread'; jumpEntry?: () => 'unread' | 'read'
   // Review 21:4x (SR16 P4): ends this wait's word from the network (liveOrBack) once it is no longer held.
-  stop: AbortController }
+  stop: AbortController
+  // Review 23:1x (R3 덧 · R10): the tries on the clock so far (retryDelay).
+  tries: number }
 
 // Review 21:4x (self-review 16 P4, contract inquiry-read-entry-1217 R3): a read that met no network is tried again on whichever
 // comes first — the live listen current again, or the network said to be back (reachability.ts, reconnect-now 047e2f7).
 // tdesktop sends again every request it had no answer to as soon as its connection is up (mtproto/session_private.cpp:2655-2659
 // authKeyChecked → resendAll :2354-2372), whatever the history hears; a quiet room whose listen stayed up while only the read
 // failed never hears a next live. The word is listened for until either comes or `stop` aborts; the live still answers after.
-export function liveOrBack(live: Promise<void>, stop: AbortSignal): Promise<'live' | 'back'> {
+// Review 23:1x (R3 덧 · R10): and `after` ms ('time') — a read the server answered with a passing error (UNAVAILABLE ·
+// INTERNAL …) is the network reached, not lost, so no word from it comes (firestore-rpc.ts observe). tdesktop resends a
+// request the server answered with 5xx on its own clock (mtproto/mtp_instance.cpp:1466 onErrorDefault :1582-1633).
+export function liveOrBack(live: Promise<void>, stop: AbortSignal, after?: number): Promise<'live' | 'back' | 'time'> {
   return new Promise(done => {
     let unsubscribe = (): void => {}
-    const end = (how: 'live' | 'back'): void => { unsubscribe(); stop.removeEventListener('abort', unsubscribe); done(how) }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const quiet = (): void => { unsubscribe(); clearTimeout(timer) }
+    const end = (how: 'live' | 'back' | 'time'): void => { quiet(); stop.removeEventListener('abort', quiet); done(how) }
     if (!stop.aborted) {
       unsubscribe = reachability.subscribe(() => end('back'))
-      stop.addEventListener('abort', unsubscribe, { once: true })
+      if (after !== undefined) { timer = setTimeout(() => end('time'), after); (timer as { unref?: () => void }).unref?.() }
+      stop.addEventListener('abort', quiet, { once: true })
     }
     void live.then(() => end('live'))
   })
 }
+// R10's clock on Desktop: 1 s doubling up to 64 s, tdesktop's reconnect timer (mtproto/session_private.cpp:998-1006
+// @42f8a36d4; review 22:3x). A watch's own listen-again backoff (firestore-listen.ts backoff) keeps its 30 s (11-18).
+export function retryDelay(tries: number): number { return Math.min(64000, 1000 * 2 ** Math.min(tries, 6)) }
 
 export function entryNetworkFailure(error: unknown): boolean {
   return (error instanceof ReadFailure && error.code === 'network') || (error instanceof JumpFailure && error.code === 'network')
@@ -64,6 +77,21 @@ export function entryNetworkFailure(error: unknown): boolean {
 // its end with nothing held (history-widget.tsx settle), whose bottom read reads the unread above it — so an UNKNOWN there
 // is still waited for, until the review decides a chat's hold (B610).
 const answeredAgain = new Set(['UNKNOWN', 'CANCELLED', 'NOT_FOUND', 'INVALID_ARGUMENT', 'ALREADY_EXISTS', 'OUT_OF_RANGE', 'UNIMPLEMENTED', 'DATA_LOSS'])
+// Review 18:5x (self-review 19 F2), corrected 18:4x: an inquiry room's read ends quietly only when this device cut it — the
+// account's signal aborted (the account changed; a room left is no longer current and returns before). Its own 35 s running
+// out is not the person's doing.
+export function inquiryReadCut(readSignal: AbortSignal | null): boolean {
+  return Boolean(readSignal?.aborted) && !(readSignal!.reason instanceof DOMException && readSignal!.reason.name === 'TimeoutError')
+}
+// A read cut while it was alive — the transport's or the server's CANCELLED, or its time run out — says UNKNOWN's
+// «연결을 확인해 주세요» and goes again on R10's clock (retryDelay), so the room is not left loading with nothing said.
+// UNKNOWN itself keeps the chat's rule (self-review 19 F1) and its wording; a refusal or a room not there stays as it is.
+// Self-review ≈12-31 F7: the time running out between the read's steps comes as the signal's own TimeoutError
+// (firestore-rpc.ts readOnce), not a ReadFailure — the same «time ran out».
+export function inquiryReadAgain(error: unknown): boolean {
+  return (error instanceof ReadFailure && (error.code === 'cancelled' || error.reason.split('/')[0] === 'CANCELLED')) ||
+    (error instanceof DOMException && error.name === 'TimeoutError')
+}
 export function entryPassingFailure(error: unknown): boolean {
   return error instanceof ReadFailure && error.code === 'network' && !answeredAgain.has(error.reason.split('/')[0]!)
 }
@@ -73,7 +101,8 @@ export class EntryWait {
   // Self-review 16 F4 (review 21:5x ②): the wait whose jump is on its way — no longer held (a new one may be), but the
   // person's own move in that room (their scroll, a send: the window's release → drop) still cuts it, so a room the person
   // took elsewhere meanwhile is not moved after them. ↓ already did (latest → cancelPage).
-  private jumping: Wait | null = null
+  // Self-review 17 F-A: with the move its jump made. A jump the person opened after this one was cut elsewhere is not it.
+  private jumping: { wait: Wait; jump: number } | null = null
   // selected: the history on screen now (AccountSession.selected); a wait for another one is let go.
   constructor(private readonly selected: () => WaitingHistory | null) {}
   get waiting(): boolean { return this.wait !== null }
@@ -103,7 +132,7 @@ export class EntryWait {
   // entry: the window this wait's jump publishes is marked as the unread entry's (self-review 2 #2), so the window opens it
   // under the divider and no other focus is taken for it.
   private hold(history: WaitingHistory, find: () => Promise<MessagePosition | null>, step: string, entry?: 'unread', jumpEntry?: () => 'unread' | 'read'): void {
-    const wait: Wait = { history, find, moves: history.moves, entry, jumpEntry, stop: new AbortController() }
+    const wait: Wait = { history, find, moves: history.moves, entry, jumpEntry, stop: new AbortController(), tries: 0 }
     const before = this.wait
     this.wait = wait
     if (before) this.ended(before)
@@ -111,13 +140,13 @@ export class EntryWait {
     recordHistoryStep('entry-wait', step)
     this.listen(wait)
   }
-  private listen(wait: Wait): void { void liveOrBack(wait.history.nextLive(), wait.stop.signal).then(how => this.retry(wait, how)) }
+  private listen(wait: Wait): void { void liveOrBack(wait.history.nextLive(), wait.stop.signal, retryDelay(wait.tries++)).then(how => this.retry(wait, how)) }
   // A new notice's jump, the person's own move in the room (나-4), or the room left.
   drop(history?: WaitingHistory): void {
     const wait = this.wait
     if (wait && (!history || wait.history === history)) { this.wait = null; recordHistoryStep('entry-wait', 'dropped'); this.ended(wait) }
     const jumping = this.jumping
-    if (jumping && (!history || jumping.history === history)) { this.jumping = null; recordHistoryStep('entry-wait', 'let go'); jumping.history.letEntryGo?.() }
+    if (jumping && (!history || jumping.wait.history === history)) { this.jumping = null; recordHistoryStep('entry-wait', 'let go'); jumping.wait.history.letEntryGo?.(jumping.jump) }
   }
   // Self-review 3 M1: a wait no longer the one held. Its history hears that its unread wait is over — unless another unread
   // wait for the same history took its place.
@@ -128,7 +157,7 @@ export class EntryWait {
   private stays(wait: Wait): boolean {
     return this.wait === wait && this.selected() === wait.history && wait.history.moves === wait.moves
   }
-  private async retry(wait: Wait, how: 'live' | 'back' = 'live'): Promise<void> {
+  private async retry(wait: Wait, how: 'live' | 'back' | 'time' = 'live'): Promise<void> {
     if (this.wait !== wait) return
     let again = false
     try {
@@ -141,20 +170,22 @@ export class EntryWait {
       await wait.history.idle()
       if (!this.stays(wait)) { recordHistoryStep('entry-wait', 'left'); return }
       this.wait = null
-      this.jumping = wait
       // The jump publishes its window (history-changed with the message in focus); the room centres and marks it.
-      await wait.history.jump(target, wait.jumpEntry?.() ?? wait.entry)
+      const jumped = wait.history.jump(target, wait.jumpEntry?.() ?? wait.entry)
+      this.jumping = { wait, jump: wait.history.moves }
+      await jumped
       recordHistoryStep('entry-wait', 'jumped')
     } catch (error) {
       // Review 21:4x: the network was said to be back but the read still met none (the word came before the connection
       // could carry it) — still held, it waits for the next word, as tdesktop's request waits until it is answered. After
-      // a live a second failure is let go, as before (B598 gap 2).
-      if (how === 'back' && this.wait === wait && entryNetworkFailure(error)) { again = true; recordHistoryStep('entry-wait', 'again'); this.listen(wait); return }
+      // a live a second failure is let go, as before (B598 gap 2). Review 23:1x: a try on the clock ('time') the same — the
+      // server still answering busy, it tries again later, as tdesktop's delayed request does.
+      if (how !== 'live' && this.wait === wait && entryNetworkFailure(error)) { again = true; recordHistoryStep('entry-wait', 'again'); this.listen(wait); return }
       recordHistoryStep('entry-wait', 'failed')
     } finally {
       if (!again) {
         if (this.wait === wait) this.wait = null
-        if (this.jumping === wait) this.jumping = null
+        if (this.jumping?.wait === wait) this.jumping = null
         // The late move has published its window by now (still marked as the unread entry's); then the wait is over.
         this.ended(wait)
       }

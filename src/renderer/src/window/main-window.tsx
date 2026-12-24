@@ -9,6 +9,8 @@ import { MenuHost } from '../ui/popup-menu'
 import { AvatarScope } from '../ui/avatar'
 import { Intro, IntroUpdate } from '../auth/intro'
 import { DialogsWidget } from '../dialogs/dialogs-widget'
+import { shownArchiveLine } from '../dialogs/archive-placement'
+import { useNamePrompt } from '../auth/name-prompt'
 import { HistoryWidget } from '../history/history-widget'
 import { ChatSearchPanel, InquirySearchPanel } from '../history/chat-search'
 import { InfoPanel } from '../info/info-panel'
@@ -23,6 +25,7 @@ import { NoteEditor } from '../notes/note-editor'
 import { MainMenu } from './main-menu'
 import { LockScreen } from './lock-screen'
 import { forgetKeptViews } from '../history/kept-views'
+import { forgetKeptChannels } from '../channels/kept-channels'
 import { UpdateRequiredScreen } from './update-required'
 import { chatGone } from './chat-gone'
 import { markArrived } from './chat-marked'
@@ -58,8 +61,8 @@ export function MainWindow() {
   const adding = useDesktop(snapshot => snapshot?.addingAccount ?? false)
   // #294 (가)-1: the rooms this window kept to draw again at once (kept-views.ts) are forgotten when it locks and when the
   // account changes, as main forgets its kept pages.
-  useEffect(() => { if (locked) forgetKeptViews() }, [locked])
-  useEffect(() => () => forgetKeptViews(), [accountUid])
+  useEffect(() => { if (locked) { forgetKeptViews(); forgetKeptChannels() } }, [locked])
+  useEffect(() => () => { forgetKeptViews(); forgetKeptChannels() }, [accountUid])
   // 1-07 release review P1: the layers open when the app locks (a media or story viewer, a forward box, the photo box) close
   // before the lock screen is drawn, as tdesktop's lockByPasscode hides every layer and closes the media viewer
   // (core/application.cpp:1350-1359, mainwindow.cpp:182-188). The lock screen's own boxes open after it and stay.
@@ -110,6 +113,8 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
   const chatPresent = useDesktop(snapshot => Boolean(chatId && dialogById(snapshot, chatId)))
   const chatPending = useDesktop(snapshot => Boolean(chatId && snapshot?.pendingDirects.some(item => item.chatId === chatId)))
   const listReady = useDesktop(snapshot => snapshot?.dialogStatus === 'ready' && !snapshot.appLock.locked && snapshot.activeAccountUid === accountUid)
+  // backlog #66: an account still named by its ID is asked once for a name, after its chat list is drawn.
+  useNamePrompt(accountUid, listReady)
   const seenChat = useRef<{ chatId: string | null; present: boolean }>({ chatId: null, present: false })
   useEffect(() => {
     if (seenChat.current.chatId !== chatId) seenChat.current = { chatId, present: false }
@@ -175,8 +180,9 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
       case 'show-settings': showSettingsBox(accountUid); return true
       case 'show-contacts': showContactsBox(accountUid); return true
       case 'show-shortcuts': showShortcutsBox(desktop.value?.platform ?? 'unsupported'); return true
-      // P2 gaps-4 #7: tdesktop Command::ShowArchive (core/shortcuts.cpp:536).
-      case 'show-archive': controller.openArchive(); return true
+      // P2 gaps-4 #7: tdesktop Command::ShowArchive (core/shortcuts.cpp:536), taken only when the archive holds a chat
+      // (dialogs_inner_widget.cpp:6294-6305).
+      case 'show-archive': if (!(dialogs ?? []).some(dialog => dialog.archived) && !shownArchiveLine(accountUid)) return false; controller.openArchive(); return true
       case 'next-region': focusRegion(1); return true
       case 'previous-region': focusRegion(-1); return true
       case 'previous-dialog': case 'next-dialog': {

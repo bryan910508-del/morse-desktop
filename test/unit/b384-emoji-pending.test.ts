@@ -37,6 +37,6 @@ test('words keep their bubble while they go', () => {
 test('the row on its way and the server\'s row take the one test and the one drawing', () => {
   const source = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
   assert.equal((source.match(/emojiOnlyText\(/g) ?? []).length, 1, 'one test, in emojiOnlyBody')
-  assert.match(source, /const emojiBody = plainText && !memo \? emojiOnlyBody\(message\.text\) : null, emojiOnly = emojiBody !== null/)
+  assert.match(source, /const emojiBody = plainText && !memo && largeEmoji \? emojiOnlyBody\(message\.text\) : null, emojiOnly = emojiBody !== null/)
   assert.doesNotMatch(source, /LocalMessageView/, 'B409: one view draws both rows')
 })

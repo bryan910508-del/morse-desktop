@@ -1,6 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { publicChannelMetadata } from './channel-discovery-values'
+import { publicChannelMetadata, shareableChannelMetadata } from './channel-discovery-values'
 import { channelShareText, channelShareURL, type ChannelShareRequest } from '../../shared/channel-share'
 import { channelDiscussionReference } from './channel-discussion-reference'
 import type { ChannelDiscussionNavigation } from '../../shared/channel-discussion-navigation'
@@ -26,7 +26,7 @@ import { ChannelPhotoClearEditor } from './channel-photo-clear'
 import type { ChannelPhotoClear } from '../../shared/channel-photo-clear'
 import { ChannelImages } from './channel-images'
 import { ChannelListUnavailable } from './channel-list-availability'
-import { ChannelPosts } from './channel-posts'
+import { ChannelPosts, decodeChannelPost } from './channel-posts'
 import type { ChannelsSnapshot, ChannelSummary, ChannelCoverRequest } from '../../shared/channels'
 import { comparePosition } from '../../shared/model'
 import { identifier } from '../../shared/validation'
@@ -61,7 +61,7 @@ export function decodeChannelSummary(doc: FirestoreDocument, uid: string, subscr
   let version: string | null = null
   try { version = documentVersion(doc) } catch { /* Read-only metadata can remain visible without an edit version. */ }
   let publicSharing: ChannelSummary['publicSharing'] = null
-  try { const metadata = publicChannelMetadata(doc); publicSharing = { name: metadata.name, version: metadata.version } } catch { /* Keep nonpublic or malformed metadata out of sharing. */ }
+  try { const metadata = shareableChannelMetadata(doc); publicSharing = { name: metadata.name, version: metadata.version } } catch { /* Keep nonpublic or malformed metadata out of sharing. */ }
   return { ...empty(id, 'ready', subscribed), restricted: roomRestricted(f), publicSharing, discussion: channelDiscussionReference(doc), access: channelAccessInfo(doc), editableAccess: editableChannelAccess(doc), tags: readChannelTags(f.tags), version, name, description: stringField(f, 'description', 10000),
     hasAvatar: typeof f.photoURL?.stringValue === 'string' && !!f.photoURL.stringValue,
     hasCover: typeof f.coverURL?.stringValue === 'string' && !!f.coverURL.stringValue,
@@ -96,6 +96,8 @@ export class ChannelsSession {
   private reader: FirestoreReader | null = null
   private visible = false
   private resting = false
+  // Which of the two lists a surface left is still showing from before (setVisible).
+  private readonly unread = new Set<'subscriptions' | 'owned'>()
   private connected = false
   private locked = false
   private closed = false
@@ -122,6 +124,12 @@ export class ChannelsSession {
     this.membership = new ChannelMembershipReader(uid, auth, id => this.postSource(id), changed)
     this.posts = new ChannelPosts(uid, auth, id => this.postSource(id), changed)
   }
+  // A document's summary, once: the list is in every snapshot now, also while no channel is on screen (#638).
+  private readonly summaries = new WeakMap<FirestoreDocument, Map<boolean, ChannelSummary>>()
+  private summary(doc: FirestoreDocument, subscribed: boolean): ChannelSummary {
+    const known = this.summaries.get(doc) ?? new Map<boolean, ChannelSummary>(), found = known.get(subscribed) ?? decodeChannelSummary(doc, this.uid, subscribed)
+    known.set(subscribed, found); this.summaries.set(doc, known); return found
+  }
   get snapshot(): ChannelsSnapshot {
     if (this.closed || this.locked || !this.shown || !this.connected || this.status !== 'ready') return { status: this.status, message: this.message, items: [], admins: null, subscribers: null, joinRequests: null, membership: null, posts: null }
     const subscribed = new Set([...this.rows.subscriptions.keys()].map(name => childId(name, `${documents}/users/${this.uid}/subscriptions`)))
@@ -136,10 +144,10 @@ export class ChannelsSession {
       const doc = docs.get(`${documents}/channels/${id}`)
       // B515: the subscription the owner's approval made says so (joinedByRequest), for the line its channel shows once.
       const joined = this.rows.subscriptions.get(`${documents}/users/${this.uid}/subscriptions/${id}`)?.fields.joinedByRequest?.booleanValue === true ? { joinedByRequest: true as const } : {}
-      try { return doc ? { ...decodeChannelSummary(doc, this.uid, subscribed.has(id)), avatar: this.avatars.snapshot(id), cover: this.cover.snapshot(id), ...joined } : { ...empty(id, states.get(id) ?? 'loading', subscribed.has(id)), ...joined } }
+      try { return doc ? { ...this.summary(doc, subscribed.has(id)), avatar: this.avatars.snapshot(id), cover: this.cover.snapshot(id), ...joined } : { ...empty(id, states.get(id) ?? 'loading', subscribed.has(id)), ...joined } }
       catch { return { ...empty(id, 'error', subscribed.has(id)), ...joined } }
     }).sort((a, b) => a.updated && b.updated ? comparePosition(b.updated, a.updated) : a.updated ? -1 : b.updated ? 1 : a.id.localeCompare(b.id))
-    return { status: this.status, message: this.message, items, admins: this.admins.snapshot, subscribers: this.subscribers.snapshot, joinRequests: this.joinRequests.snapshot, membership: this.membership.snapshot, posts: this.posts.snapshot }
+    return { ...(this.unread.size ? { kept: true as const } : {}), status: this.status, message: this.message, items, admins: this.admins.snapshot, subscribers: this.subscribers.snapshot, joinRequests: this.joinRequests.snapshot, membership: this.membership.snapshot, posts: this.posts.snapshot }
   }
   private postSource(id: string): { doc: FirestoreDocument; reader: FirestoreReader } {
     if (this.closed || this.locked || !this.shown || !this.connected || this.status !== 'ready' || !this.reader) throw new ChannelListUnavailable('Channel list unavailable')
@@ -150,15 +158,29 @@ export class ChannelsSession {
       doc = batch?.rows.get(path)
     }
     if (!doc) throw new Error('Channel not in current list')
-    decodeChannelSummary(doc, this.uid, false)
+    this.summary(doc, false)
     return { doc, reader: this.reader }
   }
   shareLink(request: ChannelShareRequest): string {
     const doc = this.postSource(request.channelId).doc
-    publicChannelMetadata(doc)
+    shareableChannelMetadata(doc)
     if (documentVersion(doc) !== request.channelVersion) throw new Error(tr('현재 공개 채널 정보가 변경되었습니다. 공유 내용을 다시 확인해 주세요.'))
     if (request.post) this.posts.shareSource(request)
     return channelShareURL(request.channelId, request.post?.id)
+  }
+  // B585 (다) step 2: the post a forward copies, in a channel that may be shared, and its words for the first copy.
+  // Backlog #37 ①-가: any post this account reads — a subscribers-only one too (its link is not shared: shareLink).
+  forwardPost(request: ChannelShareRequest): { doc: FirestoreDocument; text: string; visibility: 'public' | 'subscribers' } {
+    const channel = this.postSource(request.channelId).doc
+    shareableChannelMetadata(channel)
+    if (documentVersion(channel) !== request.channelVersion) throw new Error(tr('현재 공개 채널 정보가 변경되었습니다. 공유 내용을 다시 확인해 주세요.'))
+    const { doc, post } = this.posts.forwardSource(request)
+    return { doc, text: post.text, visibility: post.visibility }
+  }
+  // The share queue's content key for a forward that never sends the card (a subscribers-only post): the card it stands for.
+  forwardText(request: ChannelShareRequest): string {
+    this.forwardPost(request)
+    return channelShareText(publicChannelMetadata(this.postSource(request.channelId).doc).name, request.channelId, request.post?.id)
   }
   shareText(request: ChannelShareRequest): string {
     this.shareLink(request)
@@ -297,6 +319,18 @@ export class ChannelsSession {
     if (this.introductionSelection?.requestId !== requestId) return
     this.introductionSelection = null; this.introduction.dismiss(requestId)
   }
+  // SR14 #3: the account left the window, whose own closes are refused now for an account no longer active — each box
+  // and list it had open closes as that close would (a save under way is let go as when the box is closed).
+  leaveWindow(): void {
+    if (this.photoClearSelection) this.closePhotoClear(this.photoClearSelection.requestId)
+    if (this.nameSelection) this.closeName(this.nameSelection.requestId)
+    if (this.tagsSelection) this.closeTags(this.tagsSelection.requestId)
+    if (this.introductionSelection) this.closeIntroduction(this.introductionSelection.requestId)
+    if (this.adminAppointmentSelection) this.closeAdminAppointment(this.adminAppointmentSelection.requestId)
+    if (this.adminRemovalSelection) this.closeAdminRemoval(this.adminRemovalSelection.requestId)
+    if (this.adminPermissionSelection) this.closeAdminPermissions(this.adminPermissionSelection.requestId)
+    this.admins.leaveWindow(); this.subscribers.leaveWindow(); this.joinRequests.leaveWindow(); this.posts.leaveWindow()
+  }
   private introductionSource(request: ChannelIntroductionEdit, exact: boolean): FirestoreDocument {
     if (this.introductionSelection?.requestId !== request.requestId || this.introductionSelection.channelId !== request.channelId) throw new Error(tr('현재 채널 편집을 다시 열어 주세요.'))
     return this.ownerEditDocument(request, exact)
@@ -307,13 +341,16 @@ export class ChannelsSession {
     return doc
   }
   private publish(): void { this.adminAppointment.prune(); this.adminRemoval.prune(); this.adminPermissions.prune(); this.admins.prune(); this.subscribers.prune(); this.joinRequests.prune(); this.membership.prune(); this.photoClear.prune(); this.nameEditor.prune(); this.tagsEditor.prune(); this.introduction.prune(); this.posts.prune(); this.avatars.prune(); this.cover.prune(); this.changed() }
+  // #637: the open channel's cover, wanted until the window lets it go — over a list read again, a line that comes back and the lock, none of
+  // which the window hears of as a new cover. Like the pictures of the rows it stays for a while, so a channel opened again has it at once.
   showCover(request: ChannelCoverRequest): void {
-    this.postSource(request.channelId)
-    this.cover.clear(); this.coverRequest = { ...request }; this.cover.setVisible([request.channelId])
+    if (this.closed) return
+    this.coverRequest = { ...request }; this.cover.forgetFailed(request.channelId); this.wantCover()
   }
+  private wantCover(): void { if (!this.locked) this.cover.setVisible(this.coverRequest ? [this.coverRequest.channelId] : []) }
   hideCover(requestId: string): void {
     if (this.coverRequest?.requestId !== requestId) return
-    this.coverRequest = null; this.cover.clear(); this.changed()
+    this.coverRequest = null; this.wantCover()
   }
   // The list's read state without decoding it (ChannelHome waits for it).
   get listStatus(): ChannelsSnapshot['status'] { return this.closed || this.locked || !this.shown || !this.connected ? 'idle' : this.status }
@@ -321,28 +358,29 @@ export class ChannelsSession {
   private get shown(): boolean { return this.visible || Boolean(this.reader?.paused) }
   // Telegram Desktop keeps a channel's loaded posts and replies while its window is hidden. A channel surface in a
   // hidden window (`resting`) stops its watches and keeps what they showed, the open channel's posts and comments
-  // included; seen again, they listen anew as after a reconnect and the next snapshots replace it. A surface that was
-  // left stops reading and lets go; a list that failed is read again from the start.
+  // included; seen again, they listen anew as after a reconnect and the next snapshots replace it. #638: a surface that was
+  // left rests too (channel-visibility.ts), so its channels, their pictures and covers are there when it is opened again;
+  // a list that failed is read again from the start.
   setVisible(value: boolean, resting = false): void {
     const rest = !value && resting
     if (this.visible === value && this.resting === rest) return
     this.visible = value; this.resting = rest
-    if (rest && this.reader && !this.closed && !this.locked && this.connected) { this.reader.pause(); this.publish(); return }
+    if (rest && this.reader && !this.closed && !this.locked && this.connected) { this.reader.pause(); this.unread.add('subscriptions').add('owned'); this.publish(); return }
     if (value && this.reader?.paused && this.status !== 'error') { this.reader.resume(); this.publish(); return }
     this.restart()
   }
   connection(value: boolean): void { if (this.connected !== value) { this.connected = value; this.restart() } }
   // Leaving the channels tab or a reconnect keeps downloaded channel photos (ChannelImages' retained cache);
   // a locked screen forgets them, and the comments kept for a pane opened again.
-  setLocked(value: boolean): void { if (this.locked !== value) { this.locked = value; if (value) { this.avatars.clear(); this.posts.comments.forget() }; this.restart() } }
+  setLocked(value: boolean): void { if (this.locked !== value) { this.locked = value; if (value) { this.avatars.clear(); this.cover.clear(); this.posts.comments.forget() } else this.wantCover(); this.restart(); if (value) this.posts.forget() } }
   refresh(): void {
     if (this.closed || this.locked || !this.connected || !this.visible) throw new Error(tr('채널 화면과 계정 연결을 확인해 주세요.'))
     this.restart()
   }
   private clearBatches(): void { for (const batch of this.batches) batch.stop(); this.batches = []; this.batchKey = '' }
   private stop(): void {
-    this.adminAppointment.pause(); this.adminRemoval.pause(); this.adminPermissions.pause(); this.admins.clear(); this.subscribers.clear(); this.joinRequests.clear(); this.membership.clear(); this.photoClear.pause(); this.nameEditor.pause(); this.tagsEditor.pause(); this.introduction.pause(); this.posts.hold(); this.cover.clear(); this.coverRequest = null; this.generation++; this.clearBatches(); this.reader?.close(); this.reader = null
-    this.rows = { subscriptions: new Map(), owned: new Map() }; this.ready = { subscriptions: false, owned: false }
+    this.adminAppointment.pause(); this.adminRemoval.pause(); this.adminPermissions.pause(); this.admins.clear(); this.subscribers.clear(); this.joinRequests.clear(); this.membership.clear(); this.photoClear.pause(); this.nameEditor.pause(); this.tagsEditor.pause(); this.introduction.pause(); this.posts.hold(); this.generation++; this.clearBatches(); this.reader?.close(); this.reader = null
+    this.rows = { subscriptions: new Map(), owned: new Map() }; this.ready = { subscriptions: false, owned: false }; this.unread.clear()
   }
   private restart(): void {
     if (this.closed) return
@@ -353,6 +391,8 @@ export class ChannelsSession {
     try { reader = new FirestoreReader(this.auth); this.reader = reader }
     catch { this.status = 'error'; this.message = tr('채널 연결을 준비하지 못했습니다. 다시 불러와 주세요.'); this.publish(); return }
     const active = () => !this.closed && generation === this.generation && this.reader === reader
+    // The lists, the channels in them, what the account may see of the open one and its posts are asked one after another: all on this reader's one
+    // stream (`shared`), as rooms are — the server takes ≈1.7 s to start each stream, ≈0.35 s to answer on one already open.
     for (const kind of ['subscriptions', 'owned'] as const) {
       const parent = kind === 'subscriptions' ? `${documents}/users/${this.uid}` : documents, limit = kind === 'subscriptions' ? 500 : 50
       const query = { parent, structuredQuery: { from: [{ collectionId: kind === 'subscriptions' ? 'subscriptions' : 'channels' }], limit: { value: limit + 1 },
@@ -366,7 +406,7 @@ export class ChannelsSession {
               childId(doc.name, `${parent}/${kind === 'owned' ? 'channels' : 'subscriptions'}`)
               if (kind === 'owned' && stringField(doc.fields, 'ownerId', 160) !== this.uid) throw new Error('scope')
             }
-            this.rows[kind] = rows; this.ready[kind] = true
+            this.rows[kind] = rows; this.ready[kind] = true; this.unread.delete(kind)
             if (this.ready.subscriptions && this.ready.owned) { this.status = 'ready'; this.message = ''; this.reconcile(reader, active) }
           } catch {
             this.ready[kind] = false; this.rows[kind].clear(); this.clearBatches(); this.status = 'error'
@@ -382,7 +422,7 @@ export class ChannelsSession {
           this.ready[kind] = false; this.rows[kind].clear(); this.clearBatches()
           this.status = state === 'error' ? 'error' : 'loading'; this.message = state === 'error' ? tr('채널 목록을 읽지 못했습니다. 연결·권한을 확인한 뒤 새로고침해 주세요.') : tr('채널 목록 연결을 확인하고 있습니다.'); this.publish()
         }
-      }, limit + 1, 8 * 1024 * 1024)
+      }, limit + 1, 8 * 1024 * 1024, undefined, { shared: true })
     }
     this.publish()
   }
@@ -407,8 +447,8 @@ export class ChannelsSession {
         // The channels' names, pictures and counts stay on screen while their watch reconnects.
         reconnecting: () => {},
         state: state => { if (current() && state !== 'ready') { batch.status = state; batch.rows.clear(); this.publish() } }
-      }, 10, 2 * 1024 * 1024)
+      }, 10, 2 * 1024 * 1024, undefined, { shared: true })
     }
   }
-  close(): void { this.closed = true; void this.posts.visibilityEditor.close(); void this.posts.pinResolutionEditor.close(); void this.posts.extraPinEditor.close(); void this.posts.pinEditor.close(); void this.adminAppointment.close(); void this.adminRemoval.close(); void this.adminPermissions.close(); void this.photoClear.close(); void this.nameEditor.close(); void this.tagsEditor.close(); void this.introduction.close(); this.stop(); this.posts.clear(); this.avatars.close(); this.cover.close(); this.status = 'idle'; this.message = '' }
+  close(): void { this.closed = true; void this.posts.visibilityEditor.close(); void this.posts.pinResolutionEditor.close(); void this.posts.extraPinEditor.close(); void this.posts.pinEditor.close(); void this.adminAppointment.close(); void this.adminRemoval.close(); void this.adminPermissions.close(); void this.photoClear.close(); void this.nameEditor.close(); void this.tagsEditor.close(); void this.introduction.close(); this.stop(); this.posts.clear(); this.posts.forget(); this.avatars.close(); this.cover.close(); this.status = 'idle'; this.message = '' }
 }

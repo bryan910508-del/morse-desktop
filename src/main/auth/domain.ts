@@ -18,7 +18,7 @@ export interface DomainHooks extends Omit<AuthenticatedAccountHooks, 'activated'
   maxAccounts(): number
   activeUid(): string | null
 }
-export interface DomainAccountState { uid: string; userId: string; displayName: string; phase: AuthPhase; message: string; banned?: boolean; updateRequired?: boolean }
+export interface DomainAccountState { uid: string; userId: string; displayName: string; phase: AuthPhase; message: string; banned?: boolean; updateRequired?: boolean; vaultUnreadable?: boolean }
 
 
 // Main::Domain: every saved account keeps its own authentication and connection. One more
@@ -216,7 +216,7 @@ export class AuthenticationDomain {
     return [...this.controllers.entries()].map(([uid, controller]) => {
       const snapshot = controller.snapshot, profile = snapshot.account ?? this.profiles.get(uid)
       return { uid, userId: profile?.userId ?? '', displayName: profile?.displayName ?? '', phase: snapshot.phase, message: snapshot.phase === 'signed-in' ? '' : snapshot.message, ...(snapshot.banned ? { banned: true } : {}),
-        ...(snapshot.updateRequired ? { updateRequired: true } : {}) }
+        ...(snapshot.updateRequired ? { updateRequired: true } : {}), ...(snapshot.vaultUnreadable ? { vaultUnreadable: true } : {}) }
     })
   }
   // The account the user chose to see; it stays shown when it reconnects.
@@ -257,9 +257,9 @@ export class AuthenticationDomain {
   }
   // Another way in stops a QR code on screen first (A13: the code is the first step, not a lock on the screen).
   async signIn(code: unknown): Promise<void> { const entry = this.entry(); await entry.stopQr(); return entry.signIn(code) }
-  async createAccount(userId: unknown): Promise<AccountCreationResult | null> { const entry = this.entry(); await entry.stopQr(); return entry.createAccount(userId) }
-  async signInWithApple(): Promise<void> { const entry = this.entry(); await entry.stopQr(); return entry.signInWithApple() }
-  async signInWithGoogle(): Promise<void> { const entry = this.entry(); await entry.stopQr(); return entry.signInWithGoogle() }
+  async createAccount(userId: unknown, displayName: unknown): Promise<AccountCreationResult | null> { const entry = this.entry(); await entry.stopQr(); return entry.createAccount(userId, displayName) }
+  async signInWithApple(displayName?: unknown): Promise<void> { const entry = this.entry(); await entry.stopQr(); return entry.signInWithApple(displayName) }
+  async signInWithGoogle(displayName?: unknown): Promise<void> { const entry = this.entry(); await entry.stopQr(); return entry.signInWithGoogle(displayName) }
   // A13: the QR code of the sign-in screen. The accounts connected here are left out (Telegram except_ids).
   signInWithQr(): Promise<void> {
     const connected = [...this.controllers.entries()].filter(([, controller]) => controller.connected).map(([uid]) => uid)

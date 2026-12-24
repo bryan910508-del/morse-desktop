@@ -11,7 +11,9 @@ test('the language is the saved choice, then the first system language Morse has
   // Backlog 394 (0.241.60): a system language Morse does not have opened in Korean — a French or German person's first
   // screen. English then, as Telegram's own words and iOS (the bundle's development region), which takes the first of the
   // system's languages it has before that.
-  assert.equal(resolveLanguage(undefined, ['ja-JP']), 'en')
+  // #105: Japanese is a language here (b0315-ja JA-3).
+  assert.equal(resolveLanguage(undefined, ['ja-JP']), 'ja')
+  assert.equal(resolveLanguage(undefined, ['zh-CN']), 'en')
   assert.equal(resolveLanguage(null, ['fr-FR', 'de-DE']), 'en')
   assert.equal(resolveLanguage('fr', []), 'en')
   assert.equal(resolveLanguage(null, ['fr-FR', 'ru-RU', 'ko-KR']), 'ru')

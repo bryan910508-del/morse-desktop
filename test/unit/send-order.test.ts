@@ -58,18 +58,19 @@ test('an upload the connection cut off shows the clock and is not offered as fai
 // B185 A1·A2 (tdesktop data_histories.cpp:1155-1171 — only send requests wait for each other; storage/file_upload.cpp
 // uploads apart from them and a file joins its room's order only once it is up): while a picture goes up, the other
 // rooms' messages go, and so does a later text of its own room (user «텔레그램처럼 글 먼저»). A later file of the same room
-// keeps the files' order (Uploader front), and only one upload goes up at a time.
+// keeps the files' order (Uploader front) once up; #489: up to three go up at once (b489-parallel-uploads).
 const file = (sequence: number, chatId: string, state: StoredIntent['state'], reason = ''): StoredIntent =>
   ({ ...row(sequence, chatId, state, reason), wire: { type: 'image' }, parts: [{ index: 0 }] } as unknown as StoredIntent)
 test('B185 A1·A2: a picture going up holds no text — of its own room or another — only the later files', () => {
   const now = 1000
   const rows = [file(1, 'a', 'uploading'), row(2, 'a', 'queued'), file(3, 'a', 'uploading'), row(4, 'b', 'queued'), file(5, 'c', 'uploading')]
-  const pick = (from: StoredIntent[], uploadingId: string | null) => nextIntent(from, now, () => 0, item => sendableBesideUpload(item, uploadingId))
+  const pick = (from: StoredIntent[], uploading: string | string[] | null) => nextIntent(from, now, () => 0, item => sendableBesideUpload(item, new Set(uploading === null ? [] : [uploading].flat())))
   assert.equal(pick(rows, null).intent?.id, 'm1', 'nothing going up: the first picture starts')
   assert.equal(pick(rows, 'm1').intent?.id, 'm2', 'room A\'s later text goes while its picture is going up')
   const rest = rows.filter(item => item.id !== 'm2')
-  assert.equal(pick(rest, 'm1').intent?.id, 'm4', 'and room B\'s')
-  assert.equal(pick(rest.filter(item => item.id !== 'm4'), 'm1').intent, null, 'room A\'s second picture waits behind its first; room C\'s waits for the uploader')
+  assert.equal(pick(rest, 'm1').intent?.id, 'm3', '#489: room A\'s second picture starts going up beside its first')
+  assert.equal(pick(rest, ['m1', 'm3']).intent?.id, 'm4', 'and room B\'s text goes')
+  assert.equal(pick(rest.filter(item => item.id !== 'm4'), ['m1', 'm3']).intent?.id, 'm5', 'room C\'s picture is the third going up')
   // A text still waits for an earlier message that is being sent — not yet answered.
   assert.equal(pick([row(1, 'a', 'uncertain', 'ack-pending'), row(2, 'a', 'queued')], null).intent?.id, 'm1')
   // The file is up and queued to be sent: from then on it is in its room's order like any message.
@@ -78,6 +79,7 @@ test('B185 A1·A2: a picture going up holds no text — of its own room or anoth
   const cut = [file(1, 'a', 'upload-failed', 'upload-network'), row(2, 'a', 'queued'), file(3, 'a', 'uploading')]
   assert.equal(pick(cut, null).intent?.id, 'm1', 'it resumes first')
   assert.equal(pick(cut, 'm1').intent?.id, 'm2')
+  assert.equal(pick([file(1, 'a', 'uploading'), file(2, 'a', 'queued')], 'm1').intent, null, 'a later file that is up is sent after the earlier one')
 })
 
 // B196 (review 10-07, the three apps' one rule): a later message waits behind a file going up only when it has bytes of
@@ -88,12 +90,12 @@ const typed = (sequence: number, chatId: string, type: string): StoredIntent =>
   ({ ...row(sequence, chatId, 'queued'), wire: { type } } as unknown as StoredIntent)
 test('only a message with its own bytes to put up waits behind a picture going up', () => {
   const now = 1000
-  const pick = (from: StoredIntent[], uploadingId: string | null) => nextIntent(from, now, () => 0, item => sendableBesideUpload(item, uploadingId))
+  const pick = (from: StoredIntent[], uploadingId: string | null) => nextIntent(from, now, () => 0, item => sendableBesideUpload(item, new Set(uploadingId ? [uploadingId] : [])))
   assert.equal(pick([file(1, 'a', 'uploading'), typed(2, 'a', 'channelPost')], 'm1').intent?.id, 'm2', 'a shared channel post overtakes the picture')
   assert.equal(pick([file(1, 'a', 'uploading'), typed(2, 'a', 'location')], 'm1').intent?.id, 'm2', 'so does a location')
   assert.equal(pick([file(1, 'a', 'uploading'), typed(2, 'a', 'poll')], 'm1').intent?.id, 'm2', 'and a poll')
   const sticker = { ...typed(2, 'a', 'sticker'), parts: [{ index: 0 }] } as unknown as StoredIntent
-  assert.equal(pick([file(1, 'a', 'uploading'), sticker], 'm1').intent, null, 'a Desktop sticker is put up again: it waits')
-  assert.equal(pick([file(1, 'a', 'uploading'), file(2, 'a', 'uploading')], 'm1').intent, null, 'two pictures keep their order')
+  assert.equal(pick([file(1, 'a', 'uploading'), { ...sticker, state: 'queued' } as StoredIntent], 'm1').intent, null, 'a Desktop sticker is put up again: once up it waits')
+  assert.equal(pick([file(1, 'a', 'uploading'), file(2, 'a', 'queued')], 'm1').intent, null, 'two pictures are sent in their order')
   assert.equal(pick([row(1, 'a', 'uncertain', 'ack-pending'), typed(2, 'a', 'channelPost')], null).intent?.id, 'm1', 'an earlier message being sent still holds everything')
 })

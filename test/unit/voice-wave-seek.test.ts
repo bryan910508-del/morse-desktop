@@ -20,7 +20,8 @@ test('where on the waveform: the share of its width, held to 0…1', () => {
 
 test('the bubble: a press, a drag and the release seek the current voice message; anything else is left alone', () => {
   const message = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
-  assert.match(message, /const seekable = Boolean\(audio\.current && isCurrentPlayback\(audio\.current\) && !audio\.current\.ended\)/)
+  // #71: the element is the player's (useVoicePlayback), no longer the bubble's own.
+  assert.match(message, /const seekable = Boolean\(playing && isCurrentPlayback\(playing\) && !playing\.ended\)/)
   assert.match(message, /onPointerDown=\{event => \{ if \(!seekable\) return;/)
   assert.match(message, /onPointerUp=\{event => \{ if \(seeking === null\) return;/)
   assert.match(message, /element\.currentTime = at \* element\.duration/)

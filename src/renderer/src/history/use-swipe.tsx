@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { ArrowLeft, Reply } from 'lucide-react'
-import { desktop, useDesktopEvent } from '../app/store'
+import { desktop } from '../app/store'
+import { ScrollPhases } from './scroll-phases'
 import { SwipeGesture, swipeIdleEndMs, type SwipeDirection, type SwipeFrame, type SwipeKind } from './swipe-gesture'
 import type { SwipeReport } from '../../../shared/model'
 
@@ -39,13 +40,20 @@ function store() {
   }
 }
 
+// #293: the scroll's phases, one state for every surface. The page's next frame, or 50 ms where it draws none.
+const scrollPhases = new ScrollPhases(run => {
+  const frame = requestAnimationFrame(run), timer = setTimeout(run, 50)
+  return () => { cancelAnimationFrame(frame); clearTimeout(timer) }
+})
+desktop.on(event => { if (event.type === 'scroll-phase') scrollPhases.hear(event.phase, event.at) })
+
 export function useSwipe(target: RefObject<HTMLElement | null>, options: SwipeOptions) {
   const optionsRef = useRef(options); optionsRef.current = options
   const frames = useRef(store()).current
   // #293: the swipe being traced (from its first frame) and the one whose end is being decided — written to the device's
   // tap-check.log by main with the gesture inputs it was given (swipe-diagnostics.ts).
   type Trace = Omit<SwipeReport, 'end' | 'reason'>
-  const state = useRef<{ gesture: SwipeGesture; idle: ReturnType<typeof setTimeout> | null; coasting: boolean; row: HTMLElement | null; trace: Trace | null; ending: Trace | null } | null>(null)
+  const state = useRef<{ gesture: SwipeGesture; idle: ReturnType<typeof setTimeout> | null; row: HTMLElement | null; trace: Trace | null; ending: Trace | null } | null>(null)
   if (!state.current) {
     const slide = (frame: SwipeFrame | null): void => {
       const s = state.current!
@@ -57,7 +65,7 @@ export function useSwipe(target: RefObject<HTMLElement | null>, options: SwipeOp
       }
       if (!frame) s.row = null
     }
-    state.current = { idle: null, coasting: false, row: null, trace: null, ending: null, gesture: new SwipeGesture({
+    state.current = { idle: null, row: null, trace: null, ending: null, gesture: new SwipeGesture({
       resolve: direction => {
         const place = lastPlace.current
         const element = target.current
@@ -77,45 +85,52 @@ export function useSwipe(target: RefObject<HTMLElement | null>, options: SwipeOp
     }, () => desktop.value?.swipeBack !== false) }
   }
   const lastPlace = useRef<SwipePlace>({ x: 0, y: 0 })
-  // A fling, where Chromium reports one, ends the swipe as the fingers lifting does; the wheel events coasting after it
-  // are not a new swipe until they pause (Telegram's ScrollMomentum). Otherwise a pause in the wheel ends it.
+  // The fingers lifting ends the swipe, and the wheel events coasting after it are not a new one (Telegram's ScrollEnd and
+  // ScrollMomentum) — told on a Mac (#293), or a fling where Chromium reports one. Where nothing tells, a pause in the wheel
+  // ends it; on a Mac fingers that rest are still swiping.
   // The swipe ends (a wheel pause, a fling, the pointer leaving, the surface going): the trace taken before the end is
   // decided, so a «finish» that closes the chat is counted on it, then written once (#293).
-  const ended = (reason: SwipeReport['reason']): void => {
+  const ended = (reason: SwipeReport['reason'], liftedAt?: number): void => {
     const s = state.current!, trace = s.trace
     s.trace = null; s.ending = trace
     s.gesture.end()
     s.ending = null
-    if (trace) void window.morse.recordSwipe({ ...trace, end: Date.now(), reason }).catch(() => {})
+    if (trace) void window.morse.recordSwipe({ ...trace, end: Date.now(), reason, ...(liftedAt === undefined ? {} : { liftedAt }) }).catch(() => {})
   }
-  useDesktopEvent(event => {
-    if (event.type !== 'scroll-phase') return
-    ended('momentum'); state.current!.coasting = true
-  })
   useEffect(() => {
     const element = target.current
     if (!element) return
     const s = state.current!
     const wheel = (event: WheelEvent): void => {
       // A mouse wheel (lines or pages), shift with a wheel, or a pinch is never a swipe.
+      // Nor is one something under the pointer took: a post's pictures turn first (#639, feed-pages.tsx).
+      if (event.defaultPrevented && !s.gesture.active) return
       if (event.deltaMode !== 0 || event.shiftKey || event.ctrlKey || !optionsRef.current.enabled()) return
       if (s.idle) clearTimeout(s.idle)
-      s.idle = setTimeout(() => { s.idle = null; s.coasting = false; ended('idle') }, swipeIdleEndMs)
+      s.idle = setTimeout(() => { s.idle = null; if (scrollPhases.phase !== 'fingers') ended('idle') }, swipeIdleEndMs)
       if (s.trace) { s.trace.lastWheelAt = Date.now(); if (s.trace.reachedAt !== null) s.trace.wheelsAfterReach++ }
-      if (s.coasting) return
+      if (scrollPhases.coasts()) return
       if (!s.gesture.active) lastPlace.current = { x: event.clientX, y: event.clientY }
       if (s.gesture.wheel(event.deltaX, event.deltaY)) event.preventDefault()
     }
     const leave = (): void => { if (s.gesture.active) ended('leave') }
     element.addEventListener('wheel', wheel, { passive: false })
     element.addEventListener('pointerleave', leave)
+    const unheard = scrollPhases.onLift(lift => ended(lift.reason, lift.at))
     return () => {
       element.removeEventListener('wheel', wheel); element.removeEventListener('pointerleave', leave)
+      unheard()
       if (s.idle) clearTimeout(s.idle)
       ended('unmount')
     }
   }, [target])
   return frames.use
+}
+
+// #639 (the user, 12-24: «채널에서는 손동작으로 뒤로가기 안된다»): a surface whose one swipe is fingers right, a step back or closed, as the side
+// panel's (info_content_widget.cpp:596-614) and a chat with nothing to reply to.
+export function useSwipeBack(target: RefObject<HTMLElement | null>, back: () => void) {
+  return useSwipe(target, { enabled: () => true, resolve: direction => direction === 'right-to-left' ? 'back' : null, finish: back })
 }
 
 // B284: the swipe is drawn by components that read its frames themselves, so a wheel event draws the plate or the icon

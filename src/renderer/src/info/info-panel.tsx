@@ -2,7 +2,7 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { loadBlockedUsers, setBlocked, useBlockedUsers } from '../app/blocked-users'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, AtSign, Bell, Flag, Images, LayoutGrid, Camera, FileText, ImageOff, LogOut, MessageCircle, Pencil, Radio, Star, Trash2, UserMinus, UserPlus, Users, X, ShieldOff, Timer } from 'lucide-react'
+import { ArrowLeft, AtSign, Flag, Images, LayoutGrid, Camera, FileText, ImageOff, LogOut, MessageCircle, Pencil, Radio, Star, Trash2, UserMinus, UserPlus, Users, X, ShieldOff } from 'lucide-react'
 import { cropPhoto } from '../boxes/photo-crop-box'
 import type { DialogSummary } from '../../../shared/model'
 import type { ContactProfileSnapshot } from '../../../shared/contacts'
@@ -10,7 +10,8 @@ import type { ParticipantSummary } from '../../../shared/participants'
 import { contactDetailsEdit, contactNameLimit, contactNoteLimit } from '../../../shared/contact-details'
 import { groupAnnouncementLimit } from '../../../shared/group-announcement'
 import { desktop, dialogById, useDesktop } from '../app/store'
-import { controller } from '../app/ui'
+import { controller, useUi } from '../app/ui'
+import type { SharedMediaFilter } from '../../../shared/search'
 import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { deleteContact, onContactProfileReleased } from '../app/contacts'
@@ -19,26 +20,42 @@ import { showAddMembersBox, useGroupMembersMax } from '../boxes/group-boxes'
 import { showTextEditBox } from '../boxes/text-edit-box'
 import { Avatar, PeerAvatar } from '../ui/avatar'
 import { showPhotoViewer } from '../ui/photo-viewer'
-import { Spinner, Switch, TextField } from '../ui/controls'
+import { Spinner, TextField } from '../ui/controls'
 import { SharedMedia } from './shared-media'
+import { ProfileActions, autoDeleteEntry, directDialog } from './profile-actions'
 import { showForumBox } from './forum-box'
 import { showReportBox } from '../boxes/report-box'
 import { Box, confirmBox } from '../ui/layers'
-import { showChatAutoDeleteBox } from '../boxes/auto-delete-box'
-import { autoDeleteSummary, canChangeAutoDelete } from '../../../shared/chat-auto-delete'
-import { popupMenu, pointFor } from '../ui/popup-menu'
+import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
 import { DialogAvatar, UserAvatar } from '../ui/user-avatar'
 import { OfficialMark, PeerRowName, officialLabel, officialOf } from '../ui/official-mark'
+import { SecretLock } from '../ui/secret-lock'
 import { useOfficialMarks, useRowsOnScreen } from '../app/official-marks'
-import { usePresence } from '../app/presence'
+import { useGroupOnline, useMembersByPresence, usePresence } from '../app/presence'
+import { discussionOwner, groupStatusText } from '../../../shared/presence'
 import { openPersonalChannel, PersonalChannelSection, usePersonalChannelCard } from './personal-channel'
 import { tr } from '../../../shared/i18n'
 import { clampChatTitle, maxChatTitle } from '../../../shared/chat-title'
 import { SwipeBack, useSwipe } from '../history/use-swipe'
+import { commonGroups, sameRooms } from '../../../shared/common-groups'
 
 export function InfoRow({ icon, value, label, onClick }: { icon: ReactNode; value: string; label: string; onClick?(): void }) {
   const content = <><span className="info-row-icon">{icon}</span><span className="info-row-text"><span className="selectable">{value}</span><small>{label}</small></span></>
   return onClick ? <button type="button" className="info-row" onClick={onClick}>{content}</button> : <div className="info-row">{content}</div>
+}
+
+const noDialogs: DialogSummary[] = []
+// #81 ⓒ: tdesktop's «N groups in common» (info_profile_values.cpp:633-638 CommonGroupsCountValue) opening the rooms
+// (common_groups/info_common_groups_inner_widget.cpp: a row per room, its photo and name; a press opens it).
+function CommonGroups({ groups }: { groups: DialogSummary[] }) {
+  const [open, setOpen] = useState(false)
+  return <div className="info-section">
+    <ActionRow icon={<Users size={20} />} label={tr('공통 그룹 {0}개', [groups.length])} onClick={() => setOpen(value => !value)} />
+    {open && <div className="common-groups">{groups.map(group => <button key={group.id} type="button" className="common-group-row" onClick={() => controller.openChat(group.id)}>
+      <PeerAvatar id={group.id} name={group.title} image={group.avatar ?? null} surface="dialogs" size={36} />
+      <span className="shared-media-text"><strong className="ellipsis">{group.title}</strong><small>{tr('참여자 {0}명', [group.participantUids.length])}</small></span>
+    </button>)}</div>}
+  </div>
 }
 
 export function ActionRow({ icon, label, onClick, danger, disabled }: { icon: ReactNode; label: string; onClick(): void; danger?: boolean; disabled?: boolean }) {
@@ -77,10 +94,13 @@ function ContactDetailsBox({ accountUid, requestId, profile, close }: { accountU
 
 // B266: a person — a contact or anyone met (tdesktop Info::Profile for a user). What only a contact has follows
 // `inContacts` (tdesktop IsContactValue); a person who is not one is offered «연락처에 추가» (makeAddAsContact).
-export function ContactProfile({ accountUid, uid, fromChat, hint = '' }: { accountUid: string; uid: string; fromChat: boolean; hint?: string }) {
+// `room`: the chat this is the panel of (null before its first message); without it the person's chat is looked for.
+export function ContactProfile({ accountUid, uid, fromChat, room, hint = '' }: { accountUid: string; uid: string; fromChat: boolean; room?: DialogSummary | null; hint?: string }) {
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
   const snapshot = useDesktop(state => state?.contacts?.profile ?? null)
   const inContacts = useDesktop(state => Boolean(state?.contacts?.items.some(item => item.uid === uid)))
+  const shared = useDesktop(state => commonGroups(state?.dialogs ?? noDialogs, accountUid, uid), sameRooms)
+  const listed = useDesktop(state => fromChat ? null : directDialog(state?.dialogs ?? noDialogs, accountUid, uid)), dialog = fromChat ? room ?? null : listed
   const presence = usePresence(uid, true)
   // B178 §2-2: a person who is not a contact (a group member opened from the list) has their mark read for the profile.
   const contactOfficial = useDesktop(state => state?.contacts?.items.find(item => item.uid === uid)?.official ?? null)
@@ -104,13 +124,16 @@ export function ContactProfile({ accountUid, uid, fromChat, hint = '' }: { accou
   // The channel this person linked, shown where their bio is: to a mutual contact, never for a withdrawn account.
   const linkedChannel = profile?.status === 'ready' && profile.visibility === 'visible' && profile.personalChannelId ? profile.personalChannelId : null
   const channelCard = usePersonalChannelCard(accountUid, uid, linkedChannel)
-  if (!profile) return <div className="empty-state"><Spinner size={22} /></div>
-  if (profile.status !== 'ready') return <div className="empty-state">{profile.message || tr('프로필을 확인할 수 없습니다.')}</div>
+  // Not read yet, or a person who is gone (a withdrawn account): what is the chat's own stays in reach, nothing that is about the person.
+  const chatOnly = dialog && <ProfileActions accountUid={accountUid} dialog={dialog} more={[autoDeleteEntry(accountUid, dialog)]} />
+  if (!profile) return <><div className="empty-state"><Spinner size={22} /></div>{chatOnly}</>
+  if (profile.status !== 'ready') return <><div className="empty-state">{profile.message || tr('프로필을 확인할 수 없습니다.')}</div>{chatOnly}</>
   const live = own?.status === 'ready' ? own : null
   // iOS ContactProfileView.openChat and Android prepareChat refuse a person this account blocked, before anything else.
   async function startChat(): Promise<void> {
     if (blocked) { controller.toast(tr('차단한 사용자입니다. 차단을 해제한 뒤 메시지를 보낼 수 있어요.'), 'error'); return }
-    try { controller.openChat(await window.morse.startContactChat(accountUid, requestId)) }
+    if (fromChat) { controller.setRight(null); controller.focusComposer(); return }
+    try { controller.openChat(await window.morse.startContactChat(accountUid, requestId)); controller.closePerson(false) }
     catch (reason) { controller.toast(errorText(reason, tr('대화를 열지 못했습니다.')), 'error') }
   }
   async function addContact(target: ContactProfileSnapshot): Promise<void> {
@@ -126,8 +149,9 @@ export function ContactProfile({ accountUid, uid, fromChat, hint = '' }: { accou
     try { await window.morse.copyContactId(accountUid, requestId); controller.toast(tr('Morse ID를 복사했습니다.')) }
     catch (reason) { controller.toast(errorText(reason, tr('Morse ID를 복사하지 못했습니다.')), 'error') }
   }
+  // P2 gaps-86 C4 (lng_sure_delete_contact; iOS contact.deleteFormat): one question, the contacts list's, wherever it starts.
   async function remove(target: ContactProfileSnapshot): Promise<void> {
-    if (!await confirmBox({ title: tr('연락처 삭제'), text: tr('{0}님을 연락처에서 삭제할까요? 서로 연락처에만 공개되는 프로필 정보를 볼 수 없게 됩니다. 대화와 이 기기의 이름·메모는 유지됩니다.', [target.displayName]), confirm: tr('삭제'), danger: true })) return
+    if (!await confirmBox({ title: tr('연락처 삭제'), text: tr('{0}님을 연락처에서 삭제할까요? 대화 기록은 유지됩니다.', [target.displayName]), confirm: tr('삭제'), danger: true })) return
     await deleteContact(accountUid, requestId, target.contactVersion, target.displayName)
   }
   // Contacts::PersonalPhoto: a photo shown only on this device for this contact.
@@ -167,6 +191,19 @@ export function ContactProfile({ accountUid, uid, fromChat, hint = '' }: { accou
     catch (reason) { controller.toast(errorText(reason, tr('차단 상태를 바꾸지 못했습니다.')), 'error') }
   }
   const personal = live?.personalPhoto.status === 'ready' ? live.personalPhoto : null
+  // «더보기», in the phones' order (iOS ProfileView.profileMoreMenuRows): each asks as its row did.
+  const more: MenuEntry[] = [
+    inContacts && { label: tr('연락처 편집'), icon: <Pencil size={18} />, disabled: !live || live.local.status !== 'ready', onSelect: () => {
+      if (live) controller.showLayer(close => <ContactDetailsBox accountUid={accountUid} requestId={requestId} profile={live} close={close} />)
+    } },
+    inContacts && { label: personal?.photoId ? tr('개인 사진 바꾸기') : tr('개인 사진 설정'), icon: <Camera size={18} />, disabled: !live || !personal || photoBusy, onSelect: () => { if (live) void setPersonalPhoto(live) } },
+    inContacts && Boolean(personal?.photoId) && { label: tr('개인 사진 삭제'), icon: <ImageOff size={18} />, disabled: photoBusy, onSelect: () => { if (live) void clearPersonalPhoto(live) } },
+    autoDeleteEntry(accountUid, dialog),
+    { label: blocked ? tr('차단 해제') : tr('사용자 차단'), icon: <ShieldOff size={18} />, danger: !blocked, disabled: blockedUsers === null, onSelect: () => { void toggleBlock(profile) } },
+    // iOS ProfileView «사용자 신고» (UserReportView).
+    { label: tr('사용자 신고'), icon: <Flag size={18} />, danger: true, onSelect: () => showReportBox(accountUid, { type: 'user', targetId: uid }, profile.userId ? tr('@{0} 신고', [profile.userId]) : tr('사용자 신고', [], 'title'), blocked ? null : { uid, userId: profile.userId, displayName: profile.displayName }) },
+    inContacts && { label: tr('연락처 삭제'), icon: <Trash2 size={18} />, danger: true, disabled: !live, onSelect: () => { if (live) void remove(live) } }
+  ]
   // The picture this profile shows, and the one its cover opens.
   const coverUrl = personalUrl ?? (profile.photo.status === 'ready' ? profile.photo.url : profile.photoShown && profile.photo.status !== 'none' ? listUrl : null)
   return <>
@@ -176,7 +213,7 @@ export function ContactProfile({ accountUid, uid, fromChat, hint = '' }: { accou
       {presence && <span className={presence.online ? 'online' : undefined}>{presence.text}</span>}
       {profile.originalName && profile.originalName !== profile.displayName && <span>{tr('원래 이름 {0}', [profile.originalName])}</span>}
     </div>
-    {!fromChat && <div className="info-actions"><button className="button secondary" disabled={!live} onClick={() => { void startChat() }}><MessageCircle size={18} />{tr('메시지 보내기')}</button></div>}
+    <ProfileActions accountUid={accountUid} dialog={dialog} chat={{ disabled: !fromChat && !live, open: () => { void startChat() } }} more={more} />
     {/* DetailsFiller::buildSections puts the personal channel first, above the username and bio. */}
     {channelCard && <div className="info-section">
       <PersonalChannelSection accountUid={accountUid} card={channelCard} onOpen={() => { void openPersonalChannel(accountUid, channelCard.channelId) }} />
@@ -191,23 +228,15 @@ export function ContactProfile({ accountUid, uid, fromChat, hint = '' }: { accou
       {/* B153: an official account offers nothing more to a contact — no note (Telegram has none). */}
       {profile.visibility === 'hidden' && !official && <p className="info-note">{tr('서로 연락처에 추가하면 Morse ID, 소개와 사진이 표시됩니다.')}</p>}
     </div>
+    {/* #81 ⓒ: tdesktop puts the groups in common after the details (info_profile_inner_widget.cpp:317). Shown once the
+        person's public profile was read (review 11-28 10:5x ②): a withdrawn account is 'unavailable' (contacts.ts
+        accountDeleted) and never gets here, and a profile not read (visibility 'unknown') — which a withdrawn one could
+        be — shows no groups either. */}
+    {shared.length > 0 && profile.visibility !== 'unknown' && <CommonGroups groups={shared} />}
     {/* tdesktop makeAddAsContact (info_profile_actions.cpp:2340-2361): CanAddContactValue = not a contact. */}
     {!inContacts && <div className="info-section">
       <ActionRow icon={adding ? <Spinner size={20} /> : <UserPlus size={20} />} label={tr('연락처에 추가')} disabled={!live || adding} onClick={() => { if (live) void addContact(live) }} />
     </div>}
-    {inContacts && <div className="info-section">
-      <ActionRow icon={<Pencil size={20} />} label={tr('연락처 편집')} disabled={!live || live.local.status !== 'ready'} onClick={() => {
-        if (live) controller.showLayer(close => <ContactDetailsBox accountUid={accountUid} requestId={requestId} profile={live} close={close} />)
-      }} />
-      <ActionRow icon={photoBusy ? <Spinner size={20} /> : <Camera size={20} />} label={personal?.photoId ? tr('개인 사진 바꾸기') : tr('개인 사진 설정')} disabled={!live || !personal || photoBusy} onClick={() => { if (live) void setPersonalPhoto(live) }} />
-      {personal?.photoId && <ActionRow icon={<ImageOff size={20} />} label={tr('개인 사진 삭제')} disabled={photoBusy} onClick={() => { if (live) void clearPersonalPhoto(live) }} />}
-      <ActionRow icon={<Trash2 size={20} />} label={tr('연락처 삭제')} danger disabled={!live} onClick={() => { if (live) void remove(live) }} />
-    </div>}
-    <div className="info-section">
-      <ActionRow icon={<ShieldOff size={20} />} label={blocked ? tr('차단 해제') : tr('사용자 차단')} danger={!blocked} disabled={blockedUsers === null} onClick={() => { void toggleBlock(profile) }} />
-      {/* iOS ProfileView «사용자 신고» (UserReportView). */}
-      <ActionRow icon={<Flag size={20} />} label={tr('사용자 신고')} danger onClick={() => showReportBox(accountUid, { type: 'user', targetId: uid }, profile.userId ? tr('@{0} 신고', [profile.userId]) : tr('사용자 신고'), blocked ? null : { uid, userId: profile.userId, displayName: profile.displayName })} />
-    </div>
   </>
 }
 
@@ -219,6 +248,8 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
   const [photoBusy, setPhotoBusy] = useState(false)
   // B581: the group cap (app_config/limits, 100 by default), read before any early return as hooks must be.
   const groupCap = useGroupMembersMax(accountUid)
+  // #74 ②: «참여자 N명, M명 온라인» as the chat's header says it (tdesktop info_profile_status_label.cpp ChatStatusText).
+  const online = useGroupOnline(accountUid, dialog.participantUids, discussionOwner(dialog))
   useEffect(() => {
     void window.morse.openParticipants(accountUid, dialog.id, requestId).catch(reason => controller.toast(errorText(reason, tr('참여자를 불러오지 못했습니다.')), 'error'))
     return () => { void window.morse.closeParticipants(accountUid, requestId).catch(() => {}) }
@@ -229,11 +260,16 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
     void window.morse.loadGroupPhoto(accountUid, { requestId, chatId: dialog.id, version: current.version }).catch(() => {})
   }, [ready, photo?.hasPhoto, photo?.status, current?.version])
   // B178 §2-5: the members' official marks, read only for the rows on screen (a group may hold thousands).
+  // #445b: a discussion's owner is drawn as the channel, so the person's mark and last seen are neither asked (the row carries no uid) nor shown.
+  const channelOwner = discussionOwner(dialog)
   const memberList = useRef<HTMLDivElement>(null)
   const memberRows = current?.status === 'ready' ? current.members : null
   const marks = useOfficialMarks(accountUid, 'members', useRowsOnScreen(memberList, memberRows))
-  if (!current || current.status === 'loading') return <div className="empty-state"><Spinner size={22} /></div>
-  if (current.status !== 'ready') return <div className="empty-state">{current.message || tr('그룹 정보를 확인할 수 없습니다.')}</div>
+  // #74 ①: online first, the viewer on top (contracts/group-presence-next.md §3; no owner pinned, review 11-29 14:3x).
+  const sorted = useMembersByPresence(accountUid, memberRows, discussionOwner(dialog))
+  const chatOnly = <ProfileActions accountUid={accountUid} dialog={dialog} more={[autoDeleteEntry(accountUid, dialog)]} />
+  if (!current || current.status === 'loading') return <><div className="empty-state"><Spinner size={22} /></div>{chatOnly}</>
+  if (current.status !== 'ready') return <><div className="empty-state">{current.message || tr('그룹 정보를 확인할 수 없습니다.')}</div>{chatOnly}</>
   const members = current.members, version = current.version
   const roomPhoto = dialog.avatar?.status === 'ready' ? dialog.avatar.url : null
   const cover = photo?.status === 'ready' ? photo.url : current.discussion ? roomPhoto : null
@@ -279,6 +315,8 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
   const removable = (member: ParticipantSummary): boolean => owner && plain && !member.self
   const openMember = (member: ParticipantSummary, point: { x: number; y: number }): void => {
     if (member.self) return
+    // #445b: a discussion room's owner is the channel there — it opens the channel, and is not written to as a person.
+    if (current.discussion && member.uid === dialog.createdBy && dialog.channelId) { controller.openChannelInfo(dialog.channelId); return }
     popupMenu.open(point, [
       // B266 — tdesktop ParticipantsBoxController::rowClicked, Role::Profile → showPeerInfo (edit_participants_box.cpp:1943):
       // any member, contact or not; not in a channel's discussion room (its people are the room's copies only).
@@ -298,6 +336,21 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
       removable(member) ? { label: tr('그룹에서 내보내기'), icon: <UserMinus size={18} />, danger: true, onSelect: () => { void removeMember(member) } } : null
     ])
   }
+  // «더보기», in the order of iOS GroupProfileView.regularGroupMoreMenuRows after the room's own words and picture. A discussion room has only what its chat has.
+  const more: MenuEntry[] = [
+    current.groupName !== null && { label: tr('그룹 이름 변경'), icon: <Pencil size={18} />, onSelect: editName },
+    current.canEditGroupAnnouncement && { label: tr('그룹 소개 편집'), icon: <FileText size={18} />, onSelect: editAnnouncement },
+    owner && plain && { label: tr('그룹 사진 변경'), icon: <Camera size={18} />, disabled: photoBusy, onSelect: () => { void changePhoto() } },
+    photo?.canClear && { label: tr('그룹 사진 삭제'), icon: <ImageOff size={18} />, danger: true, onSelect: () => { void clearPhoto() } },
+    // iOS GroupProfileView «카테고리»: everyone sees the topics; only the creator changes them.
+    plain && (owner || dialog.forum) && { label: tr('카테고리'), icon: <LayoutGrid size={18} />, onSelect: () => showForumBox(accountUid, dialog.id, owner) },
+    autoDeleteEntry(accountUid, dialog),
+    // iOS GroupProfileView report (ChannelReportView .group).
+    // P2 gaps-28 ★ (tdesktop window_peer_menu.cpp:1100-1106): the group's owner does not report their own group.
+    plain && self && !owner && { label: tr('그룹 신고'), icon: <Flag size={18} />, danger: true, onSelect: () => showReportBox(accountUid, { type: 'group', targetId: dialog.id }, tr('신고')) },
+    plain && self && { label: tr('그룹 나가기'), icon: <LogOut size={18} />, danger: true, onSelect: () => { void leave() } }
+  ]
+  const invite = plain && self && capacity > 0 ? () => showAddMembersBox(accountUid, dialog) : undefined
   return <>
     <div className="info-cover">
       {/* A channel's discussion room has no picture of its own to load — the room only keeps the address
@@ -306,8 +359,9 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
       <Avatar name={current.groupName ?? dialog.title} url={cover} size={88}
         onOpen={() => { if (cover) showPhotoViewer(cover, current.groupName ?? dialog.title) }} />
       <h2 className="selectable">{current.groupName ?? dialog.title}</h2>
-      <span>{tr('{0} · 참여자 {1}명', [current.discussion ? tr('채널 토론방') : tr('그룹', [], 'kind'), members.length])}</span>
+      <span>{tr('{0} · {1}', [current.discussion ? tr('채널 토론방') : tr('그룹', [], 'kind'), groupStatusText(members.length, online)])}</span>
     </div>
+    <ProfileActions accountUid={accountUid} dialog={dialog} invite={invite} more={more} />
     {/* iOS GroupProfileView's channel menu «보기» (openChannelDetail): a discussion room leads back to its channel. */}
     {!plain && dialog.channelId && <div className="info-section">
       <ActionRow icon={<Radio size={20} />} label={tr('채널 보기')} onClick={() => controller.openChannel(dialog.channelId!)} />
@@ -315,84 +369,78 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
     {plain && (current.groupAnnouncement !== null || current.canEditGroupAnnouncement) && <div className="info-section">
       {current.groupAnnouncement?.trim() ? <InfoRow icon={<FileText size={20} />} value={current.groupAnnouncement} label={tr('소개')} /> : <p className="info-note">{tr('등록된 소개가 없습니다.')}</p>}
     </div>}
-    <div className="info-section">
-      {current.groupName !== null && <ActionRow icon={<Pencil size={20} />} label={tr('그룹 이름 변경')} onClick={editName} />}
-      {current.canEditGroupAnnouncement && <ActionRow icon={<FileText size={20} />} label={tr('그룹 소개 편집')} onClick={editAnnouncement} />}
-      {owner && plain && <ActionRow icon={photoBusy ? <Spinner size={20} /> : <Camera size={20} />} label={tr('그룹 사진 변경')} disabled={photoBusy} onClick={() => { void changePhoto() }} />}
-      {photo?.canClear && <ActionRow icon={<Trash2 size={20} />} label={tr('그룹 사진 삭제')} danger onClick={() => { void clearPhoto() }} />}
-      {/* iOS GroupProfileView «카테고리»: everyone sees the topics; only the creator changes them. */}
-      {plain && (owner || dialog.forum) && <ActionRow icon={<LayoutGrid size={20} />} label={tr('카테고리')} onClick={() => showForumBox(accountUid, dialog.id, owner)} />}
-    </div>
     <div className="section-label">{tr('참여자 {0}명', [members.length])}</div>
-    {plain && self && capacity > 0 && <ActionRow icon={<UserPlus size={20} />} label={tr('참여자 추가')} onClick={() => showAddMembersBox(accountUid, dialog)} />}
-    <div className="info-members" ref={memberList}>{members.map(member => <button key={member.uid} type="button" data-uid={member.uid} className="member-row"
+    {invite && <ActionRow icon={<UserPlus size={20} />} label={tr('참여자 추가')} onClick={invite} />}
+    <div className="info-members" ref={memberList}>{sorted.map(member => <button key={member.uid} type="button" data-uid={member.uid === channelOwner ? undefined : member.uid} className="member-row"
       disabled={member.self || (!removable(member) && member.withdrawn)}
       onClick={event => openMember(member, pointFor(event, event.currentTarget))}>
       <UserAvatar uid={member.uid} name={member.displayName} size={40} kind={member.withdrawn ? 'deleted' : undefined} roomOnly={current.discussion} />
-      <span className="member-row-text"><PeerRowName name={member.displayName} official={member.withdrawn ? null : marks[member.uid]} /><small>{member.withdrawn ? tr('탈퇴한 계정') : member.self ? tr('나') : ''}</small></span>
+      <span className="member-row-text"><PeerRowName name={member.displayName} official={member.withdrawn || member.uid === channelOwner ? null : marks[member.uid]} />{member.uid === channelOwner && !member.self ? null : member.withdrawn ? <small>{tr('탈퇴한 계정')}</small> : member.self ? <small>{tr('나')}</small> : <MemberStatus uid={member.uid} />}</span>
       {member.owner && <span className="member-badge">{tr('방장')}</span>}
     </button>)}</div>
-    {plain && self && <div className="info-section">
-      {/* iOS GroupProfileView report (ChannelReportView .group). */}
-      <ActionRow icon={<Flag size={20} />} label={tr('그룹 신고')} danger onClick={() => showReportBox(accountUid, { type: 'group', targetId: dialog.id }, tr('신고'))} />
-      <ActionRow icon={<LogOut size={20} />} label={tr('그룹 나가기')} danger onClick={() => { void leave() }} />
-    </div>}
   </>
+}
+
+// #74 ① (tdesktop boxes/peer_list_box.cpp:717-737 PeerListRow::refreshStatus): a member row's last seen under the name,
+// «온라인» in the active colour. It is the copy the server hid for this viewer (presenceRedacted), asked only for the rows
+// on screen (show-people 'members'); «최근에 접속함» (hidden) is never drawn as online (shared/presence.ts countsOnline).
+function MemberStatus({ uid }: { uid: string }) {
+  const presence = usePresence(uid)
+  return presence ? <small className={`ellipsis${presence.online ? ' online' : ''}`}>{presence.text}</small> : <small />
 }
 
 export function InfoPanel({ accountUid, chatId }: { accountUid: string; chatId: string }) {
   const dialog = useDesktop(state => dialogById(state, chatId))
   const pending = useDesktop(state => state?.pendingDirects.find(item => item.chatId === chatId) ?? null)
-  const [media, setMedia] = useState(false)
+  const [media, setMedia] = useState(false), [mediaFilter, setMediaFilter] = useState<SharedMediaFilter>('media'), [mediaAsk, setMediaAsk] = useState(0)
+  // #481: «모든 사진 보기» / «모든 파일 보기» from the viewer opens this panel on its shared media, on that tab.
+  const ask = useUi(state => state.sharedMediaAsk)
   const peerUid = dialog?.kind === 'direct' ? dialog.participantUids.find(uid => uid !== accountUid) ?? null : !dialog ? pending?.peerUid ?? null : null
   // B178 §2-2: the chat's mark, or — before its first message — its peer's.
   const peerOfficial = dialog ? dialog.official : pending?.official
-  const heading = media ? tr('공유된 미디어') : dialog?.kind === 'group' ? tr('그룹 정보') : tr('정보')
+  // P2 gaps-17 ★2 (history_view_top_bar_widget.cpp:851-866 sharedMediaInfo): Saved Messages' info is its shared media, titled so.
+  const saved = chatId === `memo_${accountUid}`, showMedia = media || saved
+  const heading = saved ? tr('저장한 메시지') : media ? tr('공유된 미디어') : dialog?.kind === 'group' ? tr('그룹 정보') : tr('정보')
   // B58 (Telegram info_content_widget.cpp:596-614): fingers right over the panel go back a step, or close it.
   const panel = useRef<HTMLElement>(null)
-  const steps = useRef({ media }); steps.current = { media }
+  const steps = useRef({ media, saved }); steps.current = { media, saved }
   const swipeFrame = useSwipe(panel, {
     enabled: () => true,
     resolve: direction => direction === 'right-to-left' ? 'back' : null,
-    finish: () => { if (steps.current.media) setMedia(false); else controller.setRight(null) }
+    finish: () => { if (steps.current.media && !steps.current.saved) setMedia(false); else controller.setRight(null) }
   })
-  useEffect(() => { setMedia(false) }, [chatId])
+  useEffect(() => { setMedia(false); setMediaFilter('media') }, [chatId])
+  useEffect(() => {
+    if (ask && ask.chatId === chatId) { setMedia(true); setMediaFilter(ask.filter); setMediaAsk(ask.n); controller.takeSharedMediaAsk(ask.n) }
+  }, [ask, chatId])
   // B266: the person of a 1:1, contact or not, is the same person's profile (tdesktop's info panel for a user) — the
   // official notice account excepted, which is no person to add, block or report (B113).
   const person = peerUid && !dialog?.service && (dialog?.kind === 'direct' || (!dialog && pending)) ? peerUid : null
   return <section ref={panel} className="side-panel" aria-label={heading}>
     <SwipeBack frames={swipeFrame} />
     <header className="top-bar">
-      {media && <button className="icon-button" aria-label={tr('뒤로')} onClick={() => setMedia(false)}><ArrowLeft size={20} /></button>}
+      {media && !saved && <button className="icon-button" aria-label={tr('뒤로')} onClick={() => setMedia(false)}><ArrowLeft size={20} /></button>}
       <strong className="side-title">{heading}</strong>
       <button className="icon-button" aria-label={tr('정보 닫기')} onClick={() => controller.setRight(null)}><X size={20} /></button>
     </header>
     <div className="side-panel-body">
-      {media && dialog ? <SharedMedia accountUid={accountUid} chatId={dialog.id} /> : <>
+      {showMedia && dialog ? <SharedMedia key={`${mediaFilter}:${mediaAsk}`} accountUid={accountUid} chatId={dialog.id} initialFilter={mediaFilter} /> : <>
       {dialog?.kind === 'group' ? <GroupInfo key={dialog.id} accountUid={accountUid} dialog={dialog} />
-          : person ? <ContactProfile key={person} accountUid={accountUid} uid={person} fromChat hint={dialog?.title ?? pending?.displayName ?? ''} />
+          : person ? <ContactProfile key={person} accountUid={accountUid} uid={person} fromChat room={dialog ?? null} hint={dialog?.title ?? pending?.displayName ?? ''} />
             : <div className="info-cover">
               {!dialog && pending ? <PeerAvatar id={pending.chatId} name={pending.displayName} image={pending.avatar ?? null} surface="dialogs" size={88} />
                 : dialog?.service ? <PeerAvatar id={dialog.id} name={dialog.title} image={dialog.avatar ?? null} surface="dialogs" size={88} />
                 // B153: the picture the chat list shows for this chat (its rule — an official account's to anyone).
                 : dialog?.kind === 'direct' ? <DialogAvatar chatId={dialog.id} name={dialog.title} size={88} />
                   : <Avatar name={dialog?.title ?? pending?.displayName ?? '?'} size={88} kind={dialog?.kind === 'secret' ? 'secret' : undefined} />}
-              <h2 className="selectable">{dialog?.title ?? pending?.displayName ?? ''}{peerOfficial && <OfficialMark kind={peerOfficial} />}</h2>
+              <h2 className={`selectable${dialog?.kind === 'secret' ? ' secret' : ''}`}>{dialog?.title ?? pending?.displayName ?? ''}{dialog?.kind === 'secret' && <SecretLock />}{peerOfficial && <OfficialMark kind={peerOfficial} />}</h2>
               <span>{dialog?.kind === 'secret' ? tr('비밀 대화') : dialog?.service ? tr('서비스 알림') : peerOfficial ? officialLabel(peerOfficial) : tr('연락처에 없는 사용자')}</span>
             </div>}
+      {/* The notice chat, and a 1:1 whose other person is not known: the chat's own; a secret chat is read on the phone. */}
+      {dialog && dialog.kind !== 'group' && dialog.kind !== 'secret' && !person && <ProfileActions accountUid={accountUid} dialog={dialog} more={[autoDeleteEntry(accountUid, dialog)]} />}
       {/* Telegram's Shared Media entry; a secret room keeps nothing to list here. */}
       {dialog && dialog.kind !== 'secret' && <div className="info-section">
-        <ActionRow icon={<Images size={20} />} label={tr('공유된 미디어 · 파일 · 링크')} onClick={() => setMedia(true)} />
-      </div>}
-      {/* Telegram's info panel «Notifications» switch, kept on this device. */}
-      {dialog && dialog.kind !== 'secret' && <div className="info-section">
-        <div className="info-row info-switch-row"><span className="info-row-icon"><Bell size={20} /></span><span className="info-row-text"><span>{tr('알림')}</span><small>{dialog.muted ? tr('꺼짐') : tr('켜짐')}</small></span>
-          <Switch label={tr('알림')} checked={!dialog.muted} onChange={value => { void window.morse.setChatFlags(accountUid, dialog.id, { muted: !value }).catch(reason => controller.toast(errorText(reason, tr('변경하지 못했습니다.')), 'error')) }} /></div>
-      </div>}
-      {dialog && !dialog.service && <div className="info-section">
-        <InfoRow icon={<MessageCircle size={20} />} value={dialog.kind === 'group' ? tr('그룹 대화') : dialog.kind === 'secret' ? tr('비밀 대화') : tr('개인 대화')} label={tr('대화 종류')} />
-        {dialog.kind !== 'secret' && <InfoRow icon={<Timer size={20} />} value={autoDeleteSummary(dialog.autoDeleteSeconds ?? 0)}
-          label={canChangeAutoDelete(dialog, accountUid) ? tr('자동 삭제 · 눌러서 변경') : tr('자동 삭제')} onClick={canChangeAutoDelete(dialog, accountUid) ? () => showChatAutoDeleteBox(accountUid, dialog) : undefined} />}
+        <ActionRow icon={<Images size={20} />} label={tr('공유된 미디어 · 파일 · 링크')} onClick={() => { setMediaFilter('media'); setMedia(true) }} />
       </div>}
       </>}
     </div>

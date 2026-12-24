@@ -59,7 +59,10 @@ test('nothing else is left open: no object URL, the panel\'s listeners undone, t
   }
   const panel = source('src/renderer/src/history/entity-panel.tsx')
   assert.equal((panel.match(/addEventListener\(/g) ?? []).length, (panel.match(/removeEventListener\(/g) ?? []).length)
-  assert.doesNotMatch(panel, /setInterval|setTimeout/)
+  // Review 12-02 15:0x ③: one timer — the held press (b0218-emoji-hold-all-tones) — cleared on release, on leaving the cell and when the panel goes.
+  assert.doesNotMatch(panel, /setInterval/)
+  assert.equal((panel.match(/setTimeout\(/g) ?? []).length, 1)
+  assert.match(panel, /useEffect\(\(\) => \(\) => \{ clearTimeout\(hold\.current\.timer\) \}, \[\]\)/)
   assert.match(source('src/main/accounts/sticker-library.ts'), /48 \* 1024 \* 1024/)
   assert.match(source('src/main/accounts/sticker-packs.ts'), /64 \* 1024 \* 1024/)
   assert.match(source('src/main/media/photo-previews.ts'), /previewBudget = 96 \* 1024 \* 1024, maxPreviews = 24/)

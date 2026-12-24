@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { BarChart3, Check, Lock } from 'lucide-react'
 import type { ChatMessage, MessagePoll } from '../../../shared/model'
-import { pollBars, pollShowsResults } from '../../../shared/poll-results'
+import { pollBars, pollShowsResults, pollTakesVote } from '../../../shared/poll-results'
 import { tr } from '../../../shared/i18n'
 import { votePoll } from './message-overlay'
 
@@ -14,10 +14,9 @@ export function PollCard({ accountUid, message, poll }: { accountUid: string; me
   const showResults = pollShowsResults(poll.mine, poll.closed)
   const bars = pollBars(poll.voteCounts, poll.totalVoters)
   const chosen = new Set(poll.mine ?? [])
-  // A closed poll takes no more votes, and one that forbids changing a vote takes none once this
-  // account has voted — the server refuses both (POLL_REVOTE_FORBIDDEN), so the option stops being a
-  // button rather than failing under the pointer.
-  const votable = !poll.closed && Boolean(message.version) && (poll.canRevote || !(poll.mine ?? []).length)
+  // backlog #203: a poll takes a vote while this account has none in it — once voted, it shows the results and its options are not
+  // buttons (tdesktop Poll::canVote); a vote is changed by taking it back first from the menu («투표 취소»). A closed poll takes none.
+  const votable = pollTakesVote(poll, Boolean(message.version))
   // Telegram sends a single answer the moment it is tapped, and lets several be chosen and sent
   // together when the poll allows it (ChatMessagePollBubbleContentNode: one tap votes, «Vote» submits).
   const [picked, setPicked] = useState<number[] | null>(null)
@@ -30,7 +29,7 @@ export function PollCard({ accountUid, message, poll }: { accountUid: string; me
   const choose = (index: number): void => {
     if (!votable || busy) return
     if (!poll.multipleAnswers || poll.quiz) { send([index]); return }
-    setPicked(current => { const next = new Set(current ?? poll.mine ?? []); if (next.has(index)) next.delete(index); else next.add(index); return [...next].sort((a, b) => a - b) })
+    setPicked(current => { const next = new Set(current ?? []); if (next.has(index)) next.delete(index); else next.add(index); return [...next].sort((a, b) => a - b) })
   }
   const waiting = picked !== null && picked.length > 0
   return <div className="attachment-card poll-card" data-message-id={message.id}>

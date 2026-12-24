@@ -48,7 +48,10 @@ test('#288 a read of the server replaces the kept rows; rows already kept do not
 test('#288 the session keeps a closed tab\'s rows per room and tab, starts the next one from them and forgets them on lock and close', () => {
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.match(session, /keptSharedMedia/, 'a kept list')
-  assert.match(session, /if \(locked\) \{ this\.keptHistories\.clear\(\); this\.keptSharedMedia\.clear\(\) \}/, 'forgotten on lock')
+  assert.match(session, /if \(locked\) \{ this\.keptHistories\.clear\(\); this\.keptSharedMedia\.clear\(\)[ ;]/, 'forgotten on lock')
+  // #77 (as the March line): only a tab with no search words is kept, and only such a tab starts from kept rows.
+  assert.match(session, /const kept = words \? \{ docs: \[\], place: null \} : this\.keptSharedMedia\.take\(dialog, filter\)/, 'no kept rows for search words')
+  assert.match(readFileSync('src/main/accounts/message-search.ts', 'utf8'), /return this\.filter && !this\.value\.query && !this\.closed/, 'a search with words is not kept')
   assert.match(session, /this\.keptHistories\.clear\(\); this\.keptSharedMedia\.clear\(\); this\.settleListed\(false\)/, 'forgotten on close')
   assert.match(session, /this\.keptSharedMedia\.take\(dialog, filter\)/, 'the next tab starts from them')
   const panel = readFileSync('src/renderer/src/info/shared-media.tsx', 'utf8')

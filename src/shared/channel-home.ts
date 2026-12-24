@@ -1,4 +1,5 @@
 import type { GroupPhotoImage } from './group-photo'
+import type { ChannelPostMediaItem } from './channel-post-media'
 import type { MessagePosition } from './model'
 import { tr } from './i18n'
 
@@ -29,16 +30,23 @@ export interface ChannelHomeChannel {
   listed: boolean; owned: boolean
 }
 // The post's first picture (a video's thumbnail) with its size, as ChannelFeedTimelineCachedImage shows it.
-export interface ChannelHomeImage { status: 'idle' | 'loading' | 'ready' | 'error'; url: string | null; width: number; height: number; video: boolean
+// held (#616): automatic download did not ask for it, or the line dropped — the picture draws a download arrow, and a press gets it.
+export interface ChannelHomeImage { status: 'idle' | 'loading' | 'ready' | 'held' | 'error'; url: string | null; width: number; height: number; video: boolean
   // immediateThumbnailData: the post's own tiny blurred picture, drawn until the picture itself is ready.
   blur: string }
 export interface ChannelHomePost {
   channelId: string; id: string; text: string; position: MessagePosition
   mediaCount: number; image: ChannelHomeImage | null
+  // #621: what the full-screen viewer opens of it, straight from the feed (the small pictures are the pages').
+  revision: string; media: ChannelPostMediaItem[]
+  // #557: each picture of a post of several, in order (null: an attachment this app cannot draw).
+  pages?: (ChannelHomeImage | null)[]
   likeCount: number | null; commentCount: number | null
   // Whether this account likes the post (ChannelPost.likedBy), null while the list cannot be read.
   liked: boolean | null
   visibility: 'public' | 'subscribers'; promoted: boolean
+  // This account wrote it (no «숨기기» · «신고» on it, #451).
+  own: boolean
 }
 export interface ChannelHomeSnapshot {
   status: 'loading' | 'ready' | 'error'; message: string

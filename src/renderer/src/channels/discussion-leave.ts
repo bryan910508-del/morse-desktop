@@ -20,7 +20,7 @@ export async function leaveDiscussionRoom(accountUid: string, selection: Channel
       waiting ? tr('이 토론방에 보내지 않은 메시지 작업 {0}건이 남아 있습니다.', [waiting]) : '',
       work?.selectedAttachment ? tr('선택 중인 첨부가 있으면 먼저 보내거나 취소해야 합니다.') : ''
     ].filter(Boolean).join(' ')
-    if (!await confirmBox({ title: tr('채널 토론방에서 나갈까요?'), text, confirm: tr('나가기'), danger: true })) return
+    if (!await confirmBox({ title: tr('채널 토론방에서 나갈까요?'), text, confirm: tr('나가기', [], 'channel'), danger: true })) return
     const result = await trackWrite(window.morse.leaveGroup(accountUid, { id: crypto.randomUUID(), ...target }))
     controller.toast(result === 'done' ? tr('토론방에서 나갔습니다.') : tr('나가기 결과를 아직 확인하지 못했습니다. 잠시 후 대화 목록을 확인해 주세요.'))
   } catch (reason) { controller.toast(errorText(reason, tr('토론방에서 나가지 못했습니다.')), 'error') }

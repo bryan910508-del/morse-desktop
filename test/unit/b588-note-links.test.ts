@@ -43,7 +43,7 @@ test('the note editor reads until clicked, then edits with the caret where the c
   const editor = readFileSync('src/renderer/src/notes/note-editor.tsx', 'utf8')
   const view = readFileSync('src/renderer/src/notes/note-read-view.tsx', 'utf8')
   assert.match(editor, /\{editing \|\| !body\n\s+\? <textarea ref=\{field\} className="note-editor-text" value=\{body\}/)
-  assert.match(editor, /onFocus=\{\(\) => setEditing\(true\)\} onBlur=\{\(\) => \{ if \(document\.hasFocus\(\)\) setEditing\(false\) \}\}/)
+  assert.match(editor, /onFocus=\{\(\) => \{ setEditing\(true\); begin\(\) \}\} onBlur=\{\(\) => \{ if \(document\.hasFocus\(\)\) setEditing\(false\) \}\}/)
   assert.match(editor, /<NoteReadView ref=\{reading\} accountUid=\{accountUid\} text=\{body\} onEdit=\{startEditing\} \/>/)
   assert.match(editor, /textarea\.setSelectionRange\(start\.offset, start\.offset\)/)
   assert.match(view, /if \(\(event\.target as Element\)\.closest\?\.\('a\.note-link'\)\) return/)

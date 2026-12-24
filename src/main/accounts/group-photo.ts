@@ -1,3 +1,5 @@
+import { throughDrops } from '../network/picture-line'
+import { interruptedStatus, RangeInterrupted } from '../network/range-retry'
 import type { GroupPhotoImage, GroupPhotoRequest } from '../../shared/group-photo'
 import type { FirestoreDocument } from '../network/firestore-values'
 import type { ReadCredentials } from '../network/firestore-rpc'
@@ -90,7 +92,7 @@ export class GroupPhoto {
     }
     const photo: Photo = { request: { ...request }, raw, token: photoToken('picture', raw), abort: new AbortController(), bytes: null, mime: '' }
     this.selected = photo; this.value = { status: 'loading', url: null, message: '' }
-    const task = this.download(photo, path).catch(error => {
+    const task = (this.display ? throughDrops(() => this.download(photo, path), AbortSignal.any([this.auth.signal, photo.abort.signal]), () => this.validate(photo)) : this.download(photo, path)).catch(error => {
       if (this.selected !== photo || photo.abort.signal.aborted) return
       if (this.display) recordAvatarStep('dialogs', request.chatId, 'group-download-failed', error instanceof Error ? error.message : 'unknown')
       photo.bytes?.fill(0); photo.bytes = null
@@ -121,7 +123,7 @@ export class GroupPhoto {
     })
     const limit = this.display ? this.display.maxBytes + 1 : 10 * 1024 * 1024, header = response.headers.get('content-length'), size = header === null ? null : Number(header)
     if (!response.ok || !response.body || (size !== null && (!Number.isSafeInteger(size) || size <= 0 || size >= limit))) {
-      await response.body?.cancel(); throw new Error('Invalid group image response')
+      await response.body?.cancel(); throw interruptedStatus(response.status) ? new RangeInterrupted('Group image later') : new Error('Invalid group image response')
     }
     const reader = response.body.getReader(), chunks: Buffer[] = []
     let total = 0

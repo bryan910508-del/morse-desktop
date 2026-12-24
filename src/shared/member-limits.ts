@@ -6,6 +6,9 @@
 // of the server, whose refusal stays the last word; Telegram's clients keep chat_size_max · megagroup_size_max the same way.
 export interface MemberLimits { groupMembersMax: number; discussionMembersMax: number | null }
 export const defaultMemberLimits: MemberLimits = Object.freeze({ groupMembersMax: 100, discussionMembersMax: null })
+// The most people a room may hold as Desktop reads it (firestore-values decodeDialog takes up to 10,000), not a cap: a
+// group above a lowered cap can still be left or have people removed (B581 §7), so leaving is bound by this alone.
+export const roomMembersMax = 10000
 
 // One Firestore value (REST form): an integerValue (a decimal string) or a doubleValue (a number).
 export function memberCapOf(value: unknown): number | null {

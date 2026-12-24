@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fieldHeight } from '../history/field-height'
-import { EndFollower } from '../history/keep-bottom'
-import { ArrowDown, ArrowLeft, CheckCheck, CircleAlert, Clock, Copy, Download, EllipsisVertical, File as FileIcon, Film, Flag, Forward, Image as ImageIcon, Mic, Pencil, Pin, PinOff, Plus, Reply, RotateCcw, Search, Send, Smile, Star, Timer, Trash2, UserPlus, X } from 'lucide-react'
-import { inquiryChatMessage, inquiryQueueChatId, maxInquiryText, ownedChannelDiscussion, type InquiryMessageItem } from '../../../shared/channel-inquiries'
+import { EndFollower, atEnd as endReached } from '../history/keep-bottom'
+import { ArrowDown, BellOff, ArrowLeft, CheckCheck, CircleAlert, Clock, Copy, Download, EllipsisVertical, File as FileIcon, Film, Flag, Forward, Image as ImageIcon, Mic, Pencil, Pin, PinOff, Plus, Reply, RotateCcw, Search, Send, Smile, Star, Timer, Trash2, UserPlus, X } from 'lucide-react'
+import { channelReactors, inquiryChatMessage, inquiryQueueChatId, maxInquiryText, ownedChannelDiscussion, type InquiryMessageItem } from '../../../shared/channel-inquiries'
 import type { ChatMessage } from '../../../shared/model'
 import { readCovers, readCursor, type ReadCursor } from '../../../shared/read-receipts'
 import { inquiryBarAfterOpen, inquiryBarAtEntry, inquiryFirstUnread, inquiryNewestPlace, type InquiryBar } from './inquiry-entry'
@@ -17,6 +17,7 @@ import { controller, useUi } from '../app/ui'
 import { dialogTime, errorText, messageTime, positionTime, sameDay, serviceDate, unreadCounterText } from '../app/format'
 import { copyText } from '../app/clipboard'
 import { trackWrite } from '../app/drafts'
+import { FieldDraftKeeper } from '../app/field-draft'
 import { Spinner, TextField } from '../ui/controls'
 import { SendingClock } from '../ui/sending-clock'
 import { Box, confirmBox } from '../ui/layers'
@@ -24,6 +25,7 @@ import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
 import { deleteInquiryRoom } from './inquiry-delete'
 import { learnTranslationGates, translationMenuEntry } from '../app/translations'
 import { showInquiryThread } from './channel-ui'
+import { SwipeBack, useSwipeBack } from '../history/use-swipe'
 import { UserAvatar } from '../ui/user-avatar'
 import { ActionRow, ContactProfile } from '../info/info-panel'
 import { showReportBox } from '../boxes/report-box'
@@ -33,6 +35,7 @@ import { localChatMessage } from '../history/local-media'
 import { historyEntries } from '../history/history-entries'
 import { chooseDeletion, hideAnswered, ReactionStrip, saveAttachment, saveSticker, showInFolderItem } from '../history/history-widget'
 import { EntityPanel } from '../history/entity-panel'
+import { StickerSheetPlace } from '../history/sticker-sheet-target'
 import type { LocalOutgoing } from '../../../shared/delivery'
 import { showMediaViewer } from '../media/media-viewer'
 import { showAttachmentBox } from '../boxes/send-files-box'
@@ -47,6 +50,10 @@ import { RoundVideoRecorder, type RoundVideoTarget } from '../history/round-vide
 import { useInquiryPending, useInquirySendState, type PendingEntry } from './inquiry-sends'
 import { tr } from '../../../shared/i18n'
 import { windowReading } from '../app/reading-window'
+import { useShortcut } from '../app/shortcuts'
+import { selectionBarButtons, selectionBarShown } from '../../../shared/message-selection'
+import { SelectionBar } from '../history/selection-bar'
+import { linkLabel, useShownConnection } from '../app/connection'
 const noScheduled: DeferredItem[] = []
 
 function InquiryList({ accountUid, channelId }: { accountUid: string; channelId: string }) {
@@ -131,6 +138,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     return () => { void window.morse.closeInquiryThread(accountUid, requestId).catch(() => {}) }
   }, [accountUid, inquiryId, requestId])
   const thread = useDesktop(state => { const value = state?.channelInquiries?.thread; return value?.requestId === requestId ? value : null })
+  // P2 gaps-81 C5 (iOS ChannelInquiryChatView.swift:4760-4766): the header's second line says the connection first, as a chat's does.
+  const shownConnection = useShownConnection(), connectionText = shownConnection !== 'ready' ? linkLabel(shownConnection) : ''
   // B493: the room was deleted while open — it closes, and only it (ui.ts closeInquiryRoom).
   const gone = thread?.gone === true
   useEffect(() => { if (gone) controller.closeInquiryRoom(inquiryId) }, [gone, inquiryId])
@@ -138,6 +147,17 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   const channelPhoto = useDesktop(state => state?.inquiryRows?.find(row => row.channelId === channelId)?.photo ?? null)
   const enterToSend = useDesktop(state => state?.preferences.enterToSend ?? true)
   const [text, setText] = useState(''), [picking, setPicking] = useState(false)
+  // #713: what is typed here is written down as a chat's draft is, so leaving the room, the lock or a quit does not take it.
+  const typed = useRef(''), keeper = useMemo(() => new FieldDraftKeeper(draft => window.morse.saveFieldDraft(accountUid, 'inquiry', inquiryId, draft)), [accountUid, inquiryId])
+  const write = (next: string): void => { typed.current = next; setText(next); keeper.change(next.trim() ? { messageId: '', text: next } : null) }
+  useEffect(() => {
+    let live = true
+    void window.morse.fieldDraft(accountUid, 'inquiry', inquiryId).then(draft => {
+      if (live && draft && !keeper.touched) { keeper.loaded(draft); typed.current = draft.text; setText(draft.text) }
+    }).catch(() => {})
+    const release = keeper.hold()
+    return () => { live = false; release() }
+  }, [accountUid, inquiryId, keeper])
   const pending = useInquiryPending(accountUid, inquiryId)
   const [entities, setEntities] = useState(false)
   // The message this send answers, as a chat's composer keeps its reply.
@@ -273,7 +293,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
       const box = row.getBoundingClientRect()
       return { id: row.dataset.inquiryMessage ?? '', top: box.top, bottom: box.bottom }
     }), element.getBoundingClientRect().top)
-    keptPlace.current = distance < 80 ? null : place
+    // Review 19:5x (O2): kept at its very end only (keep-bottom.ts atEnd), where the follower takes it back.
+    keptPlace.current = endReached(distance) ? null : place
     onTop.current = place
     if (element.scrollTop < 400) void loadOlder()
     else if (distance < element.clientHeight) void loadNewer()
@@ -346,7 +367,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     const element = list.current
     if (!element || !readHeld || !shownReady) return
     let input = 0, pressing = false, released = false, moved = readHeld === 'other'
-    const atEnd = (): boolean => !newerNow.current && element.scrollHeight - element.scrollTop - element.clientHeight <= 80
+    // Review 19:5x (O2): the end is the very end (keep-bottom.ts atEnd, tdesktop scrollTopMax) — a stop 1 px above it moved.
+    const atEnd = (): boolean => !newerNow.current && endReached(element.scrollHeight - element.scrollTop - element.clientHeight)
     const say = (end: boolean): void => {
       if (end ? released : moved) return
       // Self-review 10 F1: letting go reads — main drops it from a window not in front, so it is not spent there.
@@ -407,7 +429,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
           if (!seen || Math.floor(item.createdAt ?? 0) >= Math.floor(seen.createdAt ?? 0)) seen = item
         }
         // S2: a window that does not reach the newest is not at the room's end.
-        const atBottom = !covered && !newerNow.current && element.scrollHeight - element.scrollTop - element.clientHeight <= 80
+        // Review 19:5x (O2): read to the newest only at the very end (keep-bottom.ts atEnd); further up, what is shown.
+        const atBottom = !covered && !newerNow.current && endReached(element.scrollHeight - element.scrollTop - element.clientHeight)
         const key = `${seen?.id ?? ''}|${atBottom}`
         if (key === sent) return
         sent = key
@@ -437,26 +460,28 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   // The composer empties in the frame the message leaves, reply and all (HistoryWidget::send → cancelReply), and the
   // message is the device queue's from then on: drawn as on its way until the room shows it, sent again by itself
   // under its id, and kept through a restart. Only one the queue could not take comes back to the composer.
-  async function send(): Promise<void> {
+  // Review 12:3x: «무음 전송» from the send button's menu, as a chat's (iOS ChannelInquiryChatView onSilent).
+  async function send(silent = false): Promise<void> {
     const value = text.trim()
     if (!value || !ready) return
     const answering = takeReply()
-    setText('')
-    try { await trackWrite(window.morse.sendInquiryMessage(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), text: value, ...(answering ? { replyToId: answering.id } : {}) })) }
+    write('')
+    try { await trackWrite(window.morse.sendInquiryMessage(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), text: value, ...(answering ? { replyToId: answering.id } : {}), ...(silent ? { silent: true } : {}) })) }
     catch (reason) {
-      setText(current => current || value); restoreReply(answering)
+      write(typed.current || value); restoreReply(answering)
       controller.toast(errorText(reason, tr('메시지를 보내지 못했습니다.')), 'error')
     }
   }
   // One the server refused stays where it was, marked, until it is sent again under its id or deleted (HistoryMessage
   // failed state, iOS «다시 보내기»).
   function pendingMenu(entry: PendingEntry, point: { x: number; y: number }): void {
-    if (entry.failed === undefined) return
+    if (entry.sent) return
     popupMenu.open(point, [
-      { label: tr('다시 보내기'), icon: <RotateCcw size={18} />, onSelect: () => {
+      entry.failed !== undefined && { label: tr('다시 보내기'), icon: <RotateCcw size={18} />, onSelect: () => {
         void window.morse.retryInquirySend(accountUid, entry.id).catch(reason => controller.toast(errorText(reason, tr('메시지를 보내지 못했습니다.')), 'error'))
       } },
-      { label: tr('삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => {
+      // #465: one on its way is cancelled, as a chat's is (history-widget openLocalMenu).
+      { label: entry.failed !== undefined ? tr('삭제') : tr('보내기 취소'), icon: <Trash2 size={18} />, danger: true, onSelect: () => {
         void window.morse.discardInquirySend(accountUid, entry.id).catch(reason => controller.toast(errorText(reason, tr('메시지를 삭제하지 못했습니다.')), 'error'))
       } },
     ])
@@ -467,7 +492,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     const start = element?.selectionStart ?? text.length, end = element?.selectionEnd ?? text.length
     const next = text.slice(0, start) + emoji + text.slice(end)
     if (next.length > maxInquiryText) return
-    setText(next)
+    write(next)
     requestAnimationFrame(() => { const target = field.current; if (target) { target.focus(); target.setSelectionRange(start + emoji.length, start + emoji.length) } })
   }
   // A sticker of this device's library, or one of an installed set, sent into the room as into a chat.
@@ -500,12 +525,12 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     if (row) row.scrollIntoView({ block: 'center' })
   }
   // «예약 전송»: the text is queued on the server for this room and the composer clears, as in a chat.
-  async function sendLater(scheduledAt: number): Promise<void> {
+  async function sendLater(scheduledAt: number, silent = false): Promise<void> {
     const value = text.trim()
     if (!value || !ready) return
     try {
-      await trackWrite(window.morse.scheduleInquiryMessage(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), text: value, scheduledAt }))
-      setText(current => current.trim() === value ? '' : current)
+      await trackWrite(window.morse.scheduleInquiryMessage(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), text: value, scheduledAt, ...(silent ? { silent: true as const } : {}) }))
+      if (typed.current.trim() === value) write('')
       controller.toast(tr('메시지가 예약됐어요'))
     } catch (reason) { controller.toast(errorText(reason, tr('메시지를 예약하지 못했습니다.')), 'error') }
   }
@@ -538,9 +563,10 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     if (!draft) return
     const picked = draft
     showAttachmentBox(picked, {
-      send: async (caption, itemIds, video) => {
+      silent: true,
+      send: async (caption, itemIds, video, options) => {
         const answering = takeReply()
-        try { await trackWrite(window.morse.sendInquiryAttachment(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), draftId: picked.id, itemId: itemIds[0]!, caption, ...(answering ? { replyToId: answering.id } : {}) }, video)) }
+        try { await trackWrite(window.morse.sendInquiryAttachment(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), draftId: picked.id, itemId: itemIds[0]!, caption, ...(answering ? { replyToId: answering.id } : {}), ...(options?.silent ? { silent: true } : {}) }, video)) }
         catch (reason) { restoreReply(answering); throw reason }
       },
       discard: () => { void window.morse.discardInquiryAttachment(accountUid, picked.id).catch(() => {}) }
@@ -551,9 +577,10 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     surface: 'inquiry',
     begin: captureId => window.morse.beginInquiryRoundVideo(accountUid, { requestId, inquiryId, captureId }),
     activate: captureId => window.morse.activateInquiryVoice(accountUid, { requestId, inquiryId, captureId }),
+    rest: captureId => window.morse.restRoundVideo(accountUid, { id: captureId, chatId: inquiryId }),
     send: async (captureId, bytes, facts) => {
       const answering = takeReply()
-      try { await trackWrite(window.morse.sendInquiryRoundVideo(accountUid, { requestId, inquiryId, captureId, messageId: crypto.randomUUID().toUpperCase(), duration: facts.duration, thumb: facts.thumb, ...(answering ? { replyToId: answering.id } : {}) }, bytes)) }
+      try { await trackWrite(window.morse.sendInquiryRoundVideo(accountUid, { requestId, inquiryId, captureId, messageId: captureId.toUpperCase(), duration: facts.duration, thumb: facts.thumb, ...(answering ? { replyToId: answering.id } : {}) }, bytes)) }
       catch (reason) { restoreReply(answering); throw reason }
     }
   }
@@ -561,7 +588,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   // ChannelInquiryChatView.uploadAndSendVoice: the previewed recording goes to the room; a retry keeps its message id.
   async function sendVoice(voice: InquiryVoiceSend): Promise<void> {
     const answering = takeReply()
-    try { await trackWrite(window.morse.sendInquiryVoice(accountUid, { requestId, inquiryId, messageId: voice.messageId, duration: voice.duration, waveform: voice.waveform, captureId: voice.captureId, sha256: voice.sha256, ...(answering ? { replyToId: answering.id } : {}) })) }
+    try { await trackWrite(window.morse.sendInquiryVoice(accountUid, { requestId, inquiryId, messageId: voice.messageId, duration: voice.duration, waveform: voice.waveform, captureId: voice.captureId, sha256: voice.sha256, ...(voice.silent ? { silent: true } : {}), ...(answering ? { replyToId: answering.id } : {}) })) }
     catch (reason) { restoreReply(answering); throw reason }
   }
   // A reaction shows at once, as a chat's does (message-overlay toggleReaction), and gives way to the room's own
@@ -588,15 +615,18 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
       controller.toast(errorText(reason, tr('반응을 적용하지 못했습니다.')), 'error')
     })
   }
+  // #444 (privacy): to the person who asked, the operator is the channel — on reactions too.
+  const voice = useMemo(() => thread?.role === 'subscriber' ? { id: channelId, name: thread.title || tr('채널'), photo: channelPhoto?.status === 'ready' ? channelPhoto.url : null } : null,
+    [thread?.role, thread?.title, channelId, channelPhoto])
   // HistoryWidget's layout: a date above a new day, and messages from one side within 15 minutes joined.
   const rows = useMemo(() => items.map((item, index) => {
     const previous = items[index - 1], next = items[index + 1], time = item.createdAt ?? 0
     const joins = (a: InquiryMessageItem | undefined, b: InquiryMessageItem | undefined): boolean => Boolean(a && b && a.own === b.own &&
       a.createdAt !== null && b.createdAt !== null && sameDay(a.createdAt, b.createdAt) && b.createdAt - a.createdAt < attachWindowMs)
     const layout: MessageLayout = { date: !previous || !sameDay(previous.createdAt ?? 0, time), unread: false, top: joins(previous, item), bottom: joins(item, next), name: false, photo: false, gutter: false, roomOnly: false }
-    const message = inquiryChatMessage(item, inquiryId), overlay = reacting[item.id]
-    return { item, message: overlay ? { ...message, reactions: overlay.reactions } : message, layout }
-  }), [items, inquiryId, reacting])
+    const message = inquiryChatMessage(item, inquiryId), reactions = reacting[item.id]?.reactions ?? message.reactions
+    return { item, message: { ...message, reactions: voice ? channelReactors(reactions, accountUid, voice) : reactions }, layout }
+  }), [items, inquiryId, reacting, voice, accountUid])
   // The room's rows and those on their way in the chat's one order (history-entries.ts).
   const rowById = new Map(rows.map(row => [row.item.id, row])), waitingById = new Map(waiting.map(entry => [entry.id, entry]))
   const ordered = historyEntries(rows.map(row => row.message), waiting.map(entry => inquiryLocal(entry, inquiryId)),
@@ -681,16 +711,26 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     : current.includes(item.id) ? current.filter(id => id !== item.id) : current.length < maxForwardMessages ? [...current, item.id] : current)
   const canForwardSelected = selected.length > 0 && selected.every(item => canForwardMessage(inquiryChatMessage(item, inquiryId)))
   const canDeleteSelected = selected.length > 0 && selected.every(item => !item.system)
+  // Review 20:4x: the same selection bar as a chat's (tdesktop TopBarWidget); none to do, no bar.
+  const barButtons = selectionBarButtons({ forward: canForwardSelected, delete: canDeleteSelected }, selected.length)
+  const barShown = selectionBarShown(selection !== null, selected.length, barButtons)
+  // Esc clears the selection before the window closes the side column (main-window.tsx, priority 0), as in a chat.
+  useShortcut(30, command => {
+    if (command === 'back' && selection !== null) { setSelection(null); return true }
+    return false
+  })
 
 
-  return <section className="side-panel channel-comments-panel inquiry-panel" aria-label={tr('1:1 문의')}>
+  // Review 12:5x: a set's sheet opened in this room — from its sticker panel or a sticker bubble — sends into this room.
+  const sheetPlace = useMemo(() => ({ kind: 'inquiry' as const, requestId, inquiryId }), [requestId, inquiryId])
+  const back = (): void => { if (fromList) showInquiryThread(channelId, null); else controller.closeInquiry() }
+  const swipe = useSwipeBack(list, back)
+  return <StickerSheetPlace.Provider value={sheetPlace}><section className="side-panel channel-comments-panel inquiry-panel" aria-label={tr('1:1 문의')}>
+    <SwipeBack frames={swipe} />
     <header className="top-bar">
-      {selection !== null ? <>
-        <button className="icon-button" aria-label={tr('선택 취소')} onClick={() => setSelection(null)}><X size={20} /></button>
-        <strong className="top-bar-selection">{tr('{0}개 선택', [selected.length])}</strong>
-        <button className="button flat" disabled={!canForwardSelected} onClick={() => { showShareBox(accountUid, selected.map(item => inquiryChatMessage(item, inquiryId)), { kind: 'inquiry', inquiryId }); setSelection(null) }}><Forward size={18} />{tr('전달')}</button>
-        <button className="button flat danger" disabled={!canDeleteSelected} onClick={() => { void remove(selected) }}><Trash2 size={18} />{tr('삭제')}</button>
-      </> : <>
+      {barShown ? <SelectionBar buttons={barButtons}
+        onForward={() => { showShareBox(accountUid, selected.map(item => inquiryChatMessage(item, inquiryId)), { kind: 'inquiry', inquiryId }); setSelection(null) }}
+        onDelete={() => { void remove(selected) }} onCancel={() => setSelection(null)} /> : <>
       {fromList ? <button className="icon-button" aria-label={tr('문의 목록으로')} onClick={() => showInquiryThread(channelId, null)}><ArrowLeft size={20} /></button>
         : oneColumn ? <button className="icon-button" aria-label={tr('뒤로')} onClick={() => controller.closeInquiry()}><ArrowLeft size={20} /></button> : null}
       {/* A room is a conversation, and says at the top who it is with, as a chat's own bar does: the person
@@ -700,13 +740,13 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
       {thread?.role === 'owner'
         ? <button type="button" className="top-bar-peer" onClick={() => controller.toggleRight('info')}>
           <UserAvatar uid={thread.peerUid} name={thread.title} size={40} image={thread.photo} />
-          <span className="top-bar-title"><strong className="ellipsis">{thread.title}</strong><span className="ellipsis">{tr('연락처 정보')}</span></span>
+          <span className="top-bar-title"><strong className="ellipsis">{thread.title}</strong><span className="ellipsis">{connectionText || tr('연락처 정보')}</span></span>
         </button>
         : <button type="button" className="top-bar-peer" onClick={() => controller.openChannelInfo(channelId)}>
           <Avatar name={thread?.title || tr('채널')} url={channelPhoto?.status === 'ready' ? channelPhoto.url : null} size={40} kind="channel" />
-          <span className="top-bar-title"><strong className="ellipsis">{thread?.title || tr('1:1 문의')}</strong><span className="ellipsis">{tr('채널 정보')}</span></span>
+          <span className="top-bar-title"><strong className="ellipsis">{thread?.title || tr('1:1 문의')}</strong><span className="ellipsis">{connectionText || tr('채널 정보')}</span></span>
         </button>}
-      <button className="icon-button" aria-label={tr('더 보기')} disabled={!ready} onClick={event => popupMenu.open(pointFor(event, event.currentTarget), [
+      <button className="icon-button" aria-label={tr('더 보기', [], 'menu')} disabled={!ready} onClick={event => popupMenu.open(pointFor(event, event.currentTarget), [
         // Review 14:4x: the room's own search, beside it as a chat's (history-widget.tsx «대화 안 검색»).
         { label: tr('대화 안 검색'), icon: <Search size={18} />, onSelect: () => controller.searchInquiry(channelId, inquiryId) },
         { label: thread?.autoDeleteSeconds ? autoDeleteSummary(thread.autoDeleteSeconds) : tr('자동 삭제'), icon: <Timer size={18} />,
@@ -775,7 +815,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
           {picking ? <Spinner size={18} /> : <Plus size={20} />}
         </button>
         <textarea ref={field} className="compose-field" rows={1} value={text} maxLength={maxInquiryText} disabled={!ready} placeholder={tr('메시지 입력')} aria-label={tr('문의 메시지 작성')}
-          onChange={event => setText(event.target.value)}
+          onChange={event => write(event.target.value)}
           onKeyDown={event => {
             if (event.key !== 'Enter' || composingKey(event.nativeEvent)) return
             const modifier = event.metaKey || event.ctrlKey
@@ -787,20 +827,21 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
           { drop: async item => { await trackWrite(window.morse.cancelInquiryScheduled(accountUid, { requestId, inquiryId, messageId: item.id })) } })} />}
         <button type="button" className={`icon-button compose-entities${entities ? ' active' : ''}`} data-entity-toggle aria-label={tr('이모지와 스티커')} aria-expanded={entities}
           disabled={!ready} onClick={() => setEntities(value => !value)}><Smile size={22} /></button>
-        {entities && <EntityPanel accountUid={accountUid} onEmoji={insertEmoji}
-          onSticker={item => { void sendSticker(() => window.morse.sendInquirySticker(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase() }, item.id)) }}
-          onPackSticker={(setId, itemId) => { void sendSticker(() => window.morse.sendInquiryPackSticker(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase() }, setId, itemId)) }}
-          onClose={() => setEntities(false)} />}
+        {entities && <EntityPanel accountUid={accountUid} place={sheetPlace} onEmoji={insertEmoji}
+          onSticker={(item, silent) => { void sendSticker(() => window.morse.sendInquirySticker(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), ...(silent ? { silent: true } : {}) }, item.id)) }}
+          onPackSticker={(setId, itemId, silent) => { void sendSticker(() => window.morse.sendInquiryPackSticker(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), ...(silent ? { silent: true } : {}) }, setId, itemId)) }}
+          onClose={() => setEntities(false)} silent />}
         {/* Telegram's send button turns into the microphone while there is nothing typed. */}
         {text.trim() || !showsRecordButton(record.availability) ? <button className="compose-send" aria-label={tr('보내기')} disabled={!ready || !text.trim()} onClick={() => { void send() }}
           onContextMenu={event => { event.preventDefault(); if (ready) popupMenu.open(pointFor(event, event.currentTarget), [
-            { label: tr('예약 전송'), icon: <Clock size={18} />, onSelect: () => showScheduleBox(at => { void sendLater(at) }) }
+            { label: tr('무음 전송'), icon: <BellOff size={18} />, onSelect: () => { void send(true) } },
+            { label: tr('예약 전송'), icon: <Clock size={18} />, onSelect: () => showScheduleBox((at, silent) => { void sendLater(at, silent) }) }
           ]) }}><Send size={20} /></button>
           : <RecordButton choice={record} disabled={!ready || picking} area={() => composeArea.current}
             onHold={next => { held.current = next; setRecording(record.mode) }} />}
       </div>}
     </div>
-  </section>
+  </section></StickerSheetPlace.Provider>
 }
 
 // iOS ChannelInquiryChatView.handleProfileTap for an owner: the person who asked, from the room's own copy
@@ -823,7 +864,9 @@ export function InquiryPeerPanel({ accountUid, inquiryId }: { accountUid: string
     } catch (reason) { controller.toast(errorText(reason, tr('연락처에 추가하지 못했습니다.')), 'error') }
     finally { setAdding(false) }
   }
-  return <section className="side-panel" aria-label={tr('연락처 정보')}>
+  const panel = useRef<HTMLElement>(null), swipe = useSwipeBack(panel, () => controller.setRight(null))
+  return <section ref={panel} className="side-panel" aria-label={tr('연락처 정보')}>
+    <SwipeBack frames={swipe} />
     <header className="top-bar">
       <strong className="side-title">{tr('연락처 정보')}</strong>
       <button className="icon-button" aria-label={tr('정보 닫기')} onClick={() => controller.setRight(null)}><X size={20} /></button>
@@ -842,7 +885,7 @@ export function InquiryPeerPanel({ accountUid, inquiryId }: { accountUid: string
             </div>
             <div className="info-section">
               <ActionRow icon={<Flag size={20} />} label={tr('사용자 신고')} danger
-                onClick={() => showReportBox(accountUid, { type: 'user', targetId: peerUid }, tr('사용자 신고'), { uid: peerUid, userId: '', displayName: thread.title })} />
+                onClick={() => showReportBox(accountUid, { type: 'user', targetId: peerUid }, tr('사용자 신고', [], 'title'), { uid: peerUid, userId: '', displayName: thread.title })} />
             </div>
           </>}
     </div>
@@ -850,8 +893,13 @@ export function InquiryPeerPanel({ accountUid, inquiryId }: { accountUid: string
 }
 
 export function ChannelInquiryPanel({ accountUid, channelId, thread, fromList, oneColumn }: { accountUid: string; channelId: string; thread: string | null; fromList: boolean; oneColumn?: boolean }) {
-  if (thread) return <InquiryThread key={thread} accountUid={accountUid} channelId={channelId} inquiryId={thread} fromList={fromList} oneColumn={oneColumn} />
-  return <section className="side-panel channel-comments-panel inquiry-panel" aria-label={tr('1:1 문의')}>
+  return thread ? <InquiryThread key={thread} accountUid={accountUid} channelId={channelId} inquiryId={thread} fromList={fromList} oneColumn={oneColumn} />
+    : <InquiryListPanel accountUid={accountUid} channelId={channelId} oneColumn={oneColumn} />
+}
+function InquiryListPanel({ accountUid, channelId, oneColumn }: { accountUid: string; channelId: string; oneColumn?: boolean }) {
+  const panel = useRef<HTMLElement>(null), swipe = useSwipeBack(panel, () => controller.closeInquiry())
+  return <section ref={panel} className="side-panel channel-comments-panel inquiry-panel" aria-label={tr('1:1 문의')}>
+    <SwipeBack frames={swipe} />
     <header className="top-bar">
       {oneColumn && <button className="icon-button" aria-label={tr('뒤로')} onClick={() => controller.closeInquiry()}><ArrowLeft size={20} /></button>}
       <strong className="side-title">{tr('1:1 문의')}</strong>

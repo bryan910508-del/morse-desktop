@@ -36,14 +36,28 @@ export class SpaceNotesReader {
     const selected = this.value.status === 'ready' && this.selectedId ? this.notes.get(this.selectedId) : null
     return { ...this.value, page: { ...this.value.page, older: this.value.page.older ? { ...this.value.page.older } : null }, rows: this.value.rows.map(copy), selected: selected ? copy(selected) : null }
   }
-  editDraftSource(target: NoteEditDraftStart): NoteEditDraft {
+  // A note of the list shown, at the version shown.
+  private listed(target: NoteEditDraftStart) {
     const note = this.notes.get(target.noteId)
-    if (this.closed || this.auth.signal.aborted || !this.allowed() || !this.owner || this.owner.abort.signal.aborted || this.owner.requestId !== target.requestId || this.value.status !== 'ready' || this.selectedId !== target.noteId || !note || !note.version || note.version !== target.version) throw new Error(tr('현재 노트 원문에서 편집을 다시 시작해 주세요.'))
+    if (this.closed || this.auth.signal.aborted || !this.allowed() || !this.owner || this.owner.abort.signal.aborted || this.owner.requestId !== target.requestId || this.value.status !== 'ready' || !note || !note.version || note.version !== target.version) throw new Error(tr('현재 노트 원문에서 편집을 다시 시작해 주세요.'))
+    return { ...note, version: note.version }
+  }
+  // The words a delete keeps: of the row it was asked on, open or not.
+  removalSource(target: NoteEditDraftStart): { title: string; body: string } { const note = this.listed(target); return { title: note.title, body: note.body } }
+  // Not the list's note at that version any more (away, or changed elsewhere): the words stay over the note they were typed on. Its version goes with
+  // the save as its condition, so a base that is not the server's only has the save refused and the person asked.
+  editDraftSource(target: NoteEditDraftStart): NoteEditDraft {
+    if (target.base && (this.value.status !== 'ready' || this.selectedId !== target.noteId || this.notes.get(target.noteId)?.version !== target.version)) {
+      if (this.closed || this.auth.signal.aborted || !this.allowed()) throw new Error(tr('현재 계정 연결과 잠금을 확인해 주세요.'))
+      return { baseVersion: target.version, baseTitle: target.base.title, baseBody: target.base.body, title: target.base.title, body: target.base.body }
+    }
+    if (this.selectedId !== target.noteId) throw new Error(tr('현재 노트 원문에서 편집을 다시 시작해 주세요.'))
+    const note = this.listed(target)
     return { baseVersion: note.version, baseTitle: note.title, baseBody: note.body, title: note.title, body: note.body }
   }
   private pinSource(request: NotePinRequest, exact: boolean): FirestoreDocument {
     const note = this.notes.get(request.noteId), doc = this.remoteDocs.get(request.noteId)
-    if (this.closed || this.auth.signal.aborted || !this.allowed() || !this.owner || this.owner.abort.signal.aborted || this.owner.requestId !== request.requestId || this.value.status !== 'ready' || this.selectedId !== request.noteId || !note || !doc || !doc.updateTime || !note.version || (exact && (note.version !== request.version || note.pinned !== request.pinned))) throw new Error(tr('현재 노트와 고정 정보를 다시 확인해 주세요.'))
+    if (this.closed || this.auth.signal.aborted || !this.allowed() || !this.owner || this.owner.abort.signal.aborted || this.owner.requestId !== request.requestId || this.value.status !== 'ready' || !note || !doc || !doc.updateTime || !note.version || (exact && (note.version !== request.version || note.pinned !== request.pinned))) throw new Error(tr('현재 노트와 고정 정보를 다시 확인해 주세요.'))
     return doc
   }
   private publish(): void { this.pin.prune(); if (!this.closed) this.changed() }
@@ -60,6 +74,9 @@ export class SpaceNotesReader {
   private firstPageLive(owner: NonNullable<SpaceNotesReader['owner']>): boolean {
     return owner.cursor === null && owner.history.length === 0 && !owner.abort.signal.aborted && (this.value.status === 'ready' || this.value.status === 'loading')
   }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active; #479: the kept
+  // first page goes too.
+  leaveWindow(): void { this.pause() }
   select(request: SpaceNoteSelection): void {
     if (this.closed || this.auth.signal.aborted || !this.allowed() || !this.owner || this.owner.abort.signal.aborted || this.owner.requestId !== request.requestId || this.value.status !== 'ready') throw new Error(tr('현재 노트 목록을 다시 불러와 주세요.'))
     const note = request.noteId ? this.notes.get(request.noteId) : null

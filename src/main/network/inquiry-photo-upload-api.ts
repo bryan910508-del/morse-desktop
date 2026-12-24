@@ -54,10 +54,10 @@ export async function uploadInquiryPhoto(auth: ReadCredentials, uid: string, pho
   return uploadInquiryAttachment(auth, uid, { ...photo, extension: 'jpg', noun: tr('사진') }, signal, progress, validate)
 }
 
-// One explicit send owns the upload: an interrupted attempt is repeated from the server's own
-// offset while the same message id is in hand, and nothing is kept once the send is over.
+// One explicit send owns the upload: an interrupted attempt goes on from the server's own offset while the app runs
+// (`place`, its queue's — inquiry-sends.ts, #465), and nothing is kept once the send is over.
 export async function uploadInquiryAttachment(auth: ReadCredentials, uid: string, photo: InquiryAttachmentUpload, signal: AbortSignal,
-  progress: (value: number) => void, validate: () => void): Promise<string> {
+  progress: (value: number) => void, validate: () => void, place: { session: string } = { session: '' }): Promise<string> {
   const noun = photo.noun, contentType = inquiryAttachmentTypes[photo.extension]!
   if (!photo.bytes.byteLength || photo.bytes.byteLength >= maxInquiryAttachmentBytes) throw new Error(tr('50 MB 미만의 {0}만 보낼 수 있습니다.', [noun]))
   const path = inquiryAttachmentPath(photo.inquiryId, photo.messageId, photo.extension)
@@ -88,20 +88,32 @@ export async function uploadInquiryAttachment(auth: ReadCredentials, uid: string
   }
   const existing = await uploaded()
   if (existing) { progress(1); return existing }
-  const start = await request(`https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o?name=${encodeURIComponent(path)}`, {
-    method: 'POST', headers: { 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
-      'X-Goog-Upload-Header-Content-Length': String(photo.bytes.byteLength), 'X-Goog-Upload-Header-Content-Type': contentType, 'Content-Type': 'application/json; charset=utf-8' },
-    body: JSON.stringify({ name: path, contentType, metadata: { ownerUid: uid, morseSourceSHA256: photo.sha256 } })
-  })
-  const session = start.headers.get('X-Goog-Upload-URL')
-  await start.body?.cancel()
-  if (start.status !== 200 || start.headers.get('X-Goog-Upload-Status') !== 'active' || !session) throw new Error(tr('{0} 업로드 준비 결과를 확인하지 못했습니다.', [noun]))
-  const target = new URL(session)
-  if (target.protocol !== 'https:' || target.host !== 'firebasestorage.googleapis.com' || target.username || target.password) throw new Error(tr('{0} 업로드 위치를 확인하지 못했습니다.', [noun]))
   let offset = 0
+  if (place.session) {
+    const query = await request(place.session, { method: 'POST', headers: { 'X-Goog-Upload-Command': 'query' } })
+    const received = Number(query.headers.get('X-Goog-Upload-Size-Received') ?? NaN), active = query.status === 200 && query.headers.get('X-Goog-Upload-Status') === 'active'
+    await query.body?.cancel()
+    if (query.status >= 500) throw new Error(tr('{0} 업로드 위치를 확인하지 못했습니다.', [noun]))
+    // Over, or at a place that cannot be gone on from: a new one.
+    if (active && Number.isSafeInteger(received) && received >= 0 && received < photo.bytes.byteLength && received % (256 * 1024) === 0) offset = received
+    else place.session = ''
+  }
+  if (!place.session) {
+    const start = await request(`https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o?name=${encodeURIComponent(path)}`, {
+      method: 'POST', headers: { 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
+        'X-Goog-Upload-Header-Content-Length': String(photo.bytes.byteLength), 'X-Goog-Upload-Header-Content-Type': contentType, 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ name: path, contentType, metadata: { ownerUid: uid, morseSourceSHA256: photo.sha256 } })
+    })
+    const session = start.headers.get('X-Goog-Upload-URL')
+    await start.body?.cancel()
+    if (start.status !== 200 || start.headers.get('X-Goog-Upload-Status') !== 'active' || !session) throw new Error(tr('{0} 업로드 준비 결과를 확인하지 못했습니다.', [noun]))
+    const target = new URL(session)
+    if (target.protocol !== 'https:' || target.host !== 'firebasestorage.googleapis.com' || target.username || target.password) throw new Error(tr('{0} 업로드 위치를 확인하지 못했습니다.', [noun]))
+    place.session = session
+  }
   while (true) {
     const end = Math.min(photo.bytes.byteLength, offset + 256 * 1024), final = end === photo.bytes.byteLength
-    const part = await request(session, { method: 'POST', headers: { 'X-Goog-Upload-Offset': String(offset),
+    const part = await request(place.session, { method: 'POST', headers: { 'X-Goog-Upload-Offset': String(offset),
       'X-Goog-Upload-Command': final ? 'upload, finalize' : 'upload' }, body: photo.bytes.subarray(offset, end) })
     const state = part.headers.get('X-Goog-Upload-Status')
     await part.body?.cancel()

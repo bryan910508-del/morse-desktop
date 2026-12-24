@@ -5,8 +5,10 @@ import { tr } from './i18n'
 export interface PublicChannelPreviewRequest { requestId: string; searchRequestId: string; channelId: string; version: string }
 // `access`: 'public' when anyone may read the posts; a closed channel ('private', or 'invite' only) is previewed from its
 // link without them, and joining it sends a request (joinMorseChannel answers «pending»).
-export type PublicChannelMetadata = Omit<ChannelDiscoveryRow, 'matchesName' | 'matchesTag'> & { created: MessagePosition; storedPostCount: number | null; access: 'public' | 'private' | 'invite' }
-export interface PublicChannelPost { likes: import('./channel-post-like').ChannelPostLikes; media: import('./channel-post-media').ChannelPostMediaItem[]; id: string; revision: string; text: string; position: MessagePosition; hasMedia: boolean; mediaCount: number; likeCount: number | null; commentCount: number | null }
+export type PublicChannelMetadata = Omit<ChannelDiscoveryRow, 'matchesName' | 'matchesTag'> & { created: MessagePosition; storedPostCount: number | null; access: 'public' | 'private' | 'invite'; restricted?: true }
+// Review 11-25 11:0x ① (three apps alike): a channel may be shared when anyone may read it and the operator has not closed it.
+export function channelShareable(metadata: PublicChannelMetadata | null): boolean { return metadata?.access === 'public' && metadata.restricted !== true }
+export interface PublicChannelPost { likes: import('./channel-post-like').ChannelPostLikes; media: import('./channel-post-media').ChannelPostMediaItem[]; id: string; own: boolean; revision: string; text: string; position: MessagePosition; hasMedia: boolean; mediaCount: number; likeCount: number | null; commentCount: number | null }
 export interface PublicChannelPreviewSnapshot extends Omit<PublicChannelPreviewRequest, 'searchRequestId'> {
   photos: PublicChannelPhotosSnapshot | null
   linkedPostId: string | null

@@ -1,11 +1,12 @@
+import { lineFailure, PreviewInterrupted } from './preview-interrupted'
 import { nativeImage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { MediaRequest } from '../../shared/media'
 import type { ReadCredentials } from '../network/firestore-rpc'
-import { downloadMedia, MediaFailure } from './download-media'
+import { downloadMedia, MediaFailure, MediaTooLarge } from './download-media'
 import { writeOnce } from './shared-downloads'
 import { MediaGone } from '../network/granted-storage-read'
-import { photoSizeMissMs, photoSizePath, photoSizesFrom, pickPhotoSize, type PhotoSizeName } from '../../shared/photo-sizes'
+import { photoSizeEdges, photoSizeMissMs, photoSizePath, photoSizesFrom, pickPhotoSize, type PhotoSizeName } from '../../shared/photo-sizes'
 import { recordPhotoStep } from '../platform/photo-diagnostics'
 import type { MediaResource } from './media-document'
 import type { MediaCache } from '../accounts/media-cache'
@@ -38,6 +39,8 @@ const maxPreviewBytes = 16 * 1024 * 1024 - 1, previewBudget = 96 * 1024 * 1024, 
 
 interface Preview { token: string; bytes: Buffer; mime: string }
 // B364: app_config/photo_sizes.since, read once for the account (session.ts); null when it could not be read.
+// How long a photo waits for the setting that says which photos have server copies.
+export const sinceWaitMs = 3000
 export interface PhotoSizing { since(): Promise<number | null>; now?(): number }
 function imageMime(bytes: Buffer): string | null {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png'
@@ -69,8 +72,17 @@ export class PhotoPreviews {
   constructor(private readonly credentials: ReadCredentials,
     private readonly resolve: (chatId: string, request: MediaRequest) => MediaResource | null,
     private readonly cache: Pick<MediaCache, 'read' | 'write'> | null = null,
-    private readonly sizing: PhotoSizing | null = null) {}
+    private readonly sizing: PhotoSizing | null = null,
+    private readonly versionNow: ((chatId: string, messageId: string) => string | null) | null = null) {}
   private now(): number { return this.sizing?.now?.() ?? Date.now() }
+  // #619 S3: the message still shows this object. A reaction or an edit moves its version and not its picture, so what is on its
+  // way goes on (tdesktop restarts a loader only for a new location, data_cloud_file.cpp:202-230).
+  private shows(chatId: string, request: MediaRequest, path: string): boolean {
+    if (this.closed) return false
+    if (this.resolve(chatId, request)?.path === path) return true
+    const version = this.versionNow?.(chatId, request.messageId)
+    return Boolean(version && version !== request.version) && this.resolve(chatId, { ...request, version: version! })?.path === path
+  }
 
   private static key(chatId: string, request: MediaRequest): string {
     return JSON.stringify([chatId, request.messageId, request.version, request.index])
@@ -79,16 +91,22 @@ export class PhotoPreviews {
   private static sized(key: string, size: PhotoSizeName | null): string { return size ? `${key}#${size}` : key }
 
   // B364 §4-5: which copy this request draws (null: the original).
-  private async choose(chatId: string, request: MediaRequest): Promise<PhotoSizeName | null> {
+  private async choose(chatId: string, request: MediaRequest, need = request.fit): Promise<PhotoSizeName | null> {
     const resource = this.resolve(chatId, request)
-    if (!this.sizing || !request.fit || !resource?.path || !resource.photo || resource.summary.kind !== 'image') return null
-    const size = pickPhotoSize({ path: resource.path, need: request.fit, grid: request.grid === true, longEdge: resource.photo.longEdge,
-      createdAt: resource.photo.createdAt, since: await this.sizing.since(), now: this.now() })
+    if (!this.sizing || !need || !resource?.path || !resource.photo || resource.summary.kind !== 'image') return null
+    const size = pickPhotoSize({ path: resource.path, need, grid: request.grid === true, bubble: true, longEdge: resource.photo.longEdge,
+      createdAt: resource.photo.createdAt, since: await this.sinceSoon(), now: this.now() })
     const copy = size ? photoSizePath(resource.path, size) : null
     const until = copy ? this.missing.get(copy) : undefined
     if (until !== undefined && until > this.now()) return null
     if (until !== undefined) this.missing.delete(copy!)
     return size
+  }
+
+  // A line that stands still does not keep what this device holds waiting for the setting.
+  private async sinceSoon(): Promise<number | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try { return await Promise.race([this.sizing!.since(), new Promise<null>(done => { timer = setTimeout(() => done(null), sinceWaitMs) })]) } finally { clearTimeout(timer) }
   }
 
   // Reading stays free of side effects: a publish may pass through here.
@@ -202,42 +220,41 @@ export class PhotoPreviews {
     for (const option of photoSizesFrom(size)) {
       const path = option ? photoSizePath(resource.path, option) : resource.path
       const kept = path ? await this.cache?.read(path, maxPreviewBytes) ?? null : null
-      if (kept && !this.closed && this.resolve(chatId, request)?.path === resource.path && previewMime(kept, sticker)) {
+      if (kept && this.shows(chatId, request, resource.path) && previewMime(kept, sticker)) {
         recordPhotoStep('preview-cached', `${option ?? 'o'} bytes-${kept.length}`)
         return { bytes: Buffer.from(kept), size: option }
       }
     }
     // B364: the chosen copy from the server; a copy that is not there (404 · 403, or a channel grant's NOT_FOUND) is
     // remembered for a while and the original is fetched instead (§4-5 6).
-    const copy = size ? photoSizePath(resource.path, size) : null
-    if (copy && limit > 0) {
-      const current = (): void => { if (this.closed || this.resolve(chatId, request)?.path !== resource.path) throw new Error('Preview target changed') }
-      try {
-        const got = await downloadMedia(this.credentials, { ...resource, path: copy, summary: { ...resource.summary, size: undefined } }, signal,
-          current, () => {}, Math.min(limit, maxPreviewBytes))
-        if (!this.closed && previewMime(got, false)) { recordPhotoStep('preview-size', `${size} bytes-${got.length}`); writeOnce(this.cache, copy, got); return { bytes: got, size } }
-        got.fill(0)
-      } catch (error) {
-        const missing = (error instanceof MediaFailure && (error.status === 404 || error.status === 403)) || error instanceof MediaGone
-        if (missing) { this.missing.set(copy, this.now() + photoSizeMissMs); recordPhotoStep('preview-size-missing', size!) }
-        else { recordPhotoStep('preview-size-failed', error instanceof Error ? error.message.slice(0, 60) : 'unknown'); return null }
-      }
-    }
+    const got = size ? await this.copy(chatId, request, resource, size, limit, signal) : 'none'
+    if (got !== 'none') return got
     // Automatic download decides only what is asked of the server (Data::AutoDownload::Should, data_auto_download.cpp:
     // 406-424): off asks nothing; a size the message carries is weighed before the request (B360), else the answer's
     // length is (download-media.ts).
     if (limit <= 0) { recordPhotoStep('preview-held', 'auto-download-off'); return null }
     const fileSize = resource.summary.size
-    if (typeof fileSize === 'number' && fileSize >= Math.min(limit, maxPreviewBytes)) { recordPhotoStep('preview-held', `size-${fileSize}`); return null }
+    // #619 S4: the original is over the limit; the server's larger copy may be under it, and is what tdesktop weighs and draws
+    // (the photo's Large, data_auto_download.cpp:406-424 · history_view_photo.cpp:577).
+    const smaller = async (): Promise<{ bytes: Buffer; size: PhotoSizeName | null } | null> => {
+      const less = await this.choose(chatId, request, photoSizeEdges.x)
+      const got = less && less !== size ? await this.copy(chatId, request, resource, less, limit, signal) : 'none'
+      return got === 'none' ? null : got
+    }
+    if (typeof fileSize === 'number' && fileSize >= Math.min(limit, maxPreviewBytes)) {
+      const less = await smaller()
+      if (!less) recordPhotoStep('preview-held', `size-${fileSize}`)
+      return less
+    }
     let bytes: Buffer
     try {
       bytes = await downloadMedia(this.credentials, resource, signal,
-        () => { if (this.closed || this.resolve(chatId, request)?.path !== resource.path) throw new Error('Preview target changed') },
+        () => { if (!this.shows(chatId, request, resource.path!)) throw new Error('Preview target changed') },
         () => {}, Math.min(limit, maxPreviewBytes))
     } catch (error) {
       // A picture over the preview cap lands here too; it stays one press away.
       recordPhotoStep('preview-failed', error instanceof Error ? error.message.slice(0, 60) : 'unknown')
-      return null
+      return error instanceof MediaTooLarge ? smaller() : this.failed(error)
     }
     if (this.closed || !previewMime(bytes, sticker)) {
       recordPhotoStep('preview-unreadable', this.closed ? 'closed' : `bytes-${bytes.length}`)
@@ -248,6 +265,33 @@ export class PhotoPreviews {
     return { bytes, size: null }
   }
 
+  // One server copy of a photo. 'none': it is not there, or nothing may be asked for it, so the original's turn.
+  private async copy(chatId: string, request: MediaRequest, resource: MediaResource, size: PhotoSizeName, limit: number, signal: AbortSignal):
+    Promise<{ bytes: Buffer; size: PhotoSizeName } | null | 'none'> {
+    const path = photoSizePath(resource.path!, size)
+    // #619 S17: a cell of the shared-media grid takes its small copy whatever automatic download says (tdesktop
+    // overview_layout.cpp:599-608 wants the thumbnail always); the limit still holds back the original.
+    const most = request.grid ? maxPreviewBytes : limit
+    if (!path || most <= 0) return 'none'
+    try {
+      const got = await downloadMedia(this.credentials, { ...resource, path, summary: { ...resource.summary, size: undefined } }, signal,
+        () => { if (!this.shows(chatId, request, resource.path!)) throw new Error('Preview target changed') }, () => {}, Math.min(most, maxPreviewBytes))
+      if (!this.closed && previewMime(got, false)) { recordPhotoStep('preview-size', `${size} bytes-${got.length}`); writeOnce(this.cache, path, got); return { bytes: got, size } }
+      got.fill(0)
+      return 'none'
+    } catch (error) {
+      if ((error instanceof MediaFailure && (error.status === 404 || error.status === 403)) || error instanceof MediaGone) {
+        this.missing.set(path, this.now() + photoSizeMissMs); recordPhotoStep('preview-size-missing', size); return 'none'
+      }
+      recordPhotoStep('preview-size-failed', error instanceof Error ? error.message.slice(0, 60) : 'unknown'); return this.failed(error)
+    }
+  }
+
+  // #515: a line that dropped is told apart from an answer — the tile asks again by itself (photo-load.ts).
+  private failed(error: unknown): null {
+    if (!this.closed && lineFailure(error)) throw new PreviewInterrupted('Preview interrupted')
+    return null
+  }
   private forget(key: string): void {
     const preview = this.ready.get(key)
     if (!preview) return

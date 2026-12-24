@@ -1,6 +1,7 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { forwardRef, type ReactNode, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { viewerZoomKey, type ShortcutInput } from '../../../shared/shortcuts'
-import { dragged, opened, resized, wheelSteps, zoomIn, zoomOut, zoomReset, type Placed, type Point, type Size } from './viewer-zoom'
+import type { EarlyPicture } from './drawn-pictures'
+import { dragged, imageBox, opened, resized, turned, wheelSteps, zoomIn, zoomOut, zoomReset, type Placed, type Point, type Size } from './viewer-zoom'
 
 // B301: a picture in the media viewer that zooms and pans as tdesktop's OverlayWidget does (viewer-zoom.ts): Ctrl/⌘ with
 // the wheel or a trackpad pinch around the pointer, Ctrl/⌘ with + − 0 around the centre, the middle button between its
@@ -8,7 +9,11 @@ import { dragged, opened, resized, wheelSteps, zoomIn, zoomOut, zoomReset, type 
 // a profile's) draw their pictures with it. `key` is the viewer's own keydown, so its other keys stay its.
 export interface ZoomImageHandle { key(event: ShortcutInput & { preventDefault(): void; stopPropagation(): void }): boolean }
 
-export const ZoomImage = forwardRef<ZoomImageHandle, { src: string; alt: string; className?: string; onError?(): void; onBackground?(): void }>(function ZoomImage({ src, alt, className, onError, onBackground }, handle) {
+// P2 gaps-4 #8: `rotation` (counter-clockwise degrees) and the flips, as tdesktop's viewer turns and flips a photo; the
+// picture is fitted as turned, and zoom and drag work on the turned box. #535: `reel`, a tall picture fills the width.
+export const ZoomImage = forwardRef<ZoomImageHandle, { src: string | null; alt: string; className?: string; reel?: boolean; onError?(): void; onBackground?(): void; rotation?: number; flipX?: boolean; flipY?: boolean
+  // #619 S18: what is here of the picture while it comes, at the place the whole one will have, and what is drawn over it.
+  early?: EarlyPicture | null; onEarlyError?(): void; children?: ReactNode }>(function ZoomImage({ src, alt, className, reel = false, onError, onBackground, rotation = 0, flipX = false, flipY = false, early, onEarlyError, children }, handle) {
   const canvas = useRef<HTMLDivElement>(null)
   const [area, setArea] = useState<Size | null>(null)
   const [natural, setNatural] = useState<Size | null>(null)
@@ -27,11 +32,20 @@ export const ZoomImage = forwardRef<ZoomImageHandle, { src: string; alt: string;
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+  // Turned: fitted again with its sides as they now stand (the picture's own size kept apart from the turned one).
+  const own = useRef<Size | null>(null)
+  useEffect(() => {
+    const box = latest.current.area, raw = own.current
+    if (!box || !raw) return
+    const size = turned(raw, rotation)
+    latest.current = { ...latest.current, natural: size }
+    setNatural(size); setPlaced(opened(size, box))
+  }, [rotation])
   // A new size of the area (the window resized, or full screen): a fitted picture fits again.
   useEffect(() => {
     const { natural: size, placed: current } = latest.current
     if (!area || !size) return
-    setPlaced(current ? resized(current, size, area) : opened(size, area))
+    setPlaced(current ? resized(current, size, area, reel) : opened(size, area, reel))
   }, [area?.width, area?.height])
 
   const apply = (change: (placed: Placed, natural: Size, area: Size) => Placed): boolean => {
@@ -74,14 +88,26 @@ export const ZoomImage = forwardRef<ZoomImageHandle, { src: string; alt: string;
     }
   }), [])
 
+  // Its own size when the message says it, else its shape across the whole area.
+  const [earlyShape, setEarlyShape] = useState<Size | null>(null)
+  const earlySize = early?.size ?? (earlyShape && { width: earlyShape.width * 1000, height: earlyShape.height * 1000 })
+  const earlyPlace = early && !placed && area && earlySize ? opened(earlySize, area, reel) : null
   const larger = Boolean(placed && area && (placed.width > area.width || placed.height > area.height))
+  const box = placed ? imageBox(placed, rotation) : null
   return <div ref={canvas} className="media-viewer-canvas" onMouseDown={event => { if (event.target === event.currentTarget) onBackground?.() }}>
-    <img src={src} alt={alt} draggable={false} className={`media-viewer-zoom${className ? ` ${className}` : ''}`}
-      style={placed ? { left: placed.x, top: placed.y, width: placed.width, height: placed.height, cursor: dragging ? 'grabbing' : larger ? 'grab' : undefined } : { visibility: 'hidden' }}
+    {early && !placed && <img key={early.src} src={early.src} alt="" aria-hidden="true" draggable={false} className={`media-viewer-zoom media-viewer-early${early.blurred ? ' blurred' : ''}`}
+      style={earlyPlace ? { left: earlyPlace.x, top: earlyPlace.y, width: earlyPlace.width, height: earlyPlace.height } : { visibility: 'hidden' }}
+      onLoad={event => setEarlyShape({ width: event.currentTarget.naturalWidth || 1, height: event.currentTarget.naturalHeight || 1 })} onError={onEarlyError} />}
+    {children}
+    {src && <img src={src} alt={alt} draggable={false} className={`media-viewer-zoom${className ? ` ${className}` : ''}`}
+      style={placed && box ? { left: box.left, top: box.top, width: box.width, height: box.height, cursor: dragging ? 'grabbing' : larger ? 'grab' : undefined,
+        ...(rotation || flipX || flipY ? { transform: `rotate(${-rotation}deg) scale(${flipX ? -1 : 1}, ${flipY ? -1 : 1})` } : {}) } : { visibility: 'hidden' }}
       onLoad={event => {
-        const image = event.currentTarget, size = { width: image.naturalWidth || 1, height: image.naturalHeight || 1 }
+        const image = event.currentTarget
+        own.current = { width: image.naturalWidth || 1, height: image.naturalHeight || 1 }
+        const size = turned(own.current, rotation)
         setNatural(size); carried.current = { pinch: 0, wheel: 0 }
-        if (latest.current.area) setPlaced(opened(size, latest.current.area))
+        if (latest.current.area) setPlaced(opened(size, latest.current.area, reel))
       }}
       onError={onError}
       onPointerDown={event => {
@@ -100,6 +126,6 @@ export const ZoomImage = forwardRef<ZoomImageHandle, { src: string; alt: string;
         setPlaced(dragged(state.start, dx, dy, box))
       }}
       onPointerUp={event => { if (drag.current?.id === event.pointerId) { drag.current = null; setDragging(false) } }}
-      onPointerCancel={() => { drag.current = null; setDragging(false) }} />
+      onPointerCancel={() => { drag.current = null; setDragging(false) }} />}
   </div>
 })

@@ -46,6 +46,8 @@ export class StoryViewRecords {
     owner?.abort.abort(); owner?.reader.close()
   }
   dismiss(id: string): void { if (this.owner?.request.id === id) this.pause() }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { this.pause() }
   async close(): Promise<void> { this.closed = true; this.pause(); await Promise.allSettled([...this.jobs]) }
   read(input: StoryViewRecordsRequest): Promise<StoryViewRecordsResult> {
     const request = storyViewRecordsRequest(input)

@@ -7,6 +7,8 @@ import type { BackgroundPhotoOwner } from './background-photos'
 import { maxStoryAudioInputBytes,type StoryAudioCandidate } from '../../shared/story-composer-audio'
 import { storyAudioHeaders } from '../media/story-audio-headers'
 import { tr } from '../../shared/i18n'
+import { fileWords, foreignError } from './foreign-error'
+import { recordStoryStep } from './story-diagnostics'
 interface Input { owner:BackgroundPhotoOwner;bytes:Buffer;candidate:StoryAudioCandidate;timer:NodeJS.Timeout;token:string|null;confirmed:boolean }
 export class StoryAudioInputs {
   private input: Input | null = null
@@ -34,7 +36,12 @@ export class StoryAudioInputs {
         this.input = { owner, bytes: Buffer.from(value), candidate, timer, token:null, confirmed:false }
         return { ...candidate }
       } finally { await file.close() }
-    } catch (error) { if (this.input?.owner === owner) this.release(this.input.candidate.id); throw error }
+    } catch (error) {
+      if (this.input?.owner === owner) this.release(this.input.candidate.id)
+      // Review 11-21 22:2x S3: a file that cannot be read says the pick's words; its code (never its path) goes to the log.
+      if (foreignError(error)) { recordStoryStep('input-read-failed', String((error as { code?: unknown }).code ?? (error as Error).name)); throw new Error(fileWords(error) ?? tr('선택한 소리 파일을 읽지 못했습니다.')) }
+      throw error
+    }
     finally { bytes?.fill(0); this.picking = false }
   }
   private require(owner:BackgroundPhotoOwner,id:string):Input {

@@ -22,7 +22,7 @@ function server(bytes: Buffer, over: { status?: number; version?: () => string }
     if (over.status === 200) return { status: 200, bytes: Buffer.alloc(0), total: null, version: 'v1' }
     return { status: 206, bytes: Buffer.from(bytes.subarray(start, end + 1)), total: bytes.length, version: over.version?.() ?? 'v1' }
   }
-  return { fetch, asked, most: () => most }
+  return { fetch, asked, most: () => most, active: () => active }
 }
 function memory() {
   const kept = new Map<string, Buffer>()
@@ -31,7 +31,13 @@ function memory() {
 }
 const path = 'chat_videos/c1/m1.mp4'
 async function body(response: Response): Promise<Buffer> { return Buffer.from(await response.arrayBuffer()) }
-const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+// Until nothing is on its way and nothing new is asked for 60 ms — a fixed 60 ms counted parts still on their way as kept on a busy machine.
+async function settle(net: ReturnType<typeof server>): Promise<void> {
+  for (let quiet = 0, seen = -1, until = Date.now() + 10000; quiet < 6 && Date.now() < until;) {
+    quiet = net.active() === 0 && net.asked.length === seen ? quiet + 1 : 0; seen = net.asked.length
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
 
 test('a slice keeps which of its parts are here, and a damaged one reads as nothing', () => {
   const parts = [Buffer.from('aa'), null, Buffer.from('ccc')]
@@ -70,7 +76,7 @@ test('a range in the middle is answered exactly, and no more than 8 MiB ahead of
   const from = 5 * partBytes + 123, to = 5 * partBytes + 4000
   const answer = video.response(new Request('morse://app/__media/x', { headers: { Range: `bytes=${from}-${to}` } }))
   assert.ok((await body(answer)).equals(bytes.subarray(from, to + 1)))
-  await settle()
+  await settle(net)
   const furthest = Math.max(...net.asked.map(([start]) => start))
   assert.ok(furthest <= from + aheadBytes, 'within 8 MiB ahead')
   assert.equal(video.response(new Request('morse://app/__media/x', { headers: { Range: `bytes=${total}-` } })).status, 416)
@@ -93,7 +99,7 @@ test('closed half-way, the next opening fetches only what is missing (and the fi
   const video = new RangedVideo({}, path, first.fetch, store, () => {})
   await video.start()
   await body(video.response(new Request('morse://app/__media/x', { headers: { Range: `bytes=0-${10 * partBytes - 1}` } })))
-  await settle()
+  await settle(first)
   video.close()
   const fetched = new Set(first.asked.map(([start]) => start / partBytes))
   const again = server(bytes), next = new RangedVideo({}, path, again.fetch, store, () => {})
@@ -142,7 +148,7 @@ test('an ordinary chat or inquiry video streams; a round one, a photo or a hidde
   const doc = (fields: Record<string, unknown>) => ({ name: 'projects/p/databases/(default)/documents/chats/c1/messages/m1', fields: { type: { stringValue: 'video' }, ...fields } }) as never
   const at = (name: string) => ({ stringValue: `gs://talky-a38c3.firebasestorage.app/${name}` })
   assert.equal(mediaResources(doc({ text: at('chat_videos/c1/m1.mp4') }), 'c1', 'video', false)[0]?.streamable, true)
-  assert.equal(mediaResources(doc({ text: at('chat_videos/c1/m1.mp4'), isCircleVideo: { booleanValue: true } }), 'c1', 'video', false)[0]?.streamable, undefined)
+  assert.equal(mediaResources(doc({ text: at('chat_videos/c1/m1.mp4'), isCircleVideo: { booleanValue: true } }), 'c1', 'video', false)[0]?.streamable, true, '#631: a round one plays as it comes too')
   assert.equal(mediaResources(doc({ text: at('chat_videos/c1/m1.mp4'), thumbnailUrl: { stringValue: '__blind__' } }), 'c1', 'video', false)[0]?.streamable, undefined)
   assert.equal(mediaResources(doc({ mediaUrl: at('chat_media/c1/m1.jpg'), type: { stringValue: 'image' } }), 'c1', 'image', false)[0]?.streamable, undefined)
   assert.equal(mediaResources(doc({ text: at('inquiry_videos/q1/m1.mp4') }), 'q1', 'video', false, 'inquiry')[0]?.streamable, true)
@@ -161,7 +167,7 @@ test('after a seek the new position and its 8 MiB ahead are asked before what wa
   const seek = 15 * partBytes
   const jumped = await body(video.response(new Request('morse://app/__media/x', { headers: { Range: `bytes=${seek}-${seek + partBytes - 1}` } })))
   assert.ok(jumped.equals(bytes.subarray(seek, seek + partBytes)))
-  await settle()
+  await settle(net)
   const order = net.asked.slice(before).map(([start]) => start / partBytes)
   // Before: 1,2,15,3,4,5,6,7,16,… — the old position's waiting parts went first. Now 16–20 come before 5–7; nothing sent is cancelled.
   assert.ok(order.indexOf(15) < order.indexOf(3), order.join(','))

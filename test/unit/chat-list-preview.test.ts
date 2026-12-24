@@ -20,7 +20,7 @@ test('a label another client wrote in its own language is read the same way', ()
   assert.equal(chatListPreviewText('📷 Фото'), '사진')
   assert.equal(chatListPreviewText('📷 사진'), '사진')
   assert.equal(chatListPreviewText('🎥 Видео'), '동영상')
-  assert.equal(chatListPreviewText('📹 원형 영상'), '원형 영상')
+  assert.equal(chatListPreviewText('📹 원형 영상'), '영상 메시지')
   assert.equal(chatListPreviewText('📍 Геопозиция'), '위치')
   // Before the pictures, a video came between angle brackets.
   assert.equal(chatListPreviewText('<비디오>'), '동영상')

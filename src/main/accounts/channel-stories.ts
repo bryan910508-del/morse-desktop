@@ -8,14 +8,15 @@ import { callableStories, storyReactionWrite, storyReadMarkWrite, storyViewedWri
 import { positionMilliseconds } from '../../shared/model'
 import { channelStoryObject, channelStoryPath, deleteChannelStoryFile, downloadChannelStoryFile, uploadChannelStoryFile } from '../network/channel-story-media'
 import { MediaGone } from '../network/granted-storage-read'
+import { foreignError } from '../platform/foreign-error'
 import { grantedRange } from '../network/granted-range'
 import { RangedVideo } from '../media/ranged-video'
 import { objectKey } from '../media/shared-downloads'
-import { mediaCacheFor } from './media-cache'
 import { channelStoriesQuery, channelStoryFields } from '../network/channel-story-write'
 import { channelStoryReactions, maxChannelStoryCaption, type ChannelStoriesSnapshot, type ChannelStory, type ChannelStoryMedia, type ChannelStoryPublish } from '../../shared/channel-stories'
 import { identifier } from '../../shared/validation'
 import { tr } from '../../shared/i18n'
+import { idleTimeout, mediaIdleMs } from '../../shared/media-limits'
 
 // iOS ChannelFeedView.loadChannelStories: the stories of «내 채널» and the channels in the «구독 중» strip, read
 // again after a minute (channelStoriesTTL). StoryService.fetchCollection asks for the ones not yet expired,
@@ -34,7 +35,7 @@ export function decodeChannelStory(doc: FirestoreDocument, channelId: string, ui
   const id = doc.name.slice(prefix.length)
   try {
     identifier(id)
-    const authorId = identifier(stringField(f, 'authorId', 200)), mediaType = stringField(f, 'mediaType', 16)
+    const authorId = identifier(stringField(f, 'authorId', 200) || channelId), mediaType = stringField(f, 'mediaType', 16)
     if (mediaType !== 'image' && mediaType !== 'video') return null
     const hidden = (f.hiddenFrom?.arrayValue as { values?: WireObject[] } | undefined)?.values ?? []
     if (hidden.some(value => value.stringValue === uid)) return null
@@ -180,24 +181,24 @@ export class ChannelStories {
         while (this.held.length > maxHeld * 2) release(this.held.shift()!)
         return key
       }
-      // B371 2판 (§7-6): a channel story's video plays while it downloads, through a grant renewed as it ages — or from
-      // the account's cache when a viewing before finished it. Anything else is read whole, as before.
+      // B371 2판 (§7-6): a channel story's video plays while it downloads, through a grant renewed as it ages. Anything else
+      // is read whole, as before. Release review 11-30 D3: nothing of it goes to the account's media cache (31 days, after the
+      // story has ended) — its parts are held in memory while it is shown, as a channel story was before B371 2판 and as
+      // another person's story video is (story-media-cache.ts); iOS keeps a channel or story video in a temporary file.
       if (row.story.mediaType === 'video' && path === row.mediaPath) {
-        const cache = mediaCacheFor(this.auth), kept = await cache?.read(path, max)
-        current()
-        if (kept && kept.toString('latin1', 4, 8) === 'ftyp') return `morse://app/__channel-story/${keep({ channelId, storyId, bytes: kept, contentType: kept.toString('latin1', 8, 12) === 'qt  ' ? 'video/quicktime' : 'video/mp4' })}`
-        kept?.fill(0)
-        const ranged = new RangedVideo(this.auth, path, grantedRange(this.auth, path, { label: 'Channel story', custom: { storyId: row.story.id, ownerUid: row.story.authorId }, contentTypes: types }),
-          cache, current, objectKey(path, `story:${row.story.id}`))
+        const ranged = new RangedVideo(this.auth, path, grantedRange(this.auth, path, { label: 'Channel story', custom: { storyId: row.story.id }, contentTypes: types }),
+          null, current, objectKey(path, `story:${row.story.id}`))
         let streams = false
-        try { streams = await ranged.start() === 'stream' && ranged.total < max } catch (error) { if (error instanceof MediaGone) { ranged.close(); throw error } }
+        try { streams = await ranged.start(total => total < max) === 'stream' } catch (error) { if (error instanceof MediaGone) { ranged.close(); throw error } }
         if (streams) {
           try { current() } catch (error) { ranged.close(); throw error }
           return `morse://app/__channel-story/${keep({ channelId, storyId, bytes: null, contentType: ranged.mime, ranged })}`
         }
         ranged.close()
       }
-      const file = await downloadChannelStoryFile(this.auth, path, row.story.id, row.story.authorId, types, max, AbortSignal.any([this.auth.signal, AbortSignal.timeout(120000)]))
+      // #630: given up when nothing of it came for 30 s, not two minutes after it began; and once nobody here waits for it.
+      const idle = idleTimeout(mediaIdleMs, () => new Error('Channel story stopped coming'))
+      const file = await downloadChannelStoryFile(this.auth, path, row.story.id, types, max, AbortSignal.any([this.auth.signal, idle.signal]), current, idle.touch).finally(() => idle.stop())
       if (generation !== this.generation || this.closed || this.locked) { file.bytes.fill(0); throw new Error(tr('스토리를 다시 열어 주세요.')) }
       const key = keep({ channelId, storyId, bytes: file.bytes, contentType: file.contentType })
       return `morse://app/__channel-story/${key}`
@@ -279,8 +280,11 @@ export class ChannelStories {
     const video = input.kind === 'video', signal = AbortSignal.any([this.auth.signal, AbortSignal.timeout(15 * 60000)])
     const mediaPath = channelStoryPath(channelId, storyId, video ? '.mp4' : '.jpg'), thumbnailPath = channelStoryPath(channelId, storyId, '_thumb.jpg')
     const custom = { ownerUid: this.uid, storyId }
-    await uploadChannelStoryFile(this.auth, mediaPath, input.media, video ? 'video/mp4' : 'image/jpeg', custom, signal)
-    await uploadChannelStoryFile(this.auth, thumbnailPath, input.thumbnail, 'image/jpeg', custom, signal)
+    // Review 11-21 22:2x S5: offline or a timeout while the files go up — the upload's words.
+    try {
+      await uploadChannelStoryFile(this.auth, mediaPath, input.media, video ? 'video/mp4' : 'image/jpeg', custom, signal)
+      await uploadChannelStoryFile(this.auth, thumbnailPath, input.thumbnail, 'image/jpeg', custom, signal)
+    } catch (error) { throw foreignError(error) ? new Error(tr('채널 스토리를 올리지 못했습니다. 연결을 확인해 주세요.')) : error }
     const fields = channelStoryFields({ channelId, storyId, uid: this.uid, video, caption, durationSeconds: input.durationSeconds, now: serverNow() })
     this.reader ??= new FirestoreReader(this.auth)
     try { await this.reader.createChannelStory(channelId, storyId, fields, signal) }

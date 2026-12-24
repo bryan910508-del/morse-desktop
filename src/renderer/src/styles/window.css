@@ -15,6 +15,19 @@
 .column-resizer { position: relative; z-index: 5; flex: none; width: 1px; background: var(--divider-strong); cursor: col-resize }
 .column-resizer::before { content: ''; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px }
 .column-main { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden }
+/* Review 21:2x ⑦ (mac): the title bar is folded into the window (hiddenInset) — the traffic lights sit over the leftmost
+   top bar. Under glass the window's sidebar material shows through the chat list; the chat itself stays opaque. */
+/* Self-review 3 · 4: every bar that can sit under the lights keeps their room — the inquiry room alone in one column and
+   the media viewer's top too — and none does in full screen, where the lights are hidden (data-full-screen, main.tsx). */
+:root[data-platform="macOS"]:not([data-full-screen="true"]) :is(.column-left .top-bar, .top-bar.leftmost, .window.one-column .column-main .inquiry-panel > .top-bar, .media-viewer-top) { padding-left: 80px }
+/* Self-review 2: a screen that fills the window with no top bar (the passcode lock, the «업데이트 필요» gate, the loading
+   and failure screens) still moves the window, with the title bar folded in. */
+:root[data-platform="macOS"] :is(.lock-screen, .boot) { -webkit-app-region: drag }
+:root[data-platform="macOS"] :is(.lock-screen, .boot) :is(button, input, textarea, select, a, label, [role=button]) { -webkit-app-region: no-drag }
+/* The panels that fill the column (the chat list, the notes list, …) paint no card colour of their own under glass. */
+/* Self-review 1: the update bar keeps its accent colour. */
+:root[data-glass="true"] :is(body, .window, .column-left, .column-left > :not(.dialogs-update), .column-left .top-bar, .column-left .notes-widget) { background: transparent }
+:root[data-glass="true"] .column-main { background: var(--window-bg) }
 .column-third { flex: none; min-width: 0; height: 100%; display: flex; flex-direction: column; border-left: 1px solid var(--divider-strong); background: var(--card) }
 .third-layer { position: fixed; inset: 0; z-index: 60; background: var(--layer-bg); animation: morse-fade-in .15s ease-out }
 .third-layer-panel {
@@ -79,13 +92,15 @@
 .accounts-list.settings .accounts-row-add { width: 42px; height: 42px }
 
 /* Last seen: online in the accent color (MorsePresenceStrings isOnlineActivity). */
-.top-bar-title span.online, .info-cover span.online, .peer-row-text small.online { color: var(--accent) }
+.top-bar-title span.online, .info-cover span.online, .peer-row-text small.online, .member-row-text small.online { color: var(--accent) }
 
 /* Window::MainMenu (tdesktop 272f6f5c): below the macOS title bar, accounts behind the cover arrow, night mode as a row. */
 .main-menu-userpic { width: max-content; border-radius: 50% }
 .main-menu-accounts-toggle { position: absolute; right: 12px; bottom: 16px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: #fff; transition: transform .15s ease-out }
 .main-menu-accounts-toggle:hover { background: rgb(255 255 255 / .14) }
 .main-menu-accounts-toggle.open { transform: rotate(180deg) }
+/* P2 gaps-30 ★3: the other accounts' unread, left of the folded list's toggle (tdesktop window_main_menu.cpp:226-234) — white on the blue cover, as the toggle. */
+.main-menu-accounts-badge { position: absolute; right: 50px; bottom: 22px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: #fff; color: var(--wave-deep); font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; pointer-events: none }
 .main-menu-separator { height: 1px; margin: 6px 0; background: var(--divider) }
 .main-menu-night-row { cursor: pointer }
 .main-menu-night-row > span { flex: 1 }
@@ -96,4 +111,11 @@
 /* B111: a long title gives way and its «공식» mark stays (tdesktop drawVerifyCheck). */
 .top-bar-title .top-bar-name { display: flex; align-items: center; min-width: 0 }
 .top-bar-title .top-bar-name > .ellipsis { min-width: 0; font-size: inherit; color: inherit }
+.top-bar-title .top-bar-name.secret { color: var(--secret) }
+.top-bar-title .secret-lock { margin-left: 5px }
 .top-bar-title .title-official { flex: none; margin-left: 4px; color: var(--accent) }
+
+/* #506: over everything, layers and toasts too. */
+.installing-update { position: fixed; inset: 0; z-index: 2000; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; background: var(--window-bg); color: var(--text); text-align: center }
+.installing-update h1 { font-size: 20px; font-weight: 700 }
+.installing-update p { max-width: 360px; color: var(--text-medium); line-height: 1.5 }

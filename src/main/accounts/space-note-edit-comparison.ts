@@ -13,6 +13,8 @@ export class NoteEditComparison {
     private readonly storeRebase: (request: NoteEditRebaseRequest, validate: () => void) => Promise<NoteEditDraftRecord>) {}
   pause(): void { const owner = this.owner; this.owner = null; owner?.abort.abort(); owner?.reader.close() }
   dismiss(id: string): void { if (this.owner?.id === id) this.pause() }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { this.pause() }
   close(): void { this.closed = true; this.pause() }
   async rebase(input: NoteEditRebaseRequest): Promise<NoteEditDraftRecord> {
     const request = noteEditRebaseRequest(input)

@@ -46,7 +46,9 @@ test('#479 the lock and the account leaving the window close the kept list', () 
     assert.equal(watches.length, 2, 'after a pause the list is read again')
   } finally { restore() }
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session.slice(session.indexOf('  leaveWindow(): void {'), session.indexOf('  leaveWindow(): void {') + 600), /this\.spaceNotes\.pause\(\)/)
+  assert.match(session.slice(session.indexOf('  leaveWindow(): void {'), session.indexOf('\n  }\n', session.indexOf('  leaveWindow(): void {'))), /this\.spaceNotes\.(?:pause|leaveWindow)\(\)/)
+  // Rejoin 12-23: SR14 #3 closes the notes through spaceNotes.leaveWindow, which is the pause itself.
+  assert.match(readFileSync('src/main/accounts/space-notes.ts', 'utf8'), /leaveWindow\(\): void \{ this\.pause\(\) \}/)
 })
 
 test('#479 a reload that names a note waits for that note in the rows, not only for the list to stop loading', () => {

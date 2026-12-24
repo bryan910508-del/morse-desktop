@@ -135,11 +135,12 @@ export class HistoryClears {
   }
   private async drain(signal: AbortSignal): Promise<void> {
     while (this.active(signal)) {
-      const row = this.next(Date.now())
+      // One look at the clock for the whole step (inquiry-sends.ts drain).
+      const now = Date.now(), row = this.next(now)
       if (!row) {
-        const due = this.rows.filter(item => sendable(item, this.applies)).map(item => this.retries.get(item.request.id)?.at ?? 0).filter(at => at > Date.now())
+        const due = this.rows.filter(item => sendable(item, this.applies)).map(item => this.retries.get(item.request.id)?.at ?? 0).filter(at => at > now)
         this.unschedule()
-        if (due.length) this.wake = setTimeout(() => { this.wake = null; this.kick() }, Math.max(50, Math.min(...due) - Date.now()))
+        if (due.length) this.wake = setTimeout(() => { this.wake = null; this.kick() }, Math.max(50, Math.min(...due) - now))
         return
       }
       await this.attempt(row.request, signal)

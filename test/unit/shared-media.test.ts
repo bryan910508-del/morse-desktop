@@ -26,7 +26,8 @@ const reader = {
 test('the media, files and links tabs each keep only their own messages, whole', async () => {
   let revision = 0
   for (const [filter, ids] of [['media', ['p']], ['files', ['f']], ['links', ['t']]] as const) {
-    const search = new MessageSearch('s1', dialog, filter, reader, () => {}, () => ++revision, filter)
+    // #77: the session asks with the search field's words, empty for the whole tab (shared-media-search.test.ts).
+    const search = new MessageSearch('s1', dialog, '', reader, () => {}, () => ++revision, filter)
     const snapshot = await search.more()
     assert.deepEqual(snapshot.hits.map(hit => hit.id), ids, filter)
     assert.ok(snapshot.hits.every(hit => hit.message?.id === hit.id))

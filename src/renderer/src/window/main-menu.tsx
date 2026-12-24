@@ -13,6 +13,8 @@ import { archiveMenuShown, setArchiveInMainMenu, useArchiveInMainMenu, useArchiv
 import { mainMenuItems } from './main-menu-items'
 import { AccountsList } from './accounts-list'
 import { tr } from '../../../shared/i18n'
+import { otherAccountsMenuBadge } from '../../../shared/app-badge'
+import type { AccountAuthState } from '../../../shared/auth'
 
 export function MainMenuItem({ icon, label, onClick, separatorBefore }: { icon: ReactNode; label: string; onClick(): void; separatorBefore?: boolean }) {
   return <>
@@ -42,6 +44,7 @@ function ArchiveMenuItem({ accountUid, unread }: { accountUid: string; unread: n
 }
 
 // Window::MainMenu: cover with the account and night mode, then actions.
+const noAccountStates: AccountAuthState[] = []
 export function MainMenu({ accountUid }: { accountUid: string }) {
   const profile = useDesktop(snapshot => snapshot?.selfProfile ?? null)
   const account = useDesktop(snapshot => snapshot?.accounts.find(item => item.uid === snapshot.activeAccountUid) ?? null)
@@ -55,6 +58,7 @@ export function MainMenu({ accountUid }: { accountUid: string }) {
   const saved = useDesktop(snapshot => snapshot?.preferences.mainMenuAccountsShown ?? true)
   const [pressed, setPressed] = useState<boolean | null>(null)
   const accounts = pressed ?? saved
+  const othersBadge = otherAccountsMenuBadge(useDesktop(snapshot => snapshot?.accountStates ?? noAccountStates), accounts)
   const toggleAccounts = (): void => {
     const next = !accounts
     setPressed(next)
@@ -74,6 +78,7 @@ export function MainMenu({ accountUid }: { accountUid: string }) {
         </button>
         <div className="main-menu-account"><strong className="ellipsis">{name}</strong>{userId && <span className="ellipsis">@{userId}</span>}</div>
         <button type="button" className={`main-menu-accounts-toggle${accounts ? ' open' : ''}`} aria-expanded={accounts} aria-label={tr('계정 목록')} title={tr('계정 목록')} onClick={toggleAccounts}><ChevronDown size={20} /></button>
+        {othersBadge && <span className="main-menu-accounts-badge" aria-label={tr('읽지 않은 메시지 {0}개', [othersBadge])}>{othersBadge}</span>}
       </header>
       {accounts && <AccountsList variant="menu" onDone={() => controller.setMainMenu(false)} />}
       <div className="main-menu-items">

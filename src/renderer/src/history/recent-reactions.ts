@@ -34,6 +34,8 @@ export function expandedReactions(recent: readonly string[], all: readonly strin
   const valid = (emoji: string): boolean => Boolean(emoji) && emoji.length <= 32
   return { recent: [...new Set(recent.filter(valid))].slice(0, maxStoredReactions), all: [...new Set(all.filter(valid))] }
 }
+// The account left this Desktop for good (account-window-values.ts).
+export function forgetRecentReactions(accountUid: string): void { try { localStorage.removeItem(storageKey(accountUid)) } catch { /* nothing kept */ } }
 // Taking a reaction back says nothing about what this person reaches for, as iOS's recordIfAdding says.
 export function recordReaction(accountUid: string, emoji: string, alreadySelected: boolean): void {
   if (alreadySelected || !emoji || emoji.length > 32) return

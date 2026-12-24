@@ -1,13 +1,15 @@
+import { ownText } from '../../shared/own-words'
 import { randomUUID } from 'node:crypto'
 import { rangeResponse } from './range-response'
 import { writeOnce } from './shared-downloads'
-import { open, rename, unlink } from 'node:fs/promises'
+import { open, rename, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { MediaReady, MediaRequest } from '../../shared/media'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { safeFileName, type MediaResource } from './media-document'
 import { restoreFile } from './compression'
-import { downloadMedia, MediaFailure, storageRange } from './download-media'
+import { MediaFailure, storageRange } from './download-media'
+import { downloadToEnd } from './download-to-end'
 import { RangedVideo } from './ranged-video'
 import { mediaCacheFor } from '../accounts/media-cache'
 import { tr } from '../../shared/i18n'
@@ -51,9 +53,15 @@ function format(bytes: Buffer, resource: MediaResource): { mime: string; present
 export class MediaSession {
   private selected: OwnedMedia | null = null
   private downloading: Promise<MediaReady> | null = null
+  // #387: downloads given up for the next picture, until they have ended (close waits for them).
+  private readonly leaving = new Set<Promise<unknown>>()
   // B416 B: a download the person asked for is on its way — what is fetched ahead waits (story-preloader.ts).
+  get showing(): boolean { return this.selected !== null }
   get busy(): boolean { return this.downloading !== null }
   private saving = false
+  // #509: where the last attachments of this session were saved, by the opening that saved them — for «폴더에서 보기» (tdesktop
+  // OverlayWidget::showSaveMsgFile, media_view_overlay_widget.cpp:3140). In memory only; it is written nowhere and never leaves main.
+  private readonly savedAs = new Map<string, string>()
   private writing: Promise<boolean> | null = null
   private closed = false
 
@@ -80,12 +88,18 @@ export class MediaSession {
   async close(): Promise<void> {
     this.closed = true; this.clear()
     await this.downloading?.catch(() => {})
+    await Promise.all(this.leaving)
     await this.writing?.catch(() => {})
   }
 
   open(chatId: string, request: MediaRequest): Promise<MediaReady> {
-    if (this.downloading) throw new MediaFailure(tr('이전 다운로드를 정리하고 있습니다. 잠시 후 다시 선택해 주세요.'))
+    // The one before is given up, not waited for: each download belongs to its own owner, and one no longer selected neither shows
+    // nor stores anything (current). tdesktop drops what it showed and shows the next (media_view_overlay_widget.cpp:7922-7948).
     this.clear()
+    if (this.downloading) {
+      const old = this.downloading.then(() => {}, () => {}); this.leaving.add(old); this.downloading = null
+      void old.then(() => { this.leaving.delete(old) })
+    }
     const resource = this.resolve(chatId, request)
     if (this.closed || !resource?.summary.available || !resource.path) throw new MediaFailure(tr('현재 메시지에서 열 수 있는 첨부를 확인하지 못했습니다.'))
     const owner: OwnedMedia = { chatId, request, resource, abort: new AbortController(), token: randomUUID(), bytes: null, mime: '', ready: null, ranged: null }
@@ -101,7 +115,7 @@ export class MediaSession {
   }
 
   private async download(owner: OwnedMedia): Promise<MediaReady> {
-    const signal = AbortSignal.any([owner.abort.signal, this.credentials.signal, AbortSignal.timeout(120000)])
+    const signal = AbortSignal.any([owner.abort.signal, this.credentials.signal])
     // FileLoader::tryLoadLocal(): an attachment already fetched is opened from the account's cache file, with no
     // request at all. A one-time-view attachment is never kept, so it is read and written only over the network.
     const cache = owner.resource.summary.blind ? null : mediaCacheFor(this.credentials)
@@ -119,9 +133,9 @@ export class MediaSession {
     // Release review 0.241.54 #1: only under the received-media cap, as a channel post's and a story's — over it, the whole
     // download refuses it as before (download-media.ts), not a stream that holds the whole object in memory once it is in.
     if (!bytes && owner.resource.streamable && cache) {
-      const ranged = new RangedVideo(this.credentials, path, storageRange(this.credentials, path), cache, () => this.requireCurrent(owner))
+      const ranged = new RangedVideo(this.credentials, path, storageRange(this.credentials, path, undefined, owner.resource.shared), cache, () => this.requireCurrent(owner))
       let streams = false
-      try { streams = await ranged.start() === 'stream' && ranged.total < maxReceivedMediaBytes } catch (error) { ranged.close(); if (!this.current(owner)) throw error }
+      try { streams = await ranged.start(total => total < maxReceivedMediaBytes) === 'stream' } catch (error) { ranged.close(); if (!this.current(owner)) throw error }
       if (streams) {
         this.requireCurrent(owner)
         owner.ranged = ranged; owner.mime = ranged.mime
@@ -133,7 +147,8 @@ export class MediaSession {
       ranged.close()
     }
     if (!bytes) {
-      bytes = await downloadMedia(this.credentials, owner.resource, signal, () => this.requireCurrent(owner),
+      // #619 S22 · #630: a line that drops for a moment is not an error to press again on, nor is a slow one.
+      bytes = await downloadToEnd(this.credentials, owner.resource, signal, () => this.requireCurrent(owner),
         (loaded, total) => this.progress(owner.request.requestId, loaded, total))
       if (this.current(owner)) writeOnce(cache, path, bytes)
     }
@@ -142,7 +157,7 @@ export class MediaSession {
     this.requireCurrent(owner)
     if (owner.resource.summary.kind === 'file') {
       let restored: Buffer
-      try { restored = await restoreFile(bytes, signal) } catch (error) { throw new MediaFailure(error instanceof Error ? error.message : tr('압축 파일을 복원하지 못했습니다.')) }
+      try { restored = await restoreFile(bytes, signal) } catch (error) { throw new MediaFailure(ownText(error) ?? tr('압축 파일을 복원하지 못했습니다.')) }
       if (!this.current(owner)) { restored.fill(0); this.requireCurrent(owner) }
       if (restored !== bytes) { bytes.fill(0); bytes = restored; owner.bytes = bytes }
     }
@@ -176,10 +191,21 @@ export class MediaSession {
       this.requireCurrent(owner)
       const task = this.write(owner, destination)
       this.writing = task
-      try { return await task } finally { if (this.writing === task) this.writing = null }
+      try {
+        const saved = await task
+        this.savedAs.delete(requestId); this.savedAs.set(requestId, destination)
+        for (const oldest of this.savedAs.keys()) { if (this.savedAs.size <= 50) break; this.savedAs.delete(oldest) }
+        return saved
+      } finally { if (this.writing === task) this.writing = null }
     } catch (error) {
       throw error instanceof MediaFailure ? error : new MediaFailure(tr('파일을 저장하지 못했습니다. 저장 위치와 여유 공간을 확인해 주세요.'))
     } finally { this.saving = false }
+  }
+
+  async savedFile(requestId: string): Promise<string> {
+    const path = this.savedAs.get(requestId)
+    if (path) { try { if ((await stat(path)).isFile()) return path } catch { /* Said below. */ } }
+    throw new MediaFailure(tr('저장한 파일을 찾을 수 없습니다. 옮겼거나 지웠을 수 있습니다.'))
   }
 
   private async write(owner: OwnedMedia, destination: string): Promise<boolean> {

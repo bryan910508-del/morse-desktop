@@ -1,0 +1,132 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Bookmark, Search } from 'lucide-react'
+import { maxChannelForwardTargets, type ChannelShareRequest } from '../../../shared/channel-share'
+import type { ForwardTarget } from '../../../shared/forward'
+import { blockedChoice } from '../../../shared/forward-sheet'
+import { searchFold } from '../../../shared/search'
+import { contactMatches } from '../../../shared/dialog-search'
+import { tr } from '../../../shared/i18n'
+import { controller } from '../app/ui'
+import { desktop, useDesktop } from '../app/store'
+import { waitFor } from '../app/contacts'
+import { errorText } from '../app/format'
+import { trackWrite } from '../app/drafts'
+import { blockedUidsNow } from '../app/blocked-users'
+import { Box } from '../ui/layers'
+import { RoundCheck, Spinner } from '../ui/controls'
+import { ContactAvatar, DialogAvatar } from '../ui/user-avatar'
+import { PeerRowName } from '../ui/official-mark'
+
+// Review 11-24 19:2x (B585 (다), step 1): a channel post's «전달» — up to maxChannelForwardTargets chats (a hundred), each sent the post's share card as its own
+// text, as iOS ChannelChatForwardView (ChannelShareSheet.swift:532-544 @8dffa83c) and Android forwardShare
+// (ChannelsTabScreen.kt:972-976 @52a09b15) send it. The chats are those a message forward goes to (the share box's list);
+// below them the contacts with no 1:1 among them (iOS selectedContactIds, B32), whose 1:1 main finds or makes. Ten in all.
+type Share = ChannelShareRequest & { post: { id: string; revision: string } }
+function ChannelForwardBox({ accountUid, share, close }: { accountUid: string; share: Share; close(): void }) {
+  const savedId = `memo_${accountUid}`
+  const [targets, setTargets] = useState<ForwardTarget[] | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
+  const [selectedContacts, setSelectedContacts] = useState<string[]>([])
+  const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  // One operation for the box: pressed again after a failure, the same cards (main keeps them once).
+  const [operationId] = useState(() => crypto.randomUUID())
+  // Review 11-24 20:2x 2: the box gone while it sends (its «취소», Escape, another account) cancels what is not queued yet —
+  // main waits up to 130 s for the server's copies first (session.ts cancelChannelForward). Once queued it goes on.
+  const sending = useRef(false)
+  useEffect(() => () => { if (sending.current) void window.morse.cancelChannelForward(accountUid, operationId).catch(() => {}) }, [accountUid, operationId])
+  useEffect(() => {
+    let current = true
+    void window.morse.channelForwardTargets(accountUid, share).then(list => { if (current) setTargets(list) })
+      .catch(reason => { if (current) { setTargets([]); setError(errorText(reason, tr('전달할 대화를 불러오지 못했습니다.'))) } })
+    return () => { current = false }
+  }, [accountUid, share.channelId, share.post.id, share.post.revision])
+  const shown = useMemo(() => (targets ?? []).filter(target => !query || searchFold(target.title).includes(searchFold(query))), [targets, query])
+  const saved = useMemo(() => shown.find(target => target.chatId === savedId) ?? null, [shown, savedId])
+  const others = useMemo(() => shown.filter(target => target !== saved), [shown, saved])
+  const dialogs = useDesktop(snapshot => snapshot?.dialogs ?? null)
+  const contactItems = useDesktop(snapshot => snapshot?.contacts?.items ?? null), blockedUids = useDesktop(snapshot => snapshot?.contacts?.blocked ?? null)
+  // A contact whose 1:1 is a row above is reached there; a person this account blocked is not offered.
+  const listedPeers = useMemo(() => new Set((targets ?? []).flatMap(target => target.kind !== 'direct' ? [] :
+    dialogs?.find(dialog => dialog.id === target.chatId)?.participantUids.filter(uid => uid !== accountUid) ?? [])), [targets, dialogs, accountUid])
+  const contacts = useMemo(() => (contactItems ?? []).filter(contact => contact.uid !== accountUid && !listedPeers.has(contact.uid) && !blockedUids?.includes(contact.uid) &&
+    contactMatches(contact, query)), [contactItems, blockedUids, listedPeers, accountUid, query])
+  const chosen = selected.length + selectedContacts.length
+  const toggle = (chatId: string): void => setSelected(current => current.includes(chatId) ? current.filter(id => id !== chatId)
+    : chosen < maxChannelForwardTargets ? [...current, chatId] : current)
+  const toggleContact = (uid: string): void => setSelectedContacts(current => current.includes(uid) ? current.filter(id => id !== uid)
+    : chosen < maxChannelForwardTargets ? [...current, uid] : current)
+  // As the share box (contract Y1): a 1:1 with a person this account blocked is refused before anything is written.
+  const refuseBlocked = async (): Promise<boolean> => {
+    const kindOf = (chatId: string) => targets?.find(target => target.chatId === chatId)?.kind ?? 'group'
+    const chats = selected.map(chatId => ({ chatId, kind: kindOf(chatId), peerUid: dialogs?.find(dialog => dialog.id === chatId)?.participantUids.find(uid => uid !== accountUid) ?? null }))
+    if (selectedContacts.length || chats.some(chat => chat.kind === 'direct' && chat.chatId !== savedId)) {
+      try { await waitFor(() => blockedUidsNow(accountUid) ? true : null, 10000, tr('차단 목록을 불러오지 못했습니다.')) }
+      catch (reason) { setError(errorText(reason, tr('차단 목록을 불러오지 못했습니다.'))); return true }
+    }
+    const blocked = blockedChoice(chats, savedId, blockedUidsNow(accountUid)) || selectedContacts.some(uid => blockedUidsNow(accountUid)?.includes(uid))
+    if (blocked) setError(tr('차단한 사용자입니다. 차단을 해제한 뒤 메시지를 보낼 수 있어요.'))
+    return blocked
+  }
+  // Saved Messages is offered before its room exists; the room the server makes on first use is made here (as the share box).
+  async function savedReady(): Promise<void> {
+    if (selected.includes(savedId) && !desktop.value?.dialogs.some(dialog => dialog.id === savedId)) {
+      await window.morse.prepareMemoChat(accountUid)
+      await waitFor(() => desktop.value?.dialogs.some(dialog => dialog.id === savedId) ? true : null, 15000,
+        tr('저장한 메시지를 준비하는 데 시간이 걸리고 있습니다. 잠시 후 다시 시도해 주세요.'))
+    }
+  }
+  async function submit(): Promise<void> {
+    if (busy || !chosen) return
+    setBusy(true); setError(''); sending.current = true
+    try {
+      if (await refuseBlocked()) return
+      await savedReady()
+      const result = await trackWrite(window.morse.forwardChannelPostLink(accountUid, { id: operationId, share, targets: selected.map(chatId => ({ chatId, messageId: crypto.randomUUID() })),
+        contacts: selectedContacts.map(uid => ({ uid, messageId: crypto.randomUUID() })) }))
+      const toSaved = chosen === 1 && selected[0] === savedId
+      // Backlog #37 ①-가: a subscribers-only post goes only where it could go as copies; the rest are named by count.
+      controller.toast(result.unsent ? tr('전달했습니다. {0}개 대화에는 지금 전달할 수 없어요.', [result.unsent])
+        : toSaved ? tr('저장한 메시지로 전달했습니다.') : chosen === 1 ? tr('메시지를 전달했습니다.') : tr('{0}개 대화에 전달했습니다.', [chosen]))
+      close()
+    } catch (reason) { setError(errorText(reason, tr('메시지를 전달하지 못했습니다.'))) }
+    finally { sending.current = false; setBusy(false) }
+  }
+  return <Box title={tr('전달')} width={400} className="share-box" buttons={<>
+    <button className="button flat" onClick={close}>{tr('취소')}</button>
+    <button className="button flat" disabled={busy || !chosen} onClick={() => { void submit() }}>{busy && <Spinner size={14} />}{chosen ? tr('전달 ({0})', [chosen]) : tr('전달')}</button>
+  </>}>
+    <label className="search-field"><Search size={16} /><input value={query} placeholder={tr('대화 검색')} data-autofocus onChange={event => setQuery(event.target.value)} /></label>
+    <div className="peer-list" aria-busy={targets === null}>
+      {targets === null ? <div className="empty-state"><Spinner size={22} /></div> : !shown.length && !contacts.length ? <div className="empty-state">{query ? tr('검색 결과가 없습니다.') : tr('전달할 수 있는 대화가 없습니다.')}</div>
+        : <>{saved && <button type="button" className="peer-row" aria-pressed={selected.includes(saved.chatId)} disabled={busy || (!selected.includes(saved.chatId) && chosen >= maxChannelForwardTargets)} onClick={() => toggle(saved.chatId)}>
+          <span className="avatar avatar-saved" style={{ width: 42, height: 42 }} aria-hidden="true"><Bookmark size={20} /></span>
+          <span className="peer-row-text"><strong className="ellipsis">{saved.title}</strong><small>{tr('나만 볼 수 있어요')}</small></span>
+          <RoundCheck checked={selected.includes(saved.chatId)} />
+        </button>}
+        {others.map(target => {
+          const checked = selected.includes(target.chatId)
+          return <button key={target.chatId} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxChannelForwardTargets)} onClick={() => toggle(target.chatId)}>
+            <DialogAvatar chatId={target.chatId} name={target.title} size={42} />
+            <span className="peer-row-text"><PeerRowName name={target.title} official={target.official} /><small>{target.kind === 'group' ? tr('그룹', [], 'kind') : tr('개인 대화')}</small></span>
+            <RoundCheck checked={checked} />
+          </button>
+        })}
+        {contacts.length > 0 && <div className="section-label">{tr('연락처')}</div>}
+        {contacts.map(contact => {
+          const checked = selectedContacts.includes(contact.uid)
+          return <button key={`contact:${contact.uid}`} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxChannelForwardTargets)} onClick={() => toggleContact(contact.uid)}>
+            <ContactAvatar contact={contact} size={42} />
+            <span className="peer-row-text"><PeerRowName name={contact.displayName} official={contact.official} /><small>{tr('연락처')}</small></span>
+            <RoundCheck checked={checked} />
+          </button>
+        })}</>}
+    </div>
+    {error && <p className="box-error" role="alert">{error}</p>}
+  </Box>
+}
+
+export function showChannelPostForwardBox(accountUid: string, share: Share): void {
+  controller.showLayer(close => <ChannelForwardBox accountUid={accountUid} share={share} close={close} />)
+}

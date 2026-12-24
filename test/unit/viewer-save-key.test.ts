@@ -7,5 +7,5 @@ import { test } from 'node:test'
 // button's), so whatever keeps that button away — a protected room (#80) — keeps the key away too.
 test('⌘/Ctrl+S in the viewer is its «저장»', () => {
   const viewer = readFileSync('src/renderer/src/media/media-viewer.tsx', 'utf8')
-  assert.match(viewer, /else if \(\(event\.metaKey \|\| event\.ctrlKey\) && !event\.altKey && event\.key\.toLowerCase\(\) === 's'\) \{ event\.preventDefault\(\); void save\(\) \}/)
+  assert.match(viewer, /else if \(\(event\.metaKey \|\| event\.ctrlKey\) && !event\.altKey && letterKey\(event, 's'\)\) \{ event\.preventDefault\(\); void save\(\) \}/)
 })

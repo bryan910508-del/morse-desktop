@@ -123,7 +123,7 @@ test('the channel and story viewers stream, the preloader reads whole, and a cha
   assert.match(channel, /idleTimeout\(mediaIdleMs/)
   assert.match(channel, /idle \? idle\.signal : AbortSignal\.timeout\(45000\)/)
   assert.match(channel, /new RangedVideo\(this\.auth, media\.path, grantedRange\(/)
-  assert.match(story, /!stored && !this\.options\?\.whole && path\.startsWith\(`stories\/user\/\$\{this\.uid\}\/`\) && !downloading\(/)
+  assert.match(story, /!stored && !this\.options\?\.whole && pathIn\(path\)\.startsWith\(`stories\/user\/\$\{this\.uid\}\/`\) && !downloading\(/)
   assert.match(peer, /, \(\) => \{\}, true\)\n    return viewer\.load\(request\)/)
   assert.match(network, /sharedDownload\(auth, storyVideoKey\(path, storyId\)/)
 })

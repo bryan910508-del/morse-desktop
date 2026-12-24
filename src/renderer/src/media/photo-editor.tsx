@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Reac
 import { Pencil, Redo2, RotateCw, Undo2 } from 'lucide-react'
 import { controller } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
+import { letterKey } from '../../../shared/shortcuts'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
 import { tr } from '../../../shared/i18n'
@@ -44,7 +45,7 @@ export interface PhotoEdit { orientation: Orientation; crop: Rect; strokes: Stro
 // The edited picture and how it was made, or null for the picture as picked.
 export type PhotoEditResult = { bytes: Uint8Array; edit: PhotoEdit } | null
 
-function PhotoEditor({ source, initial, close, apply }: { source: string; initial: PhotoEdit | null; close(): void; apply(result: PhotoEditResult): Promise<void> }) {
+function PhotoEditor({ source, initial, close, apply }: { source: string | Blob; initial: PhotoEdit | null; close(): void; apply(result: PhotoEditResult): Promise<void> }) {
   const [picture, setPicture] = useState<ImageBitmap | null>(null)
   const [failure, setFailure] = useState('')
   const [orientation, setOrientation] = useState<Orientation>({ angle: 0, flipped: false })
@@ -67,9 +68,14 @@ function PhotoEditor({ source, initial, close, apply }: { source: string; initia
   useEffect(() => {
     let alive = true, loaded: ImageBitmap | null = null
     void (async () => {
-      const response = await fetch(source, { cache: 'no-store' })
-      if (!response.ok) throw new Error(tr('사진을 불러오지 못했습니다.'))
-      loaded = await createImageBitmap(await response.blob(), { imageOrientation: 'from-image' })
+      // #609: a photo of a post is held by its box (the window reads no blob: address), a chat's is read at its own address.
+      let file = source
+      if (typeof file === 'string') {
+        const response = await fetch(file, { cache: 'no-store' })
+        if (!response.ok) throw new Error(tr('사진을 불러오지 못했습니다.'))
+        file = await response.blob()
+      }
+      loaded = await createImageBitmap(file, { imageOrientation: 'from-image' })
       if (loaded.width * loaded.height > maxPixels) throw new Error(tr('편집하기에 너무 큰 사진입니다.'))
       if (!alive) { loaded.close(); return }
       const layer = document.createElement('canvas')
@@ -266,7 +272,7 @@ function PhotoEditor({ source, initial, close, apply }: { source: string; initia
   const turn = (change: (value: Orientation) => Orientation): void => { if (!saving && !action.current) setOrientation(change) }
   return <div ref={root} className="photo-editor" role="dialog" aria-modal="true" aria-label={tr('사진 편집')} tabIndex={-1}
     onKeyDown={event => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return
+      if (!(event.metaKey || event.ctrlKey) || !letterKey(event, 'z')) return
       event.preventDefault()
       if (event.shiftKey) redoStroke(); else undo()
     }}>
@@ -295,6 +301,6 @@ function PhotoEditor({ source, initial, close, apply }: { source: string; initia
   </div>
 }
 
-export function showPhotoEditor(source: string, initial: PhotoEdit | null, apply: (result: PhotoEditResult) => Promise<void>): void {
+export function showPhotoEditor(source: string | Blob, initial: PhotoEdit | null, apply: (result: PhotoEditResult) => Promise<void>): void {
   controller.showLayer(close => <PhotoEditor source={source} initial={initial} close={close} apply={apply} />, { dismissible: false })
 }

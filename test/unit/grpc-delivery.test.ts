@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer as createSocketServer } from 'node:net'
+import dns from 'node:dns'
 import { test } from 'node:test'
 import * as grpc from '@grpc/grpc-js'
 import { grpcDelivery } from '../../src/main/network/grpc-delivery'
@@ -27,8 +28,16 @@ test('a write to a port nothing listens on never left', async () => {
 })
 
 test('a write to a name that does not resolve never left', async () => {
-  const error = await call('no-such-host.invalid:443', 5000)
-  assert.equal(grpcDelivery(error, refusals), 'not-sent', `${error.code} ${error.details}`)
+  // Review 12-14 04:5x: a VPN's fake-IP DNS answers every name, so this Mac's DNS is not asked. The library's own resolver
+  // (resolver-dns lookup → dns.promises.lookup) is given the look-up failure, and its own words are what is checked.
+  const real = dns.promises.lookup
+  let asked = 0
+  ;(dns.promises as { lookup: unknown }).lookup = async () => { asked++; throw Object.assign(new Error('getaddrinfo ENOTFOUND no-such-host.invalid'), { code: 'ENOTFOUND' }) }
+  try {
+    const error = await call('no-such-host.invalid:443', 5000)
+    assert.equal(grpcDelivery(error, refusals), 'not-sent', `${error.code} ${error.details}`)
+    assert.ok(asked > 0, 'the library\'s resolver asked the stand-in, not this Mac\'s DNS')
+  } finally { (dns.promises as { lookup: unknown }).lookup = real }
 })
 
 test('a write the server received and never answered may have been applied', async () => {

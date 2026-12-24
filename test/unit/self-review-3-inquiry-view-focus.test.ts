@@ -15,24 +15,24 @@ const doc = (id: string, at: number): FirestoreDocument => ({
   name: `${documents}/channelInquiries/${inquiryId}/messages/${id}`, updateTime: { seconds: '1', nanos: 0 },
   fields: { senderId: { stringValue: peer }, createdAt: { timestampValue: { seconds: String(1_750_000_000 + at), nanos: 0 } }, text: { stringValue: id }, type: { stringValue: 'text' } }
 } as unknown as FirestoreDocument)
-type Thread = { request: { requestId: string; inquiryId: string }; rows: Map<string, FirestoreDocument>; view: { seenId: string | null; atBottom: boolean } | null; marked: string; marking: boolean }
+type Thread = { request: { requestId: string; inquiryId: string }; rows: Map<string, FirestoreDocument>; view: { seenId: string | null; atBottom: boolean } | null; marked: { at: number; id: string } | null; sending: { at: number; id: string } | null }
 
 test('a focus that comes back reads nothing by the view from before; the view the window gives then is read', () => {
   let focused = true
   const credentials = { signal: new AbortController().signal, authorize: async () => { throw new Error('offline') } }
   const inquiries = new ChannelInquiries(me, credentials as never, () => {}, () => ({ authorName: '나', authorPhotoURL: null }), () => focused, () => {}, async () => {}, async () => {})
   const rows = new Map([doc('a1', 1), doc('a2', 2)].map(row => [row.name, row]))
-  const thread: Thread = { request: { requestId: 'r1', inquiryId }, rows, view: { seenId: 'a1', atBottom: true }, marked: 'a1', marking: false }
+  const thread: Thread = { request: { requestId: 'r1', inquiryId }, rows, view: { seenId: 'a1', atBottom: true }, marked: { at: 1_750_000_001_000, id: 'a1' }, sending: null }
   ;(inquiries as unknown as { thread: Thread }).thread = thread
   focused = false; inquiries.activity()
   assert.equal(thread.view, null, 'the window is no longer one to read in: its view goes')
   // (scrolled up meanwhile; a2 arrived off screen)
   focused = true; inquiries.activity()
-  assert.equal(thread.marking, false, 'the focus reads nothing before the window says what it shows')
+  assert.equal(thread.sending !== null, false, 'the focus reads nothing before the window says what it shows')
   inquiries.readView(thread.request, { seenId: 'a1', atBottom: false })
-  assert.equal(thread.marking, false, 'what it shows is already read')
+  assert.equal(thread.sending !== null, false, 'what it shows is already read')
   inquiries.readView(thread.request, { seenId: 'a2', atBottom: false })
-  assert.equal(thread.marking, true, 'what it shows now is read')
+  assert.equal(thread.sending !== null, true, 'what it shows now is read')
 })
 
 test('the room window forgets what it gave when it stops being focused or shown, and gives it again on focus', () => {

@@ -57,7 +57,8 @@ for (const code of ['network', 'cancelled'] as const) {
 test('the order in jump: the tail stops only after the read around succeeded; anything else still returns to the latest page', () => {
   const source = readFileSync('src/main/accounts/history-reader.ts', 'utf8')
   const body = source.slice(source.indexOf('  async jump(target: MessagePosition'), source.indexOf('  // B184: reading down from a window'))
-  const queried = body.indexOf('await Promise.all(['), moved = body.indexOf('moved = true'), stop = body.indexOf('this.stopTail?.(); this.stopTail = null; this.stopGroups()\n        this.following = false')
+  // #479: the read around is aroundRows (also read as the room opens, prepareUnread); the jump awaits it before it moves.
+  const queried = Math.max(body.indexOf('await Promise.all(['), body.indexOf('await this.aroundRows(target, signal)')), moved = body.indexOf('moved = true'), stop = body.indexOf('this.stopTail?.(); this.stopTail = null; this.stopGroups()\n        this.following = false')
   assert.ok(queried > 0 && queried < moved && moved < stop, 'nothing on screen moves before the read around is in')
   assert.match(body, /if \(!moved && \(code === 'network' \|\| code === 'cancelled'\)\) throw new JumpFailure\('network', tr\('메시지로 이동하지 못했습니다\. 연결을 확인한 뒤 다시 시도해 주세요\.'\)\)\n\s+if \(!moved && missing\) throw new JumpFailure\('missing', tr\('메시지를 찾을 수 없습니다\.'\)\)/)
   assert.match(body, /missing = reason !== 'cursor'/, 'a read that does not line up is not a missing message')

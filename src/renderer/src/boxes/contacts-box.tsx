@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, ArchiveRestore, Heart, Link2, MessageCircle, Search, Star, Trash2, UserPlus } from 'lucide-react'
+import { ArrowDownAZ, Clock3 } from 'lucide-react'
+import { contactsByPresence } from '../../../shared/presence'
 import { showInviteBox } from './invite-box'
 import { publicMorseId } from '../../../shared/contacts'
-import { searchFold } from '../../../shared/search'
+import { contactMatches } from '../../../shared/dialog-search'
 import { desktop, useDesktop } from '../app/store'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
@@ -127,13 +129,28 @@ function ExternalContact({ accountUid, query, close }: { accountUid: string; que
 function ContactsBox({ accountUid, close }: { accountUid: string; close(): void }) {
   const contacts = useContactList()
   const [query, setQuery] = useState(''), [showArchived, setShowArchived] = useState(false)
+  // gaps-4 #10: tdesktop's contacts box opens by last seen and its top button turns it to names and back
+  // (peer_list_controllers.cpp:115-130); the order moves at most every 3 s as statuses change (kSortByOnlineThrottle :62).
+  const [byPresence, setByPresence] = useState(true)
+  useEffect(() => {
+    void window.morse.setContactsPresenceOrder(accountUid, byPresence).catch(() => {})
+    return () => { if (byPresence) void window.morse.setContactsPresenceOrder(accountUid, false).catch(() => {}) }
+  }, [accountUid, byPresence])
+  const presence = useDesktop(state => state?.presence)
+  const [sortPresence, setSortPresence] = useState(presence), sortedAt = useRef(0)
+  useEffect(() => {
+    if (!byPresence) return
+    const timer = setTimeout(() => { sortedAt.current = Date.now(); setSortPresence(presence) }, Math.max(0, sortedAt.current + 3000 - Date.now()))
+    return () => clearTimeout(timer)
+  }, [presence, byPresence])
   // iOS ContactListView: favourites first, then every contact; archived ones sit in their own folder.
-  const matched = useMemo(() => contacts.items.filter(item => !query || searchFold(item.displayName).includes(searchFold(query))), [contacts.items, query])
+  const matched = useMemo(() => contacts.items.filter(item => contactMatches(item, query)), [contacts.items, query])
   // A whole Morse ID is answered by the lookup below, which says itself whether anybody has it.
   let searchedId = false
   try { publicMorseId(query); searchedId = true } catch { searchedId = false }
   const archivedCount = contacts.items.filter(item => item.archived).length
-  const rows = matched.filter(item => showArchived ? item.archived : !item.archived)
+  const listed = matched.filter(item => showArchived ? item.archived : !item.archived)
+  const rows = byPresence ? contactsByPresence(listed, sortPresence, Math.floor(Date.now() / 1000)) : listed
   const favorites = showArchived || query ? [] : rows.filter(item => item.favorite)
   const others = showArchived || query ? rows : rows.filter(item => !item.favorite)
   const flag = (uid: string, patch: { favorite?: boolean; archived?: boolean }): void => {
@@ -162,7 +179,11 @@ function ContactsBox({ accountUid, close }: { accountUid: string; close(): void 
       </>}
     <button className="button flat" onClick={close}>{tr('닫기')}</button>
   </>}>
-    <label className="search-field"><Search size={16} /><input value={query} maxLength={200} placeholder={tr('연락처 검색')} data-autofocus onChange={event => setQuery(event.target.value)} /></label>
+    <div className="contacts-search-row">
+      <label className="search-field"><Search size={16} /><input value={query} maxLength={200} placeholder={tr('연락처 검색')} data-autofocus onChange={event => setQuery(event.target.value)} /></label>
+      <button type="button" className="icon-button" aria-label={byPresence ? tr('이름 순으로 보기') : tr('마지막 접속 순으로 보기')} title={byPresence ? tr('이름 순으로 보기') : tr('마지막 접속 순으로 보기')}
+        onClick={() => setByPresence(value => !value)}>{byPresence ? <ArrowDownAZ size={18} /> : <Clock3 size={18} />}</button>
+    </div>
     <AvatarScope accountUid={accountUid} enabled surface="contacts">
       <div className="peer-list tall">
         {contacts.status !== 'ready' ? <div className="empty-state">{contacts.status === 'error' ? contacts.message || tr('연락처를 불러오지 못했습니다.') : <Spinner size={22} />}</div>

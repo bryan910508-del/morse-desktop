@@ -71,8 +71,8 @@ test('at most 20 rooms are kept, the oldest let go; the lock and an account chan
   kept.forgetKeptViews!()
   assert.equal(kept.takeKeptView!('a', 'c19', { unreadCount: 0, ...top(3) }, false), null)
   const window = readFileSync('src/renderer/src/window/main-window.tsx', 'utf8')
-  assert.match(window, /useEffect\(\(\) => \{ if \(locked\) forgetKeptViews\(\) \}, \[locked\]\)/)
-  assert.match(window, /useEffect\(\(\) => \(\) => forgetKeptViews\(\), \[accountUid\]\)/)
+  assert.match(window, /useEffect\(\(\) => \{ if \(locked\) \{ forgetKeptViews\(\); forgetKeptChannels\(\) \} \}, \[locked\]\)/)
+  assert.match(window, /useEffect\(\(\) => \(\) => \{ forgetKeptViews\(\); forgetKeptChannels\(\) \}, \[accountUid\]\)/)
 })
 
 test('the window draws a kept room settled, at its kept scroll and heights, and keeps a room it leaves at its bottom', () => {
@@ -102,3 +102,17 @@ test('a kept page whose newest message is the room\'s is current, whatever the c
   assert.match(views, /compareTop\(room, newest\) > 0/)
   for (const file of [reader, views]) assert.doesNotMatch(file, /comparePosition\((?:(?:owner|room)\.)?top,/)
 })
+
+test('a kept room stays drawn while main only says it is loading: the first page, or a failure, takes its place', async () => {
+  const kept = await load()
+  kept.forgetKeptViews!(); kept.keepView!('a', 'c1', view())
+  const { history } = kept.takeKeptView!('a', 'c1', { unreadCount: 0, ...top(3) }, false) as { history: HistorySnapshot }
+  const loading = { ...page(0), revision: 9, status: 'loading' } as HistorySnapshot
+  assert.equal(typeof kept.staysDrawn, 'function')
+  assert.equal(kept.staysDrawn!(history, loading), true)
+  assert.equal(kept.staysDrawn!(history, { ...page(2), revision: 9 }), false)
+  assert.equal(kept.staysDrawn!(history, { ...loading, status: 'error' }), false)
+  assert.equal(kept.staysDrawn!({ ...page(3), kept: true }, loading), false, 'main\'s own page is main\'s to take back')
+  assert.match(readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8'), /const previous = current\.current\n\s*if \(staysDrawn\(previous, next\)\) return\n/)
+})
+

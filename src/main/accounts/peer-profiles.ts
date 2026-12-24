@@ -41,6 +41,8 @@ export function decodePeerProfile(doc: FirestoreDocument | undefined, mutual: bo
   return { name, photo: shown ? photoURL : '', mutual, official: officialKind(stringField(doc.fields, 'official', 32)),
     photoEveryone: photoVisible({ deleted: false, privacy, mutual: false }) ? photoURL : '', userId: stringField(doc.fields, 'userId', 160).trim() }
 }
+// #595: a contact's Morse ID is shown when they keep this account too; an official account's never.
+export function idShown(profile: PeerProfile | null): boolean { return Boolean(profile?.mutual) && !profile!.official }
 // The name on this device's alias first, then the person's current name, then the copy in the contact document.
 export function contactNames(item: ContactSummary, label: string | undefined, current: string): { displayName: string; originalName: string } {
   const originalName = current || item.displayName

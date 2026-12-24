@@ -1,20 +1,25 @@
 import english from './en.json'
 import russian from './ru.json'
+// #105: Japanese by contracts/i18n-ja-glossary.md (§1 words, §2 tone); the list keeps its order with ja last (review 22:13).
+import japanese from './ja.json'
 import { isLanguage, type Language } from './resolve'
 
 // The app's words are written in Korean and looked up here, as iOS LocalizationService keeps one dictionary per
 // language: the Korean text is the key, a missing translation falls back to Korean, and `{0}` marks a value.
 export { isLanguage, resolveLanguage, type Language } from './resolve'
-export const languages: readonly Language[] = ['ko', 'ru', 'en']
-export const languageNames: Readonly<Record<Language, string>> = { ko: '한국어', ru: 'Русский', en: 'English' }
-const locales: Readonly<Record<Language, string>> = { ko: 'ko-KR', en: 'en-US', ru: 'ru-RU' }
+export const languages: readonly Language[] = ['ko', 'ru', 'en', 'ja']
+export const languageNames: Readonly<Record<Language, string>> = { ko: '한국어', ru: 'Русский', en: 'English', ja: '日本語' }
+// P2 gaps-27 ★ (tdesktop language_box.cpp:332-339): each language's English name, under its own in Settings › Language.
+export const languageEnglishNames: Readonly<Record<Language, string>> = { ko: 'Korean', ru: 'Russian', en: 'English', ja: 'Japanese' }
+const locales: Readonly<Record<Language, string>> = { ko: 'ko-KR', en: 'en-US', ru: 'ru-RU', ja: 'ja-JP' }
 
 // A translation that depends on a count names its plural forms (Intl.PluralRules categories).
 type Plural = Partial<Record<Intl.LDMLPluralRule, string>> & { other: string }
 type Entry = string | Plural
 const tables: Readonly<Record<Exclude<Language, 'ko'>, Readonly<Record<string, Entry>>>> = {
   en: english as unknown as Record<string, Entry>,
-  ru: russian as unknown as Record<string, Entry>
+  ru: russian as unknown as Record<string, Entry>,
+  ja: japanese as unknown as Record<string, Entry>
 }
 
 let current: Language | null = null
@@ -48,7 +53,40 @@ export function tr(key: string, args: readonly unknown[] = [], context?: string)
   const lang = language()
   const entry = lang === 'ko' ? undefined : (context === undefined ? undefined : tables[lang][`${key}\u0004${context}`]) ?? tables[lang][key]
   const text = entry === undefined ? key : typeof entry === 'string' ? entry : pluralForm(entry, args)
-  return args.length ? text.replace(/\{(\d+)\}/g, (whole, index: string) => { const value = args[Number(index)]; return value === undefined ? whole : String(value) }) : text
+  return args.length ? given(text.replace(/\{(\d+)\}/g, (whole, index: string) => { const value = args[Number(index)]; return value === undefined ? whole : String(value) })) : text
+}
+
+// #476: whether a text is this app's own words, told by where it came from and not by how it looks: an entry of the
+// language's table as it stands, or one that tr filled with values — the last few thousand of those are remembered.
+const filled = new Set<string>(), filledKept = 4096
+function given(text: string): string {
+  filled.delete(text); filled.add(text)
+  if (filled.size > filledKept) filled.delete(filled.values().next().value!)
+  return text
+}
+const entries = new Map<Language, Set<string>>()
+export function isOwnText(text: string): boolean {
+  const lang = language()
+  let own = entries.get(lang)
+  if (!own) {
+    own = new Set(lang === 'ko' ? Object.keys(tables.en).map(key => key.split('\u0004')[0]!)
+      : Object.values(tables[lang]).flatMap(entry => typeof entry === 'string' ? [entry] : Object.values(entry)))
+    entries.set(lang, own)
+  }
+  return own.has(text) || filled.has(text)
+}
+// The app's words in Korean, as a worker or the preload words them (korean.ts).
+export function isKey(text: string): boolean { return Object.hasOwn(tables.en, text) }
+
+// P2 gaps-27 ★ (tdesktop lang_cloud_manager.cpp:502-504): a plain sentence in another language than the window's (no values,
+// no plural forms), and the same sentence in the window's language and then that one — once when they are the same.
+export function trIn(lang: Language, key: string): string {
+  const entry = lang === 'ko' ? undefined : tables[lang][key]
+  return typeof entry === 'string' ? entry : key
+}
+export function inBoth(key: string, other: Language): string {
+  const here = tr(key), there = trIn(other, key)
+  return here === there ? here : `${here}\n\n${there}`
 }
 
 // The Korean text a translated message came from, for the few places that classify a message by its words.

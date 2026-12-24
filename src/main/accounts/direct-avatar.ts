@@ -50,10 +50,7 @@ export class DirectAvatar {
   private get allowed(): boolean { return this.answered ? Boolean(this.peers?.profile(this.binding.uid)) : true }
   // The picture this row draws now: the person's own after the answer, the last answer remembered before it (B153 §4) —
   // remembered as this account could see it then, contact or not (PeerProfiles decides before it remembers).
-  private get shownRaw(): string {
-    if (this.answered) return this.peers?.photoFor(this.binding.uid, this.binding.contact) ?? ''
-    return this.cache?.known(`user:${this.binding.uid}`) ?? ''
-  }
+  private get shownRaw(): string { return directPictureRaw({ ...this.binding, personalURL: null }, this.peers, this.cache) }
 
   refresh(): void {
     let local: string | null = null, raw = ''
@@ -106,4 +103,14 @@ export class DirectAvatar {
     } catch { return new Response(null, { status: 403 }) }
   }
   close(): void { this.closed = true; this.photo?.clear(); this.photo = null; this.local = null; this.raw = '' }
+}
+// The picture a person's row draws from the server's side ('' for none): after the account's peer data has answered,
+// the person's own as this account may see it (contact or not) and nothing for a person it may no longer see; before
+// that, the last answer remembered (B153 §4). A photo chosen for the contact on this device is the row's own business —
+// it is not given out here (P2 gaps #6: a notification sends its picture to the system).
+export function directPictureRaw(binding: DirectAvatarSource, peers: PeerProfiles | null, cache: UserpicCache | null): string {
+  if (binding.personalURL) return ''
+  const answered = peers?.hasAnswer(binding.uid) ?? false
+  if (!answered) return cache?.known(`user:${binding.uid}`) ?? ''
+  return peers?.profile(binding.uid) ? peers.photoFor(binding.uid, binding.contact) : ''
 }

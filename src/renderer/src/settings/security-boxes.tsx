@@ -1,68 +1,130 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PeerRowName } from '../ui/official-mark'
 import { useOfficialMarks } from '../app/official-marks'
-import { Hand, KeyRound, Laptop, Monitor, Smartphone, X } from 'lucide-react'
-import { privacyModes, sessionQrLine, sessionTtlDayOptions, type BlockedUser, type PrivacyKey, type PrivacyMode, type PrivacyRule, type SignInSession, type SignInSessions } from '../../../shared/account-tools'
+import { CircleCheck, CircleX, Hand, KeyRound, Laptop, Monitor, Smartphone, X } from 'lucide-react'
+import { privacyExceptionMax, privacyModes, samePrivacyRule, sessionQrLine, sessionTtlDayOptions, withPrivacyExceptions, type BlockedUser, type PrivacyException, type PrivacyKey, type PrivacyMode, type PrivacyRule, type SignInSession, type SignInSessions } from '../../../shared/account-tools'
 import { controller } from '../app/ui'
 import { errorText, fullTime, sessionActiveTime } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { loadBlockedUsers, setBlocked, useBlockedUsers } from '../app/blocked-users'
-import { BackupCodeBox } from '../boxes/backup-code-box'
-import { Spinner, TextField } from '../ui/controls'
+import { shallowEqual, useDesktop } from '../app/store'
+import { showBackupCode as showNewCode } from '../boxes/shown-codes'
+import { ListButton, Spinner, TextField } from '../ui/controls'
+import { PeerPicker } from '../boxes/peer-picker'
 import { Box, confirmBox } from '../ui/layers'
 import { UserAvatar } from '../ui/user-avatar'
 import { tr } from '../../../shared/i18n'
+import { privacyRuleText, type AccountPrivacy } from '../../../shared/account-tools'
+import { serverDoes } from '../../../shared/server-parts'
+import { Toggle } from './settings-box'
+import { noBackupCodeText } from '../../../shared/backup-code-text'
 import type { BackupCodeChange } from '../../../shared/model'
 import type { DeleteAccountOutcome } from '../../../shared/two-step'
 
 // One privacy rule's box, as tdesktop's EditPrivacyBox serves every key through its controller (edit_privacy_box.cpp,
 // settings_privacy_controllers.cpp): the title, the question over the options and the note under them are the key's.
-// Exceptions set on iPhone are kept.
-const privacyWords: Record<PrivacyKey, { title: string; header: string; saved: string; warning?: string }> = {
+// P2 gaps 3 #7: the exceptions are edited here too, with iOS's words (PrivacyLastSeenSettingsView 8dffa83c :63-76).
+const privacyWords: Record<PrivacyKey, { title: string; header: string; saved: string; warning?: string; always: string; never: string }> = {
   // PrivacyLastSeenSettingsView.
-  lastSeen: { title: tr('마지막 접속'), header: tr('내 마지막 접속 시간을 볼 수 있는 사람'), saved: tr('마지막 접속 공개 범위를 저장했습니다.') },
+  lastSeen: { title: tr('마지막 접속'), header: tr('내 마지막 접속 시간을 볼 수 있는 사람'), saved: tr('마지막 접속 공개 범위를 저장했습니다.'), always: tr('항상 공유'), never: tr('절대 공유하지 않음') },
   // B263 §4, ForwardsPrivacyController (settings_privacy_controllers.cpp:977-988; lng_edit_privacy_forwards_title,
   // _header, _warning — the warning sits under the options whatever is chosen, edit_privacy_box.cpp:888).
   forwards: { title: tr('전달된 메시지'), header: tr('내 메시지를 전달할 때 내 계정을 연결할 수 있는 사람'), saved: tr('전달된 메시지 설정을 저장했습니다.'),
-    warning: tr('다른 사람이 내 메시지를 전달해도 내 계정으로 연결되지 않아요.') }
+    warning: tr('다른 사람이 내 메시지를 전달해도 내 계정으로 연결되지 않아요.'), always: tr('항상 허용'), never: tr('절대 허용 안 함') }
 }
+// P2 gaps-5: a privacy row shows the chosen value, as tdesktop's (PrivacyString, settings_privacy_security.cpp:124-145, the
+// row :466-467), read when the row shows and again after its box saves.
+const privacySaved = new EventTarget()
+export function usePrivacyRuleText(accountUid: string, privacyKey: PrivacyKey): string | null {
+  const [text, setText] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    const read = (): void => { void window.morse.privacyRule(accountUid, privacyKey).then(rule => { if (alive) setText(privacyRuleText(rule)) }, () => {}) }
+    read()
+    privacySaved.addEventListener(privacyKey, read)
+    return () => { alive = false; privacySaved.removeEventListener(privacyKey, read) }
+  }, [accountUid, privacyKey])
+  return text
+}
+// #87 (contracts/read-times.md §4): «읽은 시각 숨기기» under the last seen choice, where Telegram puts it (TA
+// PrivacyControlActivity.java:1570-1571 · :2200, its note :2085). Saved at once through syncPrivacySettings, apart from
+// the box's «저장»; hidden, no one sees this account's read times and it sees no one's.
+function HideReadTime({ accountUid }: { accountUid: string }) {
+  const [value, setValue] = useState<AccountPrivacy | null>(null), [busy, setBusy] = useState(false)
+  useEffect(() => { void window.morse.accountPrivacy(accountUid).then(setValue).catch(() => setValue(null)) }, [accountUid])
+  async function change(next: boolean): Promise<void> {
+    if (!value || busy) return
+    const current = value
+    setBusy(true); setValue({ ...current, hideReadTime: next })
+    try {
+      const answer = await window.morse.setHideReadTime(accountUid, next)
+      if (answer === 'unsupported') { setValue(current); controller.toast(tr('서버가 아직 이 설정을 받지 않아요. 나중에 다시 바꿔 주세요.')) }
+    } catch (reason) { setValue(current); controller.toast(errorText(reason, tr('읽은 시각 설정을 저장하지 못했습니다.')), 'error') }
+    finally { setBusy(false) }
+  }
+  return <Toggle label={tr('읽은 시각 숨기기')} detail={tr('숨기면 그룹에서 다른 사람이 내가 읽은 시각을 볼 수 없고, 나도 다른 사람의 읽은 시각을 볼 수 없어요.')}
+    checked={value?.hideReadTime ?? false} disabled={!value || busy} onChange={next => { void change(next) }} />
+}
+
 function PrivacyRuleBox({ accountUid, privacyKey, close }: { accountUid: string; privacyKey: PrivacyKey; close(): void }) {
   const words = privacyWords[privacyKey]
-  const [value, setValue] = useState<PrivacyRule | null>(null), [mode, setMode] = useState<PrivacyMode>('everybody')
+  const [value, setValue] = useState<PrivacyRule | null>(null), [draft, setDraft] = useState<PrivacyRule | null>(null)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   useEffect(() => {
     let alive = true
-    void window.morse.privacyRule(accountUid, privacyKey).then(next => { if (alive) { setValue(next); setMode(next.mode) } })
+    void window.morse.privacyRule(accountUid, privacyKey).then(next => { if (alive) { setValue(next); setDraft(next) } })
       .catch(reason => { if (alive) setError(errorText(reason, tr('공개 범위를 불러오지 못했습니다.'))) })
     return () => { alive = false }
   }, [accountUid, privacyKey])
   async function save(): Promise<void> {
-    if (!value || busy) return
+    if (!value || !draft || busy) return
     setBusy(true); setError('')
-    try { await trackWrite(window.morse.setPrivacyRule(accountUid, privacyKey, { ...value, mode })); controller.toast(words.saved); close() }
+    try { await trackWrite(window.morse.setPrivacyRule(accountUid, privacyKey, draft)); controller.toast(words.saved); close() }
     catch (reason) { setError(errorText(reason, tr('공개 범위를 저장하지 못했습니다.'))); setBusy(false) }
   }
   return <Box title={words.title} width={400} className="settings-list-box" buttons={<>
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
-    <button className="button flat" disabled={!value || busy || mode === value.mode} onClick={() => { void save() }}>{busy && <Spinner size={14} />}{tr('저장')}</button>
+    <button className="button flat" disabled={!draft || busy || samePrivacyRule(draft, value!)} onClick={() => { void save() }}>{busy && <Spinner size={14} />}{tr('저장')}</button>
   </>}>
-    {!value ? !error && <div className="empty-state"><Spinner size={22} /></div> : <>
+    {!value || !draft ? !error && <div className="empty-state"><Spinner size={22} /></div> : <>
       <div className="section-label">{words.header}</div>
       {(Object.keys(privacyModes) as PrivacyMode[]).map(key => <label key={key} className="settings-radio">
-        <input type="radio" name={`privacy-${privacyKey}`} checked={mode === key} disabled={busy} onChange={() => setMode(key)} /><span>{privacyModes[key]}</span>
+        <input type="radio" name={`privacy-${privacyKey}`} checked={draft.mode === key} disabled={busy} onChange={() => setDraft({ ...draft, mode: key })} /><span>{privacyModes[key]}</span>
       </label>)}
       {words.warning && <p className="box-note">{words.warning}</p>}
-      {(value.alwaysShareWith.length > 0 || value.neverShareWith.length > 0) && <p className="box-note">{tr('예외 설정(항상 공개 {0}명 · 항상 숨김 {1}명)은 그대로 유지됩니다.', [value.alwaysShareWith.length, value.neverShareWith.length])}</p>}
+      {serverDoes.readTimes && privacyKey === 'lastSeen' && <HideReadTime accountUid={accountUid} />}
+      {/* tdesktop EditPrivacyBox's two exception rows (edit_privacy_box.cpp:905-907); a list picked takes its people off the other (:668-680). */}
+      <div className="section-label">{tr('예외')}</div>
+      {(['always', 'never'] as PrivacyException[]).map(which => {
+        const people = which === 'always' ? draft.alwaysShareWith : draft.neverShareWith
+        return <ListButton key={which} icon={which === 'always' ? <CircleCheck size={20} /> : <CircleX size={20} />} label={words[which]} detail={people.length ? tr('{0}명', [people.length]) : tr('없음')} disabled={busy}
+          onClick={() => controller.showLayer(closePicker => <PrivacyExceptionsBox accountUid={accountUid} title={words[which]} initial={people} close={closePicker}
+            done={uids => setDraft(current => current && withPrivacyExceptions(current, which, uids))} />)} />
+      })}
     </>}
     {error && <p className="box-error" role="alert">{error}</p>}
+  </Box>
+}
+
+// iOS PrivacyLastSeenExceptionPickerView (8dffa83c :199-285): the contacts to tick; a person chosen before who is not a
+// contact stays chosen (a chip) until untouched. «완료» hands the list back; the rule's «저장» sends it.
+function PrivacyExceptionsBox({ accountUid, title, initial, done, close }: { accountUid: string; title: string; initial: readonly string[]; done(uids: string[]): void; close(): void }) {
+  const [selected, setSelected] = useState<string[]>(() => [...initial])
+  return <Box title={<>{title}{' '}<small className="box-title-count">{selected.length} / {privacyExceptionMax}</small></>} width={400} buttons={<>
+    <button className="button flat" onClick={close}>{tr('취소')}</button>
+    <button className="button flat" onClick={() => { done(selected); close() }}>{tr('완료')}</button>
+  </>}>
+    <PeerPicker accountUid={accountUid} selected={selected} max={privacyExceptionMax} onToggle={uid => setSelected(list => list.includes(uid) ? list.filter(item => item !== uid) : [...list, uid])} />
   </Box>
 }
 
 function BlockedUsersBox({ accountUid, close }: { accountUid: string; close(): void }) {
   const users = useBlockedUsers(accountUid)
   const marks = useOfficialMarks(accountUid, 'blocked', users?.map(user => user.uid) ?? [])
+  // #634: an ID is shown between friends only (ContactsSession.showsId), here as everywhere; the list the server keeps has everybody's.
+  const idShown = useDesktop(state => state?.activeAccountUid === accountUid ? (state.contacts?.items ?? []).filter(item => item.idShown).map(item => item.uid) : [], shallowEqual)
   const [error, setError] = useState(''), [busy, setBusy] = useState<string | null>(null)
   useEffect(() => { void loadBlockedUsers(accountUid).catch(reason => setError(errorText(reason, tr('차단 목록을 불러오지 못했습니다.')))) }, [accountUid])
   async function unblock(user: BlockedUser): Promise<void> {
@@ -76,7 +138,7 @@ function BlockedUsersBox({ accountUid, close }: { accountUid: string; close(): v
       : !users.length ? <div className="empty-state">{tr('차단한 사용자가 없습니다.')}</div>
         : <div className="peer-list tall">{users.map(user => <div key={user.uid} className="peer-row">
           <UserAvatar uid={user.uid} name={user.displayName} size={42} />
-          <span className="peer-row-text"><PeerRowName name={user.displayName} official={marks[user.uid]} /><small>{marks[user.uid] ? '' : user.userId ? `@${user.userId}` : ''}</small></span>
+          <span className="peer-row-text"><PeerRowName name={user.displayName} official={marks[user.uid]} /><small>{!marks[user.uid] && user.userId && idShown.includes(user.uid) ? `@${user.userId}` : ''}</small></span>
           <button className="button flat" disabled={busy !== null} onClick={() => { void unblock(user) }}>{busy === user.uid ? <Spinner size={14} /> : tr('해제', [], 'unblock')}</button>
         </div>)}</div>}
   </Box>
@@ -151,6 +213,8 @@ function SessionTtlBox({ accountUid, days, close, saved }: { accountUid: string;
     {error && <p className="box-error">{error}</p>}
   </Box>
 }
+// P2 gaps-26 ★ (tdesktop settings_active_sessions.cpp:50 kShortPollTimeout · :811-822): read again while the box is open.
+const sessionsPollMs = 60 * 1000
 function SessionsBox({ accountUid, close }: { accountUid: string; close(): void }) {
   const [value, setValue] = useState<SignInSessions | null>(null), [error, setError] = useState('')
   const [busy, setBusy] = useState(false), [reload, setReload] = useState(0)
@@ -161,13 +225,19 @@ function SessionsBox({ accountUid, close }: { accountUid: string; close(): void 
       .catch(reason => { if (alive) setError(errorText(reason, tr('세션 목록을 불러오지 못했습니다.'))) })
     return () => { alive = false }
   }, [accountUid, reload])
+  // A new sign-in and «last active» times show without opening the box again; not while a session is being ended.
+  const busyRef = useRef(busy); busyRef.current = busy
+  useEffect(() => {
+    const timer = setInterval(() => { if (!busyRef.current) setReload(value => value + 1) }, sessionsPollMs)
+    return () => clearInterval(timer)
+  }, [])
   const current = value?.sessions.find(session => session.current) ?? null
   const others = value?.sessions.filter(session => !session.current) ?? []
   // SessionsContent::terminateOne / terminateAll: asked once, then gone from the list.
   async function terminate(target: SignInSession | null): Promise<void> {
     if (busy) return
-    if (!await confirmBox(target ? { text: tr('이 세션을 종료할까요?'), confirm: tr('종료'), danger: true }
-      : { text: tr('다른 모든 세션을 종료할까요?'), confirm: tr('종료'), danger: true })) return
+    if (!await confirmBox(target ? { text: tr('이 세션을 종료할까요?'), confirm: tr('세션 종료'), danger: true }
+      : { text: tr('다른 모든 세션을 종료할까요?'), confirm: tr('세션 종료'), danger: true })) return
     setBusy(true)
     try {
       const { gone } = await trackWrite(window.morse.revokeSignInSessions(accountUid, target?.id ?? null))
@@ -206,7 +276,10 @@ function SessionsBox({ accountUid, close }: { accountUid: string; close(): void 
   </Box>
 }
 
-export function showPrivacyRuleBox(accountUid: string, privacyKey: PrivacyKey): void { controller.showLayer(close => <PrivacyRuleBox accountUid={accountUid} privacyKey={privacyKey} close={close} />) }
+// P2 gaps-5: when the box closes its row reads the rule again (a saved change shows; a cancel reads the same value).
+export function showPrivacyRuleBox(accountUid: string, privacyKey: PrivacyKey): void {
+  controller.showLayer(close => <PrivacyRuleBox accountUid={accountUid} privacyKey={privacyKey} close={() => { close(); privacySaved.dispatchEvent(new Event(privacyKey)) }} />)
+}
 export function showBlockedUsersBox(accountUid: string): void { controller.showLayer(close => <BlockedUsersBox accountUid={accountUid} close={close} />) }
 export function showSessionsBox(accountUid: string): void { controller.showLayer(close => <SessionsBox accountUid={accountUid} close={close} />) }
 
@@ -214,30 +287,23 @@ export function showSessionsBox(accountUid: string): void { controller.showLayer
 const needsIdentityNote = (): string => tr('이 기기에 복구 코드가 없어요. 이 계정에 연결된 Apple 또는 Google로 확인하면 새 코드를 만들 수 있어요.')
 const identityAgainNote = (): string => tr('확인한 지 오래되어 아직 적용하지 못했어요. 다시 확인하면 위 코드를 마저 적용해요.')
 const refusedIdentityNote = (): string => tr('이 기기에 저장된 코드가 이 계정의 코드와 맞지 않아요. 이 계정에 연결된 Apple 또는 Google로 확인하면 새 코드를 만들 수 있어요.')
-const unconfirmedNote = (): string => tr('변경 결과를 확인하지 못했어요. 이 새 코드와 이전 코드를 모두 보관해 두세요.')
-// A3 §10: a change that waited past seven days is not sent again — both codes are kept by the person, and a new one made.
-const expiredNote = (previous?: string): string => previous
-  ? tr('변경을 확인하지 못했습니다. 위 새 코드와 이전 코드 {0} 중 하나가 지금 코드예요. 둘 다 적어 두고 새 코드를 다시 만들어 주세요.', [previous])
-  : tr('변경을 확인하지 못했습니다. 위 새 코드를 적어 두고 새 코드를 다시 만들어 주세요.')
-
-function showNewCode(result: BackupCodeChange): void {
-  const notice = result.expired ? expiredNote(result.previous) : result.needsProof ? identityAgainNote() : result.confirmed ? null : unconfirmedNote()
-  controller.showLayer(close => <BackupCodeBox code={result.backupCode} notice={notice} close={close} />, { dismissible: false })
-}
-
 // No code on this device: the current code typed in, or — when the account is linked to Apple or Google — that identity
-// shown again in its place (iOS BackupCodeViewerSheet, contracts A3 §9). `refused`: the kept code was just refused.
-function BackupCodeChangeBox({ accountUid, refused, close }: { accountUid: string; refused: boolean; close(): void }) {
+// shown again in its place (iOS BackupCodeViewerSheet, contracts A3 §9). `refused`: the server refused the kept code, just now
+// or within the day (contract 697): it stays on this device, and is not used.
+// Review 11-21 22:3x: `mode` 'no-code' — the account has no code at all, so there is no code to type: only that way, with why.
+function BackupCodeChangeBox({ accountUid, refused, mode: start = 'code', close }: { accountUid: string; refused: boolean; mode?: 'code' | 'no-code'; close(): void }) {
   const [value, setValue] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const [identities, setIdentities] = useState<{ kinds: ('apple' | 'google')[]; needsProof: boolean } | null>(null)
+  const [mode, setMode] = useState(start)
+  const noCode = mode === 'no-code'
+  const [identities, setIdentities] = useState<{ kinds: ('apple' | 'google')[]; needsProof: boolean; refused: boolean } | null>(null)
   const [confirming, setConfirming] = useState<'apple' | 'google' | null>(null)
   useEffect(() => {
     let alive = true
-    void window.morse.backupCodeIdentities(accountUid).catch(() => ({ kinds: [], needsProof: false })).then(next => { if (alive) setIdentities(next) })
+    void window.morse.backupCodeIdentities(accountUid).catch(() => ({ kinds: [], needsProof: false, refused: false })).then(next => { if (alive) setIdentities(next) })
     return () => { alive = false }
   }, [accountUid])
   const kinds = identities?.kinds ?? []
-  const note = !kinds.length ? tr('새 복구 코드를 만들면 이후에는 새 코드로 로그인해요.') : identities?.needsProof ? identityAgainNote() : refused ? refusedIdentityNote() : needsIdentityNote()
+  const note = noCode ? noBackupCodeText() : !kinds.length ? tr('새 복구 코드를 만들면 이후에는 새 코드로 로그인해요.') : identities?.needsProof ? identityAgainNote() : refused || identities?.refused ? refusedIdentityNote() : needsIdentityNote()
   async function run(work: () => Promise<BackupCodeChange | null>, kind: 'apple' | 'google' | null = null): Promise<void> {
     if (busy) return
     setBusy(true); setConfirming(kind); setError('')
@@ -246,14 +312,19 @@ function BackupCodeChangeBox({ accountUid, refused, close }: { accountUid: strin
       if (!result) { setBusy(false); setConfirming(null); return }
       close()
       showNewCode(result)
-    } catch (reason) { setError(errorText(reason, tr('복구 코드를 바꾸지 못했습니다. 다시 시도해 주세요.'))); setBusy(false); setConfirming(null) }
+    } catch (reason) {
+      // The typed code met an account with none: the box turns to its identity way, the reason as its note.
+      if (errorText(reason, '') === noBackupCodeText()) { setMode('no-code'); setValue(''); setError('') }
+      else setError(errorText(reason, tr('복구 코드를 바꾸지 못했습니다. 다시 시도해 주세요.')))
+      setBusy(false); setConfirming(null)
+    }
   }
   return <Box title={tr('복구 코드 바꾸기')} width={420} buttons={<>
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
-    <button className="button flat" disabled={busy || !value.trim()} onClick={() => { void run(() => window.morse.changeBackupCode(accountUid, value)) }}>{tr('저장')}</button>
+    {!noCode && <button className="button flat" disabled={busy || !value.trim()} onClick={() => { void run(() => window.morse.changeBackupCode(accountUid, value)) }}>{tr('저장')}</button>}
   </>}>
-    <TextField label={tr('현재 복구 코드')} value={value} onChange={setValue} maxLength={64} autoFocus disabled={busy}
-      onSubmit={() => { if (value.trim()) void run(() => window.morse.changeBackupCode(accountUid, value)) }} />
+    {!noCode && <TextField label={tr('현재 복구 코드')} value={value} onChange={setValue} maxLength={64} autoFocus disabled={busy}
+      onSubmit={() => { if (value.trim()) void run(() => window.morse.changeBackupCode(accountUid, value)) }} />}
     <p className="box-note">{note}</p>
     {kinds.length > 0 && <div className="backup-code-identities">
       {kinds.map(kind => <button key={kind} className="button secondary block" disabled={busy} onClick={() => { void run(() => window.morse.changeBackupCodeByProvider(accountUid, kind), kind) }}>
@@ -274,9 +345,11 @@ export async function changeBackupCode(accountUid: string): Promise<void> {
     try {
       showNewCode(await trackWrite(window.morse.changeBackupCode(accountUid, null)))
     } catch (reason) {
-      // The server refused the kept code, which has left this device (iOS forgetRefusedBackupCode): the other ways.
-      controller.toast(errorText(reason, tr('복구 코드를 바꾸지 못했습니다. 다시 시도해 주세요.')), 'error')
-      if (!await window.morse.hasStoredBackupCode(accountUid).catch(() => true)) controller.showLayer(close => <BackupCodeChangeBox accountUid={accountUid} refused close={close} />)
+      // The server refused the kept code, which is marked so and not used for a day (contract 697 §7): the other ways. One the
+      // account never had (review 11-21 22:3x): the box opens on its Apple / Google way with why, no toast.
+      const noCodeAnswer = errorText(reason, '') === noBackupCodeText()
+      if (!noCodeAnswer) controller.toast(errorText(reason, tr('복구 코드를 바꾸지 못했습니다. 다시 시도해 주세요.')), 'error')
+      if (!await window.morse.hasStoredBackupCode(accountUid).catch(() => true)) controller.showLayer(close => <BackupCodeChangeBox accountUid={accountUid} refused mode={noCodeAnswer ? 'no-code' : 'code'} close={close} />)
     }
     return
   }
@@ -323,7 +396,7 @@ function askDeletionPassword(accountUid: string, hint: string, note: string): Pr
 }
 
 export async function deleteAccount(accountUid: string, userId: string, closeSettings: () => void): Promise<void> {
-  if (!await confirmBox({ title: tr('회원 탈퇴'), text: tr('@{0} 계정의 모든 데이터가 서버에서 영구 삭제됩니다. 내가 만든 채널도 함께 삭제되며 되돌릴 수 없어요.', [userId]), confirm: tr('다음'), danger: true })) return
+  if (!await confirmBox({ title: tr('회원 탈퇴'), text: tr('@{0} 계정을 삭제하면 프로필·연락처·채널 구독 목록과 내가 만든 채널이 영구 삭제돼요. 보낸 메시지는 상대 채팅방에 남고 이름·사진은 가려져요. 되돌릴 수 없어요.', [userId]), confirm: tr('다음'), danger: true })) return
   // Whether the account has a password, read as the two-step row reads it. Unreadable, the deletion goes without one and
   // the server answers password-needed when it has one.
   const state = await window.morse.twoStepSettings(accountUid).catch(() => null)

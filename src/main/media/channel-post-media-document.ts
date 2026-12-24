@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ChannelPostMediaItem } from '../../shared/channel-post-media'
 import type { FirestoreDocument } from '../network/firestore-values'
-import { storageBucket } from './media-document'
+import { locate, placeOf } from './storage-place'
 
 // The picture a channel post card carries into a discussion room: the post's own picture, or a video's thumbnail.
 export function channelPostCardPath(raw: string, channelId: string): string | null {
@@ -9,16 +9,11 @@ export function channelPostCardPath(raw: string, channelId: string): string | nu
 }
 function pathFor(raw: string, channelId: string, root: string): string | null {
   try {
-    let path: string
-    if (raw.startsWith(`gs://${storageBucket}/`)) path = raw.slice(storageBucket.length + 6)
-    else {
-      const url = new URL(raw), prefix = `/v0/b/${storageBucket}/o/`
-      if (url.protocol !== 'https:' || url.hostname !== 'firebasestorage.googleapis.com' || url.port || url.username || url.password || url.hash || !url.pathname.startsWith(prefix)) return null
-      path = decodeURIComponent(url.pathname.slice(prefix.length))
-    }
-    const parts = path.split('/')
+    const place = locate(raw)
+    if (!place) return null
+    const path = place.path, parts = path.split('/')
     return path.length <= 1024 && parts.length === 3 && parts[0] === root && parts[1] === channelId &&
-      parts.every(part => part && part !== '.' && part !== '..' && !/[\x00-\x1f\x7f\\?#]/.test(part)) ? path : null
+      parts.every(part => part && part !== '.' && part !== '..' && !/[\x00-\x1f\x7f\\?#]/.test(part)) ? placeOf(place) : null
   } catch { return null }
 }
 function values(doc: FirestoreDocument, key: string): unknown[] {

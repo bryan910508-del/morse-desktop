@@ -15,8 +15,17 @@ import { recordModeFor, recordTipAfterSwitch, useRecordAvailability, type Record
 // one as the click; here the microphone opens only once the press has lasted a quarter of a second, so a
 // click never lights the system's recording indicator. The result on screen is the same.
 export interface HeldRecording { release(send: boolean): void; lock(): void }
-// The recording bar fills in `api` when it mounts; a release that comes before that waits in `pending`.
-export interface HeldRef { api: HeldRecording | null; pending: boolean | null }
+// The recording bar fills in `api` when it mounts; a release that comes before that waits in `pending`, and so does a lock.
+export interface HeldRef { api: HeldRecording | null; pending: boolean | 'lock' | null }
+export function takeHold(held: HeldRef, api: HeldRecording): () => void {
+  held.api = api
+  if (held.pending === 'lock') api.lock(); else if (held.pending !== null) api.release(held.pending)
+  return () => { held.api = null }
+}
+// #754 (the user, 12-24): a recording goes on while its window is left, as tdesktop's does. At the longest length one made with the
+// window in front is sent, as before; with the window left it is stopped to be listened to and sent by hand (tdesktop
+// history_view_voice_record_bar.cpp:2652-2658, StopType::Listen): what was said meanwhile never goes by itself.
+export const atLongest = (): 'send' | 'review' => document.hasFocus() ? 'send' : 'review'
 export type { RecordMode } from './record-availability'
 
 const holdMs = 250, lockDistance = 70
@@ -77,14 +86,16 @@ export function RecordButton({ choice, disabled, area, onHold }: { choice: Recor
       if (!locked) release(inside(next.clientX, next.clientY))
     }
     const interrupted = (): void => { finish(); if (holding && !locked) release(false) }
+    // #754: the window left while the button is held. The release may never reach this window, so the recording goes on locked.
+    const left = (): void => { finish(); if (holding && !locked) { locked = true; if (held.api) held.api.lock(); else held.pending = 'lock' } }
     const finish = (): void => {
       clearTimeout(timer)
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up)
-      window.removeEventListener('pointercancel', interrupted); window.removeEventListener('blur', interrupted)
+      window.removeEventListener('pointercancel', interrupted); window.removeEventListener('blur', left)
       press.current = null
     }
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up)
-    window.addEventListener('pointercancel', interrupted); window.addEventListener('blur', interrupted)
+    window.addEventListener('pointercancel', interrupted); window.addEventListener('blur', left)
     press.current = { finish, holding: () => holding }
   }
   const label = mode === 'video' ? tr('영상 메시지') : tr('음성 메시지')

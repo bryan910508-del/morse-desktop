@@ -54,7 +54,7 @@ test('a forward into rooms names the rooms, and never the room it came from', ()
     { id: 'op1', source, inquiryIds: ['ch1_sub1', 'ch2_sub1'] })
   assert.throws(() => inquiryForwardRequest({ id: 'op1', source, inquiryIds: [] }), /대화/)
   assert.throws(() => inquiryForwardRequest({ id: 'op1', source, inquiryIds: ['ch1_sub1', 'ch1_sub1'] }), /대화/)
-  assert.throws(() => inquiryForwardRequest({ id: 'op1', source, inquiryIds: Array.from({ length: 11 }, (_, index) => `ch${index}_sub1`) }), /대화/)
+  assert.throws(() => inquiryForwardRequest({ id: 'op1', source, inquiryIds: Array.from({ length: 101 }, (_, index) => `ch${index}_sub1`) }), /대화/)
   assert.throws(() => inquiryForwardRequest({ id: 'op1', source: { ...source, chatId: 'sub_inq_ch1_sub1' }, inquiryIds: ['ch1_sub1'] }), /대화/,
     'a room does not forward into itself')
   assert.deepEqual(inquiryForwardRequest({ id: 'op1', source: { ...source, chatId: 'sub_inq_ch1_sub1' }, inquiryIds: ['ch2_sub1'] }).inquiryIds, ['ch2_sub1'])

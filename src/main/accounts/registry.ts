@@ -11,7 +11,9 @@ export class AccountRegistry {
   private readonly sessions = new Map<string, AccountSession>()
   private activeUid: string | null = null
   private readonly closing = new Map<string, Promise<void>>()
-  private closeFailed = false
+  // #716: per account — one that could not be closed does not keep another from opening.
+  private readonly closeFailed = new Set<string>()
+  private readonly folders = new Map<string, string>()
   constructor(private readonly events: (uid: string) => AccountEvents) {}
   get active(): AccountSession | null { return this.activeUid ? this.sessions.get(this.activeUid) ?? null : null }
   get all(): AccountSession[] { return [...this.sessions.values()] }
@@ -20,8 +22,10 @@ export class AccountRegistry {
   // Only verified authentication calls activation. IPC cannot create sessions.
   activate(profile: AccountProfile, credentials: AccountAuthorization, directory: string, makeActive: boolean): void {
     this.close(profile.uid, true)
-    const previous = (this.closing.get(profile.uid) ?? Promise.resolve()).then(() => { if (this.closeFailed) throw new Error(tr('이전 계정 저장소를 닫지 못했습니다.')) })
-    const session = new AccountSession(profile, credentials, this.events(profile.uid), join(directory, profile.uid), previous)
+    const previous = (this.closing.get(profile.uid) ?? Promise.resolve()).then(() => { if (this.closeFailed.has(profile.uid)) throw new Error(tr('이전 계정 저장소를 닫지 못했습니다.')) })
+    const folder = join(directory, profile.uid)
+    this.folders.set(profile.uid, folder)
+    const session = new AccountSession(profile, credentials, this.events(profile.uid), folder, previous)
     this.sessions.set(profile.uid, session)
     session.setConnection('ready')
     if (makeActive || !this.active) this.activeUid = profile.uid
@@ -47,8 +51,13 @@ export class AccountRegistry {
     if (!old) return
     this.sessions.delete(uid)
     if (this.activeUid === uid) this.activeUid = this.sessions.keys().next().value ?? null
-    const closing = old.close(purge)
-    this.closing.set(uid, Promise.all([this.closing.get(uid), closing]).then(() => {}).catch(() => { this.closeFailed = true }))
+    // Signed out with a store that would not empty itself (#716, a damaged one): the folder goes, as for an account not open.
+    const closing = old.close(purge).catch(async (error: unknown) => {
+      const folder = this.folders.get(uid)
+      if (!purge || !folder) throw error
+      await rm(folder, { recursive: true, force: true })
+    })
+    this.closing.set(uid, Promise.all([this.closing.get(uid), closing]).then(() => {}).catch(() => { this.closeFailed.add(uid) }))
   }
   // Release security pass 12-01 (C ⓒ): an account signed out, or forgotten after deletion, that was not open this run has no
   // session to purge its stores on close — its folder goes instead (drafts, the send queue, caches). After any close of it;
@@ -61,6 +70,6 @@ export class AccountRegistry {
   closeAll(): void { for (const uid of [...this.sessions.keys()]) this.close(uid) }
   async flush(): Promise<void> {
     await Promise.all(this.closing.values())
-    if (this.closeFailed) throw new Error(tr('계정의 전송 저장소를 정상적으로 닫지 못했습니다.'))
+    if (this.closeFailed.size) throw new Error(tr('계정의 전송 저장소를 정상적으로 닫지 못했습니다.'))
   }
 }

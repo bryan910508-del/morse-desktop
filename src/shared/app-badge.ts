@@ -98,3 +98,14 @@ export function appBadgePixels(scaleFactor: number): number {
   const wanted = 16 * (Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1)
   return [16, 20, 24, 32].find(size => size >= wanted - 0.5) ?? 32
 }
+
+// P2 gaps-30 ★3 (tdesktop window_main_menu.cpp:216-264 ToggleAccountsButton::computeUnreadBadge · :971-990
+// OtherAccountsUnreadStateCurrent): while the menu's account list is folded, its toggle carries the other accounts'
+// unread total — none while the list is open, or when every other account with unread is muted.
+export function otherAccountsMenuBadge(states: readonly { active: boolean; unread: number; unreadMuted?: boolean }[], shown: boolean): string | null {
+  if (shown) return null
+  const others = states.filter(state => !state.active && state.unread > 0)
+  const count = others.reduce((sum, state) => sum + state.unread, 0)
+  if (!count || others.every(state => state.unreadMuted)) return null
+  return count > 999 ? '999+' : String(count)
+}

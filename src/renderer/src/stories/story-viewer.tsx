@@ -1,3 +1,4 @@
+import { OwnWords } from '../../../shared/own-words'
 import { Link as LinkIcon } from 'lucide-react'
 import { firstStoryCaptionLink } from '../../../shared/story-caption-link'
 import { useEffect, useRef, useState } from 'react'
@@ -14,6 +15,7 @@ import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { waitFor } from '../app/contacts'
 import { useShortcut } from '../app/shortcuts'
+import { useLineBack } from '../app/line-back'
 import { Spinner } from '../ui/controls'
 import { UserAvatar } from '../ui/user-avatar'
 import { tr } from '../../../shared/i18n'
@@ -56,6 +58,8 @@ export function useStoryProgress(key: string | null, duration: number | null, st
   finish.current = done
   useEffect(() => { setProgress(0); elapsed.current = 0 }, [key])
   useEffect(() => {
+    // #619 S22: a story asked for again after an error starts its time anew.
+    if (duration === null) { elapsed.current = 0; setProgress(0) }
     if (duration === null || stopped || !timed) return
     let frame = 0, last = performance.now()
     const step = (now: number): void => {
@@ -70,18 +74,32 @@ export function useStoryProgress(key: string | null, duration: number | null, st
   return { progress, setProgress }
 }
 
+export function useStoryProblem(problem: string, paused: boolean, video: boolean, onDuration: (milliseconds: number | null) => void, onEnded: () => void): void {
+  const ended = useRef(onEnded); ended.current = onEnded
+  useEffect(() => { if (problem) onDuration(storyPhotoDuration) }, [problem])
+  useEffect(() => {
+    if (!problem || paused || !video) return
+    const timer = setTimeout(() => ended.current(), storyPhotoDuration)
+    return () => clearTimeout(timer)
+  }, [problem, paused, video])
+}
+export function StoryProblem({ text, onRetry }: { text: string; onRetry?: () => void }) {
+  return <div className="media-viewer-loading" role="alert"><p>{text}</p>{onRetry && <button type="button" className="button secondary" onClick={event => { event.stopPropagation(); onRetry() }}>{tr('다시 시도')}</button>}</div>
+}
+
 export function StoryMediaView({ kind, source, paused, muted, onDuration, onTime, onEnded, onShown }: {
   kind: StoryKind; source: StoryMediaSource; paused: boolean; muted: boolean
-  onDuration(milliseconds: number): void; onTime(fraction: number): void; onEnded(): void; onShown(): void
+  onDuration(milliseconds: number | null): void; onTime(fraction: number): void; onEnded(): void; onShown(): void
 }) {
   const [error, setError] = useState('')
+  const [round, setRound] = useState(0)
   const video = useRef<HTMLVideoElement | null>(null), audio = useRef<HTMLAudioElement | null>(null)
   const shown = useRef(false)
   useEffect(() => {
     if (kind === 'none') { setError(tr('이 스토리 형식은 데스크톱에서 표시할 수 없습니다.')); onDuration(storyPhotoDuration); return }
     void source.open().catch(reason => { setError(errorText(reason, tr('스토리를 열지 못했습니다.'))); onDuration(storyPhotoDuration) })
     return () => { video.current?.pause(); audio.current?.pause(); source.close() }
-  }, [source])
+  }, [source, round])
   const media = useDesktop(state => source.select(state), shallowEqual)
   useEffect(() => {
     for (const player of [video.current, audio.current]) {
@@ -91,7 +109,12 @@ export function StoryMediaView({ kind, source, paused, muted, onDuration, onTime
   }, [paused, media?.url, media?.audioUrl])
   const show = (): void => { if (!shown.current) { shown.current = true; onShown() } }
   const problem = error || (media?.status === 'error' ? media.message || tr('스토리를 불러오지 못했습니다.') : '')
-  if (problem) return <div className="media-viewer-loading" role="alert"><p>{problem}</p></div>
+  // #619 S22: a story that could not be read is asked for again when the line is back or it is pressed for, and else goes on to the next
+  // as a picture does (a video has no clock of its own then); it stood there with its words until the person moved on.
+  const again = (): void => { setError(''); onDuration(null); setRound(value => value + 1) }
+  useLineBack(Boolean(problem) && kind !== 'none', again)
+  useStoryProblem(problem, paused, kind === 'video', onDuration, onEnded)
+  if (problem) return <StoryProblem text={problem} onRetry={kind === 'none' ? undefined : again} />
   if (!media || media.status !== 'ready' || !media.url) {
     const percent = media?.total ? Math.round(100 * media.loaded / Math.max(1, media.total)) : null
     return <div className="media-viewer-loading" role="status"><Spinner size={30} />{percent !== null && <span>{percent}%</span>}</div>
@@ -122,7 +145,7 @@ interface PeerStories { uid: string; requestId: string; items: PeerStoryRow[]; s
 async function openPeer(accountUid: string, uid: string): Promise<PeerStories> {
   const requestId = crypto.randomUUID()
   const result = await window.morse.openPeerStories(accountUid, { id: requestId, ownerId: uid })
-  if (result.outcome !== 'ready') { void window.morse.closePeerStories(accountUid, requestId).catch(() => {}); throw new Error(result.message || tr('스토리를 불러오지 못했습니다.')) }
+  if (result.outcome !== 'ready') { void window.morse.closePeerStories(accountUid, requestId).catch(() => {}); throw new OwnWords(result.message || tr('스토리를 불러오지 못했습니다.')) }
   const mark = result.readUpTo
   const unread = mark ? result.rows.findIndex(row => row.createdAt > mark.createdAt || (row.createdAt === mark.createdAt && row.id > mark.storyId)) : 0
   return { uid, requestId, items: result.rows, start: unread < 0 ? 0 : unread }
@@ -303,13 +326,15 @@ function StoryViewer({ accountUid, peers, startIndex, close }: { accountUid: str
   async function react(choice: typeof storyReactions[number]): Promise<void> {
     if (!peer || !item || reacting) return
     setReacting(true)
-    // The reaction already chosen is taken back (stories.sendReaction with none).
-    const emoji = myReaction === choice ? null : choice
+    // The reaction already chosen is taken back (stories.sendReaction with none). P2 gaps-79 S4 (data_stories.cpp:1092-1104 setReactionId
+    // before the request; iOS StoryViewerView.swift:914-933): it shows at once, and a failure takes it back.
+    const emoji = myReaction === choice ? null : choice, before = myReaction
+    setMyReaction(emoji)
     try {
       const stored = await window.morse.setPeerStoryReaction(accountUid, { ...target(peer, item), emoji })
       setMyReaction(stored)
       if (stored) controller.toast(tr('{0} 반응을 보냈습니다.', [stored]))
-    } catch (reason) { controller.toast(errorText(reason, tr('반응을 보내지 못했습니다.')), 'error') }
+    } catch (reason) { setMyReaction(before); controller.toast(errorText(reason, tr('반응을 보내지 못했습니다.')), 'error') }
     finally { setReacting(false) }
   }
 

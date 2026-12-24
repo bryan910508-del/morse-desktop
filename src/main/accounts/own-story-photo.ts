@@ -13,7 +13,8 @@ import { storyMediaKey, type StoryMediaCache } from './story-media-cache'
 import { mediaCacheFor } from './media-cache'
 import { recordStoryStep } from '../platform/story-diagnostics'
 import { tr } from '../../shared/i18n'
-import { storyEnded, storyTimeLeft } from '../network/story-clock'
+import { idleTimeout, mediaIdleMs } from '../../shared/media-limits'
+import { storyEnded, storyMediaLife } from '../network/story-clock'
 // B408 S2: someone else's story is fetched only from the address its feed copy names; its document is never read.
 // `gone`: the server says the picture is not there (B423) — the story was deleted.
 export interface PeerStoryPhotoOptions { prefix: '__peer-story-photo' | '__peer-story-photo-audio-image'; cache?: StoryMediaCache; address(request: OwnStoryPhotoRequest): string | null; gone?(): void }
@@ -46,19 +47,21 @@ export class OwnStoryPhoto {
   dismiss(selectionId: string): void { if (this.value?.selectionId === selectionId) { this.clear(); this.publish() } }
   load(request: OwnStoryPhotoRequest): Promise<void> {
     if (this.closed || this.job) throw new Error(tr('진행 중인 사진 읽기를 마친 뒤 다시 선택해 주세요.'))
-    const source = this.source(request), lifetime = Math.min(60000, storyTimeLeft(source.expires))
+    const source = this.source(request), lifetime = storyMediaLife(source.expires)
     if (source.mediaType !== (request.presentation === 'video-poster' ? 'video' : 'image') || lifetime <= 0) throw new Error(tr('현재 만료되지 않은 사진 스토리를 선택해 주세요.'))
     this.clear()
     const media: Selection = { request: { ...request }, abort: new AbortController(), reader: new FirestoreReader(this.auth), token: randomUUID(), path: null, watched: false, bytes: null, mime: '', deadline: performance.now() + lifetime }
     this.selected = media; this.value = { ...request, status: 'loading', url: null, loaded: 0, total: null, message: tr('현재 스토리와 사진 권한을 확인하고 있습니다.') }
     this.timer = setTimeout(() => { if (this.selected === media) { this.clear(); this.publish() } }, lifetime)
-    const signal = AbortSignal.any([this.auth.signal, media.abort.signal, AbortSignal.timeout(45000)])
-    const task = this.shown(media, source) ? Promise.resolve() : this.download(media, signal).catch(error => {
+    // #630: given up when nothing of it came for 30 s, not 45 s after it began.
+    const idle = idleTimeout(mediaIdleMs, () => new Error('Story photo stopped coming'))
+    const signal = AbortSignal.any([this.auth.signal, media.abort.signal, idle.signal])
+    const task = this.shown(media, source) ? Promise.resolve() : this.download(media, signal, idle).catch(error => {
       recordStoryStep('photo-failed', error instanceof Error ? error.message : '')
       if (error instanceof MediaGone) this.options?.gone?.()
       if (this.selected !== media) return
       this.clear(); this.value = { ...request, status: 'error', url: null, loaded: 0, total: null, message: tr('사진의 현재 문서·권한·형식·크기를 확인하지 못했습니다. 스토리 목록을 다시 읽은 뒤 열어 주세요.') }
-    }).finally(() => { if (this.job === task) this.job = null; this.publish() })
+    }).finally(() => { idle.stop(); if (this.job === task) this.job = null; this.publish() })
     this.job = task; this.publish(); return task
   }
   private cacheKey(request: OwnStoryPhotoRequest, source: OwnStoryDetail): string {
@@ -108,14 +111,14 @@ export class OwnStoryPhoto {
       if (signal.aborted) cancel()
     })
   }
-  private async download(media: Selection, signal: AbortSignal): Promise<void> {
+  private async download(media: Selection, signal: AbortSignal, idle: ReturnType<typeof idleTimeout>): Promise<void> {
     // Telegram downloads what the peer's stories answer already named (stories.getPeerStories), without
     // reading that story again; a feed copy carries the same address. Only this account's own story is read.
     const named = this.options ? this.options.address(media.request) : null
     if (this.options && !named) throw new Error('Story photo address missing')
     if (named) { media.path = named; media.watched = true }
     const path = named ?? await this.observe(media, signal)
-    signal.throwIfAborted(); this.validate(media)
+    signal.throwIfAborted(); this.validate(media); idle.touch()
     // FileLoader::start() asks tryLoadLocal() first: a story this account already fetched is shown from
     // the account's own cache file, with no grant, no metadata read and no download. Telegram does the
     // same for every file it has, which is why a story it has seen opens at once.
@@ -125,7 +128,7 @@ export class OwnStoryPhoto {
       catch (error) { stored.fill(0); if (signal.aborted) throw error /* An unusable copy is fetched again. */ }
     }
     const downloaded = await downloadOwnStoryPhoto(this.auth, path, media.request.storyId, this.uid, signal, () => this.validate(media), 8 * 1024 * 1024, (loaded, total) => {
-      this.validate(media)
+      idle.touch(); this.validate(media)
       if (this.value?.selectionId === media.request.selectionId) { this.value.loaded = loaded; this.value.total = total; this.publish() }
     })
     try {

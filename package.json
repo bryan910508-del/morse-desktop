@@ -1,6 +1,6 @@
 {
   "name": "morse-messenger-desktop",
-  "version": "0.241.61",
+  "version": "0.241.63",
   "description": "Morse Messenger for macOS and Windows",
   "author": "Morse",
   "private": true,
@@ -10,7 +10,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "node scripts/compile-lzfse.cjs && node scripts/compile-firestore.cjs && node scripts/compile-translate.cjs && tsc --noEmit && node scripts/third-party-notices.cjs && electron-vite build",
+    "build": "node scripts/compile-lzfse.cjs && node scripts/compile-scroll.cjs && node scripts/compile-firestore.cjs && node scripts/compile-translate.cjs && tsc --noEmit && node scripts/third-party-notices.cjs && electron-vite build",
     "build:auth": "tsc --noEmit -p infrastructure/tsconfig.json && vite build --config infrastructure/proof.vite.config.ts && node infrastructure/hosting-assets.cjs",
     "test:unit": "node scripts/run-unit-tests.cjs",
     "build:mac": "npm run build && electron-builder --mac --dir --publish never",
@@ -120,6 +120,10 @@
         {
           "from": "resources/locales/ru.lproj",
           "to": "ru.lproj"
+        },
+        {
+          "from": "resources/locales/ja.lproj",
+          "to": "ja.lproj"
         }
       ],
       "entitlements": "resources/entitlements.mac.plist",

@@ -1,3 +1,4 @@
+import { OwnWords } from '../../../shared/own-words'
 import type { PostDraftVisibility } from '../../../shared/channel-post-drafts'
 import type { CommentReplyTarget } from '../../../shared/channel-comment-drafts'
 import { desktop } from './store'
@@ -10,7 +11,7 @@ import { tr } from '../../../shared/i18n'
 
 type CreationState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 interface CreationAction { id: string; state: CreationState; action: 'send' | 'check' | 'dismiss' }
-interface JournalSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; message: string; pending: { id: string; state: CreationState } | null; canCheck?: boolean; observation?: { message: string } | null }
+interface JournalSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; message: string; pending: { id: string; state: CreationState } | null; progress?: { loaded: number; total: number } | null; canCheck?: boolean; observation?: { message: string } | null }
 export interface Journal {
   current(): JournalSnapshot | null
   refresh(): Promise<void>
@@ -48,7 +49,7 @@ export async function runJournal(pipeline: Journal, messages: JournalMessages, i
   if (!initial || (initial.status === 'loading' && !initial.busy)) await pipeline.refresh().catch(() => {})
   let state = await waitFor(idle, 10000, messages.waiting)
   if (state.status === 'error') { await pipeline.refresh(); state = await waitFor(idle, 10000, messages.waiting) }
-  if (state.status !== 'ready') throw new Error(state.message || messages.waiting)
+  if (state.status !== 'ready') throw new OwnWords(state.message || messages.waiting)
   const previous = state.pending
   if (previous?.state === 'submitted') {
     const latest = (): { id: string; state: CreationState } | null => { const value = pipeline.current()?.pending; return value?.id === previous.id ? value : null }
@@ -83,23 +84,41 @@ export async function runJournal(pipeline: Journal, messages: JournalMessages, i
 // still on its way is never closed to make room for the next, and «on its way» is an answer, not a failure. Only one
 // goes at a time, as before; a second waits for the person to send it again once the first is done.
 interface QueuedMessages extends JournalMessages { busy: string; queued: string }
+// #658: posts whose sending was stopped here, so the box that waits for one says nothing and keeps its words and pictures.
+const stopped = new Map<string, Promise<boolean>>()
+function stopSending(id: string, dismiss: () => Promise<void>): Promise<boolean> {
+  const known = stopped.get(id)
+  if (known) return known
+  const task = trackWrite(dismiss()).then(() => { controller.toast(tr('보내기를 취소했습니다.')); return true }, reason => {
+    stopped.delete(id); controller.toast(errorText(reason, tr('기록을 닫지 못했습니다.')), 'error'); return false
+  })
+  stopped.set(id, task); return task
+}
+const cancelQuestion = (): Promise<boolean> => confirmBox({ title: tr('보내기 취소'), text: tr('보내는 중인 이전 항목을 취소할까요? 이미 서버에 반영되었을 수 있습니다.'), confirm: tr('보내기 취소'), danger: true })
+// The post whose photos and videos are going up now. ask: not from its own box, where everything stays.
+export async function cancelPost(accountUid: string, ask: boolean): Promise<void> {
+  const id = desktop.value?.postCreation?.progress ? desktop.value.postCreation.pending?.id : undefined
+  if (!id || (ask && !await cancelQuestion())) return
+  const now = desktop.value?.postCreation?.pending
+  if (now?.id === id && now.state === 'prepared') await stopSending(id, () => window.morse.postCreationAction(accountUid, { id, state: 'prepared', action: 'dismiss' }))
+}
 // Records the composer is waiting on; the watch below leaves them to it.
 const awaited = new Set<string>()
 async function runQueued(pipeline: Journal, messages: QueuedMessages, id: string = crypto.randomUUID()): Promise<'done' | 'queued'> {
   const idle = () => { const value = pipeline.current(); return value && value.status !== 'loading' && !value.busy ? value : null }
   const initial = pipeline.current()
   if (!initial || (initial.status === 'loading' && !initial.busy)) await pipeline.refresh().catch(() => {})
-  let state = await waitFor(idle, 10000, messages.waiting)
+  // #658: one whose photos and videos are going up is minutes from its end: it is said at once, not waited for.
+  let state = initial?.progress ? initial : await waitFor(idle, 10000, messages.waiting)
   if (state.status === 'error') { await pipeline.refresh(); state = await waitFor(idle, 10000, messages.waiting) }
-  if (state.status !== 'ready') throw new Error(state.message || messages.waiting)
+  if (state.status !== 'ready') throw new OwnWords(state.message || messages.waiting)
   const previous = state.pending
   if (previous && (previous.state === 'prepared' || previous.state === 'submitted')) {
     const cancel = async (): Promise<void> => {
-      if (!await confirmBox({ title: tr('보내기 취소'), text: tr('보내는 중인 이전 항목을 취소할까요? 이미 서버에 반영되었을 수 있습니다.'), confirm: tr('보내기 취소'), danger: true })) return
+      if (!await cancelQuestion()) return
       const current = pipeline.current()?.pending
       if (current?.id !== previous.id || (current.state !== 'prepared' && current.state !== 'submitted')) return
-      try { await trackWrite(pipeline.action({ id: current.id, state: current.state, action: 'dismiss' })); controller.toast(tr('보내기를 취소했습니다.')) }
-      catch (reason) { controller.toast(errorText(reason, tr('기록을 닫지 못했습니다.')), 'error') }
+      await stopSending(current.id, () => pipeline.action({ id: current.id, state: current.state, action: 'dismiss' }))
     }
     controller.toast(messages.busy, 'default', { label: tr('보내기 취소'), run: () => { void cancel() } })
     throw new SilentError()
@@ -120,6 +139,7 @@ async function runQueued(pipeline: Journal, messages: QueuedMessages, id: string
     }
     // The send returns when this attempt is over: on the server, refused, or waiting to go again by itself.
     await trackWrite(pipeline.action({ id, state: 'prepared', action: 'send' }))
+    if (await stopped.get(id)) throw new SilentError()
     const outcome = await waitFor(() => record()?.pending?.state ?? null, 5000).catch(() => null)
     if (outcome === 'confirmed' || outcome === 'rejected') await pipeline.action({ id, state: outcome, action: 'dismiss' }).catch(() => {})
     if (outcome === 'rejected') throw new Error(messages.rejected)
@@ -152,15 +172,35 @@ const commentMessages: QueuedMessages = {
   busy: tr('이전 댓글을 아직 보내고 있습니다. 보낸 뒤 다시 등록해 주세요.'),
   queued: tr('댓글을 보내는 중입니다. 연결되면 자동으로 등록합니다.')
 }
+// #742 · #743: a new note and an edited one, the same way.
+const noteMessages: QueuedMessages = {
+  waiting: tr('이전 노트 저장 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
+  denied: tr('지금은 노트를 저장할 수 없습니다. 연결을 확인해 주세요. 작성한 내용은 이 기기에 남아 있습니다.'),
+  rejected: tr('노트를 저장하지 못했습니다. 작성한 내용은 «새 노트»에 남아 있습니다.'),
+  busy: tr('이전 노트를 아직 저장하고 있습니다. 끝난 뒤 다시 저장해 주세요.'),
+  queued: tr('노트를 저장하는 중입니다. 연결되면 자동으로 저장합니다.')
+}
+const noteTextMessages: QueuedMessages = { ...noteMessages, rejected: tr('노트를 저장하지 못했습니다. 편집 내용은 이 기기에 남아 있습니다.') }
+// #743: the save of a note whose changes are let go, when it is on its way. false: the person kept it on, or it could not be stopped.
+export async function stopNoteSave(accountUid: string, noteId: string, ask: boolean): Promise<boolean> {
+  const going = () => { const value = desktop.value?.noteTextSave?.pending; return value?.noteId === noteId && (value.state === 'prepared' || value.state === 'submitted') ? value : null }
+  if (!going()) return true
+  if (ask && !await cancelQuestion()) return false
+  const now = going()
+  return !now || await stopSending(now.id, () => window.morse.noteTextSaveAction(accountUid, { id: now.id, state: now.state, action: 'dismiss' }))
+}
 desktop.subscribe(() => {
   const value = desktop.value
   settleInBackground(value?.postCreation?.pending, value?.postCreation?.busy ?? true, postMessages.rejected, (uid, action) => window.morse.postCreationAction(uid, action))
   settleInBackground(value?.commentCreation?.pending, value?.commentCreation?.busy ?? true, commentMessages.rejected, (uid, action) => window.morse.commentCreationAction(uid, action))
+  settleInBackground(value?.noteCreation?.pending, value?.noteCreation?.busy ?? true, noteMessages.rejected, (uid, action) => window.morse.noteCreationAction(uid, action))
+  settleInBackground(value?.noteTextSave?.pending, value?.noteTextSave?.busy ?? true, noteTextMessages.rejected, (uid, action) => window.morse.noteTextSaveAction(uid, action))
 })
 
 export const queuedPostText = postMessages.queued
 export const queuedCommentText = commentMessages.queued
-export function publishPost(accountUid: string, post: { channelId: string; text: string; visibility: PostDraftVisibility; draftRevision: string }, photos: Uint8Array[] = []): Promise<'done' | 'queued'> {
+export const queuedNoteText = noteMessages.queued
+export function publishPost(accountUid: string, post: { channelId: string; text: string; visibility: PostDraftVisibility; draftRevision: string }, photos: import('../../../shared/channel-post-photo').PostMediaInput[] = []): Promise<'done' | 'queued'> {
   return runQueued({
     current: () => desktop.value?.postCreation ?? null,
     refresh: () => window.morse.refreshPostCreation(accountUid),
@@ -177,4 +217,23 @@ export function publishComment(accountUid: string, comment: { channelId: string;
     action: action => window.morse.commentCreationAction(accountUid, action),
     prepare: id => window.morse.prepareCommentCreation(accountUid, { ...fields, id, ...(surface ? { surface } : {}), ...(parent ? { parent } : {}) })
   }, commentMessages)
+}
+
+export function createNote(accountUid: string, note: Omit<import('../../../shared/space-note-creation').NoteCreationPrepare, 'id'>, id: string): Promise<'done' | 'queued'> {
+  return runQueued({
+    current: () => desktop.value?.noteCreation ?? null,
+    refresh: () => window.morse.refreshNoteCreation(accountUid),
+    action: action => window.morse.noteCreationAction(accountUid, action),
+    prepare: requestId => window.morse.prepareNoteCreation(accountUid, { ...note, id: requestId })
+  }, noteMessages, id)
+}
+
+// prepare: takes the words as they are when the save starts.
+export function saveNoteText(accountUid: string, prepare: (id: string) => Promise<void>): Promise<'done' | 'queued'> {
+  return runQueued({
+    current: () => desktop.value?.noteTextSave ?? null,
+    refresh: () => window.morse.refreshNoteTextSave(accountUid),
+    action: action => window.morse.noteTextSaveAction(accountUid, action),
+    prepare
+  }, noteTextMessages)
 }

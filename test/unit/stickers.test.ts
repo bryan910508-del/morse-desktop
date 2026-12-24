@@ -57,8 +57,8 @@ test('a new sticker set, an added sticker and its hash index serialize the way i
   const method = (name: string) => service[Object.keys(service).find(key => key.toLowerCase() === name)!]!
   const trip = (name: string, request: unknown): any => method(name).requestDeserialize(method(name).requestSerialize(request))
   const database = firestoreDocuments.slice(0, -'/documents'.length), hash = 'a'.repeat(64)
-  const created = trip('commit', { database, writes: [stickerPackCreateWrite('SET1', 'me', '나', '내 팩')] }).writes[0]
-  assert.equal(created.update.fields.count.integerValue, '0')
+  const created = trip('commit', { database, writes: [stickerPackCreateWrite('SET1', 'me', '내 팩')] }).writes[0]
+  assert.equal(created.update.fields.count.integerValue, '0'); assert.equal(created.update.fields.ownerName, undefined, '#573: a pack does not name its maker')
   assert.deepEqual(created.update.fields.stickers.arrayValue.values ?? [], [])
   assert.equal(created.currentDocument.exists, false)
   const added = trip('commit', { database, writes: [stickerPackAddWrite('SET1', { id: hash, kind: 'png', path: `sticker_sets/SET1/${hash}.png`, emoji: '', bytes: 2048 })] }).writes[0]

@@ -13,7 +13,7 @@ test('CR-1 a picture theme gives the chat its colours and picture for the mode; 
   assert.deepEqual(chatThemeVariables('cloud', false), {
     '--theme-out': '#FFDFCB', '--theme-in': '#FFFCFA', '--theme-text': '#382A23', '--theme-weak': '#766358', '--theme-accent': '#DC4C15',
     '--theme-accent-text': '#C02F00', '--theme-on-accent': '#111214', '--theme-bar': 'rgba(255,246,241,.74)', '--theme-bar-text': '#382A23',
-    '--theme-chip': 'rgba(64,46,37,.6)', '--chat-image': 'url(/themes/cloud-light.webp)'
+    '--theme-chip': 'rgba(64,46,37,.68)' /* #263 12-07 15:3x: tokens.json chip .68 */, '--chat-image': 'url(/themes/cloud-light.webp)'
   })
   const dark = chatThemeVariables('cloud', true)!
   assert.equal(dark['--theme-in'], 'rgb(30 34 39 / 0.9)', 'the dark received bubble at the contract\'s 90 %')

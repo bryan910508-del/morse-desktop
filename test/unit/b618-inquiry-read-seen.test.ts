@@ -17,19 +17,21 @@ const doc = (id: string, at: number, sender = peer): FirestoreDocument => ({
 } as unknown as FirestoreDocument)
 const rows = [doc('a1', 1), doc('a2', 2), doc('mine', 3, me), doc('a3', 4), doc('a4', 5)]
 type View = { seenId: string | null; atBottom: boolean }
-const target = (inquiries as unknown as { inquiryReadTarget?: (rows: Iterable<FirestoreDocument>, uid: string, view: View | null, marked: string) => { id: string } | null }).inquiryReadTarget
+const target = (inquiries as unknown as { inquiryReadTarget?: (rows: Iterable<FirestoreDocument>, uid: string, view: View | null, marked: { at: number; id: string } | null) => { at: number; id: string } | null }).inquiryReadTarget
+// Self-review 18 F2: what is read here is a place (createdAt, id) — the one this rule gives for the row on screen.
+const place = (id: string) => target!(rows, me, { seenId: id, atBottom: false }, null)
 
 // Review 18:1x (가): this side's own messages are read to as well (Telegram Android's thread · monoforum read, ChatActivity
 // :16184-16186), so `mine` seen on screen is a target now and the newest at the end is whoever's.
 test('the room is read to the lowest message on screen, and to the newest only at its end', () => {
   assert.equal(typeof target, 'function', 'one rule picks what the room reads')
-  assert.equal(target!(rows, me, null, ''), null, 'nothing before the window says what it shows')
-  assert.deepEqual(target!(rows, me, { seenId: 'a2', atBottom: false }, ''), { id: 'a2' }, 'read further up: what is on screen, not a3 · a4')
-  assert.deepEqual(target!(rows, me, { seenId: 'a2', atBottom: true }, ''), { id: 'a4' }, 'at its end: the newest')
-  assert.equal(target!(rows, me, { seenId: 'a2', atBottom: false }, 'a3'), null, 'never back below what is read')
-  assert.equal(target!(rows, me, { seenId: 'a4', atBottom: true }, 'a4'), null, 'once')
-  assert.deepEqual(target!(rows, me, { seenId: 'mine', atBottom: false }, ''), { id: 'mine' }, 'this side\'s own on screen too (가)')
-  assert.equal(target!(rows, me, { seenId: 'gone', atBottom: false }, ''), null, 'only a message the room has')
+  assert.equal(target!(rows, me, null, null), null, 'nothing before the window says what it shows')
+  assert.equal(target!(rows, me, { seenId: 'a2', atBottom: false }, null)?.id, 'a2', 'read further up: what is on screen, not a3 · a4')
+  assert.equal(target!(rows, me, { seenId: 'a2', atBottom: true }, null)?.id, 'a4', 'at its end: the newest')
+  assert.equal(target!(rows, me, { seenId: 'a2', atBottom: false }, place('a3')), null, 'never back below what is read')
+  assert.equal(target!(rows, me, { seenId: 'a4', atBottom: true }, place('a4')), null, 'once')
+  assert.equal(target!(rows, me, { seenId: 'mine', atBottom: false }, null)?.id, 'mine', 'this side\'s own on screen too (가)')
+  assert.equal(target!(rows, me, { seenId: 'gone', atBottom: false }, null), null, 'only a message the room has')
 })
 
 test('the room reads by that rule on every snapshot and focus, with the view its window last gave', () => {

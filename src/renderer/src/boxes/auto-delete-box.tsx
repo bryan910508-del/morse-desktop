@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, Timer, TimerOff } from 'lucide-react'
 import type { DialogSummary } from '../../../shared/model'
 import { autoDeleteOptions } from '../../../shared/chat-auto-delete'
-import { loadAutoDeleteDefault, setAutoDeleteDefault, useAutoDeleteDefault } from '../app/auto-delete-default'
+import { autoDeleteDefault } from '../app/account-settings'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
@@ -56,12 +56,12 @@ function InquiryAutoDeleteBox({ accountUid, request, initial, close }: {
 
 // AutoDeleteSettingsView: the account's default for new chats, shared by its devices.
 function AutoDeleteDefaultsBox({ accountUid, close }: { accountUid: string; close(): void }) {
-  const seconds = useAutoDeleteDefault(accountUid)
-  useEffect(() => { void loadAutoDeleteDefault(accountUid).catch(() => {}) }, [accountUid])
+  const seconds = autoDeleteDefault.use(accountUid)
+  useEffect(() => { void autoDeleteDefault.load(accountUid) }, [accountUid])
   if (seconds === null) return null
   return <Box title={tr('자동 삭제 메시지')} width={400} onClose={close} className="auto-delete-box" buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
     <div className="section-label">{tr('새 채팅 기본값')}</div>
-    <DurationList value={seconds} onChange={value => { void setAutoDeleteDefault(accountUid, value) }} />
+    <DurationList value={seconds} onChange={value => { void autoDeleteDefault.pick(accountUid, value) }} />
     <p className="box-note">{tr('이 설정은 새로 만드는 채팅에만 적용돼요. 이 계정의 다른 기기에도 함께 적용돼요.')}</p>
   </Box>
 }

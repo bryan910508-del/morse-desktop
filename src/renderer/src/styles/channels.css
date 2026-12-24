@@ -4,9 +4,19 @@
 .channel-page { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 28px }
 
 /* profileHeader: the cover, the channel picture over it, and what the channel says about itself. */
-.channel-profile-cover { position: relative; display: grid; place-items: center; height: 168px; overflow: hidden; background: linear-gradient(180deg, var(--card-pressed), var(--card)) }
-.channel-profile-cover img { width: 100%; height: 100%; object-fit: cover; display: block }
-.channel-profile-cover span { font-size: 72px; font-weight: 700; color: var(--text-weak); opacity: .3 }
+/* #637 (the user's pick, 12-24): the whole picture over a blurred copy of itself. 340 px tall in a wide window; as it narrows it grows until, at the
+   smallest one (380 px, window-state.ts), the picture fills the width at its own shape — 672.6 − .52 × width meets 1.25 × width there and 340 at 640. */
+.channel-profile { container-type: inline-size }
+.channel-cover { --full: calc(100cqw / var(--cover-ratio, .8)); position: relative; display: grid; place-items: center; overflow: hidden; isolation: isolate; background: linear-gradient(180deg, var(--card-pressed), var(--card)) }
+.channel-cover.none { height: 168px }
+.channel-cover.profile { height: clamp(min(340px, var(--full)), 672.6px - 52cqw, var(--full)) }
+.channel-cover.info, .channel-cover.preview { height: 225px }
+.channel-cover.preview { border-radius: 10px }
+.channel-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+/* Only the picture's colours, each at its own height: wide and dark enough that a cover's white letters are no patches of light beside it. The blur
+   reaches twice its radius, so the copy stands that far out of the place on every side and its faded edge is never seen. */
+.channel-cover img.behind { inset: -160px; width: calc(100% + 320px); height: calc(100% + 320px); object-fit: fill; filter: blur(80px) brightness(.45) saturate(1.3) }
+.channel-cover span { font-size: 72px; font-weight: 700; color: var(--text-weak); opacity: .3 }
 .channel-profile-main { display: flex; align-items: flex-start; gap: 20px; margin-top: -34px; padding: 0 24px 16px }
 .channel-profile-main > .avatar { flex: none; border: 4px solid var(--window-bg); box-shadow: 0 2px 10px rgb(0 0 0 / .25) }
 .channel-profile-text { flex: 1; min-width: 0; display: grid; gap: 6px; padding-top: 42px }
@@ -15,6 +25,13 @@
 .channel-profile-counts { display: flex; gap: 20px; margin: 0; font-size: var(--t-caption); color: var(--text-weak) }
 .channel-profile-counts strong { color: var(--text); font-weight: 600 }
 .channel-profile-about { margin: 2px 0 0; font-size: var(--t-body); line-height: 1.45; color: var(--text-medium); white-space: pre-wrap; word-break: break-word }
+/* #685: three lines, and «더 보기» at the end of the third: two floats at the right, the first as tall as the two lines above it.
+   No wider than its longest line, so that the button stands by the words and not across a wide window. */
+.channel-profile-about.cut { justify-self: start; max-width: 100%; display: -webkit-box; overflow: hidden; -webkit-line-clamp: 3; -webkit-box-orient: vertical }
+.channel-profile-about.cut::before { content: ''; float: right; width: 0; height: 2lh }
+.channel-about-more { display: none; padding: 0; font: inherit; color: var(--accent); user-select: none }
+.cut > .channel-about-more { display: block; float: right; clear: right; margin-left: 10px }
+.channel-about-more:hover { text-decoration: underline }
 .channel-profile-tags { margin: 0; font-size: var(--t-caption); color: var(--accent) }
 .channel-profile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px }
 .channel-profile-actions .button { display: inline-flex; align-items: center; gap: 6px }
@@ -77,7 +94,6 @@
 /* floatingComposeButton: the author writes from here; there is no message field under a channel. */
 .channel-compose-fab { position: absolute; right: 24px; bottom: 24px; z-index: 2; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: #fff; box-shadow: 0 4px 14px rgb(0 0 0 / .35) }
 .channel-compose-fab:hover { filter: brightness(1.08) }
-.channel-compose-box .compose { padding: 0; border: 0; background: none }
 
 /* GridPostFullScreenWrapper: a pressed picture opens its whole post, the others one press away. */
 .channel-viewer { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 40px 72px; background: rgb(0 0 0 / .72); animation: morse-fade-in .15s ease-out }
@@ -89,11 +105,10 @@
 .channel-viewer-nav.next { right: 16px }
 .channel-viewer-close:hover, .channel-viewer-nav:hover { background: rgb(255 255 255 / .24) }
 
-.channel-compose-visibility { color: var(--icon-muted) }
-.channel-compose-visibility.subscribers { color: var(--accent) }
-
 /* Replies section in the third column. */
 .channel-comments-panel .compose { flex: none }
+/* #81 ⓔ: the comment field's emoji panel fits the narrow comment column and the public preview, as the inquiry room's does. */
+.comment-compose .entity-panel { left: 8px; right: 8px; width: auto; max-width: 360px }
 .channel-comments-post { flex: none; display: -webkit-box; margin: 0; padding: 10px 16px; overflow: hidden; border-bottom: 1px solid var(--divider); font-size: var(--t-caption); line-height: 1.45; color: var(--text-medium); white-space: pre-wrap; -webkit-line-clamp: 3; -webkit-box-orient: vertical }
 .channel-comments-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 }
 .channel-comments-waiting { margin: 0; padding: 4px 16px 8px; color: var(--text-weak); font-size: var(--t-caption); text-align: center }
@@ -151,22 +166,74 @@
 .channel-pin-status span { flex: 1; min-width: 0 }
 
 /* Public channel preview: cover, share actions, shared post notice and comments. */
-.channel-preview-cover { overflow: hidden; aspect-ratio: 8 / 3; border-radius: 10px; background: var(--card-pressed) }
-.channel-preview-cover img { display: block; width: 100%; height: 100%; object-fit: cover }
 .channel-preview-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px }
 .channel-preview-linked { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 8px; background: var(--card-pressed); font-size: var(--t-caption) }
 .channel-preview-comments { display: flex; flex-direction: column; min-height: 360px; max-height: 60vh }
 .channel-preview-comments .channel-comments-list { flex: 1; min-height: 0; overflow: auto }
 
-/* Channel cover above the info panel header. */
-.channel-info-cover { overflow: hidden; aspect-ratio: 8 / 3; background: var(--card-pressed) }
-.channel-info-cover img { display: block; width: 100%; height: 100%; object-fit: cover }
-
-/* Channel post photos in the composer (ChannelService.createPost, up to 10). */
-.channel-compose-photos { display: flex; gap: 6px; padding: 8px 12px 0; overflow-x: auto }
-.channel-compose-photo { position: relative; flex: none; width: 64px; height: 64px; border-radius: 8px; overflow: hidden; background: var(--card-pressed) }
-.channel-compose-photo img { width: 100%; height: 100%; object-fit: cover }
-.channel-compose-photo .icon-button { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; min-width: 0; padding: 0; border-radius: 11px; background: rgba(0, 0, 0, .55); color: #fff }
+/* #609 (가): the post box. Its pictures take the box's width in their own shape (--ratio) and give way first when the window is low — down to
+   where an album's buttons still fit, then they scroll — so the words, who can see it and the buttons are always there. */
+.post-box-area { display: contents }
+.post-box .box-title h2 { display: flex; align-items: baseline; min-width: 0; overflow: hidden }
+.post-box .box-title-count { flex: none }
+.post-box .box-content { display: flex; flex-direction: column; gap: 12px; container-type: inline-size }
+.post-box .box-content > * + * { margin-top: 0 }
+.post-box.dropping { outline: 2px solid var(--accent); outline-offset: -2px }
+.post-box-media { flex: 0 1 calc(100cqw / var(--ratio)); min-height: 120px; overflow: hidden auto; container-type: size; border-radius: 10px }
+.post-box-media.one { flex-basis: min(100cqw, calc(100cqw / var(--ratio))); min-height: min(120px, calc(100cqw / var(--ratio))) }
+.post-box-mosaic { --least: min(100cqw, 300px); position: relative; width: max(var(--least), min(100cqw, calc(100cqh * var(--ratio)))); aspect-ratio: var(--ratio); margin: 0 auto; overflow: hidden; border-radius: 10px }
+.post-box-media.one .post-box-mosaic { --least: 0px }
+.post-box-tile { position: absolute; overflow: hidden; background: var(--card-pressed) }
+.post-box-tile img { display: block; width: 100%; height: 100%; object-fit: cover }
+.post-box-media.one img { object-fit: contain }
+.channel-compose-photo-open { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: pointer }
+.channel-compose-photo-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.post-box-tools { position: absolute; top: 8px; right: 8px; display: flex; overflow: hidden; border-radius: 8px; background: rgb(0 0 0 / .5); color: #fff }
+.post-box-tools button { display: grid; place-items: center; width: 30px; height: 28px; padding: 0; border: 0; background: none; color: inherit; cursor: pointer }
+.post-box-tools button:hover:not(:disabled) { background: rgb(255 255 255 / .18) }
+.post-box-tools button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; border-radius: 8px }
+.post-box-uncut { flex: none; display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: var(--t-caption); text-align: left; cursor: pointer }
+.post-box-words { position: relative; flex: none }
+.post-box-words .icon-button { position: absolute; top: 5px; right: 6px }
+.post-box-field {
+  display: block; box-sizing: border-box; width: 100%; min-height: 66px; padding: 10px 42px 10px 12px; overflow-y: auto; resize: none;
+  border: 1px solid var(--composer-border); border-radius: 10px; background: none; color: var(--text); font-family: inherit; font-size: var(--t-body); line-height: 1.45
+}
+.post-box-field::placeholder { color: var(--text-weak) }
+.post-box-field:focus { border-color: var(--accent-border) }
+.post-box-audience { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--t-caption); color: var(--text-weak) }
+.post-box-who { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 0; border-radius: 8px; background: var(--sheet); color: var(--text); font: inherit; cursor: pointer }
+:root:not([data-theme=light]) .post-box-who { background: var(--card-pressed) }
+.post-box-who:hover:not(:disabled) { background: var(--divider-strong) }
+.post-box-emoji { position: fixed; z-index: 1 }
+.post-box-emoji .entity-panel { position: static; width: 100%; height: 100% }
+/* #544 (iOS d897e2e69 · 624a2523f, after Instagram's new post): the picked media large, one page each, fitted and never
+   cut, the ✕ on the picture's own corner; ‹ › and dots; the strip with the shown one outlined, «+», and «다음» in the
+   send colour. Dark, as iOS's step is. */
+.post-media-step { display: flex; flex-direction: column; width: min(760px, 100%); height: min(880px, 100%); overflow: hidden; border-radius: 14px; background: #0b0b0c; color: #fff; box-shadow: 0 12px 40px rgb(0 0 0 / .4) }
+.post-media-top { flex: none; display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; height: 56px; padding: 0 8px }
+.post-media-top h2 { margin: 0; font-size: 16px; font-weight: 600; text-align: center }
+.post-media-top .icon-button { color: #fff }
+.post-media-stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; padding: 4px 56px }
+/* The picture is sized by the stage's own box (a size container): fitted whole, its box as small as it, the ✕ on it. */
+.post-media-fit { width: 100%; height: 100%; min-height: 0; container-type: size; display: grid; place-items: center }
+.post-media-page { position: relative; display: block; line-height: 0 }
+.post-media-page img { display: block; max-width: 100cqw; max-height: 100cqh; object-fit: contain; user-select: none }
+.post-media-remove { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: rgb(0 0 0 / .55); color: #fff; cursor: pointer }
+.post-media-arrow { position: absolute; top: 50%; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: rgb(255 255 255 / .12); color: #fff; transform: translateY(-50%); cursor: pointer }
+.post-media-arrow.previous { left: 8px }
+.post-media-arrow.next { right: 8px }
+.post-media-dots { flex: none; display: flex; justify-content: center; gap: 6px; padding: 10px 0 2px }
+.post-media-dot { width: 6px; height: 6px; border-radius: 50%; background: rgb(255 255 255 / .35) }
+.post-media-dot.current { background: #fff }
+.post-media-bottom { flex: none; display: flex; align-items: center; gap: 12px; padding: 12px 16px 16px }
+.post-media-strip { flex: 1; min-width: 0; display: flex; gap: 8px; padding: 2px; overflow-x: auto }
+.post-media-thumb, .post-media-add { flex: none; width: 56px; height: 56px; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: rgb(255 255 255 / .1); color: #fff; cursor: pointer }
+.post-media-thumb img { display: block; width: 100%; height: 100%; object-fit: cover }
+.post-media-thumb.current { outline: 2px solid #fff; outline-offset: -2px }
+.post-media-add { display: grid; place-items: center }
+.post-media-add:disabled { opacity: .4; cursor: default }
+.post-media-next { flex: none; height: 40px; padding: 0 20px; border: 0; border-radius: 20px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer }
 
 /* Channel 1:1 inquiries (ChannelInquiryService). */
 .inquiry-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 }
@@ -223,10 +290,12 @@
 .channel-home-strip-item:hover .avatar { filter: brightness(.94) }
 /* ChannelFeedTimelinePostCard + ChannelPostEngagementBar */
 .channel-home-post { display: grid; border-top: .5px solid var(--divider) }
-.channel-home-post-header { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 12px 16px 10px; text-align: left; color: var(--text) }
+.channel-home-post-top { display: flex; align-items: center; min-width: 0; padding-right: 8px }
+.channel-home-post-header { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 12px 16px 10px; text-align: left; color: var(--text) }
 .channel-home-post-name { min-width: 0; font-size: var(--t-body); font-weight: 600 }
 .channel-home-post-time { flex: none; font-size: var(--t-caption); color: var(--text-weak) }
-.channel-home-post-body { display: grid; gap: 12px; text-align: left; color: var(--text) }
+.channel-home-post-body { display: grid; text-align: left; color: var(--text) }
+.channel-home-post-body.under { padding-top: 12px }
 .channel-home-post-image { position: relative; display: block; width: 100%; max-height: 520px; overflow: hidden; background: var(--card-pressed) }
 .channel-home-post-image img { display: block; width: 100%; height: 100%; object-fit: cover }
 .channel-home-post-image.placeholder { display: grid; place-items: center; aspect-ratio: 1 }
@@ -239,6 +308,19 @@
 .channel-home-post-image img.blurred, .channel-post-picture img.blurred { filter: blur(12px); transform: scale(1.08) }
 .channel-home-post-video { position: absolute; left: 50%; top: 50%; display: grid; place-items: center; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; background: rgb(0 0 0 / .45); color: #fff }
 .channel-home-post-count { position: absolute; top: 10px; right: 10px; padding: 2px 8px; border-radius: 10px; background: rgb(0 0 0 / .5); color: #fff; font-size: var(--t-caption2); font-weight: 600 }
+/* #557: a post's pictures turned in its card — the frame is the first one's, a picture of another shape whole on black. */
+.channel-home-pages { display: grid; min-width: 0 }
+.channel-home-page { position: absolute; inset: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; color: var(--text-weak) }
+.channel-home-page img, .channel-home-page .channel-home-post-video { grid-area: 1 / 1 }
+.channel-home-post-image img.whole { object-fit: contain; background: #000 }
+.channel-home-page-arrow { position: absolute; top: 50%; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: rgb(0 0 0 / .5); color: #fff; opacity: 0; transform: translateY(-50%); transition: opacity .12s }
+.channel-home-page-arrow.previous { left: 8px }
+.channel-home-page-arrow.next { right: 8px }
+.channel-home-pages-frame:hover .channel-home-page-arrow, .channel-home-pages-frame:focus-within .channel-home-page-arrow { opacity: 1 }
+.channel-home-page-arrow:hover { background: rgb(0 0 0 / .7) }
+.channel-home-page-dots { display: flex; justify-content: center; gap: 6px; padding: 10px 16px }
+.channel-home-page-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-disabled); opacity: .5 }
+.channel-home-page-dot.current { background: var(--accent); opacity: 1 }
 .channel-home-post-media { display: inline-flex; align-items: center; gap: 6px; width: max-content; margin: 0 16px; padding: 6px 12px; border-radius: var(--r-control); background: var(--sheet); color: var(--accent); font-size: var(--t-caption); font-weight: 600 }
 .channel-home-post-text { display: -webkit-box; margin: 0 16px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; font-size: var(--t-body); line-height: 1.45; white-space: pre-wrap; word-break: break-word }
 .channel-home-post-footer { display: flex; gap: 18px; padding: 12px 16px 14px }
@@ -289,3 +371,20 @@
 /* B372: the list and its «최근 메시지로 이동» button, as a chat's (.history-down). */
 .inquiry-list-area { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column }
 .inquiry-inner { display: flex; flex-direction: column }
+
+/* #545: a video in the composer and the «새 게시물» step — its picture once made, a dark box and a ring until then. */
+.channel-compose-photo-open, .post-media-thumb, .post-media-page { position: relative; }
+.channel-compose-making, .post-media-thumb .post-media-making { display: block; width: 100%; height: 100%; background: rgb(20 21 23); }
+.post-media-page .post-media-making { display: block; width: min(100cqw, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; background: rgb(20 21 23); border-radius: inherit; }
+.post-video-mark { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
+  background: rgb(0 0 0 / .45); color: #fff; pointer-events: none; }
+.post-video-mark.large { width: 56px; height: 56px; }
+/* S4: the minute of a long video, chosen under its page. */
+.post-video-window { display: grid; gap: 8px; padding: 0 24px 4px; color: #fff; }
+.post-video-window-track { position: relative; height: 28px; border-radius: 6px; background: rgb(255 255 255 / .14); }
+.post-video-window-span { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border: 3px solid var(--accent); border-radius: 6px; background: rgb(255 255 255 / .12); cursor: grab; touch-action: none; }
+.post-video-window-span:active { cursor: grabbing; }
+.post-video-window-span:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.post-video-window-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--t-caption, 13px); }
+.post-video-window-row b { font-variant-numeric: tabular-nums; }
+.post-video-window-use { flex: none; padding: 6px 14px; border: 0; border-radius: 16px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }

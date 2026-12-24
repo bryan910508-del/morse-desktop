@@ -1,16 +1,17 @@
 import { createHash, randomInt } from 'node:crypto'
 import type { StickerPack, StickerPackItem, StickerPackSnapshot } from '../../shared/sticker-packs'
 import { maxStickerBytes, stickerContentType, stickerKind } from '../../shared/stickers'
-import { maxStickerPackItems, maxStickerPackTitle } from '../../shared/sticker-packs'
+import { maxStickerPackItems, maxStickerPackTitle, stickerStillPath, validStickerStill } from '../../shared/sticker-packs'
 import { deleteStorageObject, uploadStorageObject } from '../network/storage-object'
-import { ownedStickerPacksQuery, stickerIndexCreateWrite, stickerIndexDeleteWrite, stickerPackAddWrite, stickerPackCreateWrite, stickerPackDeleteWrite, stickerPackRemoveWrite } from '../network/sticker-pack-write'
+import { ownedStickerPacksQuery, stickerIndexCreateWrite, stickerIndexDeleteWrite, stickerPackAddWrite, stickerPackCreateWrite, stickerPackDeleteWrite, stickerPackRemoveWrite, stickerStillMarkWrite } from '../network/sticker-pack-write'
 import { documents, stringField } from '../network/firestore-values'
 import type { FirestoreReader, ReadCredentials } from '../network/firestore-rpc'
 import { installedStickerPackIds, readStickerPack, resolveStickerPack, stickerPackFromDocument } from '../network/sticker-pack-read'
 import { identifier } from '../../shared/validation'
-import { downloadStickerPackItem } from '../network/sticker-pack-media'
+import { downloadStickerPackItem, downloadStickerPackThumb } from '../network/sticker-pack-media'
 import { rangeResponse } from '../media/range-response'
 import { tr } from '../../shared/i18n'
+import { StickerFileFailure, stickerWords } from '../network/sticker-files'
 
 // Telegram StickerPackScreen for this account, as iOS MorseStickerPackSheet / MorseStickerSetStore: the set a
 // tapped sticker belongs to (found by the SHA-256 of its bytes), the sets this account installed, and their
@@ -22,12 +23,16 @@ export class StickerPacks {
   private installedLoad: Promise<void> | null = null
   private readonly cache = new Map<string, { bytes: Buffer; item: StickerPackItem }>()
   private cacheBytes = 0
+  // #369: small thumbnails (≤ 32 KB each) by sticker id, the oldest let go past 4 MB; one read at a time per sticker.
+  private readonly thumbs = new Map<string, Buffer>()
+  private thumbBytes = 0
+  private readonly thumbReads = new Map<string, Promise<Buffer>>()
   private closed = false
 
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly reader: () => FirestoreReader | null,
     private readonly changed: () => void, private readonly stickerBytes: (chatId: string, messageId: string, version: string, signal: AbortSignal) => Promise<Buffer>) {}
 
-  private validate(): void { if (this.closed || this.auth.signal.aborted) throw new Error('Sticker pack account changed') }
+  private validate(): void { if (this.closed || this.auth.signal.aborted) throw new StickerFileFailure('Sticker pack account changed') }
   private currentReader(): FirestoreReader {
     const reader = this.reader()
     if (!reader) throw new Error(tr('계정 연결을 확인해 주세요.'))
@@ -57,6 +62,12 @@ export class StickerPacks {
     return this.installed
   }
 
+  // Review 11-23 11:24: the pack the sheet shows now, for its link (as a channel's link is of the channel listed).
+  shownPack(setId: string): StickerPack {
+    const pack = this.value?.status === 'ready' ? this.value.pack : null
+    if (!pack || pack.id !== setId) throw new Error(tr('스티커팩을 다시 열어 주세요.'))
+    return pack
+  }
   packNamed(setId: string): StickerPack | null {
     if (this.value?.pack?.id === setId) return this.value.pack
     return this.installed?.find(pack => pack.id === setId) ?? null
@@ -68,7 +79,7 @@ export class StickerPacks {
   async open(chatId: string, messageId: string, version: string, known?: { id: string; setId?: string }): Promise<void> {
     this.opening?.abort(); const abort = new AbortController(); this.opening = abort
     const signal = AbortSignal.any([abort.signal, this.auth.signal, AbortSignal.timeout(60000)])
-    this.value = { status: 'loading', chatId, pack: null, highlighted: null, installed: false, busy: false, message: '' }
+    this.value = { status: 'loading', pack: null, highlighted: null, installed: false, busy: false, message: '' }
     this.changed()
     try {
       const check = (): void => { this.validate(); signal.throwIfAborted() }
@@ -84,11 +95,11 @@ export class StickerPacks {
       if (this.opening !== abort) return
       if (resolved && bytes) this.remember(resolved.item, bytes)
       this.value = resolved
-        ? { status: 'ready', chatId, pack: resolved.pack, highlighted: resolved.item.id, installed: this.isInstalled(resolved.pack.id), busy: false, message: '' }
-        : { status: 'none', chatId, pack: null, highlighted: null, installed: false, busy: false, message: tr('이 스티커는 스티커팩에 속해 있지 않아요.') }
+        ? { status: 'ready', pack: resolved.pack, highlighted: resolved.item.id, installed: this.isInstalled(resolved.pack.id), busy: false, message: '' }
+        : { status: 'none', pack: null, highlighted: null, installed: false, busy: false, message: tr('이 스티커는 스티커팩에 속해 있지 않아요.') }
     } catch {
       if (this.opening !== abort || this.closed) return
-      this.value = { status: 'error', chatId, pack: null, highlighted: null, installed: false, busy: false, message: tr('스티커팩을 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.') }
+      this.value = { status: 'error', pack: null, highlighted: null, installed: false, busy: false, message: tr('스티커팩을 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.') }
     } finally { if (this.opening === abort) this.opening = null; if (!this.closed) this.changed() }
   }
   closeSheet(): void { this.opening?.abort(); this.opening = null; this.value = null; if (!this.closed) this.changed() }
@@ -125,14 +136,14 @@ export class StickerPacks {
     return rows.flatMap(doc => { try { const pack = stickerPackFromDocument(doc); return pack && pack.ownerUid === this.uid ? [pack] : [] } catch { return [] } })
   }
   // createSet: a new empty set this account owns, installed at once as Telegram installs a set it just created.
-  async createPack(rawTitle: string, ownerName: string): Promise<StickerPack> {
+  async createPack(rawTitle: string): Promise<StickerPack> {
     const title = rawTitle.trim().slice(0, maxStickerPackTitle)
     if (!title) throw new Error(tr('스티커팩 이름을 입력해 주세요.'))
     const reader = this.currentReader()
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
     const setId = Array.from({ length: 20 }, () => alphabet[randomInt(alphabet.length)]).join('')
-    const pack: StickerPack = { id: setId, ownerUid: this.uid, ownerName: ownerName.trim().slice(0, 50), title, items: [] }
-    await reader.commitStickerPackWrites([stickerPackCreateWrite(setId, this.uid, pack.ownerName, title)], this.auth.signal)
+    const pack: StickerPack = { id: setId, ownerUid: this.uid, title, items: [] }
+    await reader.commitStickerPackWrites([stickerPackCreateWrite(setId, this.uid, title)], this.auth.signal)
     this.validate()
     await reader.installStickerPack(this.uid, pack, this.auth.signal, () => this.validate()).catch(() => {})
     this.installed = [pack, ...(this.installed ?? []).filter(known => known.id !== setId)]
@@ -141,7 +152,8 @@ export class StickerPacks {
   }
   // addSticker: the file under sticker_sets/{setId}/{sha256}.{kind} with ownerUid/setId metadata, then the set's list
   // and count, then the hash index a receiver resolves the set from. Bytes the set already holds change nothing.
-  async addToPack(setId: string, raw: Uint8Array): Promise<StickerPack> {
+  // #369 §6: an mp4's first frame (`still`) goes up before it, so the server finds it when the list changes; without one the sticker goes in all the same.
+  async addToPack(setId: string, raw: Uint8Array, still?: Uint8Array): Promise<StickerPack> {
     const kind = stickerKind(raw)
     if (!kind) throw new Error(tr('PNG, GIF 또는 MP4 스티커만 추가할 수 있습니다.'))
     if (raw.byteLength > maxStickerBytes) throw new Error(tr('10MB 이하 파일을 선택해 주세요.'))
@@ -153,6 +165,7 @@ export class StickerPacks {
     if (held) { this.remember(held, Buffer.from(raw)); return pack }
     if (pack.items.length >= maxStickerPackItems) throw new Error(tr('스티커팩에는 스티커를 {0}개까지 넣을 수 있습니다.', [maxStickerPackItems]))
     const item: StickerPackItem = { id: hash, kind, path: `sticker_sets/${pack.id}/${hash}.${kind}`, emoji: '', bytes: raw.byteLength }
+    if (kind === 'mp4' && still && validStickerStill(still)) { await this.uploadStill(pack.id, hash, still).catch(() => {}); this.validate() }
     await uploadStorageObject(this.auth, item.path, raw, stickerContentType[kind], { ownerUid: this.uid, setId: pack.id }, AbortSignal.any([this.auth.signal, AbortSignal.timeout(300000)]))
     this.validate()
     await reader.commitStickerPackWrites([stickerPackAddWrite(pack.id, item)], this.auth.signal)
@@ -164,22 +177,37 @@ export class StickerPacks {
     return next
   }
 
+  private uploadStill(setId: string, itemId: string, still: Uint8Array): Promise<void> {
+    return uploadStorageObject(this.auth, stickerStillPath(setId, itemId), still, 'image/png', { ownerUid: this.uid, setId }, AbortSignal.any([this.auth.signal, AbortSignal.timeout(60000)]))
+  }
+  // §6-2 2: an older mp4 of a set this account made — its first frame, then the mark the server looks for. Each once while the app runs.
+  private readonly stillsSent = new Set<string>()
+  async addStill(setId: string, itemId: string, still: Uint8Array): Promise<void> {
+    const pack = this.packNamed(setId), key = `${setId}/${itemId}`
+    if (!pack || pack.ownerUid !== this.uid || !pack.items.find(item => item.id === itemId)?.needsStill || !validStickerStill(still) || this.stillsSent.has(key)) return
+    this.stillsSent.add(key)
+    await this.uploadStill(setId, itemId, still)
+    this.validate()
+    await this.currentReader().commitStickerPackWrites([stickerStillMarkWrite(setId, itemId)], this.auth.signal)
+  }
+
   // A set from the sticker panel (tdesktop's «View pack», stickers_list_widget.cpp:2684-2688): the sheet for an
   // installed or own set, read again so its list is current.
-  async openPack(setId: string, chatId: string | null): Promise<void> {
+  // Review 13:2x: the sheet holds where it sends (renderer sticker-sheet-target.ts); this state names no chat.
+  async openPack(setId: string): Promise<void> {
     this.opening?.abort(); const abort = new AbortController(); this.opening = abort
     const signal = AbortSignal.any([abort.signal, this.auth.signal, AbortSignal.timeout(60000)])
-    this.value = { status: 'loading', chatId, pack: null, highlighted: null, installed: false, busy: false, message: '' }
+    this.value = { status: 'loading', pack: null, highlighted: null, installed: false, busy: false, message: '' }
     this.changed()
     try {
       const pack = await readStickerPack(this.currentReader(), setId, signal, () => { this.validate(); signal.throwIfAborted() })
       if (this.opening !== abort) return
       this.value = pack
-        ? { status: 'ready', chatId, pack, highlighted: null, installed: this.isInstalled(pack.id), busy: false, message: '' }
-        : { status: 'none', chatId, pack: null, highlighted: null, installed: false, busy: false, message: tr('스티커팩을 찾을 수 없어요.') }
+        ? { status: 'ready', pack, highlighted: null, installed: this.isInstalled(pack.id), busy: false, message: '' }
+        : { status: 'none', pack: null, highlighted: null, installed: false, busy: false, message: tr('스티커팩을 찾을 수 없어요.') }
     } catch {
       if (this.opening !== abort || this.closed) return
-      this.value = { status: 'error', chatId, pack: null, highlighted: null, installed: false, busy: false, message: tr('스티커팩을 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.') }
+      this.value = { status: 'error', pack: null, highlighted: null, installed: false, busy: false, message: tr('스티커팩을 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.') }
     } finally { if (this.opening === abort) this.opening = null; if (!this.closed) this.changed() }
   }
 
@@ -247,7 +275,7 @@ export class StickerPacks {
     const pack = await readStickerPack(this.currentReader(), setId, signal, () => this.validate())
     const item = pack?.items.find(candidate => candidate.id === itemId)
     if (!item) throw new Error(tr('스티커를 찾지 못했습니다.'))
-    const bytes = await downloadStickerPackItem(this.auth, item, signal, () => this.validate())
+    const bytes = await downloadStickerPackItem(this.auth, item, signal, () => this.validate()).catch(error => { throw stickerWords(error, tr('스티커를 불러오지 못했습니다.')) })
     this.remember(item, bytes)
     return bytes
   }
@@ -269,7 +297,8 @@ export class StickerPacks {
     if (hit) return hit.bytes
     const item = this.packNamed(setId)?.items.find(candidate => candidate.id === itemId)
     if (!item) throw new Error(tr('스티커를 다시 선택해 주세요.'))
-    const bytes = await downloadStickerPackItem(this.auth, item, AbortSignal.any([this.auth.signal, AbortSignal.timeout(60000)]), () => this.validate())
+    // Review 11-21 22:2x T3: a pack sticker's bytes that could not come say the sticker's words.
+    const bytes = await downloadStickerPackItem(this.auth, item, AbortSignal.any([this.auth.signal, AbortSignal.timeout(60000)]), () => this.validate()).catch(error => { throw stickerWords(error, tr('스티커를 불러오지 못했습니다.')) })
     this.remember(item, bytes)
     return bytes
   }
@@ -282,9 +311,38 @@ export class StickerPacks {
     } catch { return new Response(null, { status: 404 }) }
   }
 
+  // #369: a sticker's thumbnail, while its set is at hand and names one (contracts/sticker-outline-369-draft.md §3-6).
+  async thumbResponse(setId: string, itemId: string, request: Request): Promise<Response> {
+    if (this.closed || !['GET', 'HEAD'].includes(request.method) || !/^[a-f0-9]{64}$/.test(itemId)) return new Response(null, { status: 403 })
+    const item = this.packNamed(setId)?.items.find(candidate => candidate.id === itemId)
+    if (!item?.thumb) return new Response(null, { status: 404 })
+    try {
+      let bytes = this.thumbs.get(itemId)
+      if (!bytes) {
+        let reading = this.thumbReads.get(itemId)
+        if (!reading) {
+          reading = downloadStickerPackThumb(this.auth, item, AbortSignal.any([this.auth.signal, AbortSignal.timeout(30000)]), () => this.validate())
+            .finally(() => this.thumbReads.delete(itemId))
+          this.thumbReads.set(itemId, reading)
+        }
+        bytes = await reading
+        if (!this.thumbs.has(itemId)) {
+          while (this.thumbBytes + bytes.length > 4 * 1024 * 1024 && this.thumbs.size) {
+            const oldest = this.thumbs.keys().next().value
+            if (oldest === undefined) break
+            this.thumbBytes -= this.thumbs.get(oldest)!.length; this.thumbs.delete(oldest)
+          }
+          this.thumbs.set(itemId, bytes); this.thumbBytes += bytes.length
+        }
+      }
+      return rangeResponse(bytes, 'image/webp', request)
+    } catch { return new Response(null, { status: 404 }) }
+  }
+
   close(): void {
     this.closed = true; this.opening?.abort(); this.opening = null; this.value = null; this.installed = null
     for (const entry of this.cache.values()) entry.bytes.fill(0)
     this.cache.clear(); this.cacheBytes = 0
+    this.thumbs.clear(); this.thumbBytes = 0; this.thumbReads.clear()
   }
 }

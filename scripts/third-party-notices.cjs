@@ -45,4 +45,6 @@ for (const [location, metadata] of Object.entries(lock.packages)) {
 sections.push(`Pretendard\n\n${fs.readFileSync(path.join(root, 'resources/brand/Pretendard-LICENSE.txt'), 'utf8')}`)
 sections.push(`QR Code generator library (TypeScript), Project Nayuki — MIT\n\n${fs.readFileSync(path.join(root, 'vendor/qrcodegen/qrcodegen.ts'), 'utf8').split('*/')[0].replace(/^\/\*[^\n]*\n/, '').replace(/^ \* ?/gm, '').trim()}`)
 sections.push(`LZFSE e634ca58b4821d9f3d560cdc6df5dec02ffc93fd\n\n${fs.readFileSync(path.join(root, 'vendor/morse-lzfse/upstream/LICENSE'), 'utf8')}`)
+// Backlog #90: the CLDR annotations the emoji keyword files are made from, once they are built (scripts/build-emoji-keywords.cjs).
+if (fs.existsSync(path.join(root, 'resources/emoji-keywords/LICENSE-Unicode.txt'))) sections.push(fs.readFileSync(path.join(root, 'resources/emoji-keywords/LICENSE-Unicode.txt'), 'utf8').trimEnd())
 fs.writeFileSync(path.join(root, 'resources/THIRD_PARTY_NOTICES.txt'), `${sections.join('\n\n' + '='.repeat(72) + '\n\n')}\n`)

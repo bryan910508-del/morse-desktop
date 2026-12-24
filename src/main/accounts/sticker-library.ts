@@ -8,6 +8,7 @@ import { rangeResponse } from '../media/range-response'
 import { documents } from '../network/firestore-values'
 import { featureAccessPath, featureOn } from '../api/feature-switch'
 import { tr } from '../../shared/i18n'
+import { stickerWords } from '../network/sticker-files'
 
 // B210 (contracts/B195-B210-stickers.md «검토 설계» B): this account's favourite and recent stickers are the server's
 // lists, users/{uid}/stickerPrefs/main — Telegram's messages.getFavedStickers / getRecentStickers (tdesktop
@@ -143,8 +144,9 @@ export class StickerLibrary {
     if (hit) return hit
     const pending = this.loading.get(ref.id)
     if (pending) return pending
+    // Review 11-21 22:2x T3: a sticker's bytes that could not come say the sticker's words.
     const task = downloadStickerFile(this.auth, ref, AbortSignal.any([this.auth.signal, AbortSignal.timeout(60000)]), () => this.validate())
-      .then(bytes => { this.remember(ref.id, bytes); return bytes }).finally(() => this.loading.delete(ref.id))
+      .then(bytes => { this.remember(ref.id, bytes); return bytes }).catch(error => { throw stickerWords(error, tr('스티커를 불러오지 못했습니다.')) }).finally(() => this.loading.delete(ref.id))
     this.loading.set(ref.id, task)
     return task
   }
@@ -248,5 +250,9 @@ function failure(error: unknown): Error {
   if (error instanceof MorseCallableFailure && error.delivery === 'answered') {
     return new StickerRefused(error.status === 'RESOURCE_EXHAUSTED' ? tr('잠시 후 다시 시도해 주세요.') : tr('처리하지 못했습니다. 다시 시도해 주세요.'))
   }
+  // Review 11-21 22:2x T1: an upload offline or an answer that was not the file — the upload's words. Not a StickerRefused:
+  // the favourites' move (migrate) waits for the network on anything else, and gives a sticker up only when refused.
+  const words = stickerWords(error, tr('파일을 올리지 못했습니다.'))
+  if (words !== error) return words as Error
   return error instanceof Error ? error : new Error(String(error))
 }

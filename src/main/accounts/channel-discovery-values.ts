@@ -1,7 +1,7 @@
-import type { PublicChannelMetadata } from '../../shared/channel-public-preview'
+import { channelShareable, type PublicChannelMetadata } from '../../shared/channel-public-preview'
 import type { ChannelDiscoveryRow } from '../../shared/channel-discovery'
 import { readChannelTags } from '../../shared/channel-tags'
-import { childId, documents, documentVersion, mapField, numberField, stringField, timestamp, type FirestoreDocument } from '../network/firestore-values'
+import { childId, documents, documentVersion, mapField, numberField, roomRestricted, stringField, timestamp, type FirestoreDocument } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 import { versionNewer } from '../../shared/model'
 // A channel as its plain share link shows it. MorseIOS opens any channel from https://…/channel/<id>, public or not
@@ -25,12 +25,22 @@ export function linkedChannelMetadata(doc: FirestoreDocument): PublicChannelMeta
       const count = numberField(f, 'postCount'); if (Number.isSafeInteger(count) && count >= 0) storedPostCount = count
     }
   } catch { /* Optional stored metadata does not grant or revoke public post access. */ }
-  return { id, version, name, description: stringField(f, 'description', 10000), tags, subscriberCount, created, storedPostCount, access }
+  // Review 11-25 11:0x ①: whether the operator closed it (A10 §3-3-5), for the share rule (channelShareable).
+  return { id, version, name, description: stringField(f, 'description', 10000), tags, subscriberCount, created, storedPostCount, access, ...(roomRestricted(f) ? { restricted: true as const } : {}) }
 }
 // A public channel: what search finds, what may be shared and what shows its posts to anyone.
 export function publicChannelMetadata(doc: FirestoreDocument): PublicChannelMetadata {
   const metadata = linkedChannelMetadata(doc)
   if (metadata.access !== 'public') throw new Error(tr('현재 공개 채널을 확인할 수 없습니다.'))
+  return metadata
+}
+// Review 11-25 11:0x ① (three apps alike — iOS MorseChannelPostLink.channelOpens, Android linkOpens): what may be shared is
+// a public channel the operator has not closed. The server's trigger turns isPublic off when it closes one
+// (morse-room-restriction.js), but until it runs the channel still reads as public; its link would reach people who
+// cannot open it. The channel screen's sharing (publicSharing, shareLink) and the link preview's share ask this alone.
+export function shareableChannelMetadata(doc: FirestoreDocument): PublicChannelMetadata {
+  const metadata = publicChannelMetadata(doc)
+  if (!channelShareable(metadata)) throw new Error(tr('현재 공개 채널을 확인할 수 없습니다.'))
   return metadata
 }
 export function discoveryRow(doc: FirestoreDocument, query: string, tag: string | null, branch: 'name' | 'tag'): ChannelDiscoveryRow {

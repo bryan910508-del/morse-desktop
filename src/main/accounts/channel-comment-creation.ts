@@ -9,6 +9,7 @@ import { ChannelCommentCreationFailure } from '../network/channel-comment-creati
 import type { FirestoreDocument } from '../network/firestore-values'
 import { channelPostRevision } from '../media/channel-post-media-document'
 import { postRetryDelay } from './channel-post-creation'
+import { channelVoiceOf, type ChannelVoice } from './channel-comments'
 import { tr } from '../../shared/i18n'
 import { recordConnectionStep, recordRetry } from '../platform/connection-diagnostics'
 
@@ -37,11 +38,18 @@ export class ChannelCommentCreation {
     private readonly readScope: (target: CommentCreationPrepare) => string,
     private readonly store: <T>(command: CommentCreationCommand, validate: () => void) => Promise<T>, private readonly changed: () => void,
     // The reads and the write, over Firestore; a test gives its own.
-    private readonly open: () => Pick<FirestoreReader, 'getDocument' | 'createChannelComment' | 'close'> = () => new FirestoreReader(auth)) {}
+    private readonly open: () => Pick<FirestoreReader, 'getDocument' | 'createChannelComment' | 'close'> = () => new FirestoreReader(auth),
+    // The channel's document while this device holds it; else it is read when the comment goes (current).
+    private readonly channel: (target: CommentCreationPrepare) => FirestoreDocument | null = () => null) {}
+  // #447: what the channel's owner writes is the channel's — its name, no picture — so the document keeps nothing personal.
+  private signed(voice: ChannelVoice | null): ReturnType<typeof this.author> {
+    const author = this.author()
+    return voice?.ownerId === this.uid ? { ...author, authorName: voice.name, authorPhotoURL: null } : author
+  }
   private validate(network = false): void { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); this.auth.signal.throwIfAborted(); this.allowed(network) }
   private source(request: CommentCreationRequest): FirestoreDocument {
     this.validate(true)
-    const post = this.post(request), author = this.author()
+    const post = this.post(request), author = this.signed(channelVoiceOf(this.channel(request)))
     if (channelPostRevision(post) !== request.postRevision || Object.entries(author).some(([k, v]) => request[k as keyof CommentCreationRequest] !== v)) throw new Error(tr('현재 게시물 또는 작성자 정보가 변경되었습니다.'))
     if (request.parent && this.parent(request, request.parent) !== request.parentAuthorName) throw new Error(tr('현재 원댓글의 작성자 정보가 변경되었습니다.'))
     return post
@@ -61,7 +69,8 @@ export class ChannelCommentCreation {
   // The connection went: what is in flight stops, and the comment waits as it is for resume().
   pause(): void { this.abort?.abort(); this.clearObservation(); this.unschedule() }
   // The connection is back: a comment still on its way goes at once.
-  resume(): void { this.attempt = 0; this.unschedule(); this.kick() }
+  // A record not read yet (the account connected under the lock) or whose store failed is read first; refresh() goes on from it.
+  resume(): void { this.attempt = 0; this.unschedule(); if (this.value.status === 'ready' || this.job) this.kick(); else void (async () => this.refresh())().catch(() => {}) }
   private publish(): void { if (!this.closed) this.changed() }
   private run(operation: (signal: AbortSignal) => Promise<void>): Promise<void> {
     this.validate()
@@ -83,7 +92,7 @@ export class ChannelCommentCreation {
   prepare(input: CommentCreationPrepare): Promise<void> {
     if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('이전 댓글 등록 기록을 먼저 확인해 주세요.'))
     this.validate(true)
-    const post = this.post(input), request = commentCreationRequest({ ...input, ...this.author(), postRevision: channelPostRevision(post), ...(input.parent ? { parentAuthorName: this.parent(input, input.parent) } : {}) })
+    const post = this.post(input), request = commentCreationRequest({ ...input, ...this.signed(channelVoiceOf(this.channel(input))), postRevision: channelPostRevision(post), ...(input.parent ? { parentAuthorName: this.parent(input, input.parent) } : {}) })
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.source(request) }
       this.value.pending = await this.store<PendingCommentCreation>({ kind: 'comment-creation-prepare', request }, validate)
@@ -176,19 +185,23 @@ export class ChannelCommentCreation {
   }
   // The post and the answered comment as they are now: the open post's own copy, or read from the server for a comment
   // that goes on while its post is not on screen.
-  private async current(pending: PendingCommentCreation, signal: AbortSignal): Promise<{ post: FirestoreDocument; parentAuthorName?: string }> {
+  private async current(pending: PendingCommentCreation, signal: AbortSignal): Promise<{ post: FirestoreDocument; voice: ChannelVoice | null; parentAuthorName?: string }> {
     let post: FirestoreDocument | null = null, parentAuthorName: string | undefined
     try { post = this.post(pending); if (pending.parent) parentAuthorName = this.parent(pending, pending.parent) } catch { post = null; parentAuthorName = undefined }
-    if (post && (!pending.parent || parentAuthorName)) return { post, ...(parentAuthorName ? { parentAuthorName } : {}) }
+    const held = this.channel(pending)
+    if (post && held && (!pending.parent || parentAuthorName)) return { post, voice: channelVoiceOf(held), ...(parentAuthorName ? { parentAuthorName } : {}) }
     const reader = this.open(), root = `${documents}/channels/${pending.channelId}/posts/${pending.postId}`, gate = (): void => { signal.throwIfAborted(); this.validate(true) }
     try {
+      // Who owns the channel decides whose name is written, so it is known before the comment goes.
+      const voice = channelVoiceOf(held ?? await reader.getDocument(`${documents}/channels/${pending.channelId}`, signal, gate))
+      if (post && (!pending.parent || parentAuthorName)) return { post, voice, ...(parentAuthorName ? { parentAuthorName } : {}) }
       const read = await reader.getDocument(root, signal, gate)
       if (!read) throw new ChannelCommentCreationFailure('refused')
-      if (!pending.parent) return { post: read }
+      if (!pending.parent) return { post: read, voice }
       const answered = await reader.getDocument(`${root}/comments/${pending.parent.id}`, signal, gate)
-      const name = answered ? stringField(answered.fields, 'authorName', 512).trim() : ''
+      const name = !answered ? '' : voice && stringField(answered.fields, 'authorId', 160) === voice.ownerId ? voice.name : stringField(answered.fields, 'authorName', 512).trim()
       if (!name) throw new ChannelCommentCreationFailure('refused')
-      return { post: read, parentAuthorName: name }
+      return { post: read, voice, parentAuthorName: name }
     } catch (error) {
       if (error instanceof ReadFailure && error.code === 'permission') throw new ChannelCommentCreationFailure('refused')
       throw error
@@ -200,7 +213,7 @@ export class ChannelCommentCreation {
       this.validate(true)
       const source = await this.current(pending, signal); validate()
       post = source.post
-      const fresh = commentCreationRequest({ ...request(pending), ...this.author(), postRevision: channelPostRevision(post),
+      const fresh = commentCreationRequest({ ...request(pending), ...this.signed(source.voice), postRevision: channelPostRevision(post),
         ...(pending.parent ? { parentAuthorName: source.parentAuthorName } : {}) })
       if (JSON.stringify(fresh) !== JSON.stringify(request(pending))) pending = this.value.pending = await this.store<PendingCommentCreation>({ kind: 'comment-creation-rebase', id: pending.id, expected: 'prepared', request: fresh }, validate)
     } catch (error) { this.failed = { stage: 'source', error }; return error instanceof ChannelCommentCreationFailure && error.delivery === 'refused' ? 'rejected' : 'retry' }

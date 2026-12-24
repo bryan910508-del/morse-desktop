@@ -1,5 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
+import { messageKindLabel } from './message-kinds'
 import { tr } from './i18n'
 import type { ChatMessage, DialogSummary } from './model'
 import { memoNoteListLine } from './memo-note'
@@ -27,7 +28,7 @@ const labels: readonly (readonly [string, () => string])[] = [
   // 🎬 is what both servers write; 🎥 and 📹 are what iOS wrote for a video and for a round video.
   ['🎬', () => tr('동영상')],
   ['🎥', () => tr('동영상')],
-  ['📹', () => tr('원형 영상')],
+  ['📹', () => tr('영상 메시지')],
   ['🎤', () => tr('음성 메시지')],
   // A file is listed by its name («📄 …»), and 📎 is the label left when it has none.
   ['📎', () => tr('파일')],
@@ -50,6 +51,8 @@ export function chatListPreviewText(raw: string, kind = ''): string {
   // A note kept in the memo room's own messages is named by its title, as iOS names it.
   const note = memoNoteListLine(raw)
   if (note !== null) return note
+  // #482: both servers write a round video's line as '📹 Video message' with the type 'video' (from January 5).
+  if (kind === 'video' && raw.startsWith('📹')) return tr('영상 메시지')
   const named = kinds[kind]
   if (named) return named()
   // A file is listed by its name and an event by its title where the server had one to write
@@ -70,11 +73,14 @@ export function chatListPreviewText(raw: string, kind = ''): string {
 export function rowSender(message: Pick<ChatMessage, 'kind' | 'encrypted' | 'system' | 'senderId'>): string | undefined {
   return message.system || message.encrypted || message.kind === 'channelPost' ? undefined : message.senderId || undefined
 }
-export function messageListPreview(message: Pick<ChatMessage, 'kind' | 'text' | 'encrypted' | 'system' | 'poll' | 'attachments'>): string {
+export function messageListPreview(message: Pick<ChatMessage, 'kind' | 'text' | 'encrypted' | 'system' | 'poll' | 'attachments' | 'circular'>): string {
   if (message.encrypted) return tr('비밀 메시지')
   if (message.system || message.kind === 'text' || message.kind === 'channelPost') return message.text
   if (message.kind === 'poll') return message.poll?.question ?? message.text
   if (message.kind === 'file') return chatListPreviewText(message.attachments?.[0]?.name ?? '', 'file')
+  if (message.kind === 'video' && message.circular) return messageKindLabel(message.kind, true)
+  // P2 gaps-82 A1 (data_media_types.cpp:799-846 toGroupPreview; iOS MorseChatListPreviewWire.swift:73-76): an album by its count.
+  if (message.kind === 'image' && (message.attachments?.length ?? 0) > 1) return tr('사진 {0}장', [message.attachments!.length])
   return chatListPreviewText(message.text, message.kind)
 }
 
@@ -91,7 +97,9 @@ export const draftPreviewChars = 160
 // was writing. A secret chat's row says nothing of its contents at all.
 export function chatListDraft(dialog: Pick<DialogSummary, 'kind' | 'draft'>, unread: number, marked: boolean): string {
   if (dialog.kind === 'secret' || unread > 0 || marked) return ''
-  return (dialog.draft ?? '').slice(0, draftPreviewChars)
+  // P2 gaps-54 D1 (data_drafts.h:253-260 · data_drafts.cpp:74-80): spaces and line breaks alone are no draft.
+  const draft = dialog.draft ?? ''
+  return draft.trim() ? draft.slice(0, draftPreviewChars) : ''
 }
 
 // B509 (다): a room with no message yet — a new group before anyone writes — says so, as iOS (chat.startConvo, or

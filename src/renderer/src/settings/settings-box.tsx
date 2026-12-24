@@ -1,16 +1,16 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { autoDownloadChoiceLabel, autoDownloadChoices, autoDownloadSourceLabel } from '../../../shared/auto-download'
-import { changeBackupCode, deleteAccount, showBlockedUsersBox, showPrivacyRuleBox, showSessionsBox } from './security-boxes'
+import { autoDownloadChoiceLabel, autoDownloadChoices, autoDownloadVideoChoices, autoDownloadSourceLabel } from '../../../shared/auto-download'
+import { changeBackupCode, deleteAccount, showBlockedUsersBox, showPrivacyRuleBox, showSessionsBox, usePrivacyRuleText } from './security-boxes'
 import { TwoStepEntry } from './two-step-box'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowLeft, AtSign, Forward, Bell, Camera, ChevronRight, FileText, FolderOpen, HardDrive, Image as ImageIcon, Info, LogOut, Megaphone, MessageSquare, Palette, Shield, Star, Trash2, User, X, Clock3, KeyRound, ShieldOff, Timer, Lock, BatteryLow, Download, Lightbulb, CircleHelp, ShieldCheck, Users, QrCode as QrCodeIcon, Crown, CircleCheck, Globe, History, ImagePlus, Keyboard, RefreshCw, Heart } from 'lucide-react'
 import type { Preferences, ThemePreference } from '../../../shared/model'
 import { reactionKinds, type ReactionSettings, type ReactionSettingsPatch, type ReactionSource } from '../../../shared/reaction-settings'
 import type { BackgroundStorageSnapshot } from '../../../shared/background-storage'
 import type { ContactPhotoStorage } from '../../../shared/contact-photo'
 import type { VoiceDraftStorageSnapshot } from '../../../shared/voice-draft-storage'
-import { maxProfileNameLength } from '../../../shared/profile-name'
+import { maxProfileNameLength, profileNameMessage, profileNameProblem } from '../../../shared/profile-name'
 import { desktop, useDesktop } from '../app/store'
 import { updateReady } from '../../../shared/app-updates'
 import { installUpdate } from '../window/update-bar'
@@ -32,18 +32,22 @@ import { showFoldersBox } from '../boxes/chat-folder-boxes'
 import { showPasscodeSettings } from './passcode-boxes'
 import { AccountsList } from '../window/accounts-list'
 import { showAutoDeleteDefaultsBox } from '../boxes/auto-delete-box'
-import { loadAutoDeleteDefault, useAutoDeleteDefault } from '../app/auto-delete-default'
+import { autoDeleteDefault, autoDeleteMonths, privateMode } from '../app/account-settings'
 import { autoDeleteOptions } from '../../../shared/chat-auto-delete'
 import { showTextEditBox } from '../boxes/text-edit-box'
 import { Avatar } from '../ui/avatar'
 import { Spinner, Switch } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
-import { autoDeleteMonthOptions, type AccountPrivacy, type DataExport } from '../../../shared/account-tools'
+import { autoDeleteMonthOptions, blockedRowDetail, type AccountPrivacy, type DataExport } from '../../../shared/account-tools'
+import { serverDoes } from '../../../shared/server-parts'
+import { useBlockedUids } from '../app/blocked-users'
 import { usePowerSaving } from '../app/power-saving'
 import { openPolicy, showGuideBox, showSupportBox } from './support-boxes'
 import { showProfileShareBox } from '../boxes/profile-share-box'
 import { openPersonalChannel, PersonalChannelSection, showPersonalChannelBox, useOwnedChannels, usePersonalChannelCard } from '../info/personal-channel'
-import { languageNames, languages, locale, tr, type Language } from '../../../shared/i18n'
+import { inBoth, languageEnglishNames, languageNames, languages, locale, tr, type Language } from '../../../shared/i18n'
+import { notifyView, notifyViewPatch } from '../../../shared/notify-view'
+import { listKeyTarget } from '../../../shared/list-keys'
 import { closeToTrayEffective } from '../../../shared/close-to-tray'
 
 export type Page = 'main' | 'profile' | 'notifications' | 'reactions' | 'chat' | 'privacy' | 'data' | 'storage' | 'power' | 'language' | 'about'
@@ -116,6 +120,25 @@ function useReactionSettings(accountUid: string) {
   }
   return { settings, change }
 }
+// #113 ②: Telegram-Android's «Contact joined» (NotificationsSettingsActivity.java:210 events, :670-678 EnableContactJoined,
+// on by default) — here the phones' notice that someone came in by this account's invite (contactJoined.muted).
+function ContactJoinedToggle({ accountUid }: { accountUid: string }) {
+  const [muted, setMuted] = useState<boolean | null>(null), [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let live = true
+    void window.morse.contactJoinedMuted(accountUid).then(value => { if (live) setMuted(value) }).catch(() => {})
+    return () => { live = false }
+  }, [accountUid])
+  const change = (on: boolean): void => {
+    if (muted === null || busy) return
+    const before = muted
+    setBusy(true); setMuted(!on)
+    void trackWrite(window.morse.setContactJoinedMuted(accountUid, !on)).then(setMuted).catch(reason => {
+      setMuted(before); controller.toast(errorText(reason, tr('초대 알림 설정을 저장하지 못했습니다.')), 'error')
+    }).finally(() => setBusy(false))
+  }
+  return <Toggle label={tr('초대로 들어온 사람')} detail={tr('내 초대 링크로 친구가 되면 휴대폰에 알려요')} checked={muted === null ? true : !muted} disabled={muted === null || busy} onChange={change} />
+}
 function ReactionsEntry({ accountUid, open }: { accountUid: string; open(): void }) {
   const { settings } = useReactionSettings(accountUid)
   const kinds = settings ? reactionKinds(settings).map(kind => kind === 'messages' ? tr('메시지', [], 'reaction-kind') : tr('스토리', [], 'reaction-kind')) : []
@@ -168,9 +191,11 @@ function ProfilePage({ accountUid, close }: { accountUid: string; close(): void 
     <button className="button secondary" onClick={() => { void window.morse.refreshProfile(accountUid).catch(reason => controller.toast(errorText(reason, tr('프로필을 다시 불러오지 못했습니다.')), 'error')) }}>{tr('다시 불러오기')}</button>
   </div>
   const upload = state.photoUpload
+  // Review 12-02 16:2x (#66 ③): the sign-up's rule, said before it saves (tdesktop EditNameBox::save, add_contact_box.cpp:1643-1654).
   const editName = (): void => showTextEditBox({ title: tr('이름'), label: tr('이름'), initial: self.displayName, maxLength: maxProfileNameLength,
-    save: displayName => window.morse.saveProfileName(accountUid, { version: self.version, displayName }).then(result => ({ outcome: result.status, message: result.message })) })
-  const editBio = (): void => showTextEditBox({ title: tr('소개'), label: tr('소개'), initial: self.bio, maxLength: 500, multiline: true, note: tr('서로 연락처인 사람에게 표시됩니다.'),
+    problem: name => { const problem = profileNameProblem(name); return problem && problem !== 'empty' ? profileNameMessage(problem) : null },
+    save: displayName => window.morse.saveProfileName(accountUid, { version: self.version, displayName: displayName.trim() }).then(result => ({ outcome: result.status, message: result.message })) })
+  const editBio = (): void => showTextEditBox({ title: tr('소개'), label: tr('소개'), initial: self.bio, maxLength: 500, multiline: true, note: tr('서로 연락처에 추가한 사람과 내 초대 링크를 연 사람에게 표시됩니다.'),
     save: bio => window.morse.saveBio(accountUid, { version: self.version, bio }).then(result => ({ outcome: result.status, message: result.message })) })
   async function changePhoto(): Promise<void> {
     setPhotoBusy(true)
@@ -341,7 +366,7 @@ function DataPage({ preferences, onPage }: { preferences: Preferences; onPage(pa
   async function clear(): Promise<void> {
     if (clearing || !await confirmBox({ title: tr('캐시 정리'), text: tr('{0}의 캐시를 정리해요.\n메시지는 삭제되지 않으며, 필요할 때 다시 다운로드돼요.', [bytes(cache ?? 0)]), confirm: tr('정리') })) return
     setClearing(true)
-    try { await window.morse.clearCache(); controller.toast(tr('캐시가 정리됐어요')) }
+    try { const kept = await window.morse.clearCache(); controller.toast(kept > 0 ? tr('캐시가 정리됐어요. 고친 파일 {0}개는 다운로드 폴더의 Morse 로 옮겼어요.', [kept]) : tr('캐시가 정리됐어요')) }
     catch (reason) { controller.toast(errorText(reason, tr('캐시를 정리하지 못했습니다.')), 'error') }
     finally { setClearing(false) }
   }
@@ -365,24 +390,36 @@ function DataPage({ preferences, onPage }: { preferences: Preferences; onPage(pa
 
 // iOS LanguagePickerView: 한국어, Русский and English, the current one checked. The window's words and main's labels
 // are read when Morse starts, so a new choice is saved and Morse starts again (drafts are saved on the way out).
-const languageFlags: Readonly<Record<Language, string>> = { ko: '🇰🇷', ru: '🇷🇺', en: '🇺🇸' }
+const languageFlags: Readonly<Record<Language, string>> = { ko: '🇰🇷', ru: '🇷🇺', en: '🇺🇸', ja: '🇯🇵' }
 function LanguagePage() {
   const current = window.morse.language
   const [busy, setBusy] = useState(false)
   async function choose(next: Language): Promise<void> {
     if (busy || next === current) return
-    if (!await confirmBox({ title: languageNames[next], text: tr('언어를 바꾸려면 Morse를 다시 시작해야 해요. 작성 중인 내용은 저장돼요.'), confirm: tr('다시 시작') })) return
+    // P2 gaps-27 ★: asked in the language now and again in the one chosen, as tdesktop does (lang_cloud_manager.cpp:502-504).
+    if (!await confirmBox({ title: languageNames[next], text: inBoth('언어를 바꾸려면 Morse를 다시 시작해야 해요. 작성 중인 내용은 저장돼요.', next), confirm: tr('다시 시작') })) return
     setBusy(true)
     try { desktop.replace(await window.morse.updatePreferences({ language: next })); await window.morse.relaunchApp() }
     catch (reason) { controller.toast(errorText(reason, tr('설정을 저장하지 못했습니다.')), 'error'); setBusy(false) }
   }
+  // P2 gaps-27 ★: ↑↓ · PageUp/PageDown · Home/End along the rows (tdesktop language_box.cpp:224-232 · :383-386).
+  function move(event: KeyboardEvent<HTMLDivElement>): void {
+    const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.settings-language')]
+    const index = rows.indexOf(document.activeElement as HTMLButtonElement)
+    const next = listKeyTarget(event.key, index, languages.length, languages.length)
+    if (next === null) return
+    event.preventDefault(); rows[next]?.focus()
+  }
   return <>
     <p className="settings-note">{tr('언어를 바꾸면 Morse가 다시 시작돼요')}</p>
-    {languages.map(id => <button key={id} type="button" className="settings-language" lang={id} disabled={busy} aria-pressed={id === current} onClick={() => { void choose(id) }}>
+    <div className="settings-language-list" role="listbox" aria-label={tr('언어')} onKeyDown={move}>
+    {languages.map(id => <button key={id} type="button" role="option" aria-selected={id === current} className="settings-language" lang={id} disabled={busy} onClick={() => { void choose(id) }}>
       <span className="settings-language-flag" aria-hidden="true">{languageFlags[id]}</span>
-      <span className="settings-language-text"><strong>{languageNames[id]}</strong><small>{id.toUpperCase()}</small></span>
+      {/* P2 gaps-27 ★ (tdesktop language_box.cpp:332-339): its own name, and its English name under it. */}
+      <span className="settings-language-text"><strong>{languageNames[id]}</strong><small>{languageEnglishNames[id]}</small></span>
       {id === current && <CircleCheck size={22} className="settings-language-check" />}
     </button>)}
+    </div>
   </>
 }
 
@@ -407,33 +444,47 @@ function PowerSavingPage({ preferences }: { preferences: Preferences }) {
 
 // AccountSecurityView «프로필·Morse ID»: private mode keeps the Morse ID out of search.
 function AccountPrivacySection({ accountUid }: { accountUid: string }) {
-  const [value, setValue] = useState<AccountPrivacy | null>(null), [busy, setBusy] = useState(false)
-  useEffect(() => { void window.morse.accountPrivacy(accountUid).then(setValue).catch(() => setValue(null)) }, [accountUid])
-  async function change(next: boolean): Promise<void> {
+  const [value, setValue] = useState<AccountPrivacy | null>(null), [busy, setBusy] = useState(false), isPrivate = privateMode.use(accountUid)
+  useEffect(() => { void privateMode.load(accountUid) }, [accountUid])
+  useEffect(() => { if (serverDoes.inviteAddBack) void window.morse.accountPrivacy(accountUid).then(setValue).catch(() => setValue(null)) }, [accountUid])
+  async function changeAddBack(next: boolean): Promise<void> {
     if (!value || busy) return
-    setBusy(true); setValue({ ...value, isPrivate: next })
-    try { await trackWrite(window.morse.setPrivateMode(accountUid, next)) }
-    catch (reason) { setValue({ ...value, isPrivate: !next }); controller.toast(errorText(reason, tr('비공개 모드를 바꾸지 못했습니다.')), 'error') }
+    const current = value
+    setBusy(true); setValue({ ...current, inviteAddBack: next })
+    try {
+      const answer = await window.morse.setInviteAddBack(accountUid, next)
+      if (answer === 'unsupported') { setValue({ ...current, inviteAddBack: !next }); controller.toast(tr('서버가 아직 이 설정을 받지 않아요. 나중에 다시 바꿔 주세요.')) }
+    } catch (reason) { setValue({ ...current, inviteAddBack: !next }); controller.toast(errorText(reason, tr('초대 연락처 설정을 저장하지 못했습니다.')), 'error') }
     finally { setBusy(false) }
   }
   return <>
     <div className="section-label">{tr('프로필·Morse ID')}</div>
-    <Toggle label={tr('비공개 모드')} detail={tr('Morse ID 검색에 나오지 않아요')} checked={value?.isPrivate ?? false} disabled={!value || busy} onChange={next => { void change(next) }} />
+    <Toggle label={tr('비공개 모드')} detail={tr('Morse ID 검색에 나오지 않아요')} checked={isPrivate ?? false} disabled={isPrivate === null} onChange={next => { void privateMode.pick(accountUid, next) }} />
     <div className="section-divider" />
+    {/* #113 (contracts/invite-mutual-contact.md §4): whether the people who come in by my invite links go into my contacts. */}
+    {serverDoes.inviteAddBack && <><div className="section-label">{tr('초대 링크')}</div>
+      <Toggle label={tr('내 초대로 들어온 사람을 내 연락처에 더하기')} detail={tr('내 초대 링크로 친구가 된 사람을 내 연락처에도 넣어요')} checked={value?.inviteAddBack ?? true} disabled={!value || busy}
+        onChange={next => { void changeAddBack(next) }} />
+      <div className="section-divider" /></>}
   </>
 }
 
 // AccountSecurityView «자동 회원 탈퇴» (AutoDeleteAccountSheet): the account goes after this long without a visit.
 const autoDeleteLabels: Record<number, [string, string]> = { 0: [tr('끔'), tr('자동 삭제 안 함')], 1: [tr('1개월'), tr('30일 미접속 시')], 3: [tr('3개월'), tr('90일 미접속 시')], 6: [tr('6개월'), tr('180일 미접속 시')], 12: [tr('1년'), tr('360일 미접속 시')] }
-function AutoDeleteEntry({ accountUid }: { accountUid: string }) {
-  const [months, setMonths] = useState<number | null>(null)
-  useEffect(() => { void window.morse.accountPrivacy(accountUid).then(value => setMonths(value.autoDeleteMonths)).catch(() => setMonths(null)) }, [accountUid])
-  const open = (): void => { controller.showLayer(close => <Box title={tr('자동 회원 탈퇴')} width={380} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('완료')}</button>}>
+// #832: the window follows what is kept — a pick that was not goes back in it too, not only in the row behind it.
+function AutoDeleteMonthsBox({ accountUid, close }: { accountUid: string; close(): void }) {
+  const months = autoDeleteMonths.use(accountUid)
+  return <Box title={tr('자동 회원 탈퇴')} width={380} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('완료')}</button>}>
     <p className="box-text">{tr('오래 접속하지 않으면 계정이 자동으로 삭제돼요', [])}</p>
-    {autoDeleteMonthOptions.map(value => <label key={value} className="settings-radio"><input type="radio" name="auto-delete-months" defaultChecked={months === value}
-      onChange={() => { setMonths(value); void window.morse.setAutoDeleteMonths(accountUid, value).catch(reason => controller.toast(errorText(reason, tr('자동 회원 탈퇴 기간을 저장하지 못했습니다.')), 'error')) }} />
+    {autoDeleteMonthOptions.map(value => <label key={value} className="settings-radio"><input type="radio" name="auto-delete-months" checked={months === value}
+      onChange={() => { void autoDeleteMonths.pick(accountUid, value) }} />
       <span>{autoDeleteLabels[value]![0]}<small>{autoDeleteLabels[value]![1]}</small></span></label>)}
-  </Box>) }
+  </Box>
+}
+function AutoDeleteEntry({ accountUid }: { accountUid: string }) {
+  const months = autoDeleteMonths.use(accountUid)
+  useEffect(() => { void autoDeleteMonths.load(accountUid) }, [accountUid])
+  const open = (): void => { controller.showLayer(close => <AutoDeleteMonthsBox accountUid={accountUid} close={close} />) }
   return <Entry icon={<Timer size={20} />} label={tr('자동 회원 탈퇴')} detail={months === null ? '' : autoDeleteLabels[months]?.[0] ?? tr('{0}개월', [months])} onClick={open} />
 }
 
@@ -471,17 +522,19 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
   const account = useDesktop(state => state?.accounts.find(item => item.uid === state.activeAccountUid) ?? null)
   const notifications = useDesktop(state => state?.notifications ?? null)
   const integration = useDesktop(state => state?.platformIntegration ?? null)
+  const blocked = useBlockedUids(accountUid)
   const appVersion = useDesktop(state => state?.appVersion ?? '')
   // The account's new-chat auto-delete default lives with the account, not this device, so the row reads it.
-  const autoDeleteDefault = useAutoDeleteDefault(accountUid)
-  useEffect(() => { if (page === 'privacy') void loadAutoDeleteDefault(accountUid).catch(() => {}) }, [page, accountUid])
+  const newChatAutoDelete = autoDeleteDefault.use(accountUid)
+  useEffect(() => { if (page === 'privacy') void autoDeleteDefault.load(accountUid) }, [page, accountUid])
   const lockEnabled = useDesktop(value => value?.appLock?.enabled ?? false)
   const otherAccounts = useDesktop(value => (value?.accountStates.length ?? 0) > 1)
   if (!preferences) return null
   const name = profile?.profile?.displayName || account?.displayName || ''
   const userId = profile?.profile?.userId || account?.userId || ''
   async function signOut(): Promise<void> {
-    if (!await confirmBox({ title: tr('로그아웃'), text: tr('이 계정의 이 기기 로그인, 로컬 초안과 미완료 전송 기록을 지웁니다. 계정과 서버에 저장된 대화는 삭제하지 않습니다.{0}', [otherAccounts ? tr(' 다른 계정은 계속 연결되어 있어요.') : '']), confirm: tr('로그아웃'), danger: true })) return
+    if (!await confirmBox({ title: tr('로그아웃'), text: tr('이 컴퓨터에서 이 계정을 로그아웃할까요? 이 컴퓨터에 있는 이 계정의 초안과 아직 보내지 못한 메시지는 지워져요. 서버에 있는 대화는 남아요.{0}\n\n다시 로그인하려면 이 계정으로 로그인된 휴대폰(QR 코드 스캔용), 복구 코드, 연결해 둔 Apple이나 Google 계정 중 하나가 필요해요.', [otherAccounts ? tr(' 다른 계정은 계속 연결되어 있어요.') : '']), confirm: tr('로그아웃'), danger: true,
+      other: { label: tr('복구 코드 바꾸기'), run: () => { void changeBackupCode(accountUid) } } })) return
     try { close(); await window.morse.authentication.signOut() }
     catch (reason) { controller.toast(errorText(reason, tr('로그아웃하지 못했습니다.')), 'error') }
   }
@@ -535,9 +588,21 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         {/* B378 ②: tdesktop «Flash the taskbar icon» / «Bounce the Dock icon» (settings_notifications.cpp:970-981), apart from
             desktop notifications as there. */}
         <Toggle label={desktop.value?.platform === 'Windows' ? tr('작업 표시줄 아이콘 깜박이기') : tr('Dock 아이콘 튀기기')} detail={tr('창이 뒤에 있을 때 새 메시지가 오면 알려 줍니다')} checked={preferences.flashOnNotification} onChange={value => update({ flashOnNotification: value })} />
-        <Toggle label={tr('메시지 미리보기')} detail={tr('알림에 보낸 사람과 내용을 표시합니다')} checked={preferences.showNotificationPreview} disabled={!preferences.notifications} onChange={value => update({ showNotificationPreview: value })} />
+        {/* gaps-3 #4: tdesktop's two boxes (settings_notifications.cpp:1085-1127) — the name, then the preview, which needs it. */}
+        <Toggle label={tr('보낸 사람 이름')} detail={tr('알림에 대화 이름을 표시합니다')} checked={notifyView(preferences) !== 'nothing'} disabled={!preferences.notifications}
+          onChange={value => update(notifyViewPatch('name', value))} />
+        <Toggle label={tr('메시지 미리보기')} detail={tr('알림에 메시지 내용을 표시합니다')} checked={notifyView(preferences) === 'preview'} disabled={!preferences.notifications}
+          onChange={value => update(notifyViewPatch('preview', value))} />
+        {/* #113 ②: a section of its own, as Telegram-Android's «Events» (NotificationsSettingsActivity.java:210) holds «Contact joined». */}
+        {serverDoes.contactJoined && <><div className="section-label">{tr('이벤트')}</div>
+          <ContactJoinedToggle accountUid={accountUid} /></>}
         <div className="section-label">{tr('앱 사용 중')}</div>
         <Toggle label={tr('앱 사용 중 알림')} detail={tr('Morse를 사용하는 동안 다른 메시지 도착 시 표시')} checked={preferences.inAppNotifications} disabled={!preferences.notifications} onChange={value => update({ inAppNotifications: value })} />
+        {/* P2 gaps 3 #5: tdesktop «Show notifications from — All accounts» (settings_notifications.cpp:899-940), with two or more. */}
+        {otherAccounts && <>
+          <div className="section-label">{tr('알림 받을 계정')}</div>
+          <Toggle label={tr('모든 계정')} detail={tr('끄면 지금 쓰고 있는 계정의 알림만 받습니다')} checked={preferences.notifyAllAccounts} disabled={!preferences.notifications} onChange={value => update({ notifyAllAccounts: value })} />
+        </>}
         <div className="section-label">{tr('앱 아이콘 배지')}</div>
         <Toggle label={tr('배지 표시')} detail={desktop.value?.platform === 'Windows' ? tr('작업 표시줄 아이콘에 알림 카운트 표시') : tr('Dock 아이콘에 알림 카운트 표시')} checked={preferences.showUnreadBadge} onChange={value => update({ showUnreadBadge: value })} />
         {preferences.showUnreadBadge && <>
@@ -574,7 +639,7 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <div className="section-divider" />
         <Entry icon={<FolderOpen size={20} />} label={tr('채팅 폴더')} detail={tr('폴더 추가, 편집, 순서 바꾸기')} onClick={() => showFoldersBox(accountUid)} />
         <Entry icon={<Timer size={20} />} label={tr('자동 삭제 메시지')}
-          detail={tr('새 채팅 기본값 · {0}', [autoDeleteOptions.find(item => item.seconds === autoDeleteDefault)?.label ?? tr('자동 삭제 꺼짐')])}
+          detail={tr('새 채팅 기본값 · {0}', [autoDeleteOptions.find(item => item.seconds === newChatAutoDelete)?.label ?? tr('자동 삭제 꺼짐')])}
           onClick={() => showAutoDeleteDefaultsBox(accountUid)} />
         <div className="section-divider" />
         <div className="section-label">{tr('메시지 글자 크기 · {0}', [preferences.messageFontSize])}</div>
@@ -582,6 +647,9 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <div className="section-divider" />
         <Toggle label={tr('Enter로 보내기')} detail={preferences.enterToSend ? tr('Shift + Enter로 줄을 바꿉니다') : tr('⌘/Ctrl + Enter로 보냅니다')} checked={preferences.enterToSend} onChange={value => update({ enterToSend: value })} />
         <Toggle label={tr('맞춤법 검사')} checked={preferences.spellCheck} onChange={value => update({ spellCheck: value })} />
+        <Toggle label={tr('이모지로 스티커 추천')} checked={preferences.suggestStickersByEmoji} onChange={value => update({ suggestStickersByEmoji: value })} />
+        {/* P2 gaps-5: tdesktop «Use large emoji» (settings_chat.cpp:1452-1458). */}
+        <Toggle label={tr('큰 이모지')} detail={tr('이모지만 쓴 메시지를 크게 보여 줍니다')} checked={preferences.largeEmoji} onChange={value => update({ largeEmoji: value })} />
         {/* Telegram Settings > Advanced > Automatic media download (Data::AutoDownload): a size, kept
             for each kind of peer, under which a photo shows without being asked for. */}
         <div className="section-label">{tr('사진 자동 내려받기')}</div>
@@ -593,6 +661,16 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
             {autoDownloadChoices.map(bytes => <option key={bytes} value={bytes}>{autoDownloadChoiceLabel(bytes)}</option>)}
           </select>
         </label>)}
+        {/* #163: videos on screen, fetched ahead and opened at once on a press. */}
+        <div className="section-label">{tr('동영상 자동 내려받기')}</div>
+        <p className="settings-note">{tr('화면에 보이는 동영상이 이 크기보다 작으면 미리 받아 두어 누르면 바로 열립니다.')}</p>
+        {(['user', 'group', 'channel'] as const).map(source => <label key={source} className="settings-select">
+          <span>{autoDownloadSourceLabel(source)}</span>
+          <select value={preferences.autoDownloadVideos[source]} aria-label={tr('{0} 동영상 자동 내려받기', [autoDownloadSourceLabel(source)])}
+            onChange={event => update({ autoDownloadVideos: { ...preferences.autoDownloadVideos, [source]: Number(event.target.value) } })}>
+            {autoDownloadVideoChoices.map(bytes => <option key={bytes} value={bytes}>{autoDownloadChoiceLabel(bytes)}</option>)}
+          </select>
+        </label>)}
         <div className="section-divider" />
         <div className="section-label">{tr('프라이버시')}</div>
         <Toggle label={tr('입력 중 표시 보내기')} detail={tr('상대방에게 입력 중인 상태 알리기')} checked={preferences.sendTypingIndicator} onChange={value => update({ sendTypingIndicator: value })} />
@@ -602,10 +680,8 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <div className="section-divider" />
         <Toggle label={tr('스토리 몰래 보기')} detail={tr('켜면 연락처의 스토리를 볼 때 열람 기록을 남기지 않습니다')} checked={preferences.storyStealth} onChange={value => update({ storyStealth: value })} />
         <div className="section-divider" />
-        <Entry icon={<Clock3 size={20} />} label={tr('마지막 접속')} detail={tr('내 마지막 접속 시간을 볼 수 있는 사람')} onClick={() => showPrivacyRuleBox(accountUid, 'lastSeen')} />
-        {/* B263 §4: tdesktop lists «Forwarded messages» among the privacy keys (lng_settings_forwards_privacy). */}
-        <Entry icon={<Forward size={20} />} label={tr('전달된 메시지')} detail={tr('내 메시지를 전달할 때 내 계정을 연결할 수 있는 사람')} onClick={() => showPrivacyRuleBox(accountUid, 'forwards')} />
-        <Entry icon={<ShieldOff size={20} />} label={tr('차단한 사용자')} detail={tr('차단 목록 보기와 해제')} onClick={() => showBlockedUsersBox(accountUid)} />
+        <PrivacyRows accountUid={accountUid} />
+        <Entry icon={<ShieldOff size={20} />} label={tr('차단한 사용자')} detail={blockedRowDetail(blocked?.length ?? null)} onClick={() => showBlockedUsersBox(accountUid)} />
         <div className="section-divider" />
         <div className="section-label">{tr('보안')}</div>
         <Entry icon={<Lock size={20} />} label={tr('로컬 암호')} detail={lockEnabled ? tr('켜짐') : tr('꺼짐')} onClick={() => showPasscodeSettings(lockEnabled)} />
@@ -618,7 +694,7 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <Entry icon={<Download size={20} />} label={tr('내 데이터 다운로드')} detail={tr('내 데이터를 가져가세요')} onClick={() => showDataExportBox(accountUid)} />
         <AutoDeleteEntry accountUid={accountUid} />
         <div className="section-divider" />
-        <Entry icon={<Trash2 size={20} />} label={tr('회원 탈퇴')} detail={tr('계정과 모든 데이터를 영구 삭제')} onClick={() => { void deleteAccount(accountUid, profile?.profile?.userId ?? '', close) }} />
+        <Entry icon={<Trash2 size={20} />} label={tr('회원 탈퇴')} detail={tr('계정을 영구 삭제')} onClick={() => { void deleteAccount(accountUid, profile?.profile?.userId ?? '', close) }} />
       </>}
       {page === 'data' && <DataPage preferences={preferences} onPage={setPage} />}
       {page === 'power' && <PowerSavingPage preferences={preferences} />}
@@ -634,6 +710,15 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
   </section>
 }
 
+// P2 gaps-5: the privacy rows with their chosen values (tdesktop PrivacyString, settings_privacy_security.cpp:124-145).
+function PrivacyRows({ accountUid }: { accountUid: string }) {
+  const lastSeenRule = usePrivacyRuleText(accountUid, 'lastSeen'), forwardsRule = usePrivacyRuleText(accountUid, 'forwards')
+  return <>
+    <Entry icon={<Clock3 size={20} />} label={tr('마지막 접속')} detail={lastSeenRule ?? tr('내 마지막 접속 시간을 볼 수 있는 사람')} onClick={() => showPrivacyRuleBox(accountUid, 'lastSeen')} />
+    {/* B263 §4: tdesktop lists «Forwarded messages» among the privacy keys (lng_settings_forwards_privacy). */}
+    <Entry icon={<Forward size={20} />} label={tr('전달된 메시지')} detail={forwardsRule ?? tr('내 메시지를 전달할 때 내 계정을 연결할 수 있는 사람')} onClick={() => showPrivacyRuleBox(accountUid, 'forwards')} />
+  </>
+}
 // B179, tdesktop about_box.cpp:127-129 / lng_about_text2: one line — the licence and where the source is, each a link.
 // Where the code came from is kept where the licence asks for it, in LEGAL and the notices (THIRD_PARTY_NOTICES.txt).
 function LicenseLine() {

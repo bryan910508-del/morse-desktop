@@ -8,16 +8,34 @@
 .side-note { margin: 0; padding: 10px 16px; font-size: var(--t-caption); color: var(--text-weak) }
 .search-hit { display: grid; gap: 3px; width: 100%; padding: 10px 16px; border-bottom: 1px solid var(--divider); text-align: left }
 .search-hit:hover:not(:disabled) { background: var(--card-pressed) }
+/* ⑤: the result now gone to (tdesktop's search list marks the current one). */
+.search-hit.current { background: var(--card-pressed); box-shadow: inset 3px 0 0 var(--accent) }
 .search-hit-line { display: flex; align-items: center; gap: 8px; min-width: 0 }
 .search-hit-line strong { flex: 1; min-width: 0; font-size: var(--t-body); font-weight: 600 }
 .search-hit-line time { font-size: 12px; color: var(--text-weak) }
 .search-hit-text { font-size: var(--t-caption); color: var(--text-medium) }
 
 .info-cover { display: grid; justify-items: center; gap: 6px; padding: 24px 20px 18px; text-align: center }
+.info-cover h2.secret { color: var(--secret) }
+.info-cover .secret-lock { margin-left: .3em; font-size: inherit }
 .info-cover h2 { margin: 8px 0 0; font-size: var(--t-title3); font-weight: 600; line-height: 1.3; word-break: break-word }
 /* F6: the lines under the name — not the letters inside a picture-less photo (.avatar-initials), which keep the photo's size. */
 .info-cover > span:not(.avatar) { font-size: var(--t-caption); color: var(--text-weak) }
-.info-actions { display: flex; justify-content: center; gap: 8px; padding: 0 16px 14px }
+.side-panel-body { container: side-panel / inline-size }
+/* #810: tdesktop's info.style:368-382 infoProfileTopBarActionButton* — 52 px high, a 23 px picture 6 px from the top, 11 px words 1 px under it. The
+   buttons share the width evenly, four or five of them, in the narrowest panel (292 px) too. */
+.profile-actions { display: flex; gap: 6px; padding: 0 12px 16px }
+.profile-action {
+  display: flex; flex: 1 1 0; flex-direction: column; align-items: center; min-width: 0; height: 52px; padding: 6px 2px 0;
+  border-radius: var(--r-list); background: var(--card-pressed); color: var(--text); font-size: 11px; line-height: 16px; transition: background-color .12s
+}
+.profile-action svg { flex: none; margin-bottom: 1px }
+.profile-action span { max-width: 100% }
+.profile-action.weak { color: var(--text-weak) }
+.profile-action:hover:not(:disabled), .profile-action.open { background: color-mix(in srgb, var(--text) 10%, var(--card-pressed)) }
+/* The longest words of the narrowest panel («Notifications», «Уведомления») a size smaller, so that none is cut. */
+@container side-panel (max-width: 330px) { :root:is([lang=en], [lang=ru]) .profile-action { padding-inline: 0; font-size: 10px; letter-spacing: -.02em } }
+@container side-panel (min-width: 331px) { .profile-actions { gap: 8px; padding-inline: 18px } }
 .info-section { padding: 6px 0; border-top: 1px solid var(--divider) }
 .info-row { display: flex; align-items: flex-start; gap: 16px; width: 100%; padding: 10px 20px; color: var(--text); text-align: left }
 button.info-row:hover { background: var(--card-pressed) }
@@ -150,6 +168,9 @@ button.info-row:hover { background: var(--card-pressed) }
 .media-viewer-top button { -webkit-app-region: no-drag }
 .media-viewer-meta { flex: 1; min-width: 0; display: grid; gap: 2px }
 .media-viewer-meta strong { font-size: var(--t-body) }
+/* P2 gaps-4 #8: the rotate button at the stage's lower right, as tdesktop's among its lower controls. */
+.media-viewer-rotate { position: absolute; right: 16px; bottom: 16px; z-index: 2 }
+.media-viewer-stage:has(> .media-viewer-rotate) { position: relative }
 .media-viewer-meta span { font-size: 12px; opacity: .7 }
 /* P2 gaps-4 #5: the meta is the «Show in chat» button. */
 button.media-viewer-meta { padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer }
@@ -163,12 +184,24 @@ button.media-viewer-meta:disabled { cursor: default }
 .media-viewer-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 72px 24px; overflow: hidden }
 .media-viewer-stage img, .media-viewer-stage video { max-width: 100%; max-height: 100%; width: auto; height: auto; min-width: 0; min-height: 0; object-fit: contain; border-radius: 4px }
 .media-viewer-stage audio { width: min(420px, 90%) }
+/* #636: a video before its first frame (viewer-video.tsx) — its last box already, the picture there is of it in it, the ring in its middle. */
+.media-viewer-stage video.waiting { background: rgb(255 255 255 / .06) center / cover no-repeat }
+.media-viewer-stage video.waiting.blurred { filter: blur(12px); clip-path: inset(0 round 4px) }
+.media-viewer-stage video.waiting.unsized { visibility: hidden }
+.media-viewer-stage > video ~ .media-viewer-loading { position: absolute; z-index: 6; align-self: center; padding: 12px 16px; border-radius: 14px; background: rgb(0 0 0 / .55); pointer-events: none }
 /* B301: a picture that zooms and pans (zoom-image.tsx) is placed by its own size and position inside the stage. */
 .media-viewer-canvas { position: relative; width: 100%; height: 100% }
 .media-viewer-stage img.media-viewer-zoom, .photo-viewer .media-viewer-stage img.media-viewer-zoom { position: absolute; max-width: none; max-height: none; min-width: 0; min-height: 0; object-fit: fill; user-select: none; touch-action: none }
 .photo-viewer .media-viewer-stage img.media-viewer-zoom { border-radius: 12px }
+/* #619 S18: what is here of a photo while the whole one comes, with the ring over it. */
+.media-viewer-stage img.media-viewer-early.blurred { filter: blur(12px) }
+.media-viewer-canvas > .media-viewer-loading { position: absolute; z-index: 1; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 12px 16px; border-radius: 14px; color: #fff; background: rgb(0 0 0 / .55); pointer-events: none }
 /* Filling the screen, the picture takes the stage up to its edges (tdesktop's full-screen viewer). */
 .media-viewer.full .media-viewer-stage { padding: 0 }
+/* #516: the video filling the viewer (tdesktop's _fullScreenVideo): over the viewer's top bar and its arrows, edge to edge. */
+.media-viewer.video-fill .media-viewer-stage video { position: fixed; inset: 0; z-index: 5; width: 100%; height: 100%; max-width: none; max-height: none; border-radius: 0; background: #000; object-fit: contain }
+/* …and Chromium's own full-screen button, which «nofullscreen» only greys out there, is not drawn (⌘F and a double-click fill instead). */
+.media-viewer[data-own-window] video::-webkit-media-controls-fullscreen-button { display: none }
 .media-viewer-loading, .media-viewer-file { display: grid; justify-items: center; gap: 12px; text-align: center; font-size: var(--t-caption) }
 .media-viewer-file strong { font-size: var(--t-body) }
 .media-viewer-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 56px; height: 96px; display: grid; place-items: center; color: #fff; opacity: .6 }
@@ -176,6 +209,28 @@ button.media-viewer-meta:disabled { cursor: default }
 .media-viewer-nav.previous { left: 8px }
 .media-viewer-nav.next { right: 8px }
 .media-viewer-caption { max-height: 25vh; margin: 0; padding: 12px 24px 24px; overflow: auto; font-size: var(--t-body); line-height: 1.5; text-align: center }
+/* #535 (iOS 1.0.34, reports/ios/2026-12-22-535-fixed-trio.png): a channel post's block of fixed place at the bottom — the
+   channel one line high, the words up to three lines, then ♥ and comments; the stage above takes what is left, so a picture
+   is centred between the top row and the block, and a reel (≤ 0.57) is set down on the block with black only above it. */
+.media-viewer[data-tall] .media-viewer-stage { align-items: flex-end; padding-bottom: 0 }
+.media-viewer[data-tall] .media-viewer-stage video { height: 100%; max-height: none; border-radius: 0 }
+/* A reel ends on the ♥ row (review 12-22 20:0x, iOS 2a804d786): the channel and the words stand over its lower part on
+   iOS's foot shade (ChannelPostViewerLayout.footerShade) — nothing 88 px above the name row, 0.6 black 28 px into it, the
+   same smooth curve (smoothstep at quarters). */
+.media-viewer[data-tall] .media-viewer-post { position: relative; padding-top: 0 }
+.media-viewer[data-tall] .media-viewer-post-over { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 1; display: grid; gap: 6px; padding: 0 20px 8px }
+.media-viewer[data-tall] .media-viewer-post-over::before { content: ''; position: absolute; z-index: -1; left: 0; right: 0; top: -88px; bottom: 0; pointer-events: none;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 0) 0, rgb(0 0 0 / .094) 29px, rgb(0 0 0 / .3) 58px, rgb(0 0 0 / .506) 87px, rgb(0 0 0 / .6) 116px) }
+.media-viewer-post-over { display: grid; gap: 6px; min-width: 0 }
+.media-viewer-post { flex: none; display: grid; gap: 6px; width: min(720px, 100%); margin: 0 auto; padding: 10px 20px 14px }
+.media-viewer-post-author { display: flex; align-items: center; gap: 10px; height: 44px; min-width: 0 }
+.media-viewer-post-author > span { display: grid; gap: 1px; min-width: 0 }
+.media-viewer-post-author strong { font-size: var(--t-body); font-weight: 600 }
+.media-viewer-post-author small { font-size: 12px; opacity: .7 }
+.media-viewer-post-text { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-size: var(--t-body); line-height: 1.45 }
+.media-viewer-post-actions { display: flex; align-items: center; gap: 18px; height: 36px }
+.media-viewer-post-action { display: inline-flex; align-items: center; gap: 6px; padding: 4px 0; border: 0; background: none; color: #fff; font-size: var(--t-body); cursor: pointer }
+.media-viewer-post-action.liked { color: #ff3b5c }
 
 .settings-box { width: 420px; height: min(640px, calc(100vh - 48px)) }
 .settings-body { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px }
@@ -193,7 +248,7 @@ button.media-viewer-meta:disabled { cursor: default }
 .settings-radio:hover { background: var(--card-pressed) }
 .settings-radio input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent) }
 /* Chat themes ③ as decided (user 12-06 22:4x): the preview above, then the strip of cards — each half light, half dark
-   (tdesktop SetupDefaultThemes: a preview and a name, the chosen one ringed); «클래식» first with «지금 모습» under it. */
+   (tdesktop SetupDefaultThemes: a preview and a name, the chosen one ringed); «클래식» first. */
 .chat-theme-preview { position: relative; height: 120px; margin: 4px 22px 10px; border-radius: var(--r-card); background: var(--window-bg) center / cover no-repeat; box-shadow: inset 0 0 0 1px var(--divider-strong); overflow: hidden }
 .chat-theme-preview .chat-theme-bubble { height: 22%; border-radius: 10px }
 .chat-theme-strip { display: grid; grid-auto-flow: column; grid-auto-columns: 76px; gap: 10px; padding: 4px 22px 12px; overflow-x: auto }
@@ -207,7 +262,6 @@ button.media-viewer-meta:disabled { cursor: default }
 .chat-theme-bubble.in { left: 10%; width: 52%; bottom: 34%; background: var(--bubble-in) }
 .chat-theme-bubble.out { right: 10%; width: 44%; bottom: 14%; background: var(--accent) }
 .chat-theme-card[aria-pressed=true] .chat-theme-name { font-weight: 600 }
-.chat-theme-caption { font-size: 11px; color: var(--text-weak) }
 .settings-slider { display: flex; align-items: center; gap: 12px; padding: 4px 22px 14px }
 .settings-slider input { flex: 1; accent-color: var(--accent) }
 .settings-slider span { font-size: 13px; color: var(--text-weak) }
@@ -273,6 +327,10 @@ button.media-viewer-meta:disabled { cursor: default }
 .session-info-row span { color: var(--text-weak) }
 .session-info-row strong { font-weight: 500; text-align: right }
 
+/* gaps-4 #13: the new-group step's photo and auto-delete period (tdesktop GroupInfoBox). */
+.new-group-extras { display: flex; align-items: center; gap: 12px; margin: 8px 0 }
+.new-group-photo { flex: none; width: 56px; height: 56px; display: grid; place-items: center; border-radius: 50%; overflow: hidden; background: var(--card-pressed); color: var(--icon-muted) }
+.new-group-photo img { width: 100%; height: 100%; object-fit: cover }
 /* Invite link box. */
 .invite-box .box-content { display: grid; gap: 8px }
 .invite-link-card, .invite-open { display: flex; align-items: center; gap: 8px }
@@ -296,11 +354,16 @@ button.media-viewer-meta:disabled { cursor: default }
 .auto-delete-box .settings-toggle { padding-inline: 0 }
 .info-switch-row .info-row-text { flex: 1 }
 /* Telegram Shared Media / iOS ProfileView media tabs. */
+/* P2 gaps-5: a grid tile's own box for its menu; the grid lays the tile out as before. */
+.shared-media-cell { display: contents }
 .shared-media-tabs { display: flex; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--divider) }
 .shared-media-tabs button { flex: 1; height: 32px; border-radius: 8px; font-size: 14px; color: var(--text-weak) }
 .shared-media-tabs button.active { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px var(--accent) }
+/* #77: the «파일» and «링크» search field under the tabs (tdesktop puts it in the section's top bar). */
+.shared-media-search { margin: 8px 12px 4px }
 .shared-media-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px }
-.shared-media-grid .media-tile { aspect-ratio: 1; min-height: 0; border-radius: 0 }
+/* #513: a blurred placeholder ends at its own cell. */
+.shared-media-grid .media-tile { overflow: hidden; aspect-ratio: 1; min-height: 0; border-radius: 0 }
 .shared-media-grid .media-tile > span:last-child:empty { display: none }
 .shared-media-list { display: grid; padding: 4px 0 }
 .shared-media-row { display: flex; align-items: center; gap: 12px; padding: 8px 14px; text-align: left; color: var(--text) }
@@ -310,6 +373,14 @@ button.media-viewer-meta:disabled { cursor: default }
 .shared-media-text strong { font-size: 14px; font-weight: 600 }
 .shared-media-text small { font-size: 12px; color: var(--text-weak) }
 .shared-media-text small.link { color: var(--accent) }
+/* #81 ⓓ: a voice or round video message of the voice tab, played in place; a round one is drawn small. */
+.shared-media-voice { display: grid; gap: 4px; padding: 8px 14px; border-bottom: 1px solid var(--divider) }
+.shared-media-voice > small { font-size: 12px; color: var(--text-weak) }
+.shared-media-voice .voice-message { min-width: 0; padding-bottom: 2px }
+.shared-media-voice .round-video { width: 96px }
+.shared-media-voice .round-video-icon { width: 34px; height: 34px }
+.shared-media-voice .round-video-icon svg { width: 18px; height: 18px }
+.shared-media-voice .round-video-time { bottom: 6px; font-size: 11px }
 .forum-list { display: grid; gap: 2px; margin-bottom: 10px }
 .forum-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 4px; font-size: 14px; border-bottom: 1px solid var(--divider) }
 .forum-row { gap: 8px; min-height: 36px }
@@ -347,3 +418,7 @@ button.media-viewer-meta:disabled { cursor: default }
 .problem-report-view { display: block; box-sizing: border-box; width: calc(100% - 44px); margin: 0 22px 8px; min-height: 180px; max-height: 280px; padding: 10px 12px; resize: vertical;
   border: 1px solid var(--composer-border); border-radius: 10px; background: var(--composer-fill); color: var(--text-medium);
   font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; overflow: auto }
+/* #81 ⓒ: the groups in common, a row per room (tdesktop's common groups list: photo, name, members). */
+.common-groups { display: grid; padding: 0 0 4px }
+.common-group-row { display: flex; align-items: center; gap: 12px; padding: 6px 14px 6px 18px; text-align: left; color: var(--text) }
+.common-group-row:hover { background: var(--card-pressed) }

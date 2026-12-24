@@ -8,7 +8,6 @@ import { test } from 'node:test'
 // stays with the chat (its delete box and rules live there) — not this change.
 test('a forward button for a message that can be forwarded opens the share box with it', () => {
   const viewer = readFileSync('src/renderer/src/media/media-viewer.tsx', 'utf8')
-  // #80 (0.241.57, review 12-06 22:2x): the chat's rule with its protection, as the chat's menu (2-04 pins the same).
   assert.match(viewer, /\{canForwardMessage\(message, copyProtected\) && <button className="media-viewer-button" aria-label=\{tr\('전달'\)\}/)
-  assert.match(viewer, /onClick=\{\(\) => \{ close\(\); showShareBox\(accountUid, \[message\]\) \}\}/)
+  assert.match(viewer, /onClick=\{\(\) => \{ void forward\(\) \}\}/); assert.match(viewer, /\n    close\(\); showShareBox\(accountUid, \[message\]\)\n/)
 })

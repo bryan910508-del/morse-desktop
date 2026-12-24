@@ -1,3 +1,4 @@
+import { messageLineLabel } from '../../shared/message-kinds'
 import type { ChatMessage, MessagePosition } from '../../shared/model'
 import type { PinnedMessageItem, PinnedMessagesSnapshot } from '../../shared/pinned-messages'
 import type { FirestoreReader } from '../network/firestore-rpc'
@@ -5,9 +6,8 @@ import { decodeMessage, documents, type FirestoreDocument, type ReadDialog } fro
 import type { MessageBookmarkCommand } from '../storage/message-bookmark-table'
 import { tr } from '../../shared/i18n'
 
-const labels: Partial<Record<ChatMessage['kind'], string>> = { image: tr('사진'), video: tr('동영상'), voice: tr('음성 메시지'), file: tr('파일'), sticker: tr('스티커'), location: tr('위치'), event: tr('이벤트'), channelPost: tr('게시물', [], 'kind') }
-function preview(message: ChatMessage): string {
-  return message.kind === 'text' ? message.text.replace(/\s+/g, ' ').slice(0, 200) : [labels[message.kind] || tr('메시지'), message.caption].filter(Boolean).join(' · ').slice(0, 200)
+export function pinnedPreview(message: ChatMessage): string {
+  return message.kind === 'text' ? message.text.replace(/\s+/g, ' ').slice(0, 200) : [messageLineLabel(message), message.caption].filter(Boolean).join(' · ').slice(0, 200)
 }
 interface Owner {
   dialog: ReadDialog; reader: FirestoreReader; bookmarks: string[]
@@ -86,7 +86,7 @@ export class PinnedMessages {
       let message: ChatMessage | null = null
       try { message = doc ? decodeMessage(doc, owner.dialog) : null } catch { message = null }
       const status: PinnedMessageItem['status'] = message && !message.system ? 'ready' : owner.loaded ? 'unavailable' : 'loading'
-      return { ...entry, status, preview: status === 'ready' && !message!.encrypted ? preview(message!) : '', position: status === 'ready' ? { ...message!.position } : null }
+      return { ...entry, status, preview: status === 'ready' && !message!.encrypted ? pinnedPreview(message!) : '', position: status === 'ready' ? { ...message!.position } : null }
     })
   }
   snapshot(chatId: string, limit: number): PinnedMessagesSnapshot | null {
@@ -124,4 +124,14 @@ export class PinnedMessages {
     if (!this.expected.delete(messageId) || !this.owner) return
     this.watch(this.owner); this.changed()
   }
+}
+
+// The words for a pin or unpin for everyone that did not go through (session.ts pinMessage). #100 (review 12-17 04:3x): one
+// the server's rules refused for certain — permission denied (gRPC 7), 9f19c41f takes the same rights the phones read —
+// says why, in the three apps' one wording (iOS 6fff5ab4 MorsePinPermission.refusalText); any other keeps its words.
+export function pinForAllFailureText(error: unknown, pin: boolean): string {
+  const failure = error as { uncertain?: boolean; code?: number } | null
+  if (failure?.uncertain) return tr('고정 결과를 확인하지 못했습니다. 잠시 후 다시 확인해 주세요.')
+  if (failure?.code === 7) return tr('이 대화에서는 모두에게 고정할 수 없어요.')
+  return pin ? tr('메시지를 모두에게 고정하지 못했습니다.') : tr('고정을 해제하지 못했습니다.')
 }

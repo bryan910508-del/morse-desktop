@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-// #294 (가) (0.241.60, Phase1 12-19): a kept page is drawn at once now, before the list has drawn a row. The room was taken as
-// settled two frames later, its place counted from estimated heights — and where that scroll touched the end, the list took
-// it for the person reading at the bottom and let the place go (0.241.59, whose page came 0.4 s later, had 14 of 14 right).
-// tdesktop counts the scroll from laid out items (history_widget.cpp countInitialScrollTop).
+// #294 ① (0.241.60, Phase1 12-19): a kept page now comes before the list has drawn a row. The room was taken as settled two
+// frames later, its place counted from estimated heights — and where that scroll touched the end, the list took it for the
+// person reading at the bottom and let the place go: the first two rooms of a run opened elsewhere (0.241.59, whose page came
+// 0.4 s later, had 14 of 14 right). tdesktop counts the scroll from laid out items (history_widget.cpp countInitialScrollTop).
 async function load() { return import('../../src/renderer/src/history/settle') as Promise<Record<string, (...args: never[]) => unknown>> }
 
 test('a room is settled after two frames, but not while the row it opens at is elsewhere — eight frames at most', async () => {
@@ -31,7 +31,10 @@ test('the window waits for the place, and its own scrolling to it is not the per
   assert.match(widget, /const distance = element\.scrollHeight - element\.scrollTop - element\.clientHeight\n\s*\/\/[^\n]+\n\s*if \(!holdPlace\.current\) \{\n\s*bottom\.current = followsBottom\(/)
 })
 
-test('#294 a kept page that lacks what came since is drawn where the room was left, when nothing in it is unread', () => {
+test('a room left right after the page above joined hands over the place its rows stand at, not the one of its last scroll', () => {
+  // Phase1 12-19: the rows that joined were measured after the scroll that brought them, so the place counted at that scroll was
+  // 51 px off when the room was left then (every launch's second room). tdesktop's scroll state is of laid out items.
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /const left = dialogRef\.current\?\.unreadCount \? null : placeToOpen\(leftPlace\.current, next\.messages\.map\(message => message\.id\)\)\n\s*pendingScroll\.current = left \? \{ key: left\.messageId, distance: left\.distance \} : 'bottom'; bottom\.current = !left; holdPlace\.current = left\n/)
+  assert.match(widget, /const placeDrawn = \(\): LeftPlace \| null => \{/)
+  assert.match(widget, /useLayoutEffect\(\(\) => \(\) => \{ if \(!holdPlace\.current && !bottom\.current\) placeNow\.current = placeDrawn\(\) \?\? placeNow\.current \}, \[accountUid, chatId\]\)/)
 })

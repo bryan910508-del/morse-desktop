@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useViewerWindow } from '../media/viewer-window'
+import { InViewerWindow, useViewerWindow } from '../media/viewer-surface'
 import { ViewerFullScreenButton } from '../media/viewer-full-screen-button'
 import { ZoomImage, type ZoomImageHandle } from '../media/zoom-image'
-import { viewerPlayKey } from '../media/viewer-keys'
+import { useViewerKeyboard, viewerCopyKey, viewerPlayKey } from '../media/viewer-keys'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { controller } from '../app/ui'
+import { copyImage } from '../app/copy-image'
 import { useShortcut } from '../app/shortcuts'
 import { errorText } from '../app/format'
 import { Spinner } from './controls'
@@ -24,6 +25,8 @@ function PhotoViewer({ url, title, album, close }: { url: string; title: string;
   const [error, setError] = useState('')
   const zoom = useRef<ZoomImageHandle>(null)
   const viewerWindow = useViewerWindow()
+  const root = useRef<HTMLDivElement>(null)
+  useViewerKeyboard(root)
   useEffect(() => {
     if (!album) return
     let alive = true
@@ -50,12 +53,16 @@ function PhotoViewer({ url, title, album, close }: { url: string; title: string;
     if (command === 'next-dialog') { void go(1); return true }
     return false
   })
-  return <div className={`media-viewer photo-viewer${viewerWindow.fullScreen ? ' full' : ''}`} role="dialog" aria-modal="true" aria-label={title || tr('프로필 사진')} tabIndex={-1} data-autofocus
-    onKeyDown={event => { if (zoom.current?.key(event)) return; if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); return }; if (event.key === 'ArrowLeft') void go(-1); else if (event.key === 'ArrowRight') void go(1) }}
+  // #466: ⌘/Ctrl+C copies the photo, as in tdesktop's one viewer (OverlayWidget::copyMedia).
+  function copy(): void {
+    if (!failed && !error) void copyImage(shown)
+  }
+  return <div ref={root} className={`media-viewer photo-viewer${viewerWindow.fullScreen ? ' full' : ''}`} role="dialog" aria-modal="true" aria-label={title || tr('프로필 사진')} tabIndex={-1} data-autofocus
+    onKeyDown={event => { if (zoom.current?.key(event)) return; if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); return }; if (viewerCopyKey(event, root.current)) { event.preventDefault(); event.stopPropagation(); copy(); return }; if (event.key === 'ArrowLeft') void go(-1); else if (event.key === 'ArrowRight') void go(1) }}
     onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
     <header className="media-viewer-top">
       <div className="media-viewer-meta"><strong className="ellipsis">{title}</strong>{count > 1 && <span>{index + 1} / {count}</span>}</div>
-      <ViewerFullScreenButton fullScreen={viewerWindow.fullScreen} onToggle={viewerWindow.toggleFullScreen} />
+      {viewerWindow.toggleFullScreen && <ViewerFullScreenButton fullScreen={viewerWindow.fullScreen} onToggle={viewerWindow.toggleFullScreen} />}
       <button className="media-viewer-button" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
     </header>
     <div className="media-viewer-stage" onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
@@ -70,5 +77,5 @@ function PhotoViewer({ url, title, album, close }: { url: string; title: string;
 
 export function showPhotoViewer(url: string, title: string, album: Album | null = null): void {
   if (!url) return
-  controller.showLayer(close => <PhotoViewer url={url} title={title} album={album} close={close} />)
+  controller.showLayer(close => <InViewerWindow close={close}><PhotoViewer url={url} title={title} album={album} close={close} /></InViewerWindow>)
 }

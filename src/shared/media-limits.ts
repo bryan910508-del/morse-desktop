@@ -14,3 +14,6 @@ export function idleTimeout(ms: number, reason: () => Error): { signal: AbortSig
   touch()
   return { signal: controller.signal, touch, stop: () => clearTimeout(timer) }
 }
+// A photo's or a video's words as another app may send them (Android takes 30,000, as a message): read whole, and forwarded
+// whole. What is typed here stays at composer-text captionLimit.
+export const maxCaptionLength = 30_000

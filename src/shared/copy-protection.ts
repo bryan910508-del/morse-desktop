@@ -7,6 +7,13 @@
 // Channel.requiresContentProtection: a channel that is not public — or not yet known to be — with its comments and its
 // discussion group (DialogSummary.contentProtected, from the channel's type in the session).
 export function channelContentProtected(type: string | null | undefined): boolean { return type !== 'public' }
+// #574: the channels tab shows the newest posts of every channel this account reads; one of a channel that is not public leaves
+// the tab out of screenshots as that channel's own screen is. A post of a channel not in this account's list is one shown to all.
+export function channelFeedProtected(home: { posts: readonly { channelId: string }[]; channels: readonly { id: string; listed: boolean }[] } | null | undefined, items: readonly { id: string; type?: string }[] | undefined): boolean {
+  if (!home) return false
+  const listed = new Set(home.channels.filter(channel => channel.listed).map(channel => channel.id))
+  return home.posts.some(post => listed.has(post.channelId) && channelContentProtected(items?.find(item => item.id === post.channelId)?.type))
+}
 
 // A protected surface carries this mark; the page refuses a copy or a drag of what lies in it (content-protection.ts), as
 // tdesktop's copySelectedText (:3971) and prepareDrag (:2349) do. A field's own text — the composer, a search — copies as usual.

@@ -17,8 +17,9 @@ import { language, locale, tr } from './i18n'
 // (channelSubscriberLabel) fold the same way.
 export function subscriberCountText(count: number): string {
   if (count < 1000) return subscriberCountFull(count)
-  // The Korean key of the large-unit string reads 만명; English and Russian give it M and млн.
-  if (language() === 'ko') {
+  // The Korean key of the large-unit string reads 만명; English and Russian give it M and млн. Japanese folds by 万 as
+  // Korean does by 만 ({0}万人 · {0}千人, #105).
+  if (language() === 'ko' || language() === 'ja') {
     if (count >= 10000) return tr('{0}만명', [compact(count, 10000)])
   } else if (count >= 1000000) {
     return tr('{0}만명', [compact(count, 1000000)])

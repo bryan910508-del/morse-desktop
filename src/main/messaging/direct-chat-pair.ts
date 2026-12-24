@@ -37,6 +37,18 @@ export function pairReadFailed(error: unknown): PairLookup {
   return error instanceof ReadFailure && error.code === 'permission' && error.reason.startsWith('PERMISSION_DENIED') ? { kind: 'none' } : { kind: 'unreadable' }
 }
 
+// #176 ③ (P1, review 12-02 21:5x — the app's own layer): a first message goes into directChatId(me, them) only when a room
+// there is exactly the two of us. A readable room under that id with anyone else (someone made it first) takes no message —
+// the sender gets an error rather than writing quietly into another room. No room (null) is the first message's to make.
+export function directRoomConflict(doc: FirestoreDocument | null, uid: string, peerUid: string): boolean {
+  if (!doc) return false
+  const fields = doc.fields ?? {}
+  if (fields.type?.stringValue !== 'direct') return true
+  const values = (fields.participantUids?.arrayValue as { values?: WireObject[] } | undefined)?.values ?? []
+  const members = values.map(value => typeof value.stringValue === 'string' ? value.stringValue : null)
+  return !(members.length === 2 && uid !== peerUid && members.includes(uid) && members.includes(peerUid))
+}
+
 type PairDialog = Pick<DialogSummary, 'kind' | 'participantUids'>
 // The same two people's 1:1 in this account's list.
 export function isPairDialog(dialog: PairDialog | undefined, uid: string, peerUid: string): boolean {

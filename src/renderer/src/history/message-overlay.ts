@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react'
 import type { ChatMessage, MessagePoll } from '../../../shared/model'
 import type { MessageActionsSnapshot, ReactionSummary } from '../../../shared/message-actions'
+import { messageContent } from '../../../shared/message-content'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { tr } from '../../../shared/i18n'
@@ -10,7 +11,7 @@ import { tr } from '../../../shared/i18n'
 // HistoryItem local state: an edit, delete or reaction is shown immediately.
 // The durable action queue in main applies it; a failed edit, reaction, vote or delete restores the item (a delete since
 // review 11-30 15:3x, below).
-type Change = { id: string; kind: 'edit'; text: string; version: string } | { id: string; kind: 'delete'; version: string } | { id: string; kind: 'reaction'; reactions: ReactionSummary[]; version: string }
+type Change = { id: string; kind: 'edit'; text: string; version: string; seen: string } | { id: string; kind: 'delete'; version: string } | { id: string; kind: 'reaction'; reactions: ReactionSummary[]; version: string }
   | { id: string; kind: 'poll-vote'; poll: MessagePoll; version: string }
 const changes = new Map<string, Change>()
 let revision = 0
@@ -31,7 +32,8 @@ export function overlayMessage(message: ChatMessage): ChatMessage | null {
   const change = changes.get(key(message.chatId, message.id))
   if (!change) return message
   if (change.kind === 'delete') return null
-  if (change.version !== message.version) return message
+  // #456: an edit stays shown over a copy that moved without its words changing, until they do.
+  if (change.version !== message.version && !(change.kind === 'edit' && messageContent(message) === change.seen)) return message
   if (change.kind === 'edit') return { ...message, text: change.text, edited: true }
   if (change.kind === 'poll-vote') return { ...message, poll: change.poll }
   return { ...message, reactions: change.reactions }
@@ -39,13 +41,13 @@ export function overlayMessage(message: ChatMessage): ChatMessage | null {
 
 export function reconcileMessages(chatId: string, messages: readonly ChatMessage[]): void {
   let changed = false
-  const current = new Map(messages.map(message => [message.id, message.version]))
+  const current = new Map(messages.map(message => [message.id, message]))
   for (const [id, change] of changes) {
     if (!id.startsWith(`${chatId}/`)) continue
-    const version = current.get(id.slice(chatId.length + 1))
+    const message = current.get(id.slice(chatId.length + 1)), version = message?.version
     // The server copy moved to a new version: it is now authoritative — except for a delete, which ends only when the
     // copy is gone (B101).
-    if (change.kind === 'delete' ? version === undefined : version !== undefined && version !== change.version) { changes.delete(id); changed = true }
+    if (change.kind === 'delete' ? version === undefined : message !== undefined && version !== change.version && !(change.kind === 'edit' && messageContent(message) === change.seen)) { changes.delete(id); changed = true }
   }
   if (changed) touch()
 }
@@ -54,7 +56,8 @@ export function reconcileMessages(chatId: string, messages: readonly ChatMessage
 // the same conditional write when nothing changed) only when the user asks. A reaction or a
 // vote is never left uncertain: main sends it again under its revision until the server answers.
 const notified = new Set<string>()
-export function reconcileActions(accountUid: string, chatId: string, snapshot: MessageActionsSnapshot): void {
+// `refused`: an edit of this window that the message no longer allows as it was seen — its words go back to the edit box (#456).
+export function reconcileActions(accountUid: string, chatId: string, snapshot: MessageActionsSnapshot, refused?: (messageId: string, text: string) => void): void {
   for (const item of snapshot.items) {
     if (item.state === 'uncertain') {
       if (item.busy || notified.has(item.id)) continue
@@ -68,6 +71,7 @@ export function reconcileActions(accountUid: string, chatId: string, snapshot: M
     if (item.state !== 'failed') continue
     const id = key(chatId, item.messageId), change = changes.get(id)
     if (change?.id === item.id) { changes.delete(id); touch() }
+    if (change?.id === item.id && change.kind === 'edit' && item.changed) refused?.(item.messageId, change.text)
     controller.toast(item.reason || tr('메시지 변경을 적용하지 못했습니다.'), 'error')
     void window.morse.dismissMessageAction(accountUid, chatId, item.id).catch(() => {})
   }
@@ -77,7 +81,7 @@ export function reconcileActions(accountUid: string, chatId: string, snapshot: M
 async function mutate(accountUid: string, message: ChatMessage, change: Change, request: { kind: 'edit'; text: string } | { kind: 'delete' } | { kind: 'reaction'; reactions: string[] } | { kind: 'poll-vote'; options: number[] }, quiet = false): Promise<boolean> {
   const id = key(message.chatId, message.id)
   changes.set(id, change); touch()
-  try { await window.morse.mutateMessage(accountUid, message.chatId, { id: change.id, messageId: message.id, version: message.version, ...request }); return true }
+  try { await window.morse.mutateMessage(accountUid, message.chatId, { id: change.id, messageId: message.id, version: message.version, seen: messageContent(message), ...request }); return true }
   catch (error) {
     if (changes.get(id)?.id === change.id) { changes.delete(id); touch() }
     if (!quiet) controller.toast(errorText(error, tr('메시지 변경을 저장하지 못했습니다.')), 'error')
@@ -86,7 +90,7 @@ async function mutate(accountUid: string, message: ChatMessage, change: Change, 
 }
 
 export function editMessage(accountUid: string, message: ChatMessage, text: string): Promise<boolean> {
-  const change: Change = { id: crypto.randomUUID(), kind: 'edit', text, version: message.version }
+  const change: Change = { id: crypto.randomUUID(), kind: 'edit', text, version: message.version, seen: messageContent(message) }
   return mutate(accountUid, message, change, { kind: 'edit', text })
 }
 export function deleteMessage(accountUid: string, message: ChatMessage, quiet = false): Promise<boolean> {

@@ -1,16 +1,18 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { memo, useEffect, useRef, useState, type MouseEvent, type ReactElement } from 'react'
+import { memo, useContext, useEffect, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 import { Camera, Check, CircleAlert, Download, File as FileIcon, Image as ImageIcon, LockKeyhole, Megaphone, MessageSquareText, MessageSquareWarning, Mic, NotebookPen, Pause, Pin, Play, X } from 'lucide-react'
 import type { ChatMessage, ReplyPreview } from '../../../shared/model'
 import { StickerVideo } from './sticker-video'
+import { RoundVideo } from './round-video'
+import { useVideoShown } from './video-shown'
 import { learnStickerId } from './sticker-favourite'
 import { deliveryFailed, type LocalOutgoing } from '../../../shared/delivery'
 import { translationText } from '../../../shared/translation'
 import type { MessageStorySource } from '../../../shared/message-story-source'
 import { positionMilliseconds } from '../../../shared/model'
 import { decodeMemoNote } from '../../../shared/memo-note'
-import { messageKindLabel, unsupportedMessageNotice } from '../../../shared/message-kinds'
+import { mediaTileLabel, messageKindLabel, unsupportedMessageNotice } from '../../../shared/message-kinds'
 import { bytes, duration as formatDuration, errorText, messageTime } from '../app/format'
 import { RoundCheck, Spinner } from '../ui/controls'
 import { SendingClock } from '../ui/sending-clock'
@@ -23,20 +25,25 @@ import { UserAvatar } from '../ui/user-avatar'
 import { useTranslation } from '../app/translations'
 import { useDesktop, useDesktopEvent } from '../app/store'
 import { controller } from '../app/ui'
-import { endPlayback, isCurrentPlayback, startPlayback } from './playback-bar'
-import { waveSeekFraction } from './voice-seek'
+import { endVoiceOf, isCurrentPlayback, playVoice, useVoicePlayback } from './playback-bar'
+import { voiceBubbleTime, waveSeekFraction } from './voice-seek'
 import { onMessageText } from './text-point'
-import { showReactionPeople } from './reaction-people'
+import { ReactorAvatar, showReactionPeople } from './reaction-people'
 import { showStickerPackSheet } from './sticker-pack-sheet'
+import { StickerSheetPlace } from './sticker-sheet-target'
 import { emojiOnlyFontSize, emojiOnlyText, LinkCard, linkCardFor, LinkedText } from './linked-text'
 import { PollCard } from './attachment-cards'
 import { locale, tr } from '../../../shared/i18n'
-import { coverEdge } from '../../../shared/photo-sizes'
-import { nextPhotoLoad, photoLoadAsks, photoLoadStart, photoLoadView, type PhotoLoadEvent } from './photo-load'
+import { bubbleSlack, coverEdge } from '../../../shared/photo-sizes'
+import { onScaleChange } from '../app/screen-scale'
+import { pictureDrawn, pictureGone, pictureKey } from '../media/drawn-pictures'
+import { LineRounds, limitsAllowMore, nextPhotoLoad, type PhotoLoad, photoLoadAsks, photoLoadStart, photoLoadView, type PhotoLoadEvent, photoRetryDelay } from './photo-load'
+import { useVideoFrame } from './video-frame'
+import { previewInterrupted } from '../../../shared/media'
 import { systemNoticeShortcut } from '../../../shared/system-notices'
 import { showSessionsBox } from '../settings/security-boxes'
 import { showTwoStepBox } from '../settings/two-step-box'
-import { albumPlaceholder } from '../../../shared/media-metadata'
+import { albumPlaceholder, fileThumbOk, inlineJpegSrc } from '../../../shared/media-metadata'
 import { albumMosaic, singleMediaWidth } from './album-mosaic'
 import { fileKey, setFileState } from './file-states'
 import type { FileState } from '../../../shared/media'
@@ -73,51 +80,31 @@ function StorySource({ source }: { source: MessageStorySource }) {
   </div>
 }
 
-function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string; chatId: string; message: ChatMessage; own: boolean }) {
-  const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'paused' | 'error'>('idle')
-  const [progress, setProgress] = useState(0)
+export function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string; chatId: string; message: ChatMessage; own: boolean }) {
+  // #71: the bubble draws the player's state for its message (tdesktop HistoryView::Document reads Media::Player) and
+  // starts or pauses it there; leaving the screen does not stop it (playback-bar.tsx playVoice).
+  const { state, progress, element: playing } = useVoicePlayback(message.id)
   // ⑨: the point a press on the waveform is at, while it is held (tdesktop setSeekingCurrent).
   const [seeking, setSeeking] = useState<number | null>(null)
-  const audio = useRef<HTMLAudioElement | null>(null), request = useRef<string | null>(null)
   const samples = message.mediaMetadata?.voiceWaveform ?? [], seconds = message.mediaMetadata?.voiceDuration
   const bars = Array.from({ length: 36 }, (_, index) => {
     if (!samples.length) return .25
     const start = Math.floor(index * samples.length / 36), end = Math.max(start + 1, Math.floor((index + 1) * samples.length / 36))
     return Math.max(...samples.slice(start, end), 0)
   })
-  useEffect(() => () => {
-    audio.current?.pause(); endPlayback(audio.current)
-    const id = request.current; if (id) void window.morse.closeMedia(accountUid, id).catch(() => {})
-  }, [accountUid])
-  async function toggle(): Promise<void> {
-    const current = audio.current
-    if (state === 'playing' && current) { current.pause(); return }
-    if (state === 'paused' && current) { startPlayback({ chatId, messageId: message.id, kind: 'voice', element: current }); void current.play().catch(() => setState('error')); return }
-    const id = crypto.randomUUID(); request.current = id; setState('loading')
-    try {
-      const ready = await window.morse.openMedia(accountUid, chatId, { requestId: id, messageId: message.id, version: message.version, index: 0 })
-      if (request.current !== id || !ready.url) return
-      const element = new Audio(ready.url)
-      element.ontimeupdate = () => setProgress(element.duration ? element.currentTime / element.duration : 0)
-      element.onplay = () => setState('playing')
-      element.onpause = () => setState('paused')
-      element.onended = () => { setState('paused'); setProgress(0) }
-      element.onerror = () => setState('error')
-      audio.current = element
-      startPlayback({ chatId, messageId: message.id, kind: 'voice', element })
-      await element.play()
-    } catch { if (request.current === id) setState('error') }
-  }
+  // A one-time voice message stays the room's: it ends when its bubble goes.
+  useEffect(() => () => endVoiceOf(message.id), [message.id])
+  function toggle(): void { void playVoice(accountUid, chatId, message) }
   const transcript = useVoiceTranscript(accountUid, chatId, message)
   // ⑨ (tdesktop history_view_document.cpp:1391-1407): the waveform seeks only the voice message in the player, played
   // or paused there, not one ended or closed.
-  const seekable = Boolean(audio.current && isCurrentPlayback(audio.current) && !audio.current.ended)
+  const seekable = Boolean(playing && isCurrentPlayback(playing) && !playing.ended)
   const shown = seeking ?? progress
   // B51: voice to text is a Mac helper; where there is none the button is left out.
   const canTranscribe = useDesktop(snapshot => snapshot?.onDevice.voiceToText ?? false)
   return <div className="voice-message-wrap" onClick={event => event.stopPropagation()}>
   <div className={`voice-message${own ? ' own' : ''}`}>
-    <button type="button" className="voice-message-play" aria-label={state === 'playing' ? tr('일시 정지') : tr('재생')} disabled={!message.attachments?.[0]?.available} onClick={() => { void toggle() }}>
+    <button type="button" className="voice-message-play" aria-label={state === 'playing' ? tr('일시 정지') : tr('재생')} disabled={!message.attachments?.[0]?.available} onClick={toggle}>
       {state === 'loading' ? <Spinner size={18} /> : state === 'playing' ? <Pause size={20} /> : <Play size={20} />}
     </button>
     <span className="voice-message-body">
@@ -125,10 +112,10 @@ function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string;
         onPointerDown={event => { if (!seekable) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setSeeking(waveSeekFraction(event.clientX, event.currentTarget.getBoundingClientRect())) }}
         onPointerMove={event => { if (seeking !== null) setSeeking(waveSeekFraction(event.clientX, event.currentTarget.getBoundingClientRect())) }}
         onPointerUp={event => { if (seeking === null) return; const at = waveSeekFraction(event.clientX, event.currentTarget.getBoundingClientRect()); setSeeking(null)
-          const element = audio.current
-          if (element && isCurrentPlayback(element) && Number.isFinite(element.duration) && element.duration > 0) { element.currentTime = at * element.duration; setProgress(at) } }}
+          const element = playing
+          if (element && isCurrentPlayback(element) && Number.isFinite(element.duration) && element.duration > 0) element.currentTime = at * element.duration }}
         onPointerCancel={() => setSeeking(null)}>{bars.map((value, index) => <i key={index} className={index / bars.length < shown ? 'played' : undefined} style={{ height: `${Math.round(3 + value * 17)}px` }} />)}</span>
-      <small>{state === 'error' ? tr('재생할 수 없습니다') : seconds !== undefined ? formatDuration(seconds) : tr('음성 메시지')}</small>
+      <small>{state === 'error' ? tr('재생할 수 없습니다') : seconds !== undefined ? voiceBubbleTime(seekable, playing?.currentTime ?? 0, seconds, formatDuration) : tr('음성 메시지')}</small>
     </span>
     {/* MorseChatUIKitNativeMediaBubbleRow sttButton: the voice message's words under it. */}
     {canTranscribe && <button type="button" className={`voice-transcribe${transcript.expanded ? ' active' : ''}`} aria-label={tr('텍스트로 보기')} disabled={!message.attachments?.[0]?.available || transcript.state === 'loading'}
@@ -139,65 +126,22 @@ function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: string;
   </div>
 }
 
-// Telegram's round video message (history_view_gif.cpp, isVideoMessage): the square video cut to a
-// circle no wider than maxVideoMessageSize (240px), its length at the bottom. A press does not open the
-// viewer - ResolveDocument hands a video message to Media::Player::playPause - so it plays right in the
-// bubble with sound, a ring round the edge showing how far it has gone. Its thumbnail follows the same
-// blur rule as any video's (sharp from 240px).
-function RoundVideo({ accountUid, chatId, message }: { accountUid: string; chatId: string; message: ChatMessage }) {
-  const part = message.attachments?.[0]
-  const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'paused' | 'error'>('idle')
-  const [url, setUrl] = useState<string | null>(null)
-  const [position, setPosition] = useState({ at: 0, length: 0 })
-  const [sharp, setSharp] = useState(false)
-  const video = useRef<HTMLVideoElement | null>(null), request = useRef<string | null>(null)
-  const thumb = message.mediaMetadata?.thumbData ?? '', seconds = message.mediaMetadata?.videoDuration ?? 0
-  useEffect(() => () => {
-    video.current?.pause(); endPlayback(video.current)
-    const id = request.current; if (id) void window.morse.closeMedia(accountUid, id).catch(() => {})
-  }, [accountUid])
-  useEffect(() => {
-    const element = video.current
-    if (!url || !element) return
-    startPlayback({ chatId, messageId: message.id, kind: 'round', element })
-    void element.play().catch(() => setState('error'))
-  }, [url])
-  async function toggle(): Promise<void> {
-    const current = video.current
-    if (state === 'playing' && current) { current.pause(); return }
-    if (state === 'paused' && current) { startPlayback({ chatId, messageId: message.id, kind: 'round', element: current }); void current.play().catch(() => setState('error')); return }
-    if (state === 'loading' || !part?.available) return
-    const id = crypto.randomUUID(); request.current = id; setState('loading')
-    try {
-      const ready = await window.morse.openMedia(accountUid, chatId, { requestId: id, messageId: message.id, version: message.version, index: 0 })
-      if (request.current !== id) return
-      if (!ready.url) { setState('error'); return }
-      setUrl(ready.url)
-    } catch { if (request.current === id) setState('error') }
-  }
-  const length = Number.isFinite(position.length) && position.length > 0 ? position.length : seconds
-  const progress = length ? Math.min(1, position.at / length) : 0
-  const shown = state === 'playing' || state === 'paused' ? Math.max(0, Math.ceil(length - position.at)) : seconds
-  const ring = 2 * Math.PI * 48
-  return <button type="button" className={`round-video ${state}`} disabled={!part?.available} aria-label={state === 'playing' ? tr('일시 정지') : tr('원형 영상 재생')}
-    onClick={event => { event.stopPropagation(); void toggle() }}>
-    {thumb && <img className={`round-video-thumb${sharp ? ' sharp' : ''}`} src={`data:image/jpeg;base64,${thumb}`} alt="" aria-hidden="true"
-      onLoad={event => { const image = event.currentTarget; setSharp(image.naturalWidth >= 240 || image.naturalHeight >= 240) }} />}
-    {url && <video ref={element => { video.current = element }} src={url} playsInline preload="auto"
-      onPlay={() => setState('playing')} onPause={() => setState(current => current === 'playing' ? 'paused' : current)}
-      onTimeUpdate={event => { const element = event.currentTarget; setPosition({ at: element.currentTime, length: element.duration }) }}
-      onEnded={event => { const element = event.currentTarget; element.currentTime = 0; setPosition({ at: 0, length: element.duration }); setState('paused') }}
-      onError={() => setState('error')} />}
-    <svg className="round-video-ring" viewBox="0 0 100 100" aria-hidden="true">
-      <circle cx="50" cy="50" r="48" style={{ strokeDasharray: ring, strokeDashoffset: ring * (1 - progress) }} />
-    </svg>
-    {state !== 'playing' && <span className="round-video-icon">{state === 'loading' ? <Spinner size={24} /> : <Play size={30} />}</span>}
-    <span className="round-video-time">{state === 'error' ? tr('재생할 수 없습니다') : formatDuration(shown)}</span>
-  </button>
-}
-
 // Telegram's automatic media download: a photo fills its tile as soon as it arrives, and a press
 // still opens the full-size view. Anything else, and a photo with the preference off, keeps the tile.
+// #515: a picture whose line dropped is asked again by itself while it is on screen — after a while, and at once when the line is back.
+function useLineRetry(load: PhotoLoad, step: (event: PhotoLoadEvent) => void): void {
+  const lineReady = useDesktop(snapshot => snapshot?.link === 'ready')
+  const rounds = useRef(new LineRounds())
+  useEffect(() => { if (load.waiting) rounds.current.dropped(Date.now()) }, [load.waiting, load.drops])
+  useEffect(() => { if (lineReady && rounds.current.mayAsk(Date.now())) step('line-back') }, [lineReady])
+  const retryIn = photoRetryDelay(load)
+  useEffect(() => {
+    if (retryIn === null) return
+    const timer = setTimeout(() => step('retry'), retryIn)
+    return () => clearTimeout(timer)
+  }, [retryIn, load.drops])
+}
+
 export function MediaTile({ accountUid, chatId, message, part, label, single, ratio, shape = 'fixed', place, grid = false, onOpen }: {
   accountUid: string; chatId: string; message: ChatMessage; part: NonNullable<ChatMessage['attachments']>[number]
   label: string; single: boolean; ratio: number | null
@@ -216,7 +160,10 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
   // Telegram Desktop blurs a photo until its full size is there (Photo::prepareImageCacheWithLarge),
   // but a video only while its thumbnail is under 240px both ways (Gif, kUseNonBlurredThreshold): the
   // 320px thumbnail a Telegram client sends shows sharp, in its low resolution.
-  const [sharpThumb, setSharpThumb] = useState(false)
+  const [sharpThumb, setSharpThumb] = useState<boolean | null>(null)
+  // #613: a phone sends a smaller one (160px), so the video's own frame is drawn instead (video-frame.ts). The shared-media grid
+  // draws only one kept before.
+  const frame = useVideoFrame(tile, accountUid, chatId, message, part.index, part.kind === 'video' && part.available && !part.blind && (!albumPlaceholder(message.mediaMetadata, part.index) || sharpThumb === false), !grid)
   // Telegram draws a circled download arrow on a photo it has not fetched and a cancel with a radial
   // ring while it fetches (history_view_photo.cpp: historyFileThumbDownload / historyFileThumbCancel),
   // so a picture held back by the automatic download setting can be asked for where it is. Pressing it
@@ -228,6 +175,17 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
   // B573 덧: the screen's protection lifting asks a refused picture again (photo-load.ts).
   useDesktopEvent(event => { if (event.type === 'background-photo-availability' && event.available) step('available') })
   const showable = part.kind === 'image' && part.available && !part.blind
+  useLineRetry(load, step)
+  // #515 ②: automatic download turned on or raised while the room is open asks for what it held back.
+  const limits = useDesktop(snapshot => snapshot?.preferences.autoDownloadPhotos), before = useRef(limits)
+  useEffect(() => { const more = limitsAllowMore(before.current, limits); before.current = limits; if (more) step('allowed-more') }, [limits?.user, limits?.group, limits?.channel])
+  // #619 S3: what was answered of the message before it changed is not its answer now.
+  useEffect(() => step('message-moved'), [message.version])
+  // The device pixels the picture drawn was asked for; 0: the original.
+  const drawnFit = useRef(0)
+  // #619 S18: the viewer opens on this picture while the whole one comes.
+  const drawnKey = pictureKey(accountUid, chatId, message.id, part.index)
+  useEffect(() => { if (preview) pictureDrawn(drawnKey, preview) }, [preview, drawnKey])
   // Telegram draws the tiny placeholder that came with the message, blurred, until the picture
   // itself is there. A message carrying none is the case Telegram answers by asking the server for
   // the small size whatever the preference says, so a photo is never a blank tile; Morse keeps no
@@ -240,7 +198,7 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
   // the person's own press asks again without one.
   useEffect(() => {
     // B573: the automatic load is asked once; after it answered nothing only a press asks again.
-    if (!showable || preview || !photoLoadAsks({ asked, held, stopped, refused })) return
+    if (!showable || preview || !photoLoadAsks(load)) return
     let alive = true
     // B364: the device pixels the picture must have to fill this tile (aspect-fill long side × devicePixelRatio, TA
     // getClosestPhotoSizeWithSize · TI representationForDisplayAtSize); main picks the smallest server copy that
@@ -249,9 +207,26 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
     const fit = box ? coverEdge(box.width, box.height, ownRatio, window.devicePixelRatio || 1) : 0
     void window.morse.photoPreview(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: part.index,
       ...(fit > 0 ? { fit } : {}), ...(grid ? { grid } : {}) }, asked)
-      .then(next => { if (!alive) return; if (next) setPreview(next); else step('answered-none') }).catch(() => { if (alive) step('refused') })
+      .then(next => { if (!alive) return; if (next === previewInterrupted) step('line-dropped'); else if (next) { drawnFit.current = fit; setPreview(next) } else step('answered-none') }).catch(() => { if (alive) step('refused') })
     return () => { alive = false }
-  }, [showable, asked, held, stopped, refused, preview, accountUid, chatId, message.id, message.version, part.index, ownRatio, grid])
+  }, [showable, asked, held, stopped, refused, load.waiting, preview, accountUid, chatId, message.id, message.version, part.index, ownRatio, grid])
+  // #619 S5: the window moved to a sharper screen, or the tile grew: the picture is asked for again at its new size, and the one here
+  // stays until that comes (tdesktop makes its picture anew when the size × the screen's scale changes, history_view_photo.cpp:577-592).
+  useEffect(() => {
+    const element = tile.current
+    if (!preview || !showable || !element) return
+    let alive = true
+    const look = (): void => {
+      const box = element.getBoundingClientRect(), fit = coverEdge(box.width, box.height, ownRatio, window.devicePixelRatio || 1)
+      if (!drawnFit.current || fit <= drawnFit.current * bubbleSlack) return
+      drawnFit.current = fit
+      void window.morse.photoPreview(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: part.index, fit, ...(grid ? { grid } : {}) }, false)
+        .then(next => { if (alive && next && next !== previewInterrupted) setPreview(next) }).catch(() => {})
+    }
+    const grown = new ResizeObserver(look), stop = onScaleChange(look)
+    grown.observe(element)
+    return () => { alive = false; grown.disconnect(); stop() }
+  }, [preview, showable, accountUid, chatId, message.id, message.version, part.index, ownRatio, grid])
   useEffect(() => {
     if (!wantedThumb || fetched) return
     let alive = true
@@ -259,7 +234,11 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
       .then(next => { if (alive && next) setFetched(next) }).catch(() => {})
     return () => { alive = false }
   }, [wantedThumb, fetched, accountUid, chatId, message.id, message.version, part.index])
-  const placeholder = preview || part.blind ? '' : carried || fetched
+  // #163: a video in a bubble is fetched ahead while it is on screen; the shared media grid's are not (nor tdesktop's overview).
+  useVideoShown(tile, part.kind === 'video' && part.available && !part.blind && !grid, shown => {
+    void window.morse.videoShown(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: part.index }, shown).catch(() => {})
+  }, `${accountUid}/${chatId}/${message.id}/${message.version}/${part.index}`)
+  const placeholder = preview || part.blind ? '' : frame || carried || fetched
   // The picture is not here and was not asked for: the press fetches it, as Telegram's download button
   // does, instead of opening a viewer that would have to fetch it anyway.
   const view = photoLoadView(load, showable, Boolean(preview), grid)
@@ -283,12 +262,12 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
       : single && ratio && (shape === 'fixed' || !preview) ? { aspectRatio: String(ratio) } : undefined}
     aria-label={fetches ? tr('사진 내려받기') : cancels ? tr('사진 받기 취소') : label}
     onClick={event => { event.stopPropagation(); if (fetches) step('pressed-download'); else if (cancels) cancel(); else onOpen(message, part.index) }}>
-    {placeholder && <img className={`media-thumb${sharpThumb ? ' sharp' : ''}`} src={`data:image/jpeg;base64,${placeholder}`} alt="" aria-hidden="true"
+    {(frame || inlineJpegSrc(placeholder)) && <img className={`media-thumb${frame || sharpThumb ? ' sharp' : ''}`} src={frame || inlineJpegSrc(placeholder)} alt="" aria-hidden="true"
       onLoad={event => { const image = event.currentTarget; setSharpThumb(part.kind === 'video' && (image.naturalWidth >= 240 || image.naturalHeight >= 240)) }} />}
-    {preview ? <img src={preview} alt={label} onError={() => setPreview(null)} />
+    {preview ? <img src={preview} alt={label} onError={() => { pictureGone(drawnKey, preview); setPreview(null) }} />
       : part.blind ? <LockKeyhole size={26} /> : part.kind === 'video' ? <Play size={30} /> : part.kind === 'voice' ? <Mic size={26} />
         : cancels ? <span className="media-download media-loading" aria-hidden="true"><Spinner size={40} /><X size={20} /></span>
-          : loading ? null
+          : loading || (grid && placeholder) ? null
             : fetches ? <span className="media-download" aria-hidden="true"><Download size={22} /></span> : <ImageIcon size={26} />}
     {/* tdesktop draws no word on a photo; a video keeps its length, a hidden one says what it is. */}
     {(part.kind !== 'image' || part.blind) && <span>{label}</span>}
@@ -313,18 +292,27 @@ function photoRatio(metadata: ChatMessage['mediaMetadata'], index: number, album
 // iOS sticker message (MessageBubbleLayoutCalculator .sticker: 184pt square, no bubble): a PNG or GIF drawn as it
 // is, an MP4 looping silently.
 function StickerView({ accountUid, chatId, message, local }: { accountUid: string; chatId: string; message: ChatMessage; local?: boolean }) {
-  const [ready, setReady] = useState<{ url: string; video: boolean } | null>(null), [failed, setFailed] = useState(false)
+  // Review 12:5x: the set's sheet sends where this bubble is — its chat, or the inquiry room that drew it.
+  const target = useContext(StickerSheetPlace) ?? { kind: 'chat' as const, chatId }
+  const [ready, setReady] = useState<{ url: string; video: boolean } | null>(null)
+  // #515: a sticker's line may drop as a photo's; the same rule asks it again (photo-load.ts).
+  const [load, setLoad] = useState(photoLoadStart), step = (event: PhotoLoadEvent): void => setLoad(state => nextPhotoLoad(state, event)), failed = load.held
+  useLineRetry(load, step)
+  // #619 S8: one drawn while the screen was locked is asked for when the lock lifts, as a photo is.
+  useDesktopEvent(event => { if (event.type === 'background-photo-availability' && event.available) step('available') })
   // B252: from the room's previews, one per message, so every sticker of the room is drawn — not through the attachment
   // viewer's single slot, which let only the first bubble load (tdesktop: a media view per Sticker,
   // history_view_sticker.cpp:566-575).
+  const about = `${accountUid}/${chatId}/${message.id}/${message.version}`, asks = photoLoadAsks(load)
+  useEffect(() => { setReady(null); setLoad(photoLoadStart) }, [about])
   useEffect(() => {
+    if (!asks) return
     let alive = true
-    setReady(null); setFailed(false)
     void window.morse.stickerPreview(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: 0 })
-      .then(value => { if (!alive) return; if (value) setReady(value); else setFailed(true) })
-      .catch(() => { if (alive) setFailed(true) })
+      .then(value => { if (!alive) return; if (value === previewInterrupted) step('line-dropped'); else if (value) setReady(value); else step('answered-none') })
+      .catch(() => { if (alive) step('refused') })
     return () => { alive = false }
-  }, [accountUid, chatId, message.id, message.version])
+  }, [about, asks])
   // Telegram OpenChatMessage → StickerPackScreen: a tap opens the sticker's set, never a photo viewer. One on its way
   // (B269) has no copy on the server yet to name its set.
   if (local) return <div className="sticker-view" data-sticker-url={ready?.url}>
@@ -334,8 +322,8 @@ function StickerView({ accountUid, chatId, message, local }: { accountUid: strin
   // B-menu-now: the pointer coming over it learns whether it is a favourite, for its menu (sticker-favourite.ts).
   return <div className="sticker-view" data-sticker-url={ready?.url} role="button" tabIndex={0} title={tr('스티커팩 보기')}
     onPointerEnter={() => learnStickerId(accountUid, chatId, message.id, message.version)}
-    onClick={event => { event.stopPropagation(); showStickerPackSheet(accountUid, chatId, message.id, message.version) }}
-    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); showStickerPackSheet(accountUid, chatId, message.id, message.version) } }}>
+    onClick={event => { event.stopPropagation(); showStickerPackSheet(accountUid, chatId, message.id, message.version, target) }}
+    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); showStickerPackSheet(accountUid, chatId, message.id, message.version, target) } }}>
     {ready ? ready.video ? <StickerVideo src={ready.url} /> : <img src={ready.url} alt={tr('스티커')} draggable={false} />
       : failed ? <span className="sticker-missing">{tr('스티커')}</span> : <Spinner size={20} />}
   </div>
@@ -345,7 +333,7 @@ function StickerView({ accountUid, chatId, message, local }: { accountUid: strin
 // how far it has gone up, or turning while it waits.
 // P2 gaps 11-27 #7: while it goes up the ring is the medium's cancel (tdesktop _cancell while uploading,
 // history_view_photo.cpp:772-773 · :975-976, history_view_gif.cpp:856) — a button with ✕.
-function SendingRing({ value, className, label = tr('업로드 중'), onCancel }: { value: number | null; className?: string; label?: string; onCancel?(): void }) {
+export function SendingRing({ value, className, label = tr('업로드 중'), onCancel }: { value: number | null; className?: string; label?: string; onCancel?(): void }) {
   const ring = 2 * Math.PI * 20
   const classes = `sending-ring${value === null ? ' waiting' : ''}${className ? ` ${className}` : ''}`
   const circle = <svg viewBox="0 0 48 48" aria-hidden="true"><circle className="track" cx="24" cy="24" r="20" />
@@ -365,8 +353,10 @@ const infoOverMedia = (kind: ChatMessage['kind']): boolean => kind === 'image' |
 // in its icon's place shows how far it has come, and a press stops it — and once it is here it is pressed to be opened
 // by the system (Data::ResolveDocument). Under its name, its size, or while it comes «what has come / all of it»
 // (FormatDownloadText, :347). Until its state is known, and when it cannot be asked, the press opens the viewer.
-function FileMessage({ accountUid, chatId, message, part, onOpen }: { accountUid: string; chatId: string; message: ChatMessage
-  part: NonNullable<ChatMessage['attachments']>[number]; onOpen(message: ChatMessage, index: number): void }) {
+// backlog #76: the press of a file, and what its line says, for the bubble and for the chat info's «파일» tab alike (tdesktop's
+// shared files row opens the document as the bubble does, overview_layout.cpp:1366-1369). `register` leaves the file's
+// state for the chat's menu («폴더에서 보기», file-states.ts) — the bubble's only.
+export function useFilePress(accountUid: string, chatId: string, message: ChatMessage, part: NonNullable<ChatMessage['attachments']>[number], onOpen: (message: ChatMessage, index: number) => void, register = true) {
   const [file, setFile] = useState<FileState | null>(null)
   const key = fileKey(chatId, message.id, part.index)
   const request = () => ({ requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: part.index })
@@ -380,7 +370,7 @@ function FileMessage({ accountUid, chatId, message, part, onOpen }: { accountUid
     setFile(event.state)
     if (event.state.state === 'remote' && event.state.error) controller.toast(event.state.error, 'error')
   })
-  useEffect(() => { setFileState(key, file?.state ?? null); return () => setFileState(key, null) }, [key, file?.state])
+  useEffect(() => { if (!register) return; setFileState(key, file?.state ?? null); return () => setFileState(key, null) }, [key, file?.state, register])
   const press = (): void => {
     if (!file) { onOpen(message, part.index); return }
     if (file.state === 'loading') { void window.morse.cancelFile(accountUid, chatId, request()).catch(() => {}); return }
@@ -393,28 +383,57 @@ function FileMessage({ accountUid, chatId, message, part, onOpen }: { accountUid
   }
   const total = file?.state === 'loading' ? file.total ?? part.size ?? null : null
   const status = file?.state === 'loading' ? (total ? `${bytes(file.loaded)} / ${bytes(total)}` : bytes(file.loaded)) : part.size ? bytes(part.size) : tr('파일')
-  return <button type="button" className={`file-message${file?.state === 'remote' ? ' remote' : ''}`}
+  return { file, press, status, total }
+}
+// #539 (contracts/539-file-thumb.md, tdesktop HistoryDocumentThumbed — history_view_document.cpp:844-905): a file that came
+// with its picture is drawn in a 74 px tile in place of the round button; the button sits in the tile's middle while the
+// file is not here (to fetch it, or the ring of one coming or going) and is gone once it is (:865-868). A hidden message's
+// picture is blurred under its lock. Without a picture the round button stays, as before.
+function FileLook({ thumb, blind, icon, button }: { thumb: string; blind?: boolean; icon: ReactNode; button: ReactNode }) {
+  const src = inlineJpegSrc(thumb)
+  if (!src) return <span className="file-message-icon">{icon}</span>
+  return <span className={`file-message-thumb${blind ? ' blurred' : ''}`}><img src={src} alt="" aria-hidden="true" draggable={false} />
+    {button ? <span className="file-thumb-button">{button}</span> : null}</span>
+}
+// The file's picture, when it is a whole JPEG (fileThumbOk); one file to a message.
+function fileThumb(message: ChatMessage): string {
+  const thumb = message.mediaMetadata?.thumbData
+  return (message.attachments?.length ?? 0) === 1 && fileThumbOk(thumb) ? thumb : ''
+}
+
+function FileMessage({ accountUid, chatId, message, part, onOpen }: { accountUid: string; chatId: string; message: ChatMessage
+  part: NonNullable<ChatMessage['attachments']>[number]; onOpen(message: ChatMessage, index: number): void }) {
+  const { file, press, status, total } = useFilePress(accountUid, chatId, message, part, onOpen)
+  const thumb = fileThumb(message)
+  const ring = file?.state === 'loading' ? <><SendingRing value={total ? Math.min(1, file.loaded / total) : null} label={tr('내려받는 중')} /><X size={16} className="file-message-stop" /></> : null
+  return <button type="button" className={`file-message${thumb ? ' thumbed' : ''}${file?.state === 'remote' ? ' remote' : ''}`}
     aria-label={`${part.name} · ${file?.state === 'loading' ? tr('내려받기 멈추기') : file?.state === 'remote' ? tr('파일 내려받기') : tr('파일 열기')}`}
     onClick={event => { event.stopPropagation(); press() }}>
-    <span className="file-message-icon">{file?.state === 'loading' ? <><SendingRing value={total ? Math.min(1, file.loaded / total) : null} label={tr('내려받는 중')} /><X size={16} className="file-message-stop" /></>
-      : file?.state === 'remote' ? <Download size={20} /> : <FileIcon size={20} />}</span>
+    <FileLook thumb={thumb} icon={ring ?? (file?.state === 'remote' ? <Download size={20} /> : <FileIcon size={20} />)} button={ring ?? (file?.state === 'remote' ? <Download size={20} /> : null)} />
     <span className="file-message-text"><strong className="ellipsis">{part.name}</strong><small>{status}</small></span>
   </button>
 }
 
 // local (B269): a message on its way, drawn by the same views as the server's copy — the ring over it while it goes up.
 export function Attachments({ accountUid, chatId, message, own, onOpen, local }: { accountUid: string; chatId: string; message: ChatMessage; own: boolean; onOpen(message: ChatMessage, index: number): void
-  local?: { progress: number | null; going: boolean; cancel?(): void } }) {
+  // bytes: how much of an upload has gone, and its whole (P2 gaps-16 ★5).
+  local?: { progress: number | null; going: boolean; bytes?: { loaded: number; total: number }; cancel?(): void } }) {
   const parts = message.attachments ?? []
   const ring = local?.going ? <SendingRing value={local.progress} className="over-media" onCancel={local.cancel} /> : null
   if (message.kind === 'voice' && parts[0] && !parts[0].blind) return <VoicePlayer accountUid={accountUid} chatId={chatId} message={message} own={own} />
   if (message.kind === 'video' && message.circular && parts.length === 1 && !parts[0]!.blind) return ring ? <div className="local-media"><RoundVideo accountUid={accountUid} chatId={chatId} message={message} />{ring}</div>
     : <RoundVideo accountUid={accountUid} chatId={chatId} message={message} />
   if (message.kind === 'sticker' && parts[0] && !parts[0].blind) return <StickerView accountUid={accountUid} chatId={chatId} message={message} local={Boolean(local)} />
+  // #496: one going up is stopped by its press, as one coming down is (FileMessage): the ✕ in its ring, and «gone / all» under its
+  // name (history_view_document.cpp:972 · :1755 · :1775 — FormatDownloadText for an upload too).
+  const stop = message.kind === 'file' && local?.going ? local.cancel : undefined
   if (message.kind === 'file') return <>{parts.map(part => local || part.blind || !part.available
-    ? <button key={part.index} type="button" className={`file-message${local ? ' sending' : ''}`} disabled={!part.available} onClick={event => { event.stopPropagation(); onOpen(message, part.index) }}>
-      <span className="file-message-icon">{part.blind ? <LockKeyhole size={20} /> : local?.going ? <SendingRing value={local.progress} /> : <FileIcon size={20} />}</span>
-      <span className="file-message-text"><strong className="ellipsis">{part.name}</strong><small>{local ? local.going ? tr('업로드 중') : tr('보내는 중') : part.available ? (part.size ? bytes(part.size) : tr('파일')) : tr('아직 열 수 없습니다')}</small></span>
+    ? <button key={part.index} type="button" className={`file-message${fileThumb(message) ? ' thumbed' : ''}${local ? ' sending' : ''}`} disabled={!part.available && !stop} aria-label={stop ? `${part.name} · ${tr('업로드 취소')}` : undefined}
+      onClick={event => { event.stopPropagation(); if (stop) stop(); else onOpen(message, part.index) }}>
+      <FileLook thumb={fileThumb(message)} blind={part.blind}
+        icon={part.blind ? <LockKeyhole size={20} /> : local?.going ? <><SendingRing value={local.progress} />{stop && <X size={16} className="file-message-stop" />}</> : <FileIcon size={20} />}
+        button={part.blind ? <LockKeyhole size={20} /> : local?.going ? <><SendingRing value={local.progress} />{stop && <X size={16} className="file-message-stop" />}</> : null} />
+      <span className="file-message-text"><strong className="ellipsis">{part.name}</strong><small>{local ? local.going ? local.bytes ? `${bytes(local.bytes.loaded)} / ${bytes(local.bytes.total)}` : part.size ? `${bytes((local.progress ?? 0) * part.size)} / ${bytes(part.size)}` : tr('업로드 중') : tr('보내는 중') : part.available ? (part.size ? bytes(part.size) : tr('파일')) : tr('아직 열 수 없습니다')}</small></span>
     </button>
     : <FileMessage key={part.index} accountUid={accountUid} chatId={chatId} message={message} part={part} onOpen={onOpen} />)}</>
   const metadata = message.mediaMetadata
@@ -426,7 +445,7 @@ export function Attachments({ accountUid, chatId, message, own, onOpen, local }:
   // inside the group's width; the sizes the message carries (imageWidthsPx/imageHeightsPx) place them before they load.
   const mosaic = parts.length > 1 ? albumMosaic(parts.length, metadata) : null
   return <div className={`media-grid ${mosaic ? 'mosaic' : `count-${Math.min(parts.length, 4)}`}${local ? ' local-media' : ''}`} style={mosaic ? { aspectRatio: `${mosaic.width} / ${mosaic.height}` } : single && ratio ? { width: singleMediaWidth(ratio) } : undefined}>{parts.map(part => <MediaTile key={part.index} accountUid={accountUid} chatId={chatId} message={message} part={part} single={single} ratio={ratio} place={mosaic?.tiles[part.index]}
-    label={part.blind ? tr('가려진 {0}', [messageKindLabel(part.kind)]) : part.kind === 'video' && metadata?.videoDuration !== undefined ? formatDuration(metadata.videoDuration) : message.circular && part.kind === 'video' ? tr('원형 영상') : messageKindLabel(part.kind)}
+    label={mediaTileLabel(part, metadata?.videoDuration, Boolean(message.circular), formatDuration)}
     onOpen={onOpen} />)}{ring}</div>
 }
 
@@ -435,8 +454,9 @@ export interface MessageLink { url: string; email: boolean }
 // The album item under the pointer, so «저장» saves that picture.
 // MorseOutgoingMessageStatusChrome .sent(read: true): iOS draws a read message as `checkmark.circle.fill` in readCheck,
 // and Android as the same filled circle with a white tick; sent stays one tick.
-export function ReadMark() {
-  return <svg className="read-mark" width="15" height="15" viewBox="0 0 16 16" role="img" aria-label={tr('읽음')}>
+// Review 11-28 15:2x ②: a menu row draws it at its icons' 18.
+export function ReadMark({ size = 15 }: { size?: number } = {}) {
+  return <svg className="read-mark" width={size} height={size} viewBox="0 0 16 16" role="img" aria-label={tr('읽음')}>
     <circle cx="8" cy="8" r="7.5" fill="currentColor" />
     <path d="M4.6 8.3 7 10.6l4.5-5" fill="none" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
@@ -464,6 +484,8 @@ export interface OutgoingRow { item: LocalOutgoing; onMenu(item: LocalOutgoing, 
 export const MessageView = memo(function MessageView(props: MessageViewProps) {
   const { accountUid, chatId, message, own, layout, read, selecting, selected, highlighted, pinned } = props
   const translation = useTranslation(accountUid, props.translationRoom ?? chatId, message.id)
+  // P2 gaps-5: tdesktop «Use large emoji» off draws an emoji-only message as text (history_view_element.cpp:1749-1757).
+  const largeEmoji = useDesktop(snapshot => snapshot?.preferences.largeEmoji ?? true)
   // A channel post mirrored into the discussion room is a card with the post's picture, its channel and its text,
   // the way iOS draws it (MorseChatUIKitNativeChannelPostRow) and Telegram shows a channel's post in the group.
   if (message.channelPost) {
@@ -521,7 +543,8 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   // same as iOS and Android, one table per mode (tokens.css --name-0…19), whatever the chat theme.
   const nameStyle = { color: `var(--name-${groupNameColorIndex(message.senderId)})` }
   const plainLabel = local?.voicePreview ? '' : !message.encrypted && message.kind !== 'text' && !media && !poll
-    ? (message.kind === 'unsupported' ? unsupportedMessageNotice() : messageKindLabel(message.kind)) : local && message.kind === 'text' && !message.text ? tr('첨부') : ''
+    ? (message.kind === 'unsupported' ? unsupportedMessageNotice() : message.kind === 'location' && message.place ? tr('위치 · {0}', [message.place]) : messageKindLabel(message.kind, message.circular))
+    : local && message.kind === 'text' && !message.text ? tr('첨부') : ''
   // A text message made only of emoji is drawn large with no bubble; a shared channel keeps the words before its
   // address and shows the channel as a card (iOS MorseChatManualTextBubble).
   const plainText = !message.encrypted && message.kind === 'text' && translated === null
@@ -529,7 +552,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   // (MorseChatUIKitNativeBubbleRow: memoContentRow, gated on the room being memo_{uid}). It carries no
   // link card, as iOS leaves its linkURL nil.
   const memo = plainText && chatId.startsWith('memo_') ? decodeMemoNote(message.text) : null
-  const emojiBody = plainText && !memo ? emojiOnlyBody(message.text) : null, emojiOnly = emojiBody !== null
+  const emojiBody = plainText && !memo && largeEmoji ? emojiOnlyBody(message.text) : null, emojiOnly = emojiBody !== null
   const card = plainText && !memo && !emojiOnly ? linkCardFor(message.text) : null
   const shown = card?.share ? card.share.bodyText : text
   const mediaOnly = media && !text && !plainLabel
@@ -548,7 +571,8 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   // Android put it first, before «수정됨» (MessageBubbleLayoutCalculator.swift:626-630, MessengerView.kt:5819-5823).
   const meta = <span className={`bubble-meta${inlineMeta ? ' inline' : ''}`}>
     {pinned && <Pin size={12} className="bubble-pin" aria-label={tr('고정됨')} />}
-    {message.edited && !emojiOnly && <span>{tr('수정됨')}</span>}
+    {/* gaps-16 #12 (review 12-06 07:3x): «수정됨» on emoji alone too — history_view_bottom_info.cpp:694-695 · media_unwrapped.cpp:277. */}
+    {message.edited && <span>{tr('수정됨')}</span>}
     <time dateTime={new Date(time).toISOString()}>{messageTime(time)}</time>
     {local ? (failed ? <CircleAlert size={14} aria-label={tr('전송 실패')} /> : local.state === 'sent' ? <Check size={15} aria-label={tr('보냄')} />
       : <SendingClock size={13} label={local.state === 'uploading' ? tr('업로드 중') : tr('보내는 중')} />)
@@ -556,7 +580,10 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   </span>
   // A medium on its way carries the ring of its upload (B269); nothing for the server's copy.
   const going = local ? !failed && local.state !== 'sent' && (local.state === 'uploading' || Boolean(local.progress)) : false
-  const sending = local ? { progress: sendingProgress(local.progress), going, cancel: going && props.outgoing?.onCancel ? () => props.outgoing!.onCancel!(local) : undefined } : undefined
+  // P2 gaps-16 ★5 (history_view_file.cpp:83-84 FormatDownloadText): an upload's bytes for the file row, as a download's.
+  const sending = local ? { progress: sendingProgress(local.progress), going, bytes: local.progress && local.progress.total > 0 ? { loaded: Math.min(local.progress.loaded, local.progress.total), total: local.progress.total } : undefined, cancel: going && props.outgoing?.onCancel ? () => props.outgoing!.onCancel!(local) : undefined } : undefined
+  const forwardHeader = local?.forwarded ? <div className="bubble-forward ellipsis">{tr('전달된 메시지')}</div> : !message.encrypted && message.forward ? <ForwardedHeader accountUid={accountUid} forward={message.forward} disabled={selecting} /> : null
+  const replyQuote = !message.encrypted && message.reply ? <ReplyQuote preview={message.reply} onOpen={local ? undefined : () => props.onJumpReply(message)} /> : null
   return <div className={rowClass(own, layout, `${selected ? ' selected' : ''}${highlighted ? ' highlight' : ''}${selecting ? ' selecting' : ''}${failed ? ' failed' : ''}`)}
     data-message-id={local ? undefined : message.id} data-local-id={local ? message.id : undefined} onContextMenu={openMenu} onClick={selecting && !local ? () => props.onToggle(message) : undefined}
     onDoubleClick={event => { if (!local && !selecting && !message.encrypted && (event.target as HTMLElement).closest('.bubble') && !onMessageText(event.target, event.clientX, event.clientY)) { window.getSelection()?.removeAllRanges(); props.onReply(message) } }}>
@@ -574,9 +601,11 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
         : <button type="button" className="bubble-name ellipsis" style={nameStyle} onClick={event => { event.stopPropagation(); controller.openPersonInfo(message.senderId, message.senderName ?? '') }}>{message.senderName}</button>)}
       {/* B263: the server names the original's sender by their privacy (forwardInfo); until it has, the header says only
           that it is a forward, in the place and look the confirmed one takes. */}
-      {local?.forwarded ? <div className="bubble-forward ellipsis">{tr('전달된 메시지')}</div> : !message.encrypted && message.forward && <ForwardedHeader accountUid={accountUid} forward={message.forward} disabled={selecting} />}
+      {/* #493 (iOS 089daa69e, Telegram's standalone reply): a round video or a sticker has no bubble to hold its forward
+          header and its reply, so they stand beside it, away from the row's edge; not while selecting. */}
+      {round ? !selecting && (forwardHeader || replyQuote) && <div className="bubble-beside">{forwardHeader}{replyQuote}</div> : <>{forwardHeader}</>}
       {local?.storyReply ? <div className="bubble-label">{tr('스토리 답장')}</div> : !message.encrypted && message.storySource && <StorySource source={message.storySource} />}
-      {!message.encrypted && message.reply && <ReplyQuote preview={message.reply} onOpen={local ? undefined : () => props.onJumpReply(message)} />}
+      {!round && replyQuote}
       {local?.voicePreview ? <div className="voice-message own local"><QueuedVoicePlay accountUid={accountUid} item={local} /><span className="voice-message-body"><small>{tr('음성 메시지 · {0}', [formatDuration(local.voicePreview.duration)])}</small></span></div>
         : media && (overMedia ? <div className="bubble-media"><Attachments accountUid={accountUid} chatId={chatId} message={message} own={own} onOpen={local ? () => {} : props.onOpenMedia} local={sending} />{meta}</div>
         : <Attachments accountUid={accountUid} chatId={chatId} message={message} own={own} onOpen={local ? () => {} : props.onOpenMedia} local={sending} />)}
@@ -602,7 +631,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
           aria-pressed={reaction.selected} aria-label={`${reaction.emoji} ${reaction.count}${reaction.users?.length ? ` · ${reaction.users.map(user => user.name).join(', ')}` : ''}`} disabled={selecting || !message.version}
           onClick={event => { event.stopPropagation(); props.onReaction(message, reaction.emoji) }}
           onContextMenu={event => { if (!reaction.users?.length) return; event.preventDefault(); event.stopPropagation(); showReactionPeople(reaction.emoji, reaction.count, reaction.users, accountUid, !layout.roomOnly) }}>
-          <span>{reaction.emoji}</span>{faces ? <span className="bubble-reaction-faces">{faces.map(user => <UserAvatar key={user.uid} uid={user.uid} name={user.name} size={20} roomOnly={layout.roomOnly} />)}</span> : reaction.count}
+          <span>{reaction.emoji}</span>{faces ? <span className="bubble-reaction-faces">{faces.map(user => <ReactorAvatar key={user.uid} user={user} size={20} roomOnly={layout.roomOnly} />)}</span> : reaction.count}
         </button>
       })}{inlineMeta && meta}</div>}
     </div>

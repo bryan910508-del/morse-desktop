@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { ArrowLeft, Search, X } from 'lucide-react'
-import { controller, useUi } from '../app/ui'
+import { controller, ui, useUi } from '../app/ui'
+import { desktop } from '../app/store'
+import { SwipeBack, useSwipeBack } from '../history/use-swipe'
 import { ChannelHome } from './channel-home'
 import { tr } from '../../../shared/i18n'
 
@@ -12,7 +14,16 @@ export function ChannelsWidget({ accountUid }: { accountUid: string }) {
   const searchFocus = useUi(state => state.searchFocus)
   const search = useRef<HTMLInputElement>(null)
   useEffect(() => { if (searchFocus) { search.current?.focus(); search.current?.select() } }, [searchFocus])
-  return <div className="dialogs channels-widget" aria-label={tr('채널')}>
+  // #639: a step back at a time — out of a category, out of the exploring, and to the chats, as the arrows here do.
+  const column = useRef<HTMLDivElement>(null)
+  const swipe = useSwipeBack(column, () => {
+    if (ui().dialogsQuery.trim()) { controller.setQuery(''); controller.setChannelExplore(false) }
+    else if (ui().channelExplore && desktop.value?.channelHome?.category) void window.morse.closeChannelCategory(accountUid).catch(() => {})
+    else if (ui().channelExplore) controller.setChannelExplore(false)
+    else controller.showChats()
+  })
+  return <div ref={column} className="dialogs channels-widget" aria-label={tr('채널')}>
+    <SwipeBack frames={swipe} />
     <div className="top-bar">
       <button className="icon-button" aria-label={tr('대화 목록으로')} onClick={() => controller.showChats()}><ArrowLeft size={20} /></button>
       <label className="search-field">

@@ -59,13 +59,13 @@ const doc = (id: string, at: number): FirestoreDocument => ({
   name: `${documents}/channelInquiries/${inquiryId}/messages/${id}`, updateTime: { seconds: '1', nanos: 0 },
   fields: { senderId: { stringValue: 'peer' }, createdAt: { timestampValue: { seconds: String(1_750_000_000 + at), nanos: 0 } }, text: { stringValue: id }, type: { stringValue: 'text' } }
 } as unknown as FirestoreDocument)
-type Thread = { request: { requestId: string; inquiryId: string }; rows: Map<string, FirestoreDocument>; view: { seenId: string | null; atBottom: boolean } | null; marked: string; marking: boolean }
+type Thread = { request: { requestId: string; inquiryId: string }; rows: Map<string, FirestoreDocument>; view: { seenId: string | null; atBottom: boolean } | null; marked: { at: number; id: string } | null; sending: { at: number; id: string } | null }
 const room = (foreground: () => boolean) => {
   const credentials = { signal: new AbortController().signal, authorize: () => new Promise(() => {}) }
   const inquiries = new ChannelInquiries('me', credentials as never, () => {}, () => ({ authorName: '나', authorPhotoURL: null }), foreground, () => {}, async () => {}, async () => {},
     undefined, undefined, () => false)
   const rows = new Map([doc('a1', 1), doc('a2', 2)].map(row => [row.name, row]))
-  const thread: Thread = { request: { requestId: 'r1', inquiryId }, rows, view: { seenId: 'a1', atBottom: true }, marked: 'a1', marking: false }
+  const thread: Thread = { request: { requestId: 'r1', inquiryId }, rows, view: { seenId: 'a1', atBottom: true }, marked: { at: 1_750_000_001_000, id: 'a1' }, sending: null }
   ;(inquiries as unknown as { thread: Thread }).thread = thread
   return { inquiries, thread }
 }
@@ -75,17 +75,17 @@ test('① an inquiry room in front at its end: a message that comes while the pe
   let idleMs = 45000
   const { inquiries, thread } = room(() => markingAsRead({ inFront: true, menuOpen: false, idleMs }))
   inquiries.activity()
-  assert.equal(thread.marking, false, 'a2 came while away: not read')
+  assert.equal(thread.sending !== null, false, 'a2 came while away: not read')
   assert.deepEqual(thread.view, { seenId: 'a1', atBottom: true }, 'the window stays the one in front: its view is kept, as under a menu')
   idleMs = 0; inquiries.activity()
-  assert.equal(thread.marking, true, 'back: the room at its end reads a2')
+  assert.equal(thread.sending !== null, true, 'back: the room at its end reads a2')
 })
 
 test('① not away: an inquiry room in front at its end reads as before', async () => {
   const { markingAsRead } = await gate()
   const { inquiries, thread } = room(() => markingAsRead({ inFront: true, menuOpen: false, idleMs: 2000 }))
   inquiries.activity()
-  assert.equal(thread.marking, true)
+  assert.equal(thread.sending !== null, true)
 })
 
 test('① window: away, nothing reads; the app\'s own input ends it at once and what reads looks again', async () => {

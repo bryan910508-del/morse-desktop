@@ -149,3 +149,12 @@ test('a channel surface shown while the screen is locked starts reading once it 
   assert.equal(session.snapshot.status, 'ready')
   session.close()
 })
+
+// #638 (review 12-24): a profile's channel was opened by the list as it was when the channels were left, before it had been read again.
+test('a list whose surface was left says it is the one kept, until both halves are read again', () => {
+  const session = new ChannelsSession(uid, credentials, () => {}); session.connection(true); session.setVisible(true); readList()
+  assert.equal(session.snapshot.kept, undefined); session.setVisible(false, true); assert.equal(session.snapshot.kept, true)
+  session.setVisible(true); assert.deepEqual([session.snapshot.status, session.snapshot.kept], ['ready', true])
+  last(listOf('subscriptions')).events.snapshot(new Map()); assert.equal(session.snapshot.kept, true); last(listOf('channels')).events.snapshot(new Map([[root, channel]])); assert.equal(session.snapshot.kept, undefined)
+  session.setVisible(false, true); session.connection(false); session.connection(true); session.setVisible(true); readList(); assert.equal(session.snapshot.kept, undefined, 'read from the start'); session.close()
+})

@@ -182,7 +182,9 @@ test('the session arms the wait for the network only, and the person\'s scrollin
   const release = widget.slice(widget.indexOf('    const release = (): void => {'), widget.indexOf("    const events = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const"))
   assert.match(release, /if \(waiting\) \{ waitEntry\(null\); void window\.morse\.dropEntryWait\(waiting\.accountUid, waiting\.chatId\)/)
   const entry = widget.slice(widget.indexOf('  const jumpEntryMessage = (messageId: string): void => {'), widget.indexOf('  // The chat was open already when the notice was pressed'))
-  assert.equal(entry.match(/if \(epoch === entryEpoch\.current\) waitEntry\(\{ accountUid, chatId \}\)/g)?.length, 2, 'a notice in a closed room and in the open one')
+  // Review 00:1x D2: in a room opened by the notice the wait also holds reading ('message', entry-missing-refused-wait.test.ts).
+  assert.match(entry, /if \(epoch !== entryEpoch\.current \|\| entryJump\.current !== 'message'\) return\n\s+waitEntry\(\{ accountUid, chatId, kind: 'message' \}\)/, 'a notice in a closed room')
+  assert.match(entry, /\.catch\(reason => \{\n\s+if \(epoch === entryEpoch\.current\) waitEntry\(\{ accountUid, chatId \}\)/, 'and in the open one')
   assert.match(widget, /placeNow\.current = null; waitEntry\(null\)/, 'another room forgets it')
 })
 

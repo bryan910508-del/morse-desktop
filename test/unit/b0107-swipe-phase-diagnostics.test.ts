@@ -37,6 +37,7 @@ test('#293 the wiring: main notes every gesture input and records each swipe the
   assert.match(main, /handle\('record-swipe', swipe => \{ recordSwipe\(swipe\) \}, true\)/)
   assert.match(readFileSync('src/preload/index.ts', 'utf8'), /recordSwipe: swipe => ipcRenderer\.invoke\('morse:record-swipe', swipe\)/)
   const swipe = readFileSync('src/renderer/src/history/use-swipe.tsx', 'utf8')
-  for (const reason of ['idle', 'momentum', 'leave', 'unmount']) assert.match(swipe, new RegExp(`ended\\('${reason}'\\)`), reason)
+  for (const reason of ['idle', 'leave', 'unmount']) assert.match(swipe, new RegExp(`ended\\('${reason}'\\)`), reason)
+  assert.match(swipe, /ended\(lift\.reason, lift\.at\)/, 'the fingers lifting, or a fling (#293, scroll-phases.ts)')
   assert.match(swipe, /window\.morse\.recordSwipe\(/)
 })

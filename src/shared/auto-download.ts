@@ -14,6 +14,18 @@ export const autoDownloadChoices = [0, 1024 * 1024, autoDownloadDefaultBytes, 16
 export type AutoDownloadLimits = Record<AutoDownloadSource, number>
 export const autoDownloadDefaults: AutoDownloadLimits = { user: autoDownloadDefaultBytes, group: autoDownloadDefaultBytes, channel: autoDownloadDefaultBytes }
 
+// #163: videos fetched ahead (contracts/auto-download.md §5: up to what can be received, 200 MB). Telegram Desktop gives a
+// channel's files zero by default (SetDefaultsForSource), and so does this.
+export const autoDownloadVideoChoices = [0, autoDownloadDefaultBytes, 20 * 1024 * 1024, 50 * 1024 * 1024, 100 * 1024 * 1024, 200 * 1024 * 1024] as const
+export const autoDownloadVideoDefaults: AutoDownloadLimits = { user: autoDownloadDefaultBytes, group: autoDownloadDefaultBytes, channel: 0 }
+
+// #631: a round video plays by itself, silent, while it is on screen. The phones have one setting for videos, on or off (iOS
+// MorseMediaPolicy.autoplayVideosAllowed), and Android takes up to 15 MB by itself on Wi-Fi (MorseAutoDownload.allows); a round
+// video lasts a minute at most, which is about that. Off here is off; anything else is at least that. (tdesktop: 50 MB,
+// data_auto_download.cpp:96-100.)
+export const roundLoopBytes = 15 * 1024 * 1024
+export function roundLoopLimit(videos: number): number { return Number.isSafeInteger(videos) && videos > 0 ? Math.max(videos, roundLoopBytes) : 0 }
+
 export function autoDownloadSourceLabel(source: AutoDownloadSource): string {
   return source === 'user' ? tr('개인') : source === 'group' ? tr('그룹', [], 'kind') : tr('채널')
 }
@@ -35,12 +47,22 @@ export function autoDownloadLimit(preferences: Pick<Preferences, 'autoDownloadPh
 export function autoDownloadLimits(raw: unknown): AutoDownloadLimits {
   if (raw === true || raw === undefined) return { ...autoDownloadDefaults }
   if (raw === false) return { user: 0, group: 0, channel: 0 }
-  if (!raw || typeof raw !== 'object') throw new Error(tr('사진 자동 내려받기 설정을 다시 선택해 주세요.'))
+  return chosenLimits(raw, autoDownloadChoices, tr('사진 자동 내려받기 설정을 다시 선택해 주세요.'))
+}
+export function autoDownloadVideoLimits(raw: unknown): AutoDownloadLimits { return chosenLimits(raw, autoDownloadVideoChoices, tr('동영상 자동 내려받기 설정을 다시 선택해 주세요.')) }
+// Where photos were turned off before videos had a setting, videos start off too: nobody who said «받지 않음» begins to download.
+export function videoLimitsBeside(photos: AutoDownloadLimits): AutoDownloadLimits {
+  const limits = { ...autoDownloadVideoDefaults }
+  for (const source of ['user', 'group', 'channel'] as const) if (photos[source] === 0) limits[source] = 0
+  return limits
+}
+function chosenLimits(raw: unknown, choices: readonly number[], message: string): AutoDownloadLimits {
+  if (!raw || typeof raw !== 'object') throw new Error(message)
   const record = raw as Record<string, unknown>
   const limits = {} as AutoDownloadLimits
   for (const source of ['user', 'group', 'channel'] as const) {
     const value = record[source]
-    if (!autoDownloadChoices.includes(value as (typeof autoDownloadChoices)[number])) throw new Error(tr('사진 자동 내려받기 설정을 다시 선택해 주세요.'))
+    if (!choices.includes(value as number)) throw new Error(message)
     limits[source] = value as number
   }
   return limits

@@ -41,7 +41,7 @@ import type { ChannelPhotoUploadCommand } from '../storage/channel-photo-upload-
 import type { DialogSummary, MessagePosition, SendAcknowledgement, SendWire, TextSendWire } from '../../shared/model'
 import type { AttachmentMode, AttachmentDropMode } from '../../shared/uploads'
 import { AttachmentStaging, type VideoEdit } from '../media/attachment-staging'
-import { uploadAttachment, UploadFailure } from '../network/media-upload-api'
+import { uploadAttachment, UploadFailure, type ChatMediaAddress } from '../network/media-upload-api'
 import type { ReadAcknowledgement } from '../../shared/read-receipts'
 import type { ReadReceiptCommand } from '../storage/read-receipt-protocol'
 import type { MessageActionCommand } from '../storage/message-action-protocol'
@@ -51,6 +51,7 @@ import type { ReplyBinding } from '../../shared/reply-draft'
 import type { ForwardRequest } from '../../shared/forward'
 import type { PreparedForwardMedia } from '../storage/forward-media-protocol'
 import type { TextForwardBatchRequest } from '../../shared/forward-text-batch'
+import type { ChannelCopies, ChannelText, ShareTextRequest } from '../storage/forward-table'
 import type { ForwardBatchRequest } from '../../shared/forward-batch'
 import { clearForwardBatch, type PreparedForwardItem } from '../storage/forward-batch-protocol'
 import type { ReplyDraftCommand } from '../storage/reply-draft-table'
@@ -62,19 +63,22 @@ import type { GroupPhotoUploadCommand } from '../storage/group-photo-upload-tabl
 import type { ChatBackgroundCommand } from '../storage/chat-background-table'
 import type { ProfileUploadCommand } from '../storage/profile-photo-upload-table'
 import { deliveryFailed, maxQueuedMessages } from '../../shared/delivery'
+import { fitsAtOnce, maxForwardCopies } from '../../shared/forward-batch'
 import { outgoingText } from '../../shared/validation'
 import { DeliveryCommandFailure, DeliveryRepository, LocalDataKeyUnavailable } from '../storage/delivery-client'
 import { recordDeliveryStep } from '../platform/delivery-diagnostics'
 import type { DeliveryCommand, StoredIntent } from '../storage/delivery-protocol'
+import type { QueuedSend } from '../storage/upload-protocol'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
-import { documents, stringField } from '../network/firestore-values'
-import { NotEmitted, ServerRejection } from '../network/contracts'
+import { documents, ReadFailure, stringField, type FirestoreDocument } from '../network/firestore-values'
+import { FloodWaited, MessageMutationFailure, NotEmitted, ServerRejection } from '../network/contracts'
 import { outgoingCategory } from '../../shared/forum'
 import { stickerContentType, stickerSidePx, type StickerKind } from '../../shared/stickers'
-import { definiteRejections, deliveryReason, retryableRejections, revokedRejection, stickerReferenceRefusals, textDigest, textDigestMatches } from './text-identity'
+import { afterNotAccepted, deliveryReason, sendRefusalFinal, retryableRejections, revokedRejection, stickerReferenceRefusals, suspendedNotice, suspendedRejection, textDigest, textDigestMatches } from './text-identity'
+import type { SendSuspension } from './send-suspension'
 import { draftPreviewChars } from '../../shared/chat-list-preview'
 import { directChatId } from './direct-chat-id'
-import { directPairPath, isPairDialog, pairCorrection, pairLookup, pairReadFailed, pairRoom, settledMoves, type PairLookup } from './direct-chat-pair'
+import { directPairPath, directRoomConflict, isPairDialog, pairCorrection, pairLookup, pairReadFailed, pairRoom, settledMoves, type PairLookup } from './direct-chat-pair'
 import type { DirectMove } from '../storage/pending-direct-table'
 import { secureStoreReopenHint } from '../../shared/secure-store-hint'
 import { tr } from '../../shared/i18n'
@@ -91,13 +95,24 @@ export function pendingText(row: Pick<StoredIntent, 'parts' | 'upload' | 'wire' 
   if (row.parts && row.parts.length > 1) return tr('사진 {0}장', [row.parts.length])
   // B264: a sticker is «스티커», never its upload's file name («스티커.png») — by its bytes or by reference.
   if (row.wire.type === 'sticker') return tr('스티커')
+  // B585 (A): a shared copy goes with no upload — named by its kind while it waits, not by its (empty or gs://) text.
+  const wire = row.wire as unknown as { type: string; mediaUrl?: unknown; mediaKeys?: unknown; fileName?: unknown; isCircleVideo?: unknown }
+  if (!row.upload && typeof wire.mediaUrl === 'string' && wire.mediaUrl.startsWith('gs://')) {
+    if (wire.type === 'image') return Array.isArray(wire.mediaKeys) && wire.mediaKeys.length > 1 ? tr('사진 {0}장', [wire.mediaKeys.length]) : tr('사진')
+    if (wire.type === 'video') return wire.isCircleVideo === true ? tr('영상 메시지') : tr('동영상')
+    if (wire.type === 'voice') return tr('음성 메시지')
+    if (wire.type === 'file') return typeof wire.fileName === 'string' && wire.fileName ? wire.fileName : tr('파일')
+  }
   const named = row.upload ? /^(음성 메시지)\.(\w+)$/u.exec(row.upload.name) : null
   return named ? `${tr(named[1]!)}.${named[2]}` : row.text
 }
 
 export interface AccountAuthorization extends ReadCredentials {
   storageScope: string
-  sender: { readonly ready: boolean; send(wire: SendWire, signal: AbortSignal): Promise<SendAcknowledgement>
+  // #715: this account's store under an earlier sign-in of it is still its own (storage/store-owner.ts).
+  earlierScopes?: readonly string[]
+  // inOrder: the server keeps the order of a room's messages sent without waiting for each other (send-fallback.ts).
+  sender: { readonly ready: boolean; readonly inOrder?: boolean; send(wire: SendWire, signal: AbortSignal): Promise<SendAcknowledgement>
     markRead(chatId: string, target: MessagePosition, signal: AbortSignal): Promise<ReadAcknowledgement>
     // The socket's setReaction, while the server offers it (docs/reaction-socket-contract-2026-09-22.md).
     readonly reactions?: boolean; react?(payload: Record<string, unknown>, signal: AbortSignal): Promise<unknown> }
@@ -146,30 +161,121 @@ const goingUp = (row: Pick<StoredIntent, 'state' | 'reason'>): boolean => row.st
 // Telegram app here (TI waits for those, TA does not); Desktop follows tdesktop. A sticker is put up again by Desktop
 // as chat media, so it has bytes and waits.
 const carriesFile = (row: Pick<StoredIntent, 'parts'>): boolean => Boolean(row.parts?.length)
-export function holdsBack(earlier: StoredIntent, row: StoredIntent): boolean {
+// #465 (the user 12-21, «texts first» in the three apps — iOS 693acf725): a forward whose photo is put up again here keeps
+// its own order, [photo, text], and that alone: its text waits for the photo until the photo has failed or had no line for
+// a minute (UploadStalls). What is written meanwhile goes past the whole forward, as it goes past a photo of its own.
+const sameForward = (a: StoredIntent, b: StoredIntent): boolean => Boolean(a.forwardOperationId) && a.forwardOperationId === b.forwardOperationId
+// #489: a later file whose next step is to go up is not held by an earlier one going up — up to three go up side by side,
+// as tdesktop's Uploader does (storage/file_upload.cpp) — but once up it is sent only after the ones before it.
+const upNext = (row: StoredIntent): boolean => row.state === 'uploading' || waitingUpload(row)
+export function holdsBack(earlier: StoredIntent, row: StoredIntent, stalled: (id: string) => boolean = () => false): boolean {
   if (!resumableIntent(earlier)) return false
-  return goingUp(earlier) ? carriesFile(row) : true
+  return goingUp(earlier) ? (carriesFile(row) && !upNext(row)) || (sameForward(earlier, row) && !stalled(earlier.id)) : true
+}
+// This copy waits for a photo of its own forward that is not up yet.
+export function heldByItsForward(row: StoredIntent, rows: readonly StoredIntent[], stalled: (id: string) => boolean = () => false): boolean {
+  return !carriesFile(row) && rows.some(earlier => earlier.chatId === row.chatId && earlier.sequence < row.sequence && sameForward(earlier, row) && goingUp(earlier) && !stalled(earlier.id))
+}
+// How long a photo not up yet has had no line: from when it came to wait, and anew from each byte that had not gone before — of any
+// upload (#489: up to three go up at once; while any of them moves the line is there): a photo behind one that moves waits
+// its turn, behind ones that do not it has no line either. Once a minute has gone by the texts stay let past it.
+export const uploadStallMs = 60000
+export class UploadStalls {
+  private readonly since = new Map<string, number>()
+  private readonly gone = new Map<string, number>()
+  private readonly passed = new Set<string>()
+  waiting(ids: ReadonlySet<string>, now: number): void {
+    for (const id of [...this.since.keys()]) if (!ids.has(id)) { this.since.delete(id); this.gone.delete(id); this.passed.delete(id) }
+    for (const id of ids) if ((this.since.get(id) ?? Infinity) > now) this.since.set(id, now)
+  }
+  moved(id: string, loaded: number, now: number): void { if (loaded > (this.gone.get(id) ?? 0)) { this.gone.set(id, loaded); for (const other of this.since.keys()) this.since.set(other, now) } }
+  stalled(id: string, now: number): boolean {
+    if (!this.passed.has(id) && now - (this.since.get(id) ?? now) >= uploadStallMs) this.passed.add(id)
+    return this.passed.has(id)
+  }
+  // When that minute is over, for the queue to look again; null when it is not being counted.
+  at(id: string): number | null { const since = this.since.get(id); return since === undefined || this.passed.has(id) ? null : since + uploadStallMs }
 }
 // B185 A1: an upload runs beside the queue, not in it (tdesktop's Uploader works apart from the send requests,
 // storage/file_upload.cpp, and a message joins its room's order only when its file is up — apiwrap.cpp sendUploadedPhoto).
-// While one is going up, the queue passes over it — and over any other upload, one going up at a time — so the other
-// rooms' messages go on, and its own room's texts too (A2); its room's later files wait behind it (holdsBack).
-export function sendableBesideUpload(row: Pick<StoredIntent, 'id' | 'state'>, uploadingId: string | null): boolean {
-  return row.id !== uploadingId && !(uploadingId !== null && row.state === 'uploading')
+// While uploads go up the queue passes over them, so the other rooms' messages go on, and its own room's texts too (A2).
+// #489: up to three messages' files go up at once (tdesktop: several files, kMaxSessionsCount sessions); each message's
+// own files, and each file's pieces, one after another. Once up, a file is sent in its room's order (holdsBack).
+export const maxUploadsAtOnce = 3
+export function sendableBesideUpload(row: Pick<StoredIntent, 'id' | 'state'>, uploading: ReadonlySet<string>): boolean {
+  return !uploading.has(row.id) && !(row.state === 'uploading' && uploading.size >= maxUploadsAtOnce)
 }
-export function nextIntent(rows: StoredIntent[], now: number, retryAt: (id: string) => number, allowed: (row: StoredIntent) => boolean): { intent: StoredIntent | null; candidates: StoredIntent[] } {
+export interface UploadProgress { loaded: number; total: number; current: number; count: number }
+// Review 11-23 10:3x (plan-send-priority 3): of the rows due, one that is not a forward's copy goes first, so a message
+// written while a large forward waits out FLOOD_WAIT takes the next slot; among the rest, the order written. A room's
+// own order (holdsBack) is kept, as tdesktop chains a room's sends (afterRequest, data/data_histories.cpp:1173-1193) — but a
+// text written meanwhile does not wait for a forward that itself waits, for its photo or for its turn (#465).
+// onWay (#427): put on the line already, the server keeping their order — those hold nothing of their room back.
+// The server suspends an account for five minutes past ninety messages in a minute (functions enforceSenderMessageRateLimit;
+// reports/server/2026-12-20-402-send-limit-table.md), and a forward into many chats gets there (#434). Eighty, the last five of them for what is not a
+// forward's copy.
+export const sendsAMinute = 80
+// A time later than now is from before the clock was set back: it holds nothing (#442 D4).
+export const lastMinute = (times: number[], now: number): number[] => times.filter(at => at > now - 60000 && at <= now)
+export const copiesAMinute = 75
+export function nextIntent(rows: StoredIntent[], now: number, retryAt: (id: string) => number, allowed: (row: StoredIntent) => boolean,
+  stalled: (id: string) => boolean = () => false, onWay: ReadonlySet<string> = new Set()): { intent: StoredIntent | null; candidates: StoredIntent[] } {
+  const waits = (earlier: StoredIntent): boolean => Boolean(earlier.forwardOperationId) && earlier.state === 'queued' && (retryAt(earlier.id) > now || heldByItsForward(earlier, rows, stalled))
   const candidates = rows.filter(row => allowed(row) && resumableIntent(row) &&
-    !rows.some(earlier => earlier.chatId === row.chatId && earlier.sequence < row.sequence && holdsBack(earlier, row)))
-  return { intent: candidates.find(row => retryAt(row.id) <= now) ?? null, candidates }
+    !rows.some(earlier => earlier.chatId === row.chatId && earlier.sequence < row.sequence && !onWay.has(earlier.id) && holdsBack(earlier, row, stalled) &&
+      !(!carriesFile(row) && !sameForward(earlier, row) && waits(earlier))))
+  const due = candidates.filter(row => retryAt(row.id) <= now)
+  return { intent: due.find(row => !row.forwardOperationId) ?? due[0] ?? null, candidates }
 }
+
+// #427 (review 12-20): other rooms' messages do not wait for each other — tdesktop chains only a room's own sends
+// (data_histories.cpp:1177-1193, .afterRequest(history->sendRequestId)) and hands the rest over at once. So up to this
+// many rooms have one on its way; within a room it is still one at a time (nextIntent, and a room on its way is passed
+// over). Four: the socket and the server's bucket are the account's, and a forward to many rooms is not to fill them.
+export const roomsAtOnce = 4
+// After «not now» (FLOOD_WAIT) the bucket gives one place at a time, so asking four would be told to wait three times for
+// each taken: one goes at a time until two in a row are taken.
+export function roomsAllowed(takenSinceWait: number): number { return takenSinceWait >= 2 ? roomsAtOnce : 1 }
+// In one room (contracts/401-send-after.md): five, and ten of the account, while the server keeps their order. It takes a room's one after another, so
+// more would only fill its bucket (fifteen).
+export const inRoomAtOnce = 5
+export const inOrderAtOnce = 10
 
 // B54 (Telegram HistoryItem::destroy → ApiWrap::cancelLocalItem, history.cpp:694-696; Android SendMessagesHelper
 // cancelSendingMessage): «보내기 취소» always takes the device's row away, whatever the connection or the queue is
-// doing — offline, waiting behind another message, or while its answer is awaited. An upload of this message stops; a
-// send already on its way is not recalled (Telegram does not cancel the request), so a copy the server kept comes back
-// as the server's message.
-export function cancelPlan(state: { uploading: boolean }): { removeRow: true; abortUpload: boolean; recallSend: false } {
-  return { removeRow: true, abortUpload: state.uploading, recallSend: false }
+// doing — offline, waiting behind another message, or while its answer is awaited. An upload of this message stops.
+// #551 (the user 12-22 «권장대로해라», review 21:3x; TI ChatMessageInteractiveFileNode.swift:378-379, iOS f2af11251): a
+// send that has gone out (claimed, 'uncertain') may be on the server, so it is revoked there too — the revokedForAll
+// marker, by which the socket server refuses a late send (acceptMessage MESSAGE_REVOKED), and the message deleted if the
+// server already holds it. One that never went out leaves this device only.
+// Review ④: a revoke ends after three refusals — of its write, or of its read (the room the server never made, no right to
+// read it, an answer that is not a document); a lost connection or a timeout never ends it.
+export function revokeGivesUp(error: unknown, attempts: number): boolean {
+  const refused = (error instanceof MessageMutationFailure && error.definitive) || (error instanceof ReadFailure && (error.code === 'permission' || error.code === 'data'))
+  return refused && attempts >= 3
+}
+export function cancelPlan(state: { uploading: boolean; state: StoredIntent['state'] }): { removeRow: true; abortUpload: boolean; revoke: boolean } {
+  return { removeRow: true, abortUpload: state.uploading, revoke: state.state === 'uncertain' }
+}
+// What revoking a cancelled send reads and writes (FirestoreReader's own methods).
+export interface CancelledSendReader {
+  getDocument(path: string, signal: AbortSignal): Promise<FirestoreDocument | null>
+  revokeSend(chatId: string, messageId: string, uid: string, message: FirestoreDocument | null, signal: AbortSignal): Promise<void>
+  deleteMessages(chatId: string, docs: FirestoreDocument[], uid: string, tombstone: boolean, signal: AbortSignal): Promise<void>
+}
+// #551: the marker (with the delete when the server already holds the message), or, when an earlier try left the marker,
+// the delete alone; then the message is read once more, for a send the server took just before the marker went in (its
+// transaction read no marker), and deleted under the marker already there. A document under the id that is not this
+// account's is never touched. Any failure throws, and the outbox tries again later from the reads.
+export async function revokeCancelledSend(reader: CancelledSendReader, chatId: string, messageId: string, uid: string, signal: AbortSignal): Promise<void> {
+  const room = `${documents}/chats/${chatId}`
+  const own = (doc: FirestoreDocument | null): FirestoreDocument | null => doc && stringField(doc.fields, 'senderId', 160) === uid ? doc : null
+  const marker = await reader.getDocument(`${room}/revokedForAll/${messageId}`, signal)
+  const message = own(await reader.getDocument(`${room}/messages/${messageId}`, signal))
+  if (!marker) await reader.revokeSend(chatId, messageId, uid, message, signal)
+  else if (message) await reader.deleteMessages(chatId, [message], uid, false, signal)
+  const late = own(await reader.getDocument(`${room}/messages/${messageId}`, signal))
+  if (late) await reader.deleteMessages(chatId, [late], uid, false, signal)
 }
 // B90 (Telegram adds a local message once at the bottom — History::addNewLocalMessage → addNewItem, history.cpp:884-930 —
 // and a server answer changes its id in place, HistoryItem::setRealId, history_item.cpp:3165-3195; a refusal only marks
@@ -216,6 +322,24 @@ export class OutboxPump {
   private rerun = false
   private wake?: ReturnType<typeof setTimeout>
   private retryAt = new Map<string, { at: number; attempts: number }>()
+  // #551: cancelled sends being revoked on the server, each tried again after a growing wait.
+  private revokeAt = new Map<string, { at: number; attempts: number }>()
+  private revokeTask: Promise<void> | null = null
+  private revokeAgain = false
+  private revokeWake: ReturnType<typeof setTimeout> | undefined
+  private readonly stalls = new UploadStalls()
+  // Review 11-22 22:5x: the account's send suspension (session.ts), and the time until which the whole queue waits
+  // after a SUSPENDED answer — every room, as Android's queue breaks off and resumes (MessagingController.kt:5738-5745,
+  // :5629-5635 @52a09b15). It is the server's, so a lost connection (pause) does not end it.
+  suspension: SendSuspension | null = null
+  private holdUntil = 0
+  // Review 11-23 10:3x: the account's next send slot after a FLOOD_WAIT (one bucket per account, talky); no message is
+  // sent before it, the one told to wait included (retryAt). The server's, so a lost connection does not end it.
+  private floodUntil = 0
+  // When each send of the last minute began.
+  private sentAt: number[] = []
+  // Those of before a restart are read once, from the device (#442 D3).
+  private sentRead = false
   // Telegram never takes a sent message off the screen: the local item stays and only takes its server id
   // (Api::Updates updateMessageID → HistoryItem::setRealId). Morse's message is written under the id it was sent
   // with, and the history may learn of it after the server's answer or before it. Until the history shows it the sent
@@ -225,7 +349,13 @@ export class OutboxPump {
   // Every id the open chat's history has shown since it opened (B303b: a snapshot without a message deleted meanwhile
   // must not make it unseen); forgotten when the chat closes.
   private shownLast: { chatId: string; ids: Set<string> } | null = null
-  private busyId: string | null = null
+  // The messages on their way (or looked up), each with its room: one of a room at most (#427).
+  private readonly busy = new Map<string, string>()
+  private takenSinceWait = 2
+  // Those of them being sent (not looked up).
+  private readonly onWay = new Set<string>()
+  // Wakes the drain while it waits for an answer: a message written in another room does not wait for it.
+  private nudge: (() => void) | null = null
   // Rows cancelled while their send was on its way: an answer that comes back afterwards does not show them again as
   // «sent»; the server's copy, if it kept one, comes as the server's message.
   private readonly cancelled = new Set<string>()
@@ -237,28 +367,30 @@ export class OutboxPump {
   private superseded = new Map<string, { peerUid: string; dialogId: string }>()
   private pendingRevision = 0
   private readonly staging = new AttachmentStaging()
-  private uploadAbort: AbortController | null = null
-  private uploadChatId: string | null = null
+  // #489: the uploads going up now, each with its own stop, room and progress.
+  private readonly uploads = new Map<string, { abort: AbortController; chatId: string; task: Promise<void> | null; progress?: UploadProgress }>()
   // B185 A1: the upload going up beside the queue, and its message.
-  private uploadTask: Promise<void> | null = null
-  private uploadingId: string | null = null
-  private uploadProgress: { loaded: number; total: number; current: number; count: number } | undefined
   // B416 B: a send's media is on its way up — what is fetched ahead waits (story-preloader.ts).
-  get uploading(): boolean { return this.uploadAbort !== null }
+  get uploading(): boolean { return this.uploads.size > 0 }
 
   constructor(private readonly uid: string, directory: string, private readonly auth: AccountAuthorization,
     previousClose: Promise<void>, private readonly context: () => ReadContext,
     private readonly changed: (chatId: string, snapshot: OutgoingSnapshot) => void,
     private readonly pendingChanged: () => void,
-    private readonly newChatAutoDelete: () => { seconds: number } = () => ({ seconds: 0 })) {
+    private readonly newChatAutoDelete: () => { seconds: number } = () => ({ seconds: 0 }),
+    // Review 11-30 21:0x E (#10): how a sent attachment is named — its gs:// address while forward_media_share is on (the
+    // versions that read it have spread, B585), else its token link as before.
+    private readonly mediaAddress: () => Promise<ChatMediaAddress> = async () => 'token',
+    // #716: this account's store was damaged and a new one was started.
+    startedAnew: () => void = () => {}) {
     this.opening = (async () => {
       await previousClose
       if (this.closed || auth.signal.aborted) return
-      this.repository = new DeliveryRepository(directory, uid, auth.storageScope)
-      await this.repository.call({ kind: 'ready' })
-      const pending = await this.repository.call<PendingDirect[]>({ kind: 'direct-list' })
+      this.repository = new DeliveryRepository(directory, uid, auth.storageScope, undefined, auth.earlierScopes, () => { startedAnew(); if (this.initialized) void this.refreshPending().catch(() => {}) })
+      await this.repository.ready()
+      const pending = await this.repository.read<PendingDirect[]>({ kind: 'direct-list' })
       this.pending = new Map(pending.map(row => [row.chatId, row]))
-      const participation = await this.repository.call<PendingDiscussionJoin | null>({ kind: 'discussion-join-read' })
+      const participation = await this.repository.read<PendingDiscussionJoin | null>({ kind: 'discussion-join-read' })
       this.joinChat = participation?.chatId ?? null
       this.initialized = true
       if (!this.closed) { this.resume(); void this.publish(); this.pendingChanged() }
@@ -322,6 +454,14 @@ export class OutboxPump {
     if (!dialogId || (isOpen && !isOpen(held))) return
     this.superseded.set(held, { peerUid, dialogId }); this.pendingChanged(); void this.publish()
   }
+  // #176 ③: the room under the pair's id, when this account can read it; null when there is none or it cannot be read (a
+  // room this account is not in answers PERMISSION_DENIED as a missing one does — the server's own check stands there).
+  private async directRoomDocument(chatId: string): Promise<FirestoreDocument | null> {
+    const reader = this.context().reader
+    if (!reader) return null
+    const signal = AbortSignal.any([this.generation.signal, AbortSignal.timeout(directPairReadMs)])
+    try { return await reader.getDocument(`${documents}/chats/${chatId}`, signal) } catch { return null }
+  }
   private async readPair(peerUid: string): Promise<PairLookup> {
     const reader = this.context().reader
     if (!reader) return { kind: 'unreadable' }
@@ -345,8 +485,11 @@ export class OutboxPump {
     const existing = lookedUp ? null : await this.findDirect(peer.uid)
     if (existing) return existing
     if (!this.active(this.generation.signal)) throw new Error(tr('대화 목록과 연결을 확인해 주세요.'))
+    // #176 ③ (P1): the room under that id is read first — one there with anyone but the two of us takes no message.
+    const directId = directChatId(this.uid, peer.uid)
+    if (directRoomConflict(await this.directRoomDocument(directId), this.uid, peer.uid)) throw new Error(tr('이 사람과의 대화를 열 수 없어요. 잠시 뒤 다시 시도해 주세요.'))
     let chatId: string
-    try { chatId = await this.store<string>({ kind: 'direct-open', chatId: directChatId(this.uid, peer.uid), peerUid: peer.uid, displayName: peer.displayName }) }
+    try { chatId = await this.store<string>({ kind: 'direct-open', chatId: directId, peerUid: peer.uid, displayName: peer.displayName }) }
     catch (error) {
       if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('작성 중인 새 대화는 100개까지 보관할 수 있습니다.'))
       throw error
@@ -387,6 +530,8 @@ export class OutboxPump {
   private attachable(chatId: string): boolean {
     return (this.context().dialogs.has(chatId) || this.pending.has(chatId)) && this.eligible(chatId)
   }
+  // B585 (다) step 2: a chat that is a new 1:1 not made yet has no room for the server to share with.
+  pendingDirect(chatId: string): boolean { return this.pending.has(chatId) }
   // B548: a new 1:1 this account opened that the server has not made yet.
   isPendingDirect(chatId: string): boolean { return this.pending.has(chatId) && !this.context().dialogs.has(chatId) }
   // The person a new 1:1 not made yet is with, or null.
@@ -411,6 +556,8 @@ export class OutboxPump {
     // account from writing, as Telegram keeps its cache database after an operation returns an error.
     catch (error) { if (!this.repository?.usable) this.blockStorage('storage'); throw error }
   }
+  // Whether the account's store still answers: a command that failed is not a store that is gone (store() above).
+  get storageUsable(): boolean { return !this.closed && !this.storageFailed && Boolean(this.repository?.usable) }
   // Read synchronization owns a separate coordinator/table and shares only the
   // account/session-scoped worker's storage lifetime and close barrier.
   readState<T>(command: ReadReceiptCommand): Promise<T> { return this.store<T>(command) }
@@ -438,6 +585,8 @@ export class OutboxPump {
   }
   // The addresses of pictures already seen: a copy of what the server showed, never a picture itself.
   peerPhotoState<T>(command: import('../storage/peer-photo-table').PeerPhotoCommand): Promise<T> { return this.store<T>(command) }
+  leftNameState<T>(command: import('../storage/left-name-table').LeftNameCommand): Promise<T> { return this.store<T>(command) }
+  hiddenPostState<T>(command: import('../storage/hidden-post-table').HiddenPostCommand): Promise<T> { return this.store<T>(command) }
   reminderState<T>(command: EventReminderCommand): Promise<T> { return this.store<T>(command) }
   profilePhotoState<T>(command: ProfileUploadCommand, validate: () => void = () => {}): Promise<T> { return this.store<T>(command, validate) }
   voiceDraftStorageState<T>(command:import('../storage/voice-draft-storage-table').VoiceDraftStorageCommand,validate:()=>void):Promise<T>{return this.store<T>(command,validate)}
@@ -487,10 +636,9 @@ export class OutboxPump {
       throw error
     }
   }
-  private earlierForward(row: StoredIntent, rows: StoredIntent[]): boolean {
-    return Boolean(row.forwardOperationId && rows.some(earlier => earlier.sequence < row.sequence && earlier.chatId === row.chatId && earlier.forwardOperationId === row.forwardOperationId))
-  }
   private frame(chatId: string, rows: StoredIntent[], revision: number): OutgoingSnapshot {
+    // Self-review #1: whoever asks (publish, a chat opened), a queued attachment is not a chat message.
+    rows = rows.filter(row => !row.queued)
     const visible = !this.closed && !this.auth.signal.aborted && this.targetExists(chatId)
     return { revision, canCompose: this.eligible(chatId), canDiscard: this.queueAvailable(chatId), policyHeld: !this.composeAllowed(chatId), writingBlocked: this.joinChat === chatId || !this.composeAllowed(chatId), message: this.storageFailed ? (this.storageReason === 'key' ? secureStoreReopenHint(process.platform) : tr('전송 저장소를 사용할 수 없습니다. 앱을 다시 열어 주세요.')) :
       !this.initialized ? tr('전송 기록을 불러오는 중…') : this.joinChat === chatId ? tr('토론방 참여 기록을 확인한 뒤 작성할 수 있습니다.') : !this.composeAllowed(chatId) ? this.context().dialogs.get(chatId)?.composeMessage || tr('토론방 작성 조건을 확인해 주세요.') : !this.eligible(chatId) ? tr('이 대화에는 지금 메시지를 보낼 수 없습니다.') : '',
@@ -500,8 +648,8 @@ export class OutboxPump {
         // An upload the connection cut off is not a failure: it resumes by itself, so it shows the clock, not the red
         // mark that waits for the person (Telegram R-52: a clock until the server has it, failed only on its refusal).
         state: shownState(row),
-        reason: this.earlierForward(row, rows) ? tr('앞선 전달 메시지의 결과 확인 또는 대기 정리가 필요합니다.') : waitingUpload(row) ? tr('연결 대기 중') : row.state === 'uploading' ? tr('첨부 업로드 대기 중') : row.state === 'queued' ? tr('메시지 전송 대기 중') : deliveryReason(row.reason), busy: this.busyId === row.id || this.uploadingId === row.id,
-        voicePreview:row.voicePreview, forwarded: row.forwarded, storyReply: Boolean(row.wire.replyStoryId), progress: this.uploadingId === row.id ? this.uploadProgress : undefined, ...this.mediaOf(row),
+        reason: heldByItsForward(row, rows, id => this.stalls.stalled(id, Date.now())) ? tr('앞선 전달 메시지의 결과 확인 또는 대기 정리가 필요합니다.') : waitingUpload(row) ? tr('연결 대기 중') : row.state === 'uploading' ? tr('첨부 업로드 대기 중') : row.state === 'queued' ? (Date.now() < this.holdUntil ? suspendedNotice() : tr('메시지 전송 대기 중')) : deliveryReason(row.reason), busy: this.busy.has(row.id) || this.uploads.has(row.id),
+        voicePreview:row.voicePreview, forwarded: row.forwarded, storyReply: Boolean(row.wire.replyStoryId), progress: this.uploads.get(row.id)?.progress, ...this.mediaOf(row),
         retryable: (row.state === 'upload-failed' && !waitingUpload(row)) || (row.state === 'failed' && retryableRejections.has(rejectionCode(row.reason))),
         ...(row.state === 'failed' && sanctionOf(row.reason) ? { sanction: sanctionOf(row.reason)!, ...(rejectionUntil(row.reason) ? { sanctionUntil: rejectionUntil(row.reason)! } : {}) } : {}) })) : [] }
   }
@@ -550,6 +698,13 @@ export class OutboxPump {
       try { rows = await this.store<StoredIntent[]>({ kind: 'list' }) } catch { /* frame exposes the storage failure */ }
       try { drafts = await this.store<Record<string, string>>({ kind: 'drafts' }) } catch { /* a row simply shows its last message */ }
     }
+    // Contract attach-schedule: an attachment going into the server's queue is not a message of the chat; the scheduled
+    // list shows it (queuedAttachments) until the queue holds it.
+    this.queuedRows = rows.filter(row => row.queued)
+    rows = rows.filter(row => !row.queued)
+    // Self-review #8: the account's snapshot is rebuilt only when the queued rows change, not on every publish.
+    const signature = this.queuedRows.map(row => `${row.id}:${row.state}`).join(',')
+    if (signature !== this.queuedSignature) { this.queuedSignature = signature; this.queuedChanged?.() }
     this.noteChatSends(rows)
     this.noteChatDrafts(drafts)
     for (const chatId of this.views) this.changed(chatId, this.frame(chatId, rows, revision))
@@ -651,6 +806,7 @@ export class OutboxPump {
     const value = await this.store<T>(command)
     if (this.closed || this.auth.signal.aborted) throw new Error(tr('계정이 변경되었습니다.'))
     if (command.kind === 'note-draft-read' && key) this.noteDraftsKnown.add(key)
+    if (command.kind === 'note-draft-open') this.noteDraftsKnown.add((value as { id: string }).id)
     return value
   }
   async postDraftState<T>(command: PostDraftCommand): Promise<T> {
@@ -671,6 +827,11 @@ export class OutboxPump {
     if (this.closed || this.auth.signal.aborted) throw new Error(tr('계정이 변경되었습니다.'))
     if (command.kind === 'comment-draft-read' && key) this.commentDraftsKnown.add(key)
     return value
+  }
+  // #713 · #714: an edit's words and an inquiry room's (field-draft-table.ts).
+  async fieldDraftState(command: import('../storage/field-draft-table').FieldDraftCommand): Promise<import('../../shared/field-drafts').FieldDraft | null> {
+    await this.opening
+    return this.store(command)
   }
   async contactState<T>(command: ContactDetailsCommand | ContactPhotoCommand, validate: () => void = () => {}): Promise<T> {
     await this.opening
@@ -705,6 +866,18 @@ export class OutboxPump {
     await this.opening
     return this.store<{ chatId: string; text: string; synced: string | null }[]>({ kind: 'unsynced-drafts' })
   }
+  // Backlog #56: a reply written in a notification (tdesktop notificationReplied): the chat's own text, in a group a reply to
+  // the notified message in its topic; the composer's words and reply stay (notice-reply-table.ts).
+  async enqueueNoticeReply(chatId: string, rawText: string, id: string, replyToId?: string, categoryId?: string): Promise<void> {
+    await this.opening
+    if (!this.active(this.generation.signal) || !this.eligible(chatId) || this.pending.has(chatId)) throw new Error(tr('이 대화에는 지금 메시지를 보낼 수 없습니다.'))
+    const wire: TextSendWire = { id, chatId, senderId: this.uid, type: 'text', text: outgoingText(rawText), isSilent: false, isEncrypted: false, protocolVersion: 3,
+      ...(replyToId ? { replyToId } : {}) }
+    const category = categoryId ?? outgoingCategory(this.context().dialogs.get(chatId))
+    if (category) wire.categoryId = category
+    await this.store({ kind: 'enqueue-notice-reply', wire })
+    void this.publish(); this.kick()
+  }
   async enqueue(chatId: string, rawText: string, id: string, reply: ReplyBinding | null = null, validateReply: () => void = () => {}, silent = false): Promise<void> {
     if (!this.eligible(chatId)) throw new Error(tr('이 대화에는 지금 메시지를 보낼 수 없습니다.'))
     // Send menu «무음 전송»: the recipient gets no notification sound.
@@ -725,7 +898,7 @@ export class OutboxPump {
       await this.store({ kind: 'enqueue', wire, expectedDraft: rawText, reply }); return
     }
     const rows = await this.store<StoredIntent[]>({ kind: 'list' })
-    if (rows.length >= maxQueuedMessages && !rows.some(row => row.id === id)) throw new Error(tr('전송 대기 메시지가 100개입니다. 먼저 대기 목록을 정리해 주세요.'))
+    if (rows.filter(row => !row.forwardOperationId).length >= maxQueuedMessages && !rows.some(row => row.id === id)) throw new Error(tr('전송 대기 메시지가 100개입니다. 먼저 대기 목록을 정리해 주세요.'))
     if (!this.eligible(chatId)) throw new Error(tr('이 대화에는 지금 메시지를 보낼 수 없습니다.'))
     if (reply) validateReply()
     await this.store({ kind: 'enqueue', wire, expectedDraft: rawText, reply })
@@ -778,7 +951,35 @@ export class OutboxPump {
     const content = prepare()
     try { await this.store({ kind: 'enqueue-forward', request, ...content }, validate) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 메시지는 100개까지 보관할 수 있습니다. 대기 목록을 정리한 뒤 다시 확인해 주세요.'))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 메시지는 {0}개까지 보관할 수 있습니다. 대기 목록을 정리한 뒤 다시 확인해 주세요.', [maxForwardCopies]))
+      throw error
+    }
+    void this.publish(); this.kick()
+  }
+  // Review 11-24 19:2x (B585 (다), step 1): a channel post's share card into chats, as a forward is queued: checked against
+  // the chats and the channel as they are now, kept once per operation.
+  // Step 1b: a contact's 1:1 not made yet (pending) takes it as its first message, which makes the room (as enqueue does).
+  // Step 2: the chats the server shared the post with get its copies (channelCopies) instead of the card.
+  // Backlog #37 ③: a post of words alone, its words (channelText) instead of the card for every chat.
+  async enqueueShareText(chats: { id: string; targets: { chatId: string; messageId: string }[] }, prepare: () => string, channelCopies?: ChannelCopies, channelText?: ChannelText, copiesOnly?: true): Promise<void> {
+    await this.opening
+    // Review 11-27 11:5x ③: a post's copies in every chat (the card one each), all at once.
+    fitsAtOnce(chats.targets.reduce((sum, target) => sum + (channelCopies?.copies[target.chatId]?.length ?? 1), 0))
+    if (!this.active(this.generation.signal)) throw new Error(tr('대화 목록과 연결을 확인해 주세요.'))
+    const request: ShareTextRequest = { id: chats.id, targets: chats.targets.map(target => {
+      const pending = this.pending.get(target.chatId)
+      return pending ? { ...target, peerUid: pending.peerUid } : { ...target }
+    }) }
+    if (await this.store<boolean>({ kind: 'share-text-known', request })) { void this.publish(); this.kick(); return }
+    const validate = (): void => {
+      if (request.targets.some(target => !(this.context().dialogs.has(target.chatId) || this.pending.has(target.chatId)) || !this.eligible(target.chatId))) throw new Error(tr('전달 대상과 연결 상태를 다시 확인해 주세요.'))
+      prepare()
+    }
+    validate()
+    const text = prepare(), newChat = request.targets.some(target => target.peerUid !== undefined)
+    try { await this.store({ kind: 'enqueue-share-text', request, text, ...(newChat ? { newChatAutoDelete: this.newChatAutoDelete().seconds } : {}), ...(channelCopies ? { channelCopies } : {}), ...(channelText ? { channelText } : {}), ...(copiesOnly ? { copiesOnly } : {}) }, validate) }
+    catch (error) {
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 메시지는 {0}개까지 보관할 수 있습니다. 대기 목록을 정리한 뒤 다시 확인해 주세요.', [maxForwardCopies]))
       throw error
     }
     void this.publish(); this.kick()
@@ -795,7 +996,7 @@ export class OutboxPump {
     const content = prepare()
     try { await this.store({ kind: 'enqueue-forward-texts', request, content }, validate) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전체 전달을 저장할 공간이 부족합니다. 전송 대기 메시지는 100개까지 보관할 수 있습니다.'))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전체 전달을 저장할 공간이 부족합니다. 전송 대기 메시지는 {0}개까지 보관할 수 있습니다.', [maxForwardCopies]))
       throw error
     }
     void this.publish(); this.kick()
@@ -812,7 +1013,7 @@ export class OutboxPump {
     const media = await prepare()
     try { await this.store({ kind: 'enqueue-forward-media', request, media }, () => { current(); committing() }) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 원본은 대상별 합계 250 MB, 메시지는 100개까지 보관할 수 있습니다.'))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 원본은 대상별 합계 250 MB, 메시지는 {0}개까지 보관할 수 있습니다.', [maxForwardCopies]))
       throw error
     }
     finally { for (const part of media.parts) part.bytes.fill(0) }
@@ -830,7 +1031,7 @@ export class OutboxPump {
     const content = await prepare()
     try { await this.store({ kind: 'enqueue-forward-batch', request, content }, () => { current(); committing() }) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전체 전달을 저장할 공간이 부족합니다. 대기 메시지 100개와 대상별 원본 합계 250 MB 이내로 정리해 주세요.'))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전체 전달을 저장할 공간이 부족합니다. 대기 메시지 {0}개와 대상별 원본 합계 250 MB 이내로 정리해 주세요.', [maxForwardCopies]))
       throw error
     }
     finally { clearForwardBatch(content) }
@@ -864,21 +1065,31 @@ export class OutboxPump {
   attachmentPreview(chatId: string, path: string, request: Request): Response {
     return this.attachable(chatId) ? this.staging.response(chatId, path, request) : new Response(null, { status: 403 })
   }
-  async enqueueVoice(raw:VoiceSendRequest,source:()=>Uint8Array,validate:()=>void):Promise<void>{
+  // Review 12-01 02:1x ① (R2): 'already' — this device holds the id already, sent another way (a press answered with an
+  // error after it was queued, then pressed again); the earlier send stands, as Telegram takes one random id as one
+  // message (api_updates.cpp:1597-1605). Any other conflict — another chat's id — stays an error.
+  async enqueueVoice(raw:VoiceSendRequest,source:()=>Uint8Array,validate:()=>void,queued?:QueuedSend):Promise<'queued'|'already'>{
     const input=voiceSendRequest(raw),{id,chatId,reply}=input
     await this.opening;this.voiceCaptureAccess(chatId)
-    const request={id,chatId,senderId:this.uid,caption:'',itemIds:[id],reply,voice:{duration:input.duration,sha256:input.sha256},...(input.draftRevision?{voiceDraftRevision:input.draftRevision}:{})}
-    if(await this.store<boolean>({kind:'attachment-known',request})){void this.publish();this.kick();return}
+    const request={id,chatId,senderId:this.uid,caption:'',itemIds:[id],reply,voice:{duration:input.duration,sha256:input.sha256},...(input.draftRevision?{voiceDraftRevision:input.draftRevision}:{}),...(queued?{queued}:{})}
+    let known:boolean
+    try{known=await this.store<boolean>({kind:'attachment-known',request})}
+    catch(error){
+      if(!(error instanceof DeliveryCommandFailure && error.code==='conflict') || !(await this.store<StoredIntent[]>({kind:'list',chatId})).some(row=>row.id===id))throw error
+      void this.publish();this.kick();return 'already'
+    }
+    if(known){void this.publish();this.kick();return 'queued'}
     this.voiceCaptureAccess(chatId);validate()
     const bytes=source()
     try{
       const category=outgoingCategory(this.context().dialogs.get(chatId))
-      const wire:MediaSendWire={id,chatId,senderId:this.uid,type:'voice',text:'',mediaUrl:'',isSilent:false,isEncrypted:false,protocolVersion:3,voiceDuration:Math.max(1,Math.round(input.duration)),...(reply?{replyToId:reply.messageId}:{}),...(category?{categoryId:category}:{})}
+      const wire:MediaSendWire={id,chatId,senderId:this.uid,type:'voice',text:'',mediaUrl:'',isSilent:input.silent===true,isEncrypted:false,protocolVersion:3,voiceDuration:Math.max(1,Math.round(input.duration)),...(reply?{replyToId:reply.messageId}:{}),...(category?{categoryId:category}:{})}
       const upload={id,chatId,name:'음성 메시지.m4a',kind:'voice' as const,size:bytes.byteLength,contentType:'application/octet-stream',path:`chat_files/${chatId}/${id}.m4a`,sha256:createHash('sha256').update(bytes).digest('hex'),md5:createHash('md5').update(bytes).digest('base64'),session:null}
       if(upload.sha256!==input.sha256)throw new Error(tr('음성 원본이 변경되었습니다.'))
-      await this.store({kind:'enqueue-attachment',request,wire,parts:[{upload,bytes}]},validate)
+      await this.store({kind:'enqueue-attachment',request,wire,parts:[{upload,bytes}],...(queued?{queued}:{})},validate)
     }catch(error){if(error instanceof DeliveryCommandFailure && error.code==='capacity')throw new Error(tr('전송 대기 원본은 합계250MiB, 메시지는100개까지 보관할 수 있습니다.'));throw error}finally{bytes.fill(0)}
     void this.publish();this.kick()
+    return 'queued'
   }
   // ChatRoomView.sendStickerMessage: a sticker from this device's library — or a set's, whose bytes come with it, as
   // iOS sends a set's sticker by its data without keeping it (MorseStickerPackSheet send) — goes out as a «sticker»
@@ -886,16 +1097,32 @@ export class OutboxPump {
   // B195·B246: the server refused a queued reference (STICKER_NOT_FOUND / STICKER_REFERENCE_OFF); the account finds the
   // bytes and stickerReferenceToBytes sends them under the same id.
   stickerRefused: ((chatId: string, id: string, reason: string, sticker: { id: string; kind: StickerKind; setId?: string }) => void) | null = null
+  // Contract attach-schedule: what the account writes into the server's queue once an attachment is up (the queue document
+  // under the message's id), and hears when the queued rows change.
+  queueAttachment: ((intent: StoredIntent) => Promise<void>) | null = null
+  queuedChanged: (() => void) | null = null
+  private queuedRows: StoredIntent[] = []
+  private queuedSignature = ''
+  // Self-review #4: a queued attachment the queue refused or whose time had passed goes into the queue again (the account
+  // checks its time first); an upload that failed takes the ordinary retry.
+  async retryQueued(chatId: string, id: string): Promise<void> {
+    const row = (await this.store<StoredIntent[]>({ kind: 'list', chatId })).find(item => item.id === id)
+    if (!row?.queued || row.state !== 'failed') throw new Error(tr('다시 전송할 수 없는 메시지입니다.'))
+    this.retryAt.delete(id)
+    await this.store({ kind: 'state', id, state: 'queued', reason: '' })
+    void this.publish(); this.kick()
+  }
+  queuedAttachments(chatId: string): StoredIntent[] { return this.queuedRows.filter(row => row.chatId === chatId) }
   // B269: what each sending message is drawn from (the account's; see SendingMedia).
   sendingMedia: SendingMedia | null = null
   // B195: a sticker the server holds a copy of goes as a reference to it (tdesktop SendExistingDocument →
   // MTP_inputMediaDocument, api_sending.cpp:701-716): stickerId, stickerKind and the set it came from, no bytes.
-  async enqueueStickerReference(chatId: string, id: string, sticker: { id: string; kind: StickerKind; setId?: string }, reply: ReplyBinding | null, validate: () => void): Promise<void> {
+  async enqueueStickerReference(chatId: string, id: string, sticker: { id: string; kind: StickerKind; setId?: string }, reply: ReplyBinding | null, validate: () => void, silent = false): Promise<void> {
     await this.opening
     if (!this.context().dialogs.has(chatId) || !this.eligible(chatId)) throw new Error(tr('첫 텍스트 메시지를 보낸 뒤 스티커를 보낼 수 있습니다.'))
     validate()
     const category = outgoingCategory(this.context().dialogs.get(chatId))
-    const wire: MediaSendWire = { id, chatId, senderId: this.uid, type: 'sticker', text: '', mediaUrl: '', isSilent: false, isEncrypted: false, protocolVersion: 3,
+    const wire: MediaSendWire = { id, chatId, senderId: this.uid, type: 'sticker', text: '', mediaUrl: '', isSilent: silent, isEncrypted: false, protocolVersion: 3,
       stickerId: sticker.id, stickerKind: sticker.kind, ...(sticker.setId ? { stickerSetId: sticker.setId } : {}),
       ...(reply ? { replyToId: reply.messageId } : {}), ...(category ? { categoryId: category } : {}) }
     try { await this.store({ kind: 'enqueue-sticker-reference', wire, reply }, validate) }
@@ -929,7 +1156,7 @@ export class OutboxPump {
     this.retryAt.delete(id)
     void this.publish(); this.kick()
   }
-  async enqueueSticker(chatId: string, id: string, stickerId: string, reply: ReplyBinding | null, validate: () => void, source: { kind: StickerKind; data: Uint8Array } | null = null): Promise<void> {
+  async enqueueSticker(chatId: string, id: string, stickerId: string, reply: ReplyBinding | null, validate: () => void, source: { kind: StickerKind; data: Uint8Array } | null = null, silent = false): Promise<void> {
     await this.opening
     if (!this.context().dialogs.has(chatId) || !this.eligible(chatId)) throw new Error(tr('첫 텍스트 메시지를 보낸 뒤 스티커를 보낼 수 있습니다.'))
     const request = { id, chatId, senderId: this.uid, caption: '', itemIds: [id], reply, sticker: stickerId }
@@ -940,7 +1167,7 @@ export class OutboxPump {
     const bytes = Buffer.from(stored.data)
     try {
       const category = outgoingCategory(this.context().dialogs.get(chatId))
-      const wire: MediaSendWire = { id, chatId, senderId: this.uid, type: 'sticker', text: '', mediaUrl: '', isSilent: false, isEncrypted: false, protocolVersion: 3,
+      const wire: MediaSendWire = { id, chatId, senderId: this.uid, type: 'sticker', text: '', mediaUrl: '', isSilent: silent, isEncrypted: false, protocolVersion: 3,
         mediaWidthPx: stickerSidePx, mediaHeightPx: stickerSidePx, ...(reply ? { replyToId: reply.messageId } : {}), ...(category ? { categoryId: category } : {}) }
       const root = stored.kind === 'mp4' ? 'chat_videos' : 'chat_media'
       const upload = { id, chatId, name: `스티커.${stored.kind}`, kind: 'sticker' as const, size: bytes.byteLength, contentType: stickerContentType[stored.kind],
@@ -964,18 +1191,18 @@ export class OutboxPump {
   // B280 ③: from the press on, the selection is this send's (AttachmentStaging.pressed).
   // B518: a mixed selection goes as several messages, each of these calls one of them; the selection stays the press's until
   // its last is queued, so a chat changed between two of them does not let the rest go.
-  async enqueueAttachment(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, validate: () => void, video: VideoFacts | null = null, circular = false): Promise<void> {
+  async enqueueAttachment(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, validate: () => void, video: VideoFacts | null = null, circular = false, silent = false, queued?: QueuedSend): Promise<void> {
     const release = this.staging.pressed(id)
-    try { await this.enqueuePressed(chatId, id, caption, itemIds, reply, validate, video, circular) }
+    try { await this.enqueuePressed(chatId, id, caption, itemIds, reply, validate, video, circular, silent, queued) }
     catch (error) { release(); throw error }
     if (!this.staging.holds(id)) release()
   }
-  private async enqueuePressed(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, validate: () => void, video: VideoFacts | null, circular: boolean): Promise<void> {
+  private async enqueuePressed(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, validate: () => void, video: VideoFacts | null, circular: boolean, silent: boolean, queued?: QueuedSend): Promise<void> {
     await this.opening
     if (!this.attachable(chatId)) throw new Error(tr('이 대화에는 지금 메시지를 보낼 수 없습니다.'))
     // B518: the message's own id — the selection's, or one of a mixed selection's messages (AttachmentStaging.messageId).
     const messageId = this.staging.messageId(id, itemIds)
-    const request = { id: messageId, chatId, senderId: this.uid, caption, itemIds, reply }
+    const request = { id: messageId, chatId, senderId: this.uid, caption, itemIds, reply, ...(queued ? { queued } : {}) }
     // Check the durable receipt before accessing staging: successful enqueue
     // clears its bytes, even if the renderer never receives the IPC response.
     if (await this.store<boolean>({ kind: 'attachment-known', request })) {
@@ -983,7 +1210,11 @@ export class OutboxPump {
     }
     if (!this.attachable(chatId)) throw new Error(tr('연결 상태가 변경되었습니다.'))
     validate()
-    const { wire, parts } = this.staging.prepare(this.uid, chatId, id, caption, itemIds, video, circular, messageId)
+    // Review 11-21 00:1x: a file of several is read on its own turn, not all at the pick (tdesktop FileLoadTask).
+    await this.staging.load(id, itemIds)
+    if (!this.attachable(chatId)) throw new Error(tr('연결 상태가 변경되었습니다.'))
+    validate()
+    const { wire, parts } = this.staging.prepare(this.uid, chatId, id, caption, itemIds, video, circular, messageId, silent)
     if (reply) wire.replyToId = reply.messageId
     // B548: into a pending direct the message names its peer, as a first text does (enqueue above), with the new chat's
     // auto-delete default; the room itself is made by the first upload (directCreation).
@@ -999,7 +1230,7 @@ export class OutboxPump {
     // the write answers (tdesktop makes the local media before it adds the message, api_sending.cpp:1316 → :1227) — and
     // let go if it is not queued.
     if (wire.type === 'image') this.sendingMedia?.keepPictures(wire.id, parts.map(part => ({ bytes: part.bytes, contentType: part.upload.contentType })))
-    try { await this.store({ kind: 'enqueue-attachment', request, wire, parts }) }
+    try { await this.store({ kind: 'enqueue-attachment', request, wire, parts, ...(queued ? { queued } : {}) }) }
     catch (error) {
       this.sendingMedia?.forget(wire.id)
       if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 원본은 합계 250 MB, 메시지는 100개까지 보관할 수 있습니다.'))
@@ -1009,13 +1240,14 @@ export class OutboxPump {
     this.staging.sent(id, itemIds); void this.publish(); this.kick()
   }
   pause(): void {
-    this.staging.clear(); this.uploadAbort?.abort()
-    this.generation.abort(); this.generation = new AbortController(); this.retryAt.clear(); clearTimeout(this.wake)
+    // #745: files picked in an open send box are not the connection's: the box still shows them.
+    for (const upload of this.uploads.values()) upload.abort.abort()
+    this.generation.abort(); this.generation = new AbortController(); this.retryAt.clear(); this.revokeAt.clear(); clearTimeout(this.wake); clearTimeout(this.revokeWake)
     void this.publish()
   }
   resume(): void {
     if (this.closed) return
-    if (this.uploadChatId && !this.eligible(this.uploadChatId)) this.uploadAbort?.abort()
+    for (const upload of this.uploads.values()) if (!this.eligible(upload.chatId)) upload.abort.abort()
     for (const dialog of this.context().dialogs.values()) if (dialog.kind !== 'secret') this.known.add(dialog.id)
     void this.publish()
     if (this.initialized && this.context().ready) {
@@ -1062,13 +1294,13 @@ export class OutboxPump {
   }
   private kick(): void {
     if (!this.initialized || !this.active(this.generation.signal)) return
-    if (this.task) { this.rerun = true; return }
+    if (this.task) { this.rerun = true; this.nudge?.(); return }
     const signal = this.generation.signal
     const task = this.drain(signal)
     this.task = task
     void task.catch(() => { /* store failures are reported by store() */ }).finally(() => {
       if (this.task !== task) return
-      this.task = null; this.busyId = null; void this.publish()
+      this.task = null; void this.publish()
       if (this.rerun) { this.rerun = false; this.kick() }
     })
   }
@@ -1082,97 +1314,258 @@ export class OutboxPump {
   // therefore resume automatically; definite rejections wait for the user.
   private resumable(row: StoredIntent): boolean { return resumableIntent(row) }
   private async drain(signal: AbortSignal): Promise<void> {
-    while (this.active(signal)) {
-      const rows = await this.store<StoredIntent[]>({ kind: 'list' })
-      if (!this.active(signal)) return
-      for (const id of [...this.retryAt.keys()]) if (!rows.some(row => row.id === id)) this.retryAt.delete(id)
-      const now = Date.now()
-      const { intent, candidates } = nextIntent(rows, now, id => this.retryAt.get(id)?.at ?? 0,
-        row => this.composeAllowed(row.chatId) && !this.earlierForward(row, rows) && sendableBesideUpload(row, this.uploadingId))
-      if (!intent) {
-        if (candidates.length) {
-          const next = Math.min(...candidates.map(row => this.retryAt.get(row.id)?.at ?? now))
-          clearTimeout(this.wake); this.wake = setTimeout(() => this.kick(), Math.max(50, next - Date.now()))
-        }
-        return
-      }
-      if (!this.eligible(intent.chatId)) { await this.store({ kind: 'finish', id: intent.id, discarded: true }); continue }
-      // A first message naming its peer (text, or B548 a picture or a file) goes only into that peer's 1:1.
-      if (intent.wire.peerUid && this.context().dialogs.has(intent.chatId) &&
-          !this.matchesDirect({ chatId: intent.chatId, peerUid: intent.wire.peerUid })) {
-        await this.store({ kind: 'state', id: intent.id, state: 'failed', reason: 'CONFLICT' }); continue
-      }
-      if (intent.state === 'uploading') { this.startUpload(intent, signal); continue }
-      this.busyId = intent.id; void this.publish()
-      if (intent.state === 'upload-failed') {
-        await this.store({ kind: 'state', id: intent.id, state: 'uploading', reason: '' })
-      } else if (intent.state === 'uncertain') {
-        const result = await this.reconcile(intent, signal)
-        if (!this.active(signal)) return
-        if (result === 'missing' || result === 'unavailable') {
-          this.backoff(intent.id)
-          await this.store({ kind: 'state', id: intent.id, state: 'queued', reason: '' })
-        }
-      } else {
-        if (!await this.store<boolean>({ kind: 'claim', id: intent.id })) continue
-        if (!this.active(signal) || !this.eligible(intent.chatId)) {
-          await this.store({ kind: 'release-unemitted', id: intent.id })
+    const flying = new Set<Promise<void>>()
+    let failure: unknown, failed = false
+    // A line that takes nothing (NotEmitted): no other is tried on it before the next look.
+    let rest = false
+    // Until one on its way is answered, or kick() says there is something new.
+    const turn = async (): Promise<void> => {
+      let wake = (): void => {}
+      const nudged = new Promise<void>(resolve => { wake = resolve })
+      this.nudge = wake
+      try { await Promise.race([...flying, nudged]) } finally { if (this.nudge === wake) this.nudge = null }
+    }
+    try {
+      while (this.active(signal) && !failed) {
+        if (rest) {
+          if (flying.size) { await turn(); continue }
+          clearTimeout(this.wake); this.wake = setTimeout(() => this.kick(), 2000)
           return
         }
-        try {
-          await this.auth.sender.send(intent.wire, signal)
+        if (Date.now() < this.holdUntil) {
+          if (flying.size) { await turn(); continue }
+          clearTimeout(this.wake); this.wake = setTimeout(() => this.kick(), Math.max(50, this.holdUntil - Date.now()))
+          return
+        }
+        const places = (): number => this.takenSinceWait >= 2 && this.auth.sender.inOrder ? inOrderAtOnce : roomsAllowed(this.takenSinceWait)
+        if (flying.size >= places()) { await turn(); continue }
+        this.rerun = false
+        // #551: a cancelled send that went out is revoked on the server; review ④: beside the queue, not before its sends.
+        this.startRevokes(signal)
+        if (!this.sentRead) {
+          const before = await this.store<number[]>({ kind: 'sent-times' })
           if (!this.active(signal)) return
+          this.sentAt = [...before, ...this.sentAt]; this.sentRead = true
+        }
+        const rows = await this.store<StoredIntent[]>({ kind: 'list' })
+        if (!this.active(signal)) return
+        // An answer while the rows were read may have been «not now», a suspension, or a line that takes nothing.
+        if (rest || failed || Date.now() < this.holdUntil || flying.size >= places()) continue
+        for (const id of [...this.retryAt.keys()]) if (!rows.some(row => row.id === id)) this.retryAt.delete(id)
+        const now = Date.now(), rooms = new Set(this.busy.values()), inOrder = Boolean(this.auth.sender.inOrder), onWay = new Set(inOrder ? this.onWay : [])
+        this.stalls.waiting(new Set(rows.filter(goingUp).map(row => row.id)), now)
+        this.sentAt = lastMinute(this.sentAt, now)
+        const slot = (most: number): number => this.sentAt.length < most ? 0 : this.sentAt[this.sentAt.length - most]! + 60000
+        const copies = new Set(rows.filter(row => row.forwardOperationId).map(row => row.id))
+        // Only a row whose next step is a send waits for the slot; a look-up or an upload goes on.
+        const sending = new Set(rows.filter(row => row.state === 'queued').map(row => row.id))
+        const due = (id: string): number => Math.max(this.retryAt.get(id)?.at ?? 0, sending.has(id) ? Math.max(this.floodUntil, slot(copies.has(id) ? copiesAMinute : sendsAMinute)) : 0)
+        const { intent, candidates } = nextIntent(rows, now, due,
+          row => (rooms.has(row.chatId) ? inOrder && this.follows(row, rows) : rooms.size < roomsAtOnce) && this.composeAllowed(row.chatId) &&
+            sendableBesideUpload(row, new Set(this.uploads.keys())), id => this.stalls.stalled(id, now), onWay)
+        if (!intent) {
+          // #465: a forward's text also goes once its photo has had no line for a minute, with nothing else to wake the queue.
+          const stall = rows.flatMap(row => row.forwardOperationId && goingUp(row) ? this.stalls.at(row.id) ?? [] : [])
+          const revokes = [...this.revokeAt.values()].map(entry => entry.at)
+          if (candidates.length || stall.length || revokes.length) {
+            const next = Math.min(...candidates.map(row => due(row.id)), ...stall, ...revokes)
+            clearTimeout(this.wake); this.wake = setTimeout(() => this.kick(), Math.max(50, next - Date.now()))
+          }
+          if (flying.size) { if (!this.rerun) await turn(); continue }
+          return
+        }
+        if (!this.eligible(intent.chatId)) { await this.store({ kind: 'finish', id: intent.id, discarded: true }); continue }
+        // A first message naming its peer (text, or B548 a picture or a file) goes only into that peer's 1:1.
+        if (intent.wire.peerUid && this.context().dialogs.has(intent.chatId) &&
+            !this.matchesDirect({ chatId: intent.chatId, peerUid: intent.wire.peerUid })) {
+          await this.store({ kind: 'state', id: intent.id, state: 'failed', reason: 'CONFLICT' }); continue
+        }
+        if (intent.state === 'uploading') { this.startUpload(intent, signal); continue }
+        this.busy.set(intent.id, intent.chatId); void this.publish()
+        if (intent.state === 'queued') { this.onWay.add(intent.id); this.sentAt.push(now) }
+        const one: Promise<void> = this.step(intent, signal, now).then(left => { if (!left) rest = true },
+          (error: unknown) => { failure = error; failed = true })
+          .finally(() => { this.busy.delete(intent.id); this.onWay.delete(intent.id); flying.delete(one); void this.publish() })
+        flying.add(one)
+      }
+    } finally { await Promise.all(flying) }
+    if (failed) throw failure
+  }
+  // #427: right behind its room's messages on their way — all of them sends, all before it, none making the room (a person's first message), fewer
+  // than five. One told to go again while a later one is still out waits for that one's answer.
+  private follows(row: StoredIntent, rows: StoredIntent[]): boolean {
+    if (row.state !== 'queued') return false
+    const ahead = [...this.busy].filter(([, chatId]) => chatId === row.chatId).map(([id]) => id)
+    return ahead.length < inRoomAtOnce && ahead.every(id => {
+      const earlier = rows.find(other => other.id === id)
+      return this.onWay.has(id) && (!earlier || (earlier.sequence < row.sequence && !earlier.wire.peerUid))
+    })
+  }
+  // One message's next step: looked up, put back for its upload, or sent and its answer written. false: it never left.
+  // A send that never left takes back its time of the last minute — its own, not one another room's send put there since.
+  private unsent(at: number): void { const index = this.sentAt.lastIndexOf(at); if (index >= 0) this.sentAt.splice(index, 1) }
+  // One message's next step; `at`, when its send's time was counted.
+  private async step(intent: StoredIntent, signal: AbortSignal, at: number): Promise<boolean> {
+    if (intent.state === 'upload-failed') {
+      await this.store({ kind: 'state', id: intent.id, state: 'uploading', reason: '' })
+    } else if (intent.state === 'uncertain') {
+      const result = await this.reconcile(intent, signal)
+      if (!this.active(signal)) return true
+      if (result === 'missing' || result === 'unavailable') {
+        this.backoff(intent.id)
+        await this.store({ kind: 'state', id: intent.id, state: 'queued', reason: '' })
+      }
+    } else {
+      if (!await this.store<boolean>({ kind: 'claim', id: intent.id })) return true
+      // Review ③: cancelled between the pick and the claim — not sent. #553: nor emitted, so the worker drops the row and
+      // its sent time rather than keeping it for a revoke.
+      if (this.cancelled.has(intent.id)) { this.unsent(at); await this.store({ kind: 'cancel', id: intent.id, unemitted: true }); return true }
+      if (!this.active(signal) || !this.eligible(intent.chatId)) {
+        await this.store({ kind: 'release-unemitted', id: intent.id })
+        return true
+      }
+      try {
+        if (intent.queued) {
+          // Uploaded: into the server's queue instead of the chat (contract attach-schedule «쓰기»), under the message's
+          // id. Not a chat message, so nothing is kept as sent. The queue refusing a second create (9) means the first
+          // landed; a refusal or a time already past fails the row; anything else waits and writes the same id again.
+          const outcome = this.queueAttachment ? await this.queueAttachment(intent).then(() => 'queued' as const, (error: unknown) => {
+            const failure = error as { code?: unknown; uncertain?: unknown; queueRefusal?: unknown }
+            // No connection or no reader yet: the only wait.
+            if (error instanceof NotEmitted) return 'wait' as const
+            if (typeof failure?.queueRefusal === 'string') return failure.queueRefusal
+            // Review 10:1x (#6): a create refused because the document exists (9, or 6) — the first landed.
+            if (failure?.code === 9 || failure?.code === 6) return 'queued' as const
+            // Review 10:1x (#9), as a queued text whose answer was lost (DeferredMessages.submit → 'unknown'): not tried again
+            // by itself, round and round — the row waits for the person, whose «다시 시도» reads the queue first. Self-review
+            // #5 stands: a lost answer or a token not had (code 0) is not «refused».
+            if (failure?.uncertain === true || typeof failure?.code !== 'number' || failure.code === 0) return 'QUEUE_UNKNOWN'
+            return 'QUEUE_REFUSED'
+          }) : 'wait' as const
+          if (!this.active(signal)) return true
+          if (outcome === 'queued') { this.retryAt.delete(intent.id); await this.store({ kind: 'finish', id: intent.id, discarded: true }) }
+          // #427 (2-18 merge): a wait is a line that takes nothing, as NotEmitted — the loop rests two seconds.
+          else if (outcome === 'wait') { this.unsent(at); await this.store({ kind: 'release-unemitted', id: intent.id }); return false }
+          else await this.store({ kind: 'state', id: intent.id, state: 'failed', reason: outcome })
+          return true
+        }
+        await this.auth.sender.send(intent.wire, signal)
+        if (!this.active(signal)) return true
+        this.takenSinceWait++; this.retryAt.delete(intent.id)
+        if (!this.cancelled.has(intent.id)) this.keepSent(intent)
+        await this.store({ kind: 'finish', id: intent.id, discarded: false })
+      } catch (error) {
+        if (error instanceof NotEmitted) {
+          this.unsent(at)
+          await this.store({ kind: 'release-unemitted', id: intent.id })
+          return false
+        }
+        if (!this.active(signal)) return true
+        // #427: the one before it was not taken, so nothing of this one was stored: it goes again behind whatever comes of that one, not a failed try.
+        if (error instanceof ServerRejection && error.reason === afterNotAccepted) { await this.store({ kind: 'release-unemitted', id: intent.id }); return true }
+        if (error instanceof ServerRejection && error.reason === suspendedRejection) {
+          // Review 11-22 22:5x (Android Q71, tgnet FLOOD_WAIT): the server refused before it stored anything, so the
+          // message goes back to the queue as it was and every room waits for the suspension's end and a second more.
+          await this.store({ kind: 'release-unemitted', id: intent.id })
+          // No other room's goes while its end is being asked.
+          this.holdUntil = Infinity
+          try { await this.suspension?.refresh(signal) } finally { this.holdUntil = Date.now() + (this.suspension?.resumeDelay() ?? 2000) }
+          return true
+        }
+        if (error instanceof ServerRejection && error.reason === revokedRejection) {
+          // F-ST-003: the id was deleted on the server; sending it again would only be refused again (it was put back
+          // in the queue after every refusal before, a minute apart at most, without end).
           this.retryAt.delete(intent.id)
-          if (!this.cancelled.has(intent.id)) this.keepSent(intent)
-          await this.store({ kind: 'finish', id: intent.id, discarded: false })
-        } catch (error) {
-          if (error instanceof NotEmitted) {
-            await this.store({ kind: 'release-unemitted', id: intent.id })
-            if (this.active(signal)) this.wake = setTimeout(() => this.kick(), 2000)
-            return
+          await this.store({ kind: 'finish', id: intent.id, discarded: true })
+        } else if (error instanceof ServerRejection && sendRefusalFinal(error.reason)) {
+          if (!await this.movedToPairDialog(intent, error))
+            await this.store({ kind: 'state', id: intent.id, state: 'failed', reason: storedRejection(error.reason, error.until) })
+          if (stickerReferenceRefusals.has(error.reason) && intent.wire.type === 'sticker' && intent.wire.stickerId && intent.wire.stickerKind) {
+            this.stickerRefused?.(intent.chatId, intent.id, error.reason, { id: intent.wire.stickerId, kind: intent.wire.stickerKind, ...(intent.wire.stickerSetId ? { setId: intent.wire.stickerSetId } : {}) })
           }
-          if (!this.active(signal)) return
-          if (error instanceof ServerRejection && error.reason === revokedRejection) {
-            // F-ST-003: the id was deleted on the server; sending it again would only be refused again (it was put back
-            // in the queue after every refusal before, a minute apart at most, without end).
-            this.retryAt.delete(intent.id)
-            await this.store({ kind: 'finish', id: intent.id, discarded: true })
-          } else if (error instanceof ServerRejection && definiteRejections.has(error.reason)) {
-            if (!await this.movedToPairDialog(intent, error))
-              await this.store({ kind: 'state', id: intent.id, state: 'failed', reason: storedRejection(error.reason, error.until) })
-            if (stickerReferenceRefusals.has(error.reason) && intent.wire.type === 'sticker' && intent.wire.stickerId && intent.wire.stickerKind) {
-              this.stickerRefused?.(intent.chatId, intent.id, error.reason, { id: intent.wire.stickerId, kind: intent.wire.stickerKind, ...(intent.wire.stickerSetId ? { setId: intent.wire.stickerSetId } : {}) })
-            }
-          } else {
-            this.backoff(intent.id)
-            await this.store({ kind: 'state', id: intent.id, state: 'uncertain', reason: 'ack-pending' })
-          }
+        } else if (error instanceof FloodWaited) {
+          // Review 11-23 10:3x (O3, send priority): the socket or the callable said how long to wait and stored nothing
+          // (server plan ≈1-05 §7-1): the copy goes back to the queue as it was and comes up again after that time under
+          // its id, not counted as a failed try (tdesktop sendAt, mtproto/mtp_instance.cpp:1625-1634). The bucket is the
+          // account's, so no message goes before then (floodUntil); look-ups and uploads go on, and at the slot a
+          // written message is chosen before a forward's copies (nextIntent).
+          await this.store({ kind: 'release-unemitted', id: intent.id })
+          this.retryAt.set(intent.id, { at: Date.now() + error.waitMs, attempts: this.retryAt.get(intent.id)?.attempts ?? 0 })
+          this.floodUntil = Math.max(this.floodUntil, Date.now() + error.waitMs); this.takenSinceWait = 0
+        } else {
+          this.backoff(intent.id)
+          await this.store({ kind: 'state', id: intent.id, state: 'uncertain', reason: 'ack-pending' })
         }
       }
-      this.busyId = null; void this.publish()
     }
+    return true
   }
-  // The upload goes up on its own; when it is done — ready, failed or let go — the queue looks again.
+  // Review 12-22 23:5x ④ (#551): the revokes of cancelled sends that went out run beside the queue, as uploads do — one at a
+  // time, each after its own wait — so a slow read or write of one holds no room's sends. One ends when it is done, or
+  // after three refusals of its read or its write (revokeGivesUp); a lost connection tries again later, never ending it.
+  private startRevokes(signal: AbortSignal): void {
+    if (this.revokeTask) { this.revokeAgain = true; return }
+    const task: Promise<void> = (async () => {
+      do { this.revokeAgain = false; await this.revokeDue(signal) } while (this.revokeAgain && this.active(signal))
+    })().catch(() => { /* store failures are reported by store() */ }).finally(() => { if (this.revokeTask === task) this.revokeTask = null })
+    this.revokeTask = task
+  }
+  private async revokeDue(signal: AbortSignal): Promise<void> {
+    const revoking = await this.store<{ id: string; chatId: string }[]>({ kind: 'revoke-list' })
+    if (!this.active(signal)) return
+    for (const id of [...this.revokeAt.keys()]) if (!revoking.some(row => row.id === id)) this.revokeAt.delete(id)
+    for (const row of revoking) {
+      if ((this.revokeAt.get(row.id)?.at ?? 0) > Date.now()) continue
+      const reader = this.context().reader
+      if (!reader) break
+      try {
+        // A room gone from the account's list (left, or removed from it) has nothing left to take back from here; one it
+        // may no longer write in is still its own message to take back. The drain runs only once the list is read.
+        if (this.context().dialogs.has(row.chatId) || this.pending.has(row.chatId)) await revokeCancelledSend(reader, row.chatId, row.id, this.uid, signal)
+        await this.store({ kind: 'revoke-done', id: row.id })
+        this.revokeAt.delete(row.id)
+      } catch (error) {
+        if (!this.active(signal)) return
+        const attempts = (this.revokeAt.get(row.id)?.attempts ?? 0) + 1
+        if (revokeGivesUp(error, attempts)) { await this.store({ kind: 'revoke-done', id: row.id }); this.revokeAt.delete(row.id); continue }
+        this.revokeAt.set(row.id, { at: Date.now() + Math.min(60000, 2000 * 2 ** (Math.min(6, attempts) - 1)), attempts })
+      }
+      if (!this.active(signal)) return
+    }
+    const next = Math.min(...[...this.revokeAt.values()].map(entry => entry.at))
+    if (Number.isFinite(next)) { clearTimeout(this.revokeWake); this.revokeWake = setTimeout(() => { if (this.active(signal)) this.startRevokes(signal) }, Math.max(50, next - Date.now())) }
+  }
+  // The upload goes up on its own; when it is done — ready, failed or let go — the queue looks again. #489: up to three
+  // at once, each apart (maxUploadsAtOnce); the queue goes on looking for the next while they go.
   private startUpload(intent: StoredIntent, signal: AbortSignal): void {
-    this.uploadingId = intent.id; void this.publish()
-    const task: Promise<void> = this.upload(intent, signal).catch(() => { /* store failures are reported by store() */ }).finally(() => {
-      if (this.uploadTask !== task) return
-      this.uploadTask = null; this.uploadingId = null; void this.publish(); this.kick()
+    const entry: { abort: AbortController; chatId: string; task: Promise<void> | null; progress?: UploadProgress } = { abort: new AbortController(), chatId: intent.chatId, task: null }
+    this.uploads.set(intent.id, entry); void this.publish()
+    entry.task = this.upload(intent, signal, entry).catch(() => { /* store failures are reported by store() */ }).finally(() => {
+      if (this.uploads.get(intent.id) !== entry) return
+      this.uploads.delete(intent.id); void this.publish(); this.kick()
     })
-    this.uploadTask = task
   }
-  private async upload(intent: StoredIntent, ownerSignal: AbortSignal): Promise<void> {
+  // 2-18 -13 review: the switch read waits at most 3 s, and not past a cancel — then the send goes as a token link.
+  private async chatMediaAddress(signal: AbortSignal): Promise<ChatMediaAddress> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'token'>(resolve => {
+      timer = setTimeout(() => resolve('token'), 3000)
+      signal.addEventListener('abort', () => resolve('token'), { once: true })
+    })
+    try { return await Promise.race([this.mediaAddress().catch((): 'token' => 'token'), late]) } finally { clearTimeout(timer) }
+  }
+  private async upload(intent: StoredIntent, ownerSignal: AbortSignal, entry: { abort: AbortController; progress?: UploadProgress }): Promise<void> {
     if (!intent.parts?.length) throw new Error('Missing upload source descriptors')
-    const abort = new AbortController(), signal = AbortSignal.any([ownerSignal, abort.signal, this.auth.signal])
-    this.uploadAbort = abort
-    this.uploadChatId = intent.chatId
+    const abort = entry.abort, signal = AbortSignal.any([ownerSignal, abort.signal, this.auth.signal])
     let bytes: Buffer | null = null
     try {
       const total = intent.parts.reduce((sum, part) => sum + part.upload.size, 0)
+      // One answer for the whole send, so an album's photos are named alike; a switch that cannot be read is off.
+      const address = await this.chatMediaAddress(signal)
       let completed = 0
       for (const part of intent.parts) {
         if (!this.active(signal) || !this.eligible(intent.chatId)) return
-        this.uploadProgress = { loaded: completed, total, current: part.index + 1, count: intent.parts.length }; void this.publish()
+        entry.progress = { loaded: completed, total, current: part.index + 1, count: intent.parts.length }; void this.publish()
         const source = await this.store<Uint8Array>({ kind: 'upload-source', id: intent.id, index: part.index })
         bytes = Buffer.from(source.buffer, source.byteOffset, source.byteLength)
         if (!this.active(signal) || !this.eligible(intent.chatId)) return
@@ -1181,8 +1574,9 @@ export class OutboxPump {
             if (!this.active(signal) || !this.eligible(intent.chatId)) throw new Error('Upload cancelled')
             await this.store({ kind: 'upload-session', id: intent.id, index: part.index, session })
           }, loaded => {
-            if (this.active(signal)) { this.uploadProgress = { loaded: completed + loaded, total, current: part.index + 1, count: intent.parts!.length }; void this.publish() }
-          }, signal, Boolean(part.url), this.directCreation(intent.chatId, intent.wire))
+            this.stalls.moved(intent.id, completed + loaded, Date.now())
+            if (this.active(signal)) { entry.progress = { loaded: completed + loaded, total, current: part.index + 1, count: intent.parts!.length }; void this.publish() }
+          }, signal, Boolean(part.url), this.directCreation(intent.chatId, intent.wire), address)
         if (!this.active(signal) || !this.eligible(intent.chatId)) return
         await this.store({ kind: 'upload-complete', id: intent.id, index: part.index, url })
         // F2: what this device sent is here. tdesktop keeps a sent document's own file, so it is loaded in the sender's
@@ -1199,7 +1593,7 @@ export class OutboxPump {
         this.backoff(intent.id)
         await this.store({ kind: 'state', id: intent.id, state: 'upload-failed', reason: error instanceof UploadFailure ? error.reason : 'upload-network' })
       }
-    } finally { bytes?.fill(0); if (this.uploadAbort === abort) { this.uploadAbort = null; this.uploadChatId = null }; this.uploadProgress = undefined }
+    } finally { bytes?.fill(0); entry.progress = undefined }
   }
   private async reconcile(intent: StoredIntent, signal: AbortSignal): Promise<'found' | 'missing' | 'unavailable' | 'conflict'> {
     const reader = this.context().reader
@@ -1227,10 +1621,10 @@ export class OutboxPump {
     }
   }
   async retry(chatId: string, id: string): Promise<void> {
-    if (!this.eligible(chatId) || this.busyId === id || this.uploadingId === id || this.task) throw new Error(tr('진행 중인 전송이 끝난 뒤 다시 시도해 주세요.'))
+    if (!this.eligible(chatId) || this.busy.has(id) || this.uploads.has(id) || this.task) throw new Error(tr('진행 중인 전송이 끝난 뒤 다시 시도해 주세요.'))
     const signal = this.generation.signal
     const task = (async () => {
-      this.busyId = id; void this.publish()
+      this.busy.set(id, chatId); void this.publish()
       const intent = (await this.store<StoredIntent[]>({ kind: 'list', chatId })).find(row => row.id === id)
       if (!intent || !this.active(signal)) return
       this.retryAt.delete(id)
@@ -1243,17 +1637,19 @@ export class OutboxPump {
       if (intent.state !== 'queued' && intent.state !== 'uploading') throw new Error(tr('다시 전송할 수 없는 메시지입니다.'))
     })()
     this.task = task
-    try { await task } finally { if (this.task === task) this.task = null; this.rerun = false; this.busyId = null; void this.publish(); this.kick() }
+    try { await task } finally { if (this.task === task) this.task = null; this.rerun = false; this.busy.delete(id); void this.publish(); this.kick() }
   }
   async discard(chatId: string, id: string, reviewed?: DiscussionLeaveWorkDismiss, validate: () => void = () => {}): Promise<void> {
     if (reviewed && (reviewed.kind !== 'outgoing' || reviewed.id !== id || reviewed.target.chatId !== chatId)) throw new Error(tr('정리할 전송 기록을 다시 선택해 주세요.'))
     if (!reviewed) {
       const row = (await this.store<StoredIntent[]>({ kind: 'list', chatId })).find(item => item.id === id)
       if (!row) return
-      const plan = cancelPlan({ uploading: this.uploadingId === id && this.uploadChatId === chatId && Boolean(this.uploadAbort) })
+      const plan = cancelPlan({ uploading: this.uploads.get(id)?.chatId === chatId, state: row.state })
       this.cancelled.add(id); this.retryAt.delete(id)
-      if (plan.abortUpload) this.uploadAbort?.abort()
-      await this.store({ kind: 'finish', id, discarded: true }, validate)
+      if (plan.abortUpload) this.uploads.get(id)?.abort.abort()
+      // Review 12-22 23:5x ③: whether it is revoked or dropped is decided in the worker, in one step with the drain's claim —
+      // not from the row read above, which a claim and its send may have passed meanwhile.
+      await this.store({ kind: 'cancel', id }, validate)
       void this.publish(); this.kick(); return
     }
     if (!this.queueAvailable(chatId) || this.task) throw new Error(tr('진행 중인 전송이 끝난 뒤 정리해 주세요.'))
@@ -1271,7 +1667,7 @@ export class OutboxPump {
     this.closed = true; this.pause(); this.staging.clear(undefined, true); this.known.clear()
     for (const entry of this.sent.values()) clearTimeout(entry.timer)
     this.sent.clear(); this.shownLast = null
-    await this.opening; await this.task?.catch(() => {}); await this.uploadTask?.catch(() => {})
+    await this.opening; await this.task?.catch(() => {}); await Promise.all([...this.uploads.values()].map(upload => upload.task?.catch(() => {}))); await this.revokeTask?.catch(() => {})
     if (this.repository) await this.repository.close(purge)
     this.views.clear(); this.pending.clear(); this.commentDraftsKnown.clear(); this.postDraftsKnown.clear(); this.noteDraftsKnown.clear(); this.storyComposerDraftsKnown.clear(); this.noteEditDraftsKnown.clear(); this.storyCaptionDraftsKnown.clear()
   }

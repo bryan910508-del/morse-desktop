@@ -49,7 +49,9 @@ export function mediaOfFields(fields: Record<string, unknown>, parts: readonly {
   const circular = type === 'video' && fields.isCircleVideo === true
   if (circular) metadata.isCircleVideo = true
   const file = type === 'file' ? { index: 0, name: text('fileName') || parts[0]?.name || '', size: number('fileSize') ?? parts[0]?.size ?? 0 } : null
-  return { kind: type, parts: file ? [file] : parts.length ? parts.map(part => ({ ...part })) : [{ index: 0, name: '', size: 0 }],
+  // B585 (A): a shared album waits with no upload parts — a slot per photo it names.
+  const named = type === 'image' && Array.isArray(fields.mediaKeys) && fields.mediaKeys.length > 1 ? fields.mediaKeys.length : 1
+  return { kind: type, parts: file ? [file] : parts.length ? parts.map(part => ({ ...part })) : Array.from({ length: named }, (_, index) => ({ index, name: '', size: 0 })),
     caption: type === 'image' ? text('imageCaption') : type === 'video' ? text('videoCaption') : '', metadata, ...(circular ? { circular: true as const } : {}) }
 }
 

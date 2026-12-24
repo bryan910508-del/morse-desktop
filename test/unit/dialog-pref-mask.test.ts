@@ -122,7 +122,7 @@ test('a timed mute ends by itself here too: the chat is unmuted when its muteUnt
   const watch = new DialogPreferenceWatch(uid, { signal: new AbortController().signal } as unknown as ReadCredentials, () => { throw new Error('x') },
     (chatId, patch) => { applied.push([chatId, patch]) }, () => now.value, (run, _ms) => { timers.push(run); return () => {} })
   ;(watch as unknown as { receive(rows: FirestoreDocument[]): void }).receive([preference('a', { isMuted: { booleanValue: true }, muteUntil: { integerValue: String(now.value / 1000 + 3600) } })])
-  assert.deepEqual(applied, [['a', { muted: true }]])
+  assert.deepEqual(applied, [['a', { muted: true, until: now.value / 1000 + 3600 }]])
   assert.equal(timers.length, 1)
   now.value += 3600_000 + 1000
   timers[0]!()
@@ -131,7 +131,9 @@ test('a timed mute ends by itself here too: the chat is unmuted when its muteUnt
 
 test('the session says what changed: a mute, an archive, or both', () => {
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /const changed = \[\.\.\.\(patch\.archived !== undefined \? \['archived' as const\] : \[\]\), \.\.\.\(patch\.muted !== undefined \? \['muted' as const\] : \[\]\)\]/)
-  assert.match(session, /\{ chatId, muted: flags\.muted, archived: flags\.archived, operationId, changed \}/)
+  assert.match(session, /const changed = \[\.\.\.\(patch\.archived !== undefined \? \['archived' as const\] : \[\]\), \.\.\.\(patch\.muted !== undefined \? \['muted' as const\] : \[\]\)/)
+  // #668: what changed goes through the queue that sends it again (dialog-preference-sends.ts).
+  assert.match(session, /this\.dialogPreferenceSends\.send\(chatId, changed, extra\)/)
+  assert.match(session, /\{ chatId, \.\.\.preferenceState\(flags\), \.\.\.write \}/)
   assert.match(session, /this\.syncDialogPreference\(chatId, \['archived'\]\)/)
 })

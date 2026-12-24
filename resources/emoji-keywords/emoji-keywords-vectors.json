@@ -1,0 +1,345 @@
+{
+ "format": 1,
+ "maxQueryLength": 30,
+ "limit": 30,
+ "about": "Shared test vectors for the emoji keyword search (backlog #90, reports/desktop/2026-11-29-emoji-keywords-plan.md §5). The tables are a small hand-made fixture, not CLDR data. Each app runs every case: emojiQuery(value, caret ?? value.length) must give `query` (null: none; from/to in UTF-16 units), and searching `query.text` in the tables of `langs` (in that order, limit 30) must give `expect`. Words sort by UTF-16 code units.",
+ "tables": {
+  "ko": [
+   [
+    "ok",
+    [
+     "👌"
+    ]
+   ],
+   [
+    "사랑",
+    [
+     "❤️",
+     "💕"
+    ]
+   ],
+   [
+    "웃음",
+    [
+     "😀",
+     "😂"
+    ]
+   ],
+   [
+    "하트",
+    [
+     "❤️",
+     "💗"
+    ]
+   ],
+   [
+    "하트 모양",
+    [
+     "💟"
+    ]
+   ],
+   [
+    "하트비트",
+    [
+     "💓"
+    ]
+   ]
+  ],
+  "en": [
+   [
+    "heart",
+    [
+     "❤️",
+     "💗"
+    ]
+   ],
+   [
+    "heartbeat",
+    [
+     "💓"
+    ]
+   ],
+   [
+    "laugh",
+    [
+     "😂"
+    ]
+   ],
+   [
+    "love",
+    [
+     "❤️",
+     "😍"
+    ]
+   ],
+   [
+    "ok",
+    [
+     "👌",
+     "🆗"
+    ]
+   ]
+  ],
+  "ru": [
+   [
+    "любовь",
+    [
+     "❤️"
+    ]
+   ],
+   [
+    "сердце",
+    [
+     "❤️",
+     "💗"
+    ]
+   ]
+  ]
+ },
+ "cases": [
+  {
+   "name": "«:» and two letters or more: words that start with it, shorter words first",
+   "value": ":하트",
+   "langs": [
+    "ko",
+    "en"
+   ],
+   "query": {
+    "text": "하트",
+    "exact": false,
+    "from": 0,
+    "to": 3
+   },
+   "expect": [
+    "❤️",
+    "💗",
+    "💓",
+    "💟"
+   ]
+  },
+  {
+   "name": "«:» and one letter with no case (Hangul, kana, CJK): words that start with it — tdesktop's «:D» rule is for cased letters (review 11-29 15:4x)",
+   "value": ":하",
+   "langs": [
+    "ko",
+    "en"
+   ],
+   "query": {
+    "text": "하",
+    "exact": false,
+    "from": 0,
+    "to": 2
+   },
+   "expect": [
+    "❤️",
+    "💗",
+    "💓",
+    "💟"
+   ]
+  },
+  {
+   "name": "«:» and one capital letter (or a digit, a sign): that word only, tdesktop «:D»",
+   "value": ":D",
+   "langs": [
+    "en"
+   ],
+   "query": {
+    "text": "D",
+    "exact": true,
+    "from": 0,
+    "to": 2
+   },
+   "expect": []
+  },
+  {
+   "name": "«:» and one lower-case letter: words that start with it",
+   "value": ":l",
+   "langs": [
+    "ko",
+    "en"
+   ],
+   "query": {
+    "text": "l",
+    "exact": false,
+    "from": 0,
+    "to": 2
+   },
+   "expect": [
+    "❤️",
+    "😍",
+    "😂"
+   ]
+  },
+  {
+   "name": "no «:»: the whole field, that word only",
+   "value": "하트",
+   "langs": [
+    "ko",
+    "en"
+   ],
+   "query": {
+    "text": "하트",
+    "exact": true,
+    "from": 0,
+    "to": 2
+   },
+   "expect": [
+    "❤️",
+    "💗"
+   ]
+  },
+  {
+   "name": "capitals fold",
+   "value": "hello :HEART",
+   "langs": [
+    "ko",
+    "en"
+   ],
+   "query": {
+    "text": "HEART",
+    "exact": false,
+    "from": 6,
+    "to": 12
+   },
+   "expect": [
+    "❤️",
+    "💗",
+    "💓"
+   ]
+  },
+  {
+   "name": "Russian",
+   "value": ":сердце",
+   "langs": [
+    "ru",
+    "en"
+   ],
+   "query": {
+    "text": "сердце",
+    "exact": false,
+    "from": 0,
+    "to": 7
+   },
+   "expect": [
+    "❤️",
+    "💗"
+   ]
+  },
+  {
+   "name": "an emoji found in an earlier language is not repeated",
+   "value": "ok",
+   "langs": [
+    "ko",
+    "en"
+   ],
+   "query": {
+    "text": "ok",
+    "exact": true,
+    "from": 0,
+    "to": 2
+   },
+   "expect": [
+    "👌",
+    "🆗"
+   ]
+  },
+  {
+   "name": "spaces around the whole field go; the letters fold",
+   "value": "  Heart  ",
+   "langs": [
+    "en"
+   ],
+   "query": {
+    "text": "Heart",
+    "exact": true,
+    "from": 2,
+    "to": 7
+   },
+   "expect": [
+    "❤️",
+    "💗"
+   ]
+  },
+  {
+   "name": "decomposed Hangul is the same word (NFC)",
+   "value": "하트",
+   "langs": [
+    "ko"
+   ],
+   "query": {
+    "text": "하트",
+    "exact": true,
+    "from": 0,
+    "to": 4
+   },
+   "expect": [
+    "❤️",
+    "💗"
+   ]
+  },
+  {
+   "name": "«:» alone asks nothing (tdesktop :962)",
+   "value": ":",
+   "langs": [
+    "ko",
+    "en"
+   ],
+   "query": null,
+   "expect": []
+  },
+  {
+   "name": "«:» after a letter or digit asks nothing (tdesktop :960)",
+   "value": "a:he",
+   "langs": [
+    "en"
+   ],
+   "query": null,
+   "expect": []
+  },
+  {
+   "name": "«:» followed by a space asks nothing (tdesktop :962)",
+   "value": ": he",
+   "langs": [
+    "en"
+   ],
+   "query": null,
+   "expect": []
+  },
+  {
+   "name": "the caret ends the query",
+   "value": ":lo later",
+   "caret": 3,
+   "langs": [
+    "en"
+   ],
+   "query": {
+    "text": "lo",
+    "exact": false,
+    "from": 0,
+    "to": 3
+   },
+   "expect": [
+    "❤️",
+    "😍"
+   ]
+  },
+  {
+   "name": "an empty field asks nothing",
+   "value": "   ",
+   "langs": [
+    "en"
+   ],
+   "query": null,
+   "expect": []
+  },
+  {
+   "name": "a «:» further back than the longest word asks nothing",
+   "value": ":xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "langs": [
+    "en"
+   ],
+   "query": null,
+   "expect": []
+  }
+ ]
+}

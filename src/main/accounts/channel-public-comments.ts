@@ -4,13 +4,16 @@ import type { FirestoreDocument } from '../network/firestore-values'
 import type { ChannelCommentsRequest, ChannelCommentsSnapshot } from '../../shared/channel-comments'
 import type { FirestoreReader, ReadCredentials } from '../network/firestore-rpc'
 import { documents, stringField, numberField } from '../network/firestore-values'
-import { channelCommentReplyName, CommentAuthors, commentsSkipped, decodeChannelComments, ReceivedComments } from './channel-comments'
+import { channelCommentReplyName, channelVoiceOf, CommentAuthors, commentPeople, commentsSkipped, decodeChannelComments, ReceivedComments, shownComments, type CommentSource } from './channel-comments'
+import type { GroupPhotoImage } from '../../shared/group-photo'
 import type { PeoplePhotoResolver } from './channel-people-photos'
 import { tr } from '../../shared/i18n'
 // Public reads and explicit own-comment removal share the current parent lifetime.
 export class PublicChannelComments {
   // Photos of the people listed, from the photo address this record keeps (see ChannelPeoplePhotos).
   people: PeoplePhotoResolver | null = null
+  // The channel's own picture, for its owner's comments (#447).
+  picture: ((channelId: string) => GroupPhotoImage | null) | null = null
   // B266/B153 §4: the authors as a followed channel's comments show them (one rule, ChannelComments' CommentAuthors).
   readonly authors: CommentAuthors
   private rows = new Map<string, FirestoreDocument>()
@@ -20,11 +23,11 @@ export class PublicChannelComments {
   private generation = 0
   private readonly received = new ReceivedComments()
   constructor(private readonly uid: string, private readonly auth: ReadCredentials,
-    private readonly source: (request: ChannelCommentsRequest, exact: boolean) => { reader: FirestoreReader; post: FirestoreDocument }, private readonly changed: () => void) {
+    private readonly source: (request: ChannelCommentsRequest, exact: boolean) => CommentSource, private readonly changed: () => void) {
     this.authors = new CommentAuthors(uid, auth, () => { if (this.value) this.changed() })
   }
   forget(): void { this.received.forget() }
-  private validate(request: ChannelCommentsRequest, exact = false): { reader: FirestoreReader; post: FirestoreDocument } {
+  private validate(request: ChannelCommentsRequest, exact = false): CommentSource {
     this.auth.signal.throwIfAborted()
     const source = this.source(request, exact), reader = source.reader
     if (this.reader && this.reader !== reader) throw new Error('Public comments lifetime changed')
@@ -33,21 +36,15 @@ export class PublicChannelComments {
   replySource(target: CommentDraftTarget, parent: CommentReplyTarget): string {
     const value = this.value
     if (!value || value.status !== 'ready' || value.channelId !== target.channelId || value.postId !== target.postId) throw new Error(tr('현재 공개 게시물의 댓글 목록을 다시 읽어 주세요.'))
-    this.validate(value)
+    const { channel } = this.validate(value)
     const doc = this.rows.get(`${documents}/channels/${target.channelId}/posts/${target.postId}/comments/${parent.id}`)
-    return channelCommentReplyName(doc, value, this.uid, parent)
+    return channelCommentReplyName(doc, value, this.uid, parent, channelVoiceOf(channel))
   }
   get snapshot(): ChannelCommentsSnapshot | null {
     if (!this.value) return null
     try {
-      this.validate(this.value)
-      const byId = new Map(this.value.items.map(item => [item.id, item]))
-      return { ...this.value, items: this.value.items.map(item => {
-        const parent = item.parentId ? byId.get(item.parentId) : undefined
-        return { ...item, authorName: this.authors.name(item.authorId, item.authorName),
-          parentAuthorName: parent && item.parentAuthorName ? this.authors.name(parent.authorId, item.parentAuthorName) : item.parentAuthorName,
-          photo: this.people?.(item.authorId, this.authors.photo(item.authorId)) ?? null, position: item.position ? { ...item.position } : null }
-      }) }
+      const { channel } = this.validate(this.value)
+      return { ...this.value, items: shownComments(this.value.items, this.authors, this.people, channelVoiceOf(channel), this.picture?.(this.value.channelId) ?? null) }
     }
     catch { return { ...this.value, status: 'blocked', items: [], message: tr('현재 공개 게시물의 댓글 접근을 확인할 수 없습니다.') } }
   }
@@ -60,7 +57,7 @@ export class PublicChannelComments {
     const generation = this.generation, current = (): boolean => generation === this.generation && this.value?.selectionId === request.selectionId
     const show = (rows: Map<string, FirestoreDocument>): void => {
       this.value!.items = decodeChannelComments(rows.values(), request, this.uid, commentsSkipped); this.rows = new Map(rows)
-      this.authors.bind(this.reader, new Set(this.value!.items.map(item => item.authorId)))
+      this.authors.bind(this.reader, commentPeople(this.value!.items, channelVoiceOf(this.validate(request).channel)))
       this.value!.status = 'ready'; this.value!.message = ''; this.value!.waiting = false
     }
     // As ChannelComments: the comments last received for this post stay on screen until the first answer.

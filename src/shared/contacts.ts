@@ -3,7 +3,8 @@ import type { ContactDetailsSnapshot } from './contact-details'
 import type { ContactPhotoSnapshot } from './contact-photo'
 import { tr } from './i18n'
 
-export interface ContactSummary { uid: string; displayName: string; originalName?: string; userId?: string; personalPhotoURL?: string | null; avatar?: import('./group-photo').GroupPhotoImage | null
+export interface ContactSummary { uid: string; displayName: string; originalName?: string; userId?: string; idShown?: boolean; personalPhotoURL?: string | null; avatar?: import('./group-photo').GroupPhotoImage | null
+  // idShown (#595): whether this device shows their Morse ID — a contact who keeps this account too (ContactsSession.showsId).
   // This device's «즐겨찾기» / «보관».
   favorite?: boolean; archived?: boolean
   // B111: an official account (publicProfiles.official), marked after the name.
@@ -63,4 +64,6 @@ export interface ContactsSnapshot {
   mutation: ContactMutationSnapshot | null
   // B178: the official marks of the people a screen shows on rows of its own (members, blocked, a Morse ID lookup).
   marks?: Record<string, import('./model').OfficialKind>
+  // Self-review 11-20 18:4x: the people this account blocked (users/{me}/blocked, listened to) — null until first read.
+  blocked?: string[] | null
 }

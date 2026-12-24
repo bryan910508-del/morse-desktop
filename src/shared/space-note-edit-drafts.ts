@@ -2,7 +2,8 @@ import { backgroundPhotoId } from './chat-background'
 import { identifier, object } from './validation'
 import { tr } from './i18n'
 export interface NoteEditDraftTarget { noteId: string }
-export interface NoteEditDraftStart extends NoteEditDraftTarget { requestId: string; version: string }
+// base: the note as the window showed it at `version`, for words typed while the list was away or had moved on (#743).
+export interface NoteEditDraftStart extends NoteEditDraftTarget { requestId: string; version: string; base?: { title: string; body: string } }
 export interface NoteEditDraft { baseVersion: string; baseTitle: string; baseBody: string; title: string; body: string }
 export interface NoteEditDraftRecord extends NoteEditDraftTarget { revision: string | null; draft: NoteEditDraft | null }
 export interface NoteEditDraftRow extends NoteEditDraftTarget { title: string; preview: string; revision: string }
@@ -15,8 +16,9 @@ export function noteEditDraftTarget(raw: unknown): NoteEditDraftTarget {
 }
 export function noteEditDraftStart(raw: unknown): NoteEditDraftStart {
   const v = object(raw)
-  if (Object.keys(v).some(k => !['noteId', 'requestId', 'version'].includes(k))) throw new Error(tr('현재 노트에서 편집을 시작해 주세요.'))
-  return { noteId: identifier(v.noteId), requestId: identifier(v.requestId), version: version(v.version) }
+  if (Object.keys(v).some(k => !['noteId', 'requestId', 'version', 'base'].includes(k))) throw new Error(tr('현재 노트에서 편집을 시작해 주세요.'))
+  const base = v.base === undefined ? undefined : noteEditDraft({ baseVersion: v.version, baseTitle: object(v.base).title, baseBody: object(v.base).body, title: object(v.base).title, body: object(v.base).body })
+  return { noteId: identifier(v.noteId), requestId: identifier(v.requestId), version: version(v.version), ...(base ? { base: { title: base.title, body: base.body } } : {}) }
 }
 export function noteEditDraft(raw: unknown): NoteEditDraft {
   const v = object(raw)

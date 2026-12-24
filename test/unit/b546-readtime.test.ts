@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { HistoryReader } from '../../src/main/accounts/history-reader'
 import { FirestoreReader, type ReadCredentials, type WatchEvents, type WatchReadTime, type WatchResume } from '../../src/main/network/firestore-rpc'
-import { documents, pageSize, type FirestoreDocument, type ReadDialog } from '../../src/main/network/firestore-values'
+import { documents, firstPageSize, type FirestoreDocument, type ReadDialog } from '../../src/main/network/firestore-values'
 
 // B546 ② (reports/desktop/2026-11-04-b546-plan.md §3 stage 2, §6 test 10): a page query hands back the time the server
 // read it at; the group watch over that page listens from that time (addTarget.readTime) with the page's documents as
@@ -131,7 +131,7 @@ function store(count: number, stamped = true) {
       if (target.query) {
         if (!resume) events.state('loading')
         tails.push(events)
-        setImmediate(() => events.snapshot(new Map(newest().slice(0, pageSize + 1).map(doc => [doc.name, doc])), stamped ? time(++clock) : undefined))
+        setImmediate(() => events.snapshot(new Map(newest().slice(0, firstPageSize + 1).map(doc => [doc.name, doc])), stamped ? time(++clock) : undefined))
         return () => {}
       }
       const watch: Watch = { names: [...target.documents!.documents], events, stopped: false, resume }
@@ -173,7 +173,7 @@ test('B546 ⑩ history: rows that left the live page listen from the oldest time
   await older()
   const tailAt = next()
   const arrived = message(701); docs.set(arrived.name, arrived)
-  tails.at(-1)!.snapshot(new Map(newest().slice(0, pageSize + 1).map(doc => [doc.name, doc])), tailAt)
+  tails.at(-1)!.snapshot(new Map(newest().slice(0, firstPageSize + 1).map(doc => [doc.name, doc])), tailAt)
   await tick()
   const overflow = watches.at(-1)!
   assert.equal(overflow.names.length, 1)
@@ -183,7 +183,7 @@ test('B546 ⑩ history: rows that left the live page listen from the oldest time
   overflow.events.snapshot(new Map(overflow.resume!.documents), groupAt)
   const laterAt = next()
   const again = message(702); docs.set(again.name, again)
-  tails.at(-1)!.snapshot(new Map(newest().slice(0, pageSize + 1).map(doc => [doc.name, doc])), laterAt)
+  tails.at(-1)!.snapshot(new Map(newest().slice(0, firstPageSize + 1).map(doc => [doc.name, doc])), laterAt)
   await tick()
   const joined = watches.at(-1)!
   assert.equal(joined.names.length, 2)
@@ -202,13 +202,13 @@ test('B546 ⑩ history: a newer copy of a row starts with no read time of its ow
   const { history, watches, tails, docs, newest, older, next } = await opened()
   await older()
   const arrived = message(701); docs.set(arrived.name, arrived)
-  tails.at(-1)!.snapshot(new Map(newest().slice(0, pageSize + 1).map(doc => [doc.name, doc])), next())
+  tails.at(-1)!.snapshot(new Map(newest().slice(0, firstPageSize + 1).map(doc => [doc.name, doc])), next())
   await tick()
   const overflow = watches.at(-1)!, name = overflow.names[0]!
   // The group's copy of its row comes without a boundary time: nothing says when that copy was current.
   overflow.events.snapshot(new Map([[name, message(Number(name.slice(-4)), '고친 글')]]))
   const again = message(702); docs.set(again.name, again)
-  tails.at(-1)!.snapshot(new Map(newest().slice(0, pageSize + 1).map(doc => [doc.name, doc])), next())
+  tails.at(-1)!.snapshot(new Map(newest().slice(0, firstPageSize + 1).map(doc => [doc.name, doc])), next())
   await tick()
   const joined = watches.at(-1)!
   assert.equal(joined.names.length, 2)

@@ -3,7 +3,8 @@
 import { useSyncExternalStore } from 'react'
 import type { InquiryRow } from '../../../shared/channel-inquiries'
 import { effectiveUnreadCount } from '../../../shared/manual-unread'
-import type { DialogSummary } from '../../../shared/model'
+import { positionMilliseconds, type DialogSummary } from '../../../shared/model'
+import { tr } from '../../../shared/i18n'
 import type { InquiryRowState } from './inquiry-row-state'
 
 // B594 (contract B594-desktop-archive-placement §4): the archive is a row at the top of «전체», or — moved there from
@@ -16,12 +17,12 @@ import type { InquiryRowState } from './inquiry-row-state'
 // row's own count already did (dialogs-widget, before B594). Hidden stories alone keep it (B482).
 export interface ArchiveLine { count: number; unread: number }
 export function archiveLine(dialogs: readonly DialogSummary[], inquiries: readonly InquiryRow[], rowState: (id: string) => InquiryRowState,
-  hiddenStories: number): ArchiveLine | null {
+  hiddenStories: number, unreadOf: (dialog: DialogSummary) => number = effectiveUnreadCount): ArchiveLine | null {
   const stored = dialogs.filter(dialog => dialog.archived)
   const storedInquiries = inquiries.filter(row => rowState(row.id).archived)
   if (!stored.length && !storedInquiries.length && !hiddenStories) return null
   return { count: stored.length + storedInquiries.length,
-    unread: stored.filter(dialog => effectiveUnreadCount(dialog) > 0).length + storedInquiries.filter(row => row.unread > 0 || rowState(row.id).unread).length }
+    unread: stored.filter(dialog => unreadOf(dialog) > 0).length + storedInquiries.filter(row => row.unread > 0 || rowState(row.id).unread).length }
 }
 
 const key = (accountUid: string): string => `morse.archiveInMainMenu.${accountUid}`
@@ -52,8 +53,8 @@ export function setArchiveInMainMenu(accountUid: string, inMainMenu: boolean): b
 }
 // B594 덧: the account left this Desktop for good (account-window-values.ts) — its choice goes with it.
 export function forgetArchivePlacement(accountUid: string): void {
-  try { localStorage.removeItem(key(accountUid)) } catch { /* nothing kept, nothing to forget */ }
-  held.delete(accountUid); lines.delete(accountUid)
+  try { localStorage.removeItem(key(accountUid)); localStorage.removeItem(collapsedKey(accountUid)) } catch { /* nothing kept, nothing to forget */ }
+  held.delete(accountUid); lines.delete(accountUid); collapsedHeld.delete(accountUid)
   emit()
 }
 export function useArchiveInMainMenu(accountUid: string): boolean {
@@ -75,3 +76,50 @@ export function useArchiveLine(accountUid: string): ArchiveLine | null {
 }
 // tdesktop MainMenu::setupArchive checkArchive (window_main_menu.cpp:511-516): moved to the menu, and something to show.
 export function archiveMenuShown(inMainMenu: boolean, line: ArchiveLine | null): boolean { return inMainMenu && line !== null }
+
+// P2 gaps 3 #1: the archive row names the chats it holds, newest first — up to eight, an unread one marked — and how many
+// more, as tdesktop's ComposeFolderListEntryText (data/data_folder.cpp:36-108, ordered by Folder::reorderLastHistories
+// :185-223): two left over read «and 2 more», never «and 1 more» (throwAwayLastName :63-64).
+export interface ArchiveNames { names: { name: string; unread: boolean }[]; more: number }
+export const archiveNamesShown = 8
+export function archiveNames(dialogs: readonly DialogSummary[], inquiries: readonly InquiryRow[], rowState: (id: string) => InquiryRowState, accountUid: string): ArchiveNames {
+  const chats = [
+    ...dialogs.filter(dialog => dialog.archived).map(dialog => ({ name: dialog.id === `memo_${accountUid}` ? tr('저장한 메시지') : dialog.title,
+      unread: effectiveUnreadCount(dialog) > 0, at: dialog.top ? positionMilliseconds(dialog.top) : 0 })),
+    ...inquiries.filter(row => rowState(row.id).archived).map(row => ({ name: row.title, unread: row.unread > 0 || rowState(row.id).unread, at: row.lastMessageAt ?? 0 }))
+  ].sort((a, b) => b.at - a.at)
+  let shown = Math.min(archiveNamesShown, chats.length)
+  if (shown > 1 && chats.length === shown + 1) shown -= 1
+  return { names: chats.slice(0, shown).map(({ name, unread }) => ({ name, unread })), more: chats.length - shown }
+}
+
+// gaps-3 #6: the archive row folded thin — tdesktop's Main::SessionSettings::archiveCollapsed, set from the archive's
+// «Collapse» / «Expand» (window_peer_menu.cpp:2046-2058): one choice per account, kept on this device only, off at first.
+// Folded, the list draws it as a collapsed row of dialogsImportantBarHeight (dialogs.style:212; dialogs_inner_widget.cpp
+// refreshWithCollapsedRows :655-682 · :706), its name and unread counter only (paintCollapsedRow :1823-1839).
+export const collapsedArchiveHeight = 37
+const collapsedKey = (accountUid: string): string => `morse.archiveCollapsed.${accountUid}`
+const collapsedHeld = new Map<string, boolean>()
+export function archiveCollapsed(accountUid: string): boolean {
+  const cached = collapsedHeld.get(accountUid)
+  if (cached !== undefined) return cached
+  let value = false
+  try { value = localStorage.getItem(collapsedKey(accountUid)) === '1' } catch { /* A window with no storage keeps the row open. */ }
+  collapsedHeld.set(accountUid, value)
+  return value
+}
+// A choice this device could not keep is not shown either: the caller says so, and the row stays as it was.
+export function setArchiveCollapsed(accountUid: string, collapsed: boolean): boolean {
+  if (archiveCollapsed(accountUid) === collapsed) return true
+  try {
+    if (collapsed) localStorage.setItem(collapsedKey(accountUid), '1')
+    else localStorage.removeItem(collapsedKey(accountUid))
+  } catch { return false }
+  collapsedHeld.set(accountUid, collapsed)
+  emit()
+  return true
+}
+export function useArchiveCollapsed(accountUid: string): boolean {
+  return useSyncExternalStore(subscribe, () => archiveCollapsed(accountUid))
+}
+export const archiveRowHeight = (collapsed: boolean, rowHeight: number): number => collapsed ? collapsedArchiveHeight : rowHeight

@@ -9,7 +9,7 @@ worker.onmessage = event => {
     const canvases: OffscreenCanvas[] = []
     async function encode(canvas: OffscreenCanvas, quality: number): Promise<Uint8Array> {
       const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality })
-      if (blob.type !== 'image/jpeg' || blob.size > maxBackgroundPhotoBytes) throw new Error('준비한 사진이2MB를 넘습니다. 다른 사진을 선택해 주세요.')
+      if (blob.type !== 'image/jpeg' || blob.size > maxBackgroundPhotoBytes) throw new Error('준비한 사진이 2MB를 넘습니다. 다른 사진을 선택해 주세요.')
       const bytes = new Uint8Array(await blob.arrayBuffer())
       try { return withoutMetadata(bytes) } finally { bytes.fill(0) }
     }
@@ -30,7 +30,8 @@ worker.onmessage = event => {
       full = await encode(canvas, .82); thumbnail = await encode(thumb, .75)
       const pair = storyComposerPhotoPair(full, thumbnail)
       worker.postMessage(pair, [pair.full.buffer, pair.thumbnail.buffer]); full = null; thumbnail = null
-    } catch (error) { worker.postMessage({ error: error instanceof Error ? error.message : '스토리 사진을 준비하지 못했습니다.' }) }
+    // Review 11-21 22:2x P1: only this worker's own words go out (a plain Error it threw); a DOMException's English does not.
+    } catch (error) { worker.postMessage({ error: error instanceof Error && error.constructor === Error ? error.message : '스토리 사진을 준비하지 못했습니다.' }) }
     finally { input.fill(0); bitmap?.close(); full?.fill(0); thumbnail?.fill(0); for (const canvas of canvases) { canvas.width = 1; canvas.height = 1 } }
   })()
 }

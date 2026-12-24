@@ -103,5 +103,5 @@ test('② the inquiry room\'s list takes focus, as a chat\'s does', () => {
 // tail's hold until the next live snapshot — the button is outside the list, so the list's own input never heard it.
 test('③ R3: ↓ lets the first unread go as the person\'s own scroll does, whichever window', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /async function jumpLatest\(\): Promise<void> \{\n(?:\s*\/\/[^\n]*\n)*\s*sentRelease\.current\?\.\(\)\n\s*bottom\.current = true; pendingScroll\.current = 'bottom'/)
+  assert.match(widget, /async function jumpLatest\(entryCut = false\): Promise<void> \{\n(?:\s*\/\/[^\n]*\n)*\s*sentRelease\.current\?\.\(\)\n\s*bottom\.current = true; pendingScroll\.current = 'bottom'/)
 })

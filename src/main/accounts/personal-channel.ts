@@ -3,6 +3,7 @@ import { comparePosition, positionMilliseconds, type MessagePosition } from '../
 import { DocumentWriteFailure, FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { documents, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
 import { ChannelImages } from './channel-images'
+import { previewMorseChannel, type ChannelPreviewAnswer } from '../api/channel-preview-api'
 import { decodeChannelSummary } from './channels'
 import { tr } from '../../shared/i18n'
 
@@ -63,6 +64,8 @@ export class PersonalChannels {
     this.avatars = new ChannelImages(auth, id => this.document(id), () => this.publish())
   }
   private publish(): void { if (!this.closed) this.changed() }
+  // previewMorseChannel's answer; a field, so a check can stand in for the server.
+  private readonly ask = (channelId: string, signal: AbortSignal): Promise<ChannelPreviewAnswer | null> => previewMorseChannel(this.auth, channelId, signal)
   // The channel document a card or the chooser read, for the channel's picture (channel_photos are public reads).
   private document(id: string): FirestoreDocument {
     const path = `${documents}/channels/${id}`
@@ -110,10 +113,20 @@ export class PersonalChannels {
     this.owned.abort?.abort(); this.owned = null
     this.avatars.prune(); this.publish()
   }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void {
+    for (const card of [...this.cards]) this.closeCard(card.request.requestId)
+    if (this.owned) this.closeOwned(this.owned.requestId)
+  }
 
   // The linked channel, shown only while its owner is the profile's person, and its newest post. The posts are asked
   // for as iOS asks (ChannelService.loadPosts: newest first, no filter), which the rules answer for the channel's
   // owner, subscribers and admins; anyone else gets the channel without a post line.
+  // Review 12-01 02:1x ② (contracts/A8-stage3-private-channel-doc.md 덧 · 덧 2): another person's card asks
+  // previewMorseChannel first. A closed channel this account is not in is drawn from the answer — its name, subscribers
+  // and photo, no post line — and its document, which the S-b rule keeps from non-members, is not read; not-found hides
+  // the card. Its owner is the profile's person: the server copies personalChannelId into a public profile only while
+  // that person owns the channel (A7 §3-1). The account's own card, a public channel and one it is in read on as before.
   private load(card: Card): void {
     if (this.closed || this.locked) return
     card.abort?.abort()
@@ -124,8 +137,21 @@ export class PersonalChannels {
     void (async () => {
       let reader: FirestoreReader | null = null
       try {
+        const path = `${documents}/channels/${card.request.channelId}`
+        if (card.request.profileUid !== this.uid) {
+          let answer: ChannelPreviewAnswer | null
+          try { answer = await this.ask(card.request.channelId, signal) }
+          catch (error) { if (!(error as { notFound?: boolean }).notFound) throw error; if (current()) card.status = 'hidden'; return }
+          if (answer && !answer.isPublic && !answer.joined) {
+            if (!current()) return
+            card.doc = { name: path, fields: answer.photoURL ? { photoURL: { stringValue: answer.photoURL } } : {} }
+            card.row = { id: answer.channelId, name: answer.title, subscriberCount: answer.subscriberCount ?? 0 }
+            card.post = null; card.status = 'ready'
+            return
+          }
+        }
         reader = new FirestoreReader(this.auth)
-        const doc = await reader.getDocument(`${documents}/channels/${card.request.channelId}`, signal)
+        const doc = await reader.getDocument(path, signal)
         const row = doc ? ownedRow(doc, card.request.profileUid) : null
         let post: PersonalChannelPost | null = null
         if (doc && row) {

@@ -1,12 +1,14 @@
-import { mkdir, open, readFile, rename, stat } from 'node:fs/promises'
+import { videoLimitsBeside } from '../../shared/auto-download'
+import { copyFile, mkdir, open, readFile, rename, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Rectangle } from 'electron'
 import { defaultPreferences, type Preferences } from '../../shared/model'
 import { object, preferencePatch } from '../../shared/validation'
 import { backgroundImageInfo, maxBackgroundPhotoBytes } from '../../shared/background-photo-bytes'
 import { tr } from '../../shared/i18n'
+import { languageToStore, storedLanguage } from '../../shared/i18n/resolve'
 import { migrateCloseToTray } from '../../shared/close-to-tray'
-import { isChatThemeId, type ChatThemeId } from '../../shared/chat-themes'
+import type { ChatThemeId } from '../../shared/chat-themes'
 
 export interface SavedWindow extends Rectangle { maximized?: boolean }
 // trayHintSeen: B374, the Windows balloon «still running here» was shown once (tdesktop cSeenTrayTooltip).
@@ -27,6 +29,14 @@ async function usedBefore(directory: string): Promise<boolean> {
   return false
 }
 
+// A place that is not one is no place: the window opens where a first one does.
+function savedWindow(raw: unknown): SavedWindow | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { x, y, width, height, maximized } = raw as Record<string, unknown>
+  if (![x, y, width, height].every(value => typeof value === 'number' && Number.isFinite(value))) return undefined
+  return { x, y, width, height, ...(maximized === true ? { maximized } : {}) } as SavedWindow
+}
+
 // One writer serializes preference and geometry changes. No account secrets live here.
 export class SettingsStore {
   private value: Settings = { version: 1, preferences: { ...defaultPreferences } }
@@ -39,36 +49,38 @@ export class SettingsStore {
     let decided: { raw: Record<string, unknown>; theme: ChatThemeId } | null = null
     try {
       const raw = object(JSON.parse(await readFile(this.path, 'utf8')))
-      if (raw.version !== 1) throw new Error(tr('지원하지 않는 설정 파일입니다.'))
+      if (raw.version !== 1) throw new Error('Unsupported settings file')
       // A file written by another version may hold a setting this one no longer has (and the next one may add some):
-      // what is not known is left behind, as every value that is known is still checked. Refusing the whole file would
-      // keep the app from opening at all.
+      // what is not known is left behind, a setting or a value of one (#656: a language, a theme), and that setting is
+      // read as its default. Refusing the whole file would keep the app from opening at all.
       const stored = migrateCloseToTray(raw.preferences === undefined ? {} : object(raw.preferences))
-      // A theme a later version added is read as the default here, not as a file to refuse (and is not written over).
-      const known = Object.entries(stored).filter(([key, value]) => key in defaultPreferences && (key !== 'chatTheme' || isChatThemeId(value)))
-      const preferences = { ...defaultPreferences, ...preferencePatch(Object.fromEntries(known)) }
-      if (stored.chatTheme === undefined) { preferences.chatTheme = 'classic'; decided = { raw, theme: 'classic' } }
-      const window = raw.window ? object(raw.window) : undefined
-      if (window && !['x', 'y', 'width', 'height'].every(key => typeof window[key] === 'number' && Number.isFinite(window[key]))) {
-        throw new Error(tr('저장된 창 위치를 읽을 수 없습니다.'))
+      const preferences = { ...defaultPreferences }
+      for (const [key, value] of Object.entries(stored)) {
+        if (key in defaultPreferences) try { Object.assign(preferences, preferencePatch({ [key]: value })) } catch { /* its default */ }
       }
-      if (window && window.maximized !== undefined && typeof window.maximized !== 'boolean') throw new Error(tr('저장된 창 상태를 읽을 수 없습니다.'))
+      preferences.language = storedLanguage(stored)
+      if (stored.autoDownloadVideos === undefined) preferences.autoDownloadVideos = videoLimitsBeside(preferences.autoDownloadPhotos)
+      if (stored.chatTheme === undefined) { preferences.chatTheme = 'classic'; decided = { raw, theme: 'classic' } }
+      const window = savedWindow(raw.window)
       let backgroundPhoto: Settings['backgroundPhoto']
-      if (preferences.chatBackground.preset === 'photo') {
+      if (preferences.chatBackground.preset === 'photo') try {
         const photo = object(raw.backgroundPhoto)
-        if (photo.id !== preferences.chatBackground.photoId || typeof photo.data !== 'string' || photo.data.length > Math.ceil(maxBackgroundPhotoBytes / 3) * 4) throw new Error(tr('저장된 배경 사진을 읽을 수 없습니다.'))
+        if (photo.id !== preferences.chatBackground.photoId || typeof photo.data !== 'string' || photo.data.length > Math.ceil(maxBackgroundPhotoBytes / 3) * 4) throw new Error('Unreadable background photo')
         const bytes = Buffer.from(photo.data, 'base64')
         try {
-          if (bytes.toString('base64') !== photo.data) throw new Error(tr('잘못된 배경 사진입니다.'))
+          if (bytes.toString('base64') !== photo.data) throw new Error('Unreadable background photo')
           backgroundImageInfo(bytes, true)
           backgroundPhoto = { id: photo.id as string, data: photo.data }
         } finally { bytes.fill(0) }
-      }
-      this.value = { version: 1, preferences, window: window as SavedWindow | undefined, backgroundPhoto, ...(raw.trayHintSeen === true ? { trayHintSeen: true as const } : {}),
+      } catch { preferences.chatBackground = { ...defaultPreferences.chatBackground } }
+      this.value = { version: 1, preferences, window, backgroundPhoto, ...(raw.trayHintSeen === true ? { trayHintSeen: true as const } : {}),
         ...(raw.trayFlashRemembered === true ? { trayFlashRemembered: true as const } : {}) }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(tr('설정 파일을 읽을 수 없습니다. 원본 파일은 보존됩니다.'))
-      const theme: ChatThemeId = await usedBefore(this.directory) ? 'classic' : 'cloud'
+      // #716: a file that cannot be read at all kept the app from opening at every start. It opens with the first settings,
+      // as tdesktop writes its own anew (localstorage.cpp readSettings → writeSettings), and the file stays beside.
+      const damaged = (error as NodeJS.ErrnoException).code !== 'ENOENT'
+      if (damaged) await copyFile(this.path, join(this.directory, 'preferences-unreadable.json')).catch(() => {})
+      const theme: ChatThemeId = damaged || await usedBefore(this.directory) ? 'classic' : 'cloud'
       this.value = { version: 1, preferences: { ...defaultPreferences, chatTheme: theme } }
       decided = { raw: { version: 1 }, theme }
     }
@@ -131,7 +143,7 @@ export class SettingsStore {
       const next = transform(this.value)
       const temporary = `${this.path}.pending`
       const file = await open(temporary, 'w', 0o600)
-      try { await file.writeFile(JSON.stringify(next)); await file.sync() }
+      try { await file.writeFile(JSON.stringify({ ...next, preferences: { ...next.preferences, ...languageToStore(next.preferences.language) } })); await file.sync() }
       finally { await file.close() }
       await rename(temporary, this.path)
       this.value = next

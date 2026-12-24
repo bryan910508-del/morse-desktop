@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { createHash, randomUUID } from 'node:crypto'
 import { postCreationRequest, type PostCreationRequest, type PostCreationState, type PendingPostCreation } from '../../shared/channel-post-creation'
 import { backgroundPhotoId } from '../../shared/chat-background'
-import { channelPostPhotoPath, postPhotoBytes } from '../../shared/channel-post-photo'
+import { channelPostUploadPath, postMediaBytes, postUploads, type PostUpload } from '../../shared/channel-post-photo'
 import { storageBucket } from '../media/media-document'
 export type PostCreationCommand = { kind: 'post-creation-read' } | { kind: 'post-creation-prepare'; request: PostCreationRequest; photos?: Uint8Array[] } |
   { kind: 'post-photo-read'; id: string } | { kind: 'post-photo-state'; id: string; photoId: string; session?: string; uploaded?: true } | { kind: 'post-creation-state'; id: string; expected: PostCreationState; state: PostCreationState | 'dismissed' } |
@@ -48,11 +48,12 @@ export function executePostCreation(db: Database.Database, command: Exclude<Post
       // The post now holds its words, as Telegram's composer empties into the history the moment a message leaves:
       // the draft is free for the next post at once, and the words come back only if this one is not published.
       db.prepare("UPDATE channel_post_drafts SET text='',visibility='public',revision=? WHERE channel_id=?").run(randomUUID(), request.channelId)
-      // The prepared photos are kept with the record until it is confirmed or closed.
-      const photos = command.photos ?? []
-      if (photos.length !== request.photos.length) return conflict()
-      request.photos.forEach((info, position) => {
-        const bytes = postPhotoBytes(photos[position])
+      // The prepared photos are kept with the record until it is confirmed or closed; #545 a video as its MP4 and its
+      // picture, two uploads in their order.
+      const photos = command.photos ?? [], uploads = postUploads(request.photos)
+      if (photos.length !== uploads.length) return conflict()
+      uploads.forEach((info, position) => {
+        const bytes = postMediaBytes(photos[position], info.kind)
         if (bytes.byteLength !== info.size || createHash('sha256').update(bytes).digest('hex') !== info.sha256 || createHash('md5').update(bytes).digest('base64') !== info.md5) return conflict()
         db.prepare('INSERT INTO channel_post_photos(photo_id,post_id,position,source,session,uploaded) VALUES(?,?,?,?,NULL,0)').run(info.id, request.id, position, Buffer.from(bytes))
       })
@@ -76,33 +77,40 @@ export function executePostCreation(db: Database.Database, command: Exclude<Post
   })()
 }
 
-export function channelPostPhotoSession(raw: string, channelId: string, photoId: string): string {
+export function channelPostPhotoSession(raw: string, channelId: string, upload: Pick<PostUpload, 'id' | 'kind'>): string {
   const url = new URL(raw)
   if (raw.length > 8192 || url.protocol !== 'https:' || url.host !== 'firebasestorage.googleapis.com' || url.username || url.password || url.hash ||
-    url.pathname !== `/v0/b/${storageBucket}/o` || !url.searchParams.get('upload_id') || (url.searchParams.has('name') && url.searchParams.get('name') !== channelPostPhotoPath(channelId, photoId))) return conflict()
+    url.pathname !== `/v0/b/${storageBucket}/o` || !url.searchParams.get('upload_id') || (url.searchParams.has('name') && url.searchParams.get('name') !== channelPostUploadPath(channelId, upload))) return conflict()
   return url.href
 }
-export interface PostPhotoRecord { id: string; position: number; bytes: Uint8Array; session: string | null; uploaded: boolean }
-// Photos of the one pending post. Upload progress can change only while the post is still prepared.
-export function executePostPhotos(db: Database.Database, command: Extract<PostCreationCommand, { kind: 'post-photo-read' | 'post-photo-state' }>): PostPhotoRecord[] {
+export interface PostPhotoRecord { id: string; kind: PostUpload['kind']; contentType: PostUpload['contentType']; position: number; bytes: Uint8Array; session: string | null; uploaded: boolean }
+// Photos of the one pending post. Upload progress can change only while the post is still prepared. Review 12-22 23:5x ②:
+// a state write answers nothing — the bytes are read and checked once, when the uploads begin, not again at each session
+// and each «uploaded» (a video's 50 MB, on the worker chat sends go through).
+export function executePostPhotos(db: Database.Database, command: Extract<PostCreationCommand, { kind: 'post-photo-state' }>): null
+export function executePostPhotos(db: Database.Database, command: Extract<PostCreationCommand, { kind: 'post-photo-read' }>): PostPhotoRecord[]
+export function executePostPhotos(db: Database.Database, command: Extract<PostCreationCommand, { kind: 'post-photo-read' | 'post-photo-state' }>): PostPhotoRecord[] | null
+export function executePostPhotos(db: Database.Database, command: Extract<PostCreationCommand, { kind: 'post-photo-read' | 'post-photo-state' }>): PostPhotoRecord[] | null {
   return db.transaction(() => {
     const current = pendingPostCreation(db)
     if (!current || current.id !== backgroundPhotoId(command.id)) return conflict()
+    const uploads = postUploads(current.photos)
     if (command.kind === 'post-photo-state') {
-      const info = current.photos.find(photo => photo.id === command.photoId)
+      const info = uploads.find(upload => upload.id === command.photoId)
       const row = info && db.prepare('SELECT session,uploaded FROM channel_post_photos WHERE photo_id=? AND post_id=?').get(info.id, current.id) as { session: string | null; uploaded: number } | undefined
       if (!info || !row || current.state !== 'prepared') return conflict()
-      const session = command.session === undefined ? row.session : channelPostPhotoSession(command.session, current.channelId, info.id)
+      const session = command.session === undefined ? row.session : channelPostPhotoSession(command.session, current.channelId, info)
       if (row.session && session !== row.session) return conflict()
       db.prepare('UPDATE channel_post_photos SET session=?,uploaded=? WHERE photo_id=?').run(session, command.uploaded || row.uploaded ? 1 : 0, info.id)
+      return null
     }
     const rows = db.prepare('SELECT photo_id AS id,position,source,session,uploaded FROM channel_post_photos WHERE post_id=? ORDER BY position').all(current.id) as
       { id: string; position: number; source: Buffer; session: string | null; uploaded: number }[]
-    if (rows.length !== current.photos.length) return conflict()
+    if (rows.length !== uploads.length) return conflict()
     return rows.map((row, index) => {
-      const info = current.photos[index]!
+      const info = uploads[index]!
       if (row.id !== info.id || row.position !== index || createHash('sha256').update(row.source).digest('hex') !== info.sha256) return conflict()
-      return { id: row.id, position: index, bytes: postPhotoBytes(new Uint8Array(row.source)), session: row.session, uploaded: row.uploaded === 1 }
+      return { id: row.id, kind: info.kind, contentType: info.contentType, position: index, bytes: postMediaBytes(new Uint8Array(row.source), info.kind), session: row.session, uploaded: row.uploaded === 1 }
     })
   })()
 }

@@ -4,12 +4,15 @@ import { safeStorage } from 'electron'
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { uptime } from 'node:os'
 import { autoLockChoices, type AppLockSnapshot, type PasscodeResult } from '../../shared/app-lock'
 import { tr } from '../../shared/i18n'
 
 // badTries · nextTryAt (review 11-30 15:3x): the wrong passcodes in a row and when the next try may come, kept here so a
 // restart does not give the tries back; a record written before them has none.
-interface Stored { version: 1; salt: string; hash: string; autoLock: number; systemUnlock: boolean; badTries?: number; nextTryAt?: number }
+// waitBootAt · waitMs (release security pass 12-01, review 20:3x): when the wait began on the machine's own clock (os.uptime,
+// ms) and how long it is, so a restart counts what is left on that clock, not on the wall clock someone can set.
+interface Stored { version: 1; salt: string; hash: string; autoLock: number; systemUnlock: boolean; badTries?: number; nextTryAt?: number; waitBootAt?: number; waitMs?: number }
 // core_settings.h: _autoLock = 3600.
 const defaultAutoLock = 3600
 
@@ -36,9 +39,16 @@ export class AppLock {
   private enteredThisRun = false
   private badTries = 0
   private nextTryAt = 0
+  // Review 12-01 12:3x (security app #4): in a run the wait is measured on a steady clock (performance.now), as tdesktop's
+  // passcodeCanTry measures crl::now() - cPasscodeLastTry() (settings.h:112-123), so setting the system clock forward or
+  // back does not end or stretch it. nextTryAt (wall time) is kept for a restart only; load turns what is left of it, at
+  // most the longest wait, into this.
+  private waitUntil = 0
+  private waitBoot: { at: number; wait: number } | null = null
   private tail: Promise<unknown> = Promise.resolve()
   private readonly file: string
-  constructor(private readonly directory: string) { this.file = join(directory, 'app-lock.bin') }
+  // bootClock: the machine's time since it started, ms — it goes on while the app is quit and cannot be set (tests give their own).
+  constructor(private readonly directory: string, private readonly bootClock: () => number = () => uptime() * 1000) { this.file = join(directory, 'app-lock.bin') }
 
   get enabled(): boolean { return Boolean(this.stored) || this.unreadable }
   get locked(): boolean { return this.lockedNow }
@@ -68,19 +78,32 @@ export class AppLock {
         autoLock: (autoLockChoices as readonly number[]).includes(value.autoLock as number) ? value.autoLock as number : defaultAutoLock }
       this.badTries = Number.isSafeInteger(value.badTries) && (value.badTries as number) > 0 ? value.badTries as number : 0
       this.nextTryAt = Number.isSafeInteger(value.nextTryAt) && (value.nextTryAt as number) > 0 ? Math.min(value.nextTryAt as number, Date.now() + passcodeWaits[passcodeWaits.length - 1]!) : 0
+      const longest = passcodeWaits[passcodeWaits.length - 1]!, at = value.waitBootAt, ms = value.waitMs
+      this.waitBoot = this.nextTryAt && typeof at === 'number' && Number.isFinite(at) && at >= 0 && Number.isSafeInteger(ms) && (ms as number) > 0 && (ms as number) <= longest ? { at, wait: ms as number } : null
+      // Release security pass 12-01 (review 20:3x): what is left is counted on the machine's clock — since the wait began, or,
+      // when that clock began again (the machine restarted), since it began: never less than what really is left. A record
+      // from before has only the wall-clock time, read as it was.
+      const up = this.bootClock()
+      const left = this.waitBoot ? Math.max(0, this.waitBoot.wait - (up >= this.waitBoot.at ? up - this.waitBoot.at : up))
+        : this.nextTryAt ? Math.max(0, this.nextTryAt - Date.now()) : 0
+      this.waitUntil = left ? performance.now() + Math.min(left, longest) : 0
     } catch { this.unreadable = true }
     finally { raw.fill(0) }
     this.lockedNow = true
   }
 
   // The wait after the last fifth wrong try (passcodeWait); a clock set back does not shorten it past an hour (load).
-  private canTry(): boolean { return Date.now() >= this.nextTryAt }
+  private canTry(): boolean { return performance.now() >= this.waitUntil }
   // The count and the wait go into the sealed record with each change, so a restart keeps them.
-  private async keepTries(badTries: number, nextTryAt: number): Promise<void> {
-    this.badTries = badTries; this.nextTryAt = nextTryAt
+  // wait: a new wait now (ms), 0 for none — a wrong try between fifths keeps the wait that was (it has ended: canTry).
+  private async keepTries(badTries: number, wait: number): Promise<void> {
+    const nextTryAt = wait ? Date.now() + wait : badTries ? this.nextTryAt : 0
+    const waitBoot = wait ? { at: this.bootClock(), wait } : badTries ? this.waitBoot : null
+    this.waitUntil = wait ? performance.now() + wait : badTries ? this.waitUntil : 0
+    this.badTries = badTries; this.nextTryAt = nextTryAt; this.waitBoot = waitBoot
     if (!this.stored) return
-    const { badTries: _tries, nextTryAt: _at, ...rest } = this.stored
-    await this.write({ ...rest, ...(badTries ? { badTries } : {}), ...(nextTryAt ? { nextTryAt } : {}) }).catch(() => {})
+    const { badTries: _tries, nextTryAt: _at, waitBootAt: _boot, waitMs: _ms, ...rest } = this.stored
+    await this.write({ ...rest, ...(badTries ? { badTries } : {}), ...(nextTryAt ? { nextTryAt } : {}), ...(waitBoot ? { waitBootAt: waitBoot.at, waitMs: waitBoot.wait } : {}) }).catch(() => {})
   }
   private async matches(passcode: string): Promise<boolean> {
     if (!this.stored) return false
@@ -88,12 +111,21 @@ export class AppLock {
     try { return timingSafeEqual(key, Buffer.from(this.stored.hash, 'base64')) } finally { key.fill(0) }
   }
   // window_lock_widgets.cpp TryPasscode
-  async check(passcode: string): Promise<PasscodeResult> {
+  // Release security pass 12-01 P3: one passcode at a time — tries that come together wait their turn and each sees the
+  // count and the wait the one before left (the look at the wait comes before the slow hash). Its own chain: the record's
+  // writes (tail) go on inside a try.
+  private checking: Promise<unknown> = Promise.resolve()
+  check(passcode: string): Promise<PasscodeResult> {
+    const run = this.checking.then(() => this.checkOne(passcode))
+    this.checking = run.catch(() => {})
+    return run
+  }
+  private async checkOne(passcode: string): Promise<PasscodeResult> {
     if (!passcode) return 'empty'
     if (!this.canTry()) return 'flood'
     if (!await this.matches(passcode)) {
       const badTries = this.badTries + 1, wait = passcodeWait(badTries)
-      await this.keepTries(badTries, wait ? Date.now() + wait : this.nextTryAt)
+      await this.keepTries(badTries, wait)
       return 'wrong'
     }
     if (this.badTries || this.nextTryAt) await this.keepTries(0, 0)
@@ -115,10 +147,20 @@ export class AppLock {
     await this.save(passcode, defaultAutoLock, systemUnlock)
     this.enteredThisRun = true
   }
+  // The passcode the data opened with, taken as the lock's own (unlockBoth).
+  async adopt(passcode: string): Promise<void> {
+    await this.save(passcode, this.autoLockSeconds, this.stored?.systemUnlock ?? false).catch(() => {})
+    this.badTries = 0; this.nextTryAt = 0; this.waitUntil = 0; this.waitBoot = null
+    this.lockedNow = false; this.enteredThisRun = true
+  }
+  private before: Stored | null = null
+  // The record change() replaced, put back.
+  async undoChange(): Promise<void> { const before = this.before; this.before = null; if (before) await this.write(before) }
   async change(passcode: string): Promise<'saved' | 'same'> {
     const current = this.requireStored()
     if (await this.matches(passcode)) return 'same'
     await this.save(passcode, current.autoLock, current.systemUnlock)
+    this.before = current
     return 'saved'
   }
   setAutoLock(seconds: number): Promise<void> { return this.write({ ...this.requireStored(), autoLock: seconds }) }
@@ -126,7 +168,9 @@ export class AppLock {
   remove(): Promise<void> {
     return this.serial(async () => {
       await rm(this.file, { force: true })
-      this.stored = null; this.unreadable = false; this.lockedNow = false; this.badTries = 0; this.nextTryAt = 0
+      this.stored = null; this.unreadable = false; this.lockedNow = false
+      // #663: the wait of the passcode taken away goes with it, or a new one was refused, right, for up to an hour.
+      this.badTries = 0; this.nextTryAt = 0; this.waitUntil = 0; this.waitBoot = null
     })
   }
   private requireStored(): Stored {
@@ -156,4 +200,24 @@ export class AppLock {
     this.tail = job.catch(() => {})
     return job
   }
+}
+
+// #587: the passcode is in two files, this lock's and the data key's (local-data-key.ts); tdesktop has one, the key's own
+// (Storage::Domain::checkPasscode opens it with what was typed). A change cut between the two left neither passcode working after a restart.
+// So the key decides: one that opens it is the passcode, and the lock's record follows. 'sealed': the lock's own passcode does not open the
+// data — the change stopped before the key, and the one from before does.
+interface SealedKey { readonly ready: boolean; unlock(passcode: string): Promise<boolean>; protect(passcode: string | null): Promise<void> }
+export async function unlockBoth(lock: AppLock, key: SealedKey, passcode: string): Promise<PasscodeResult | 'sealed'> {
+  const result = await lock.unlock(passcode)
+  if (key.ready) return result
+  if (result === 'wrong' && await key.unlock(passcode)) { await lock.adopt(passcode); return 'correct' }
+  if (result === 'correct' && !await key.unlock(passcode)) { lock.lock(); return 'sealed' }
+  return result
+}
+// 'same' seals the key again too: the same new passcode given once more after an error finishes the change.
+export async function changeBoth(lock: AppLock, key: SealedKey, passcode: string): Promise<'saved' | 'same'> {
+  const result = await lock.change(passcode)
+  try { await key.protect(passcode) }
+  catch (error) { if (result === 'saved') await lock.undoChange().catch(() => {}); throw error }
+  return result
 }

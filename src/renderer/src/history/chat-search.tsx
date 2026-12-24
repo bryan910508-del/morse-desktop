@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Search, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
 import type { SearchSnapshot } from '../../../shared/search'
 import { positionMilliseconds } from '../../../shared/model'
 import { searchQuery } from '../../../shared/search'
@@ -9,6 +9,7 @@ import { dialogTime, errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
 import { tr } from '../../../shared/i18n'
 import { messageKindLabel } from '../../../shared/message-kinds'
+import { autoSearchDelay, searchCounter, searchStep, searchStepKey } from './search-steps'
 
 
 // Where a room's search goes: a chat's, or an open inquiry room's (review 14:4x — the same panel and the same search,
@@ -53,7 +54,13 @@ function SearchPanel({ room, source, pushed }: { room: string; source: SearchSou
   const [value, setValue] = useState<SearchSnapshot | null>(null)
   const [error, setError] = useState('')
   const [jumping, setJumping] = useState<string | null>(null)
+  // ⑤ (tdesktop BottomBar _current): the result now shown, 1-based; 0 before one is gone to.
+  const [current, setCurrent] = useState(0)
+  const platform = useDesktop(snapshot => snapshot?.platform ?? 'unsupported')
   const active = useRef<string | null>(null), revision = useRef(-1), input = useRef<HTMLInputElement>(null)
+  // The words last searched (typing them again does not search again), whether the field was typed in, and a step
+  // waiting for the search to find further back.
+  const searched = useRef(''), typed = useRef(false), waiting = useRef(0)
   const sourceNow = useRef(source); sourceNow.current = source
   const apply = (next: SearchSnapshot): void => { if (next.id === active.current && next.revision > revision.current) { revision.current = next.revision; setValue(next) } }
   useEffect(() => { if (pushed) apply(pushed) }, [pushed])
@@ -65,7 +72,7 @@ function SearchPanel({ room, source, pushed }: { room: string; source: SearchSou
   async function start(): Promise<void> {
     let text: string
     try { text = searchQuery(query) } catch { return }
-    cancel(); setError('')
+    cancel(); setError(''); setCurrent(0); waiting.current = 0; searched.current = text
     const id = crypto.randomUUID(); active.current = id
     setValue({ id, query: text, revision: -1, status: 'loading', hits: [], scanned: 0, hasMore: true, limited: false, message: '' })
     try { apply(await source.search(id, text)) }
@@ -86,19 +93,55 @@ function SearchPanel({ room, source, pushed }: { room: string; source: SearchSou
     catch (reason) { controller.toast(errorText(reason, tr('메시지로 이동하지 못했습니다.')), 'error') }
     finally { setJumping(null) }
   }
-  return <section className="side-panel" aria-label={tr('대화 안 검색')}>
+  // ⑤ requestSearchDelayed (history_view_compose_search.cpp:596-608): the words typed are searched once typing pauses.
+  useEffect(() => {
+    if (!typed.current) return
+    let text: string
+    try { text = searchQuery(query) } catch { return }
+    if (text === searched.current && active.current) return
+    const timer = setTimeout(() => { void start() }, autoSearchDelay)
+    return () => clearTimeout(timer)
+  }, [query])
+  // setTotal → setCurrent(1) (:810-812, :997): what was found is gone to, the newest first.
+  useEffect(() => {
+    if (value && value.id === active.current && value.hits.length && current === 0) { setCurrent(1); void jump(value.hits[0]!.id) }
+  }, [value, current])
+  // A step past the last found so far waits for the search to find further back (:1020-1026).
+  useEffect(() => {
+    const wanted = waiting.current
+    if (!wanted || !value || value.status === 'loading') return
+    waiting.current = 0
+    if (value.hits.length >= wanted) { setCurrent(wanted); void jump(value.hits[wanted - 1]!.id) }
+  }, [value])
+  function step(way: 1 | -1): void {
+    if (!value || jumping || waiting.current) return
+    const next = searchStep(current, way, value.hits.length, value.status === 'ready' && value.hasMore && !value.limited)
+    if (next.kind === 'go') { setCurrent(next.index); void jump(value.hits[next.index - 1]!.id) }
+    else if (next.kind === 'more') { waiting.current = current + 1; void more() }
+  }
+  const counter = value ? searchCounter(current, value.hits.length, value.hasMore && !value.limited) : ''
+  return <section className="side-panel" aria-label={tr('대화 안 검색')} onKeyDown={event => {
+    // BottomBar::handleKeyPress (:782-800): F3 / Shift+F3, and ⌘G / ⇧⌘G on macOS.
+    const way = searchStepKey(event, platform)
+    if (!way) return
+    event.preventDefault(); event.stopPropagation(); step(way)
+  }}>
     <header className="top-bar">
       <form className="search-field side-search" onSubmit={event => { event.preventDefault(); void start() }}>
         <Search size={16} />
-        <input ref={input} value={query} maxLength={200} placeholder={tr('대화에서 검색')} data-region-focus onChange={event => { setQuery(event.target.value); if (!event.target.value) { cancel(); setValue(null) } }} />
+        <input ref={input} value={query} maxLength={200} placeholder={tr('대화에서 검색')} data-region-focus onChange={event => { typed.current = true; setQuery(event.target.value); if (!event.target.value) { cancel(); setValue(null); setCurrent(0); searched.current = '' } }} />
       </form>
+      {/* BottomBar _previous / _next (:776-779): a newer and an older result. */}
+      <button className="icon-button small" aria-label={tr('이전 결과')} title={tr('이전 결과')} disabled={!value || current <= 1 || jumping !== null} onClick={() => step(-1)}><ChevronDown size={18} /></button>
+      <button className="icon-button small" aria-label={tr('다음 결과')} title={tr('다음 결과')} disabled={!value || searchStep(current, 1, value.hits.length, value.status === 'ready' && value.hasMore && !value.limited).kind === 'none' || jumping !== null} onClick={() => step(1)}><ChevronUp size={18} /></button>
       <button className="icon-button" aria-label={tr('검색 닫기')} onClick={() => controller.setRight(null)}><X size={20} /></button>
     </header>
     <div className="side-panel-body">
       {error && <p className="box-error side-note" role="alert">{error}</p>}
-      {!value ? <div className="empty-state">{tr('검색어를 입력하고 Enter를 누르세요.')}</div> : <>
-        <p className="side-note" role="status">{value.status === 'loading' ? tr('검색 중…') : tr('결과 {0}개', [value.hits.length])}{value.limited ? tr(' · 표시 한도에 도달했습니다') : ''}</p>
-        {value.hits.map(hit => <button key={hit.id} type="button" className="search-hit" disabled={jumping !== null} onClick={() => { void jump(hit.id) }}>
+      {!value ? <div className="empty-state">{tr('검색어를 입력하세요.')}</div> : <>
+        <p className="side-note" role="status">{counter ? `${counter}${value.status === 'loading' ? ` · ${tr('검색 중…')}` : ''}` : value.status === 'loading' ? tr('검색 중…') : tr('결과 {0}개', [value.hits.length])}{value.limited ? tr(' · 표시 한도에 도달했습니다') : ''}</p>
+        {/* A result picked here becomes the current one (:1037-1044). */}
+        {value.hits.map((hit, index) => <button key={hit.id} type="button" className={`search-hit${index + 1 === current ? ' current' : ''}`} aria-current={index + 1 === current ? 'true' : undefined} disabled={jumping !== null} onClick={() => { setCurrent(index + 1); void jump(hit.id) }}>
           <span className="search-hit-line"><strong className="ellipsis">{hit.sender}</strong><time>{dialogTime(positionMilliseconds(hit.position))}</time></span>
           <span className="search-hit-text ellipsis">{messageKindLabel(hit.kind) ? `${messageKindLabel(hit.kind)} · ` : ''}{hit.snippet}</span>
         </button>)}

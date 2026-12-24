@@ -9,7 +9,7 @@ import { test } from 'node:test'
 // whole object in main's memory at once (ranged-video.ts Buffer.concat(parts, this.total)).
 test('a chat or inquiry video streams only under the 200 MB cap; over it the whole download refuses as before', () => {
   const session = readFileSync('src/main/media/media-session.ts', 'utf8')
-  assert.match(session, /streams = await ranged\.start\(\) === 'stream' && ranged\.total < maxReceivedMediaBytes/)
+  assert.match(session, /streams = await ranged\.start\(total => total < maxReceivedMediaBytes\) === 'stream'/)
   assert.match(session, /import \{[^}]*maxReceivedMediaBytes[^}]*\} from '\.\.\/\.\.\/shared\/media-limits'/)
   const download = readFileSync('src/main/media/download-media.ts', 'utf8')
   assert.match(download, /over: length => length >= maxBytes/)

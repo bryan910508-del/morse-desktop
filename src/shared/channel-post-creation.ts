@@ -9,7 +9,8 @@ export interface PostCreationRequest extends PostCreationPrepare, PostCreationCo
 export type PostCreationState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingPostCreation extends PostCreationRequest { state: PostCreationState }
 export interface PostCreationObservation { outcome: 'matching' | 'different' | 'absent' | 'unavailable'; observedAt: number; message: string }
-export interface PostCreationSnapshot { observation: PostCreationObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingPostCreation | null; message: string }
+// progress (#658): the bytes of its photos and videos that are up, of them all, while they go; null otherwise.
+export interface PostCreationSnapshot { observation: PostCreationObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingPostCreation | null; message: string; progress: { loaded: number; total: number } | null }
 export interface PostCreationAction { id: string; state: PostCreationState; action: 'send' | 'check' | 'dismiss' }
 const prepareKeys = ['channelId', 'text', 'visibility', 'id', 'draftRevision']
 export function postCreationPrepare(raw: unknown, photoCount = 0): PostCreationPrepare {
@@ -31,3 +32,4 @@ export function postCreationAction(raw: unknown): PostCreationAction {
   if (Object.keys(v).some(k => !['id', 'state', 'action'].includes(k)) || typeof v.state !== 'string' || !['prepared', 'submitted', 'confirmed', 'rejected'].includes(v.state) || (v.action !== 'send' && v.action !== 'check' && v.action !== 'dismiss')) throw new Error(tr('글 게시 기록을 다시 확인해 주세요.'))
   return { id: backgroundPhotoId(v.id), state: v.state as PostCreationState, action: v.action }
 }
+export const uploadPercent = (progress: { loaded: number; total: number }): number => progress.total ? Math.min(100, Math.floor(progress.loaded * 100 / progress.total)) : 0

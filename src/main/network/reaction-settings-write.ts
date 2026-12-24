@@ -70,3 +70,18 @@ export async function commitNotifyWrite(client: CommitClient, auth: Metadata, wr
     signal.addEventListener('abort', cancel, { once: true }); if (signal.aborted) cancel()
   })
 }
+// #113 ② (contracts/invite-mutual-contact.md §3): users/{uid}/settings/notify.contactJoined.muted alone — whether the
+// phones' «… joined by your invite» notice (inviteJoined) is off. Written as every notify change is (#338 ②, writeNotifyChange):
+// read first, so a document there is none of is made whole, never holding contactJoined alone.
+export class ContactJoinedWriteFailure extends Error {
+  constructor(readonly uncertain: boolean) { super(uncertain ? tr('초대 알림 설정 저장 결과를 확인하지 못했습니다. 잠시 후 다시 확인해 주세요.') : tr('초대 알림 설정을 저장하지 못했습니다.')) }
+}
+export function contactJoinedWrite(uid: string, muted: boolean): WireObject {
+  return { update: { name: `${documents}/users/${uid}/settings/notify`, fields: { contactJoined: { mapValue: { fields: { muted: { booleanValue: muted } } } } } },
+    updateMask: { fieldPaths: ['contactJoined.muted'] } }
+}
+export async function writeContactJoined(client: CommitClient, auth: Metadata, uid: string, muted: boolean, signal: AbortSignal,
+  read: (path: string) => Promise<FirestoreDocument | null>): Promise<void> {
+  if (signal.aborted) throw new ContactJoinedWriteFailure(false)
+  await writeNotifyChange(client, auth, uid, contactJoinedWrite(uid, muted), signal, read, uncertain => new ContactJoinedWriteFailure(uncertain))
+}

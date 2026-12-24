@@ -1,6 +1,6 @@
 import { peerStoryPhotoAudioRequest, peerStoryPhotoRequest, peerStoryVideoRequest, type PeerStoryPhotoAudioRequest, type PeerStoryPhotoAudioSnapshot, type PeerStoryPhotoRequest, type PeerStoryPhotoSnapshot, type PeerStoryVideoRequest, type PeerStoryVideoSnapshot } from '../../shared/peer-stories'
 import type { OwnStoryDetail } from '../../shared/own-stories'
-import { positionMilliseconds } from '../../shared/model'
+import { storyMediaLife } from '../network/story-clock'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { serverNow } from '../network/server-clock'
 import { OwnStoryPhoto } from './own-story-photo'
@@ -46,6 +46,7 @@ export class PeerStoryPhoto {
   pause(): void { const selected = this.selected; this.selected = null; selected?.viewer.clear() }
   prune(): void { const selected = this.selected; if (!selected) return; try { this.prepared(selected.request); selected.viewer.prune() } catch { this.pause() } }
   dismiss(selectionId: string): void { if (this.selected?.request.selectionId === selectionId) { this.pause(); if (!this.closed) this.changed() } }
+  leaveWindow(): void { if (this.selected) this.dismiss(this.selected.request.selectionId) }
   open(input: unknown): Promise<void> {
     const request = peerStoryPhotoRequest(input)
     if (this.closed || this.job) throw new Error(tr('진행 중인 사진 읽기를 마친 뒤 다시 선택해 주세요.'))
@@ -104,6 +105,7 @@ export class PeerStoryVideo {
   pause(): void { const selected = this.selected; this.selected = null; selected?.viewer.clear() }
   prune(): void { const selected = this.selected; if (!selected) return; try { this.prepared(selected.request); selected.viewer.prune() } catch { this.pause() } }
   dismiss(selectionId: string): void { if (this.selected?.request.selectionId === selectionId) { this.pause(); if (!this.closed) this.changed() } }
+  leaveWindow(): void { if (this.selected) this.dismiss(this.selected.request.selectionId) }
   open(input: unknown): Promise<void> {
     const request = peerStoryVideoRequest(input)
     if (this.closed || this.job) throw new Error(tr('진행 중인 영상 읽기를 마친 뒤 다시 선택해 주세요.'))
@@ -131,7 +133,7 @@ export class PeerStoryVideo {
 }
 
 // A photo with attached sound: both are fetched, and shown only when both are here.
-interface Pair { request: PeerStoryPhotoAudioRequest; ownerId: string; phase: 'loading' | 'ready'; photo: OwnStoryPhoto; audio: OwnStoryAudio; photoStarted: boolean; audioStarted: boolean; deadline: number; expiresAt: number; timer: ReturnType<typeof setTimeout> | null; acquisition: ReturnType<typeof setTimeout> | null }
+interface Pair { request: PeerStoryPhotoAudioRequest; ownerId: string; phase: 'loading' | 'ready'; photo: OwnStoryPhoto; audio: OwnStoryAudio; photoStarted: boolean; audioStarted: boolean; failed?: boolean; deadline: number; expiresAt: number; timer: ReturnType<typeof setTimeout> | null; acquisition: ReturnType<typeof setTimeout> | null }
 export class PeerStoryPhotoAudio {
   private closed = false
   private selected: Pair | null = null
@@ -156,7 +158,7 @@ export class PeerStoryPhotoAudio {
     if (selected.acquisition) clearTimeout(selected.acquisition)
     selected.photo.clear(); selected.audio.clear()
   }
-  private fail(selected: Pair): void { if (this.selected === selected) { this.pause(); this.publish() } }
+  private fail(selected: Pair): void { if (this.selected === selected) { selected.failed = true; this.pause(); this.publish() } }
   private childChanged(selected: Pair): void {
     if (this.selected !== selected) return
     try {
@@ -178,10 +180,11 @@ export class PeerStoryPhotoAudio {
   }
   prune(): void { if (this.selected) this.childChanged(this.selected) }
   dismiss(id: string): void { if (this.selected?.request.selectionId === id) { this.pause(); this.publish() } }
+  leaveWindow(): void { if (this.selected) this.dismiss(this.selected.request.selectionId) }
   open(input: unknown): Promise<void> {
     const request = peerStoryPhotoAudioRequest(input)
     if (this.closed || this.job) throw new Error(tr('진행 중인 사진·오디오 읽기를 마친 뒤 다시 선택해 주세요.'))
-    const prepared = this.prepared(request), lifetime = Math.min(60000, positionMilliseconds(prepared.story.expires) - this.now())
+    const prepared = this.prepared(request), lifetime = storyMediaLife(prepared.story.expires, this.now())
     if (lifetime <= 0) throw new Error(tr('첨부 오디오가 있는 현재 사진 스토리를 다시 선택해 주세요.'))
     this.pause()
     let selected: Pair
@@ -208,6 +211,8 @@ export class PeerStoryPhotoAudio {
       if (selected.acquisition) clearTimeout(selected.acquisition); selected.acquisition = null
       this.publish()
     }).catch(() => this.fail(selected)).finally(() => { if (this.job === task) this.job = null; this.publish() })
+      // #619 S22: said to the viewer; a selection that was gone in silence left its ring turning.
+      .then(() => { if (selected.failed) throw new Error(tr('스토리를 불러오지 못했습니다.')) })
     this.job = task; this.publish(); return task
   }
   response(kind: 'image' | 'audio', token: string, request: Request): Response {

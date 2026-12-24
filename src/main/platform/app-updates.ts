@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AppUpdater } from 'electron-updater'
 import type { AppUpdateSnapshot } from '../../shared/app-updates'
+import { SquirrelWait } from './squirrel-wait'
 
 // Telegram Desktop Core::UpdateChecker: a check at start and then every 8 hours plus up to 8 more at random
 // (UpdateDelayConstPart / UpdateDelayRandPart), the new version downloaded in the background, and «Update
@@ -18,6 +19,7 @@ export class AppUpdates {
   private timer: ReturnType<typeof setTimeout> | null = null
   private value: AppUpdateSnapshot
   private installing = false
+  private readonly squirrel = new SquirrelWait(again => { if (this.value.status !== 'downloading') return; this.set({ status: 'error', progress: 0 }); if (again) this.check(); else this.schedule() })
   constructor(private readonly changed: () => void) {
     // Only a packaged release carries app-update.yml, written by electron-builder from its publish settings.
     const available = app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32') && existsSync(join(process.resourcesPath, 'app-update.yml'))
@@ -37,8 +39,14 @@ export class AppUpdates {
     autoUpdater.on('update-not-available', () => { if (this.value.status !== 'ready') this.set({ status: 'latest', progress: 0 }) })
     autoUpdater.on('update-available', info => this.set({ status: 'downloading', version: info.version, progress: 0 }))
     autoUpdater.on('download-progress', progress => this.set({ status: 'downloading', progress: Math.max(0, Math.min(1, progress.percent / 100)) }))
-    autoUpdater.on('update-downloaded', info => this.set({ status: 'ready', version: info.version, progress: 1 }))
-    autoUpdater.on('error', () => { if (this.value.status !== 'ready') this.set({ status: 'error', progress: 0 }) })
+    // #506: on macOS the archive is here before Squirrel has unpacked and checked it (MacUpdater.updateDownloaded tells first, then
+    // asks Squirrel). Pressed in between, the button closed the accounts and the window stood waiting. tdesktop offers its
+    // update once it is unpacked and checked (Updater::finalize → unpackDone, update_checker.cpp:1990-2014); so does this.
+    const mac = process.platform === 'darwin'
+    autoUpdater.on('update-downloaded', info => this.set({ status: mac ? 'downloading' : 'ready', version: info.version, progress: 1 }))
+    autoUpdater.on('update-downloaded', () => { if (mac) this.squirrel.archiveHere() })
+    if (mac) (require('electron') as typeof import('electron')).autoUpdater.on('update-downloaded', () => { this.squirrel.heard(); this.set({ status: 'ready', progress: 1 }) })
+    autoUpdater.on('error', () => { this.squirrel.heard(); if (this.value.status !== 'ready') this.set({ status: 'error', progress: 0 }) })
     this.check()
   }
   private schedule(): void {
@@ -58,5 +66,5 @@ export class AppUpdates {
     return true
   }
   install(): void { this.updater?.quitAndInstall(true, true) }
-  close(): void { if (this.timer) clearTimeout(this.timer); this.timer = null }
+  close(): void { if (this.timer) clearTimeout(this.timer); this.timer = null; this.squirrel.heard() }
 }

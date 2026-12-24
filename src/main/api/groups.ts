@@ -12,6 +12,8 @@ import { defaultMemberLimits } from '../../shared/member-limits'
 import { tr } from '../../shared/i18n'
 
 export type GroupResult = 'done' | 'unconfirmed'
+// Review 11-30 19:3x ③: a create or an add, and the people the server left out (missingUids).
+export interface GroupOutcome { result: GroupResult; missing: string[] }
 // B581 §4: a group at its cap says how many it holds — the cap the server named, or the default one an older server
 // keeps (100), as Android's group_full does.
 export function groupFullText(limit: number): string {
@@ -53,33 +55,35 @@ export class GroupApi {
     finally { reader.close() }
   }
 
-  create(request: GroupCreateRequest): Promise<GroupResult> {
+  create(request: GroupCreateRequest): Promise<GroupOutcome> {
     this.sources.create(request)
     return this.run(async signal => {
       try {
-        await createGroup(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.create(request) }, this.newChatAutoDelete())
-        return 'done'
+        const missing = await createGroup(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.create(request) }, this.newChatAutoDelete())
+        return { result: 'done', missing }
       } catch (error) {
         if (error instanceof GroupCreateFailure && error.full !== null) throw new Error(groupFullText(error.full))
         if (!(error instanceof GroupCreateFailure) || !error.uncertain) throw new Error(tr('그룹을 만들지 못했습니다. 이름과 참여자를 확인해 주세요.'))
         const current = await this.members(request.chatId, signal)
-        return current && stringField(current.doc.fields, 'createdBy', 160) === this.uid ? 'done' : 'unconfirmed'
+        return { result: current && stringField(current.doc.fields, 'createdBy', 160) === this.uid ? 'done' : 'unconfirmed', missing: [] }
       }
     })
   }
 
-  addMembers(request: GroupMembersRequest): Promise<GroupResult> {
+  addMembers(request: GroupMembersRequest): Promise<GroupOutcome> {
     this.sources.members(request)
     return this.run(async signal => {
       try {
-        await addGroupMembers(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.members(request) })
-        return 'done'
+        const missing = await addGroupMembers(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.members(request) })
+        return { result: 'done', missing }
       } catch (error) {
         if (error instanceof GroupMembersFailure && error.full !== null) throw new Error(groupFullText(error.full))
         if (!(error instanceof GroupMembersFailure) || !error.uncertain) throw new Error(tr('참여자를 추가하지 못했습니다. 최신 그룹 정보를 확인해 주세요.'))
         const current = await this.members(request.chatId, signal)
-        if (!current) return 'unconfirmed'
-        if (request.addUids.every(uid => current.participants.includes(uid))) return 'done'
+        if (!current) return { result: 'unconfirmed', missing: [] }
+        // ③: the room read after a lost answer — those it holds were added; the others the server left out (blocked).
+        const missing = request.addUids.filter(uid => !current.participants.includes(uid))
+        if (missing.length < request.addUids.length) return { result: 'done', missing }
         throw new Error(tr('참여자를 추가하지 못했습니다. 다시 시도해 주세요.'))
       }
     })

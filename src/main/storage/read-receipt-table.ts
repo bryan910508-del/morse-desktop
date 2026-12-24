@@ -39,7 +39,10 @@ export function executeReadReceipt(db: Database.Database, command: ReadReceiptCo
       case 'read-enqueue': {
         const chatId = identifier(command.chatId), target = historyPosition(command.target)!
         const old = rows.find(row => row.chatId === chatId), recount = command.recount === true
-        const behind = old ? compareReadCursor(readCursor(target), readCursor(old.observed)) <= 0 : false
+        const order = old ? compareReadCursor(readCursor(target), readCursor(old.observed)) : 1
+        // #746: a read the server refused (its message deleted meanwhile) holds back nothing: the message before it is read instead.
+        const refused = old !== undefined && !old.pending && old.reason !== '' && old.reason !== 'recount'
+        const behind = order === 0 || (order < 0 && !refused)
         // B104: a chat the server still counts unread is read again even where it was read already (Telegram marks it
         // read locally once its read position reaches the last message, data_histories.cpp:258-272; Morse's count is
         // the server's, so the read goes to the server, which counts again).

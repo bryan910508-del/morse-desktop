@@ -7,6 +7,15 @@ import { storageBucket } from '../media/media-document'
 import { uploadStorageObject } from './storage-object'
 import { MorseCallableFailure } from './morse-callable'
 import { morseFetch } from './client-agent'
+import { GrantedReadFailure, MediaGone } from './granted-storage-read'
+import { foreignError } from '../platform/foreign-error'
+
+// Review 11-21 22:2x T1–T3: a sticker file's English, kept for the log; shown, it is the sticker's own words (stickerWords).
+export class StickerFileFailure extends Error { constructor(message: string) { super(message); this.name = 'StickerFileFailure' } }
+// What a sticker's work says when it met English (ours or fetch's, an abort, a reader's): `words`; anything else as it was.
+export function stickerWords(error: unknown, words: string): unknown {
+  return foreignError(error) || error instanceof StickerFileFailure || error instanceof GrantedReadFailure || error instanceof MediaGone ? new Error(words) : error
+}
 
 // B195·B210 (contracts/B195-B210-stickers.md): the server's own copy of a sticker's bytes, `sticker_files/{sha256}.{kind}`,
 // registered in `stickerFiles/{sha256}` (Telegram's document), and an account's favourites and recents in
@@ -60,7 +69,7 @@ export async function downloadStickerFile(auth: ReadCredentials, ref: StickerRef
     headers: { Authorization: `Firebase ${authorization.idToken}`, 'X-Firebase-AppCheck': authorization.appCheckToken } })
   const header = response.headers.get('content-length'), length = header === null ? null : Number(header)
   if (response.status !== 200 || !response.body || (length !== null && (!Number.isSafeInteger(length) || length <= 0 || length > maxStickerBytes))) {
-    await response.body?.cancel(); throw new Error('Sticker file unavailable')
+    await response.body?.cancel(); throw new StickerFileFailure('Sticker file unavailable')
   }
   const reader = response.body.getReader(), chunks: Buffer[] = []
   let size = 0
@@ -68,11 +77,11 @@ export async function downloadStickerFile(auth: ReadCredentials, ref: StickerRef
     const part = await reader.read()
     if (part.done) break
     size += part.value.byteLength
-    if (size > maxStickerBytes) { await reader.cancel(); throw new Error('Sticker file too large') }
+    if (size > maxStickerBytes) { await reader.cancel(); throw new StickerFileFailure('Sticker file too large') }
     chunks.push(Buffer.from(part.value)); validate()
   }
   const bytes = Buffer.concat(chunks)
-  if (createHash('sha256').update(bytes).digest('hex') !== ref.id || stickerKind(bytes) !== ref.kind) { bytes.fill(0); throw new Error('Sticker file mismatch') }
+  if (createHash('sha256').update(bytes).digest('hex') !== ref.id || stickerKind(bytes) !== ref.kind) { bytes.fill(0); throw new StickerFileFailure('Sticker file mismatch') }
   return bytes
 }
 
@@ -94,6 +103,6 @@ export async function registerStickerBytes(auth: ReadCredentials, uid: string, b
     throw error
   }
   const ref = stickerEntry(`${answer.stickerId}.${answer.stickerKind}`)
-  if (!ref || ref.id !== createHash('sha256').update(bytes).digest('hex')) throw new Error('Sticker registration mismatch')
+  if (!ref || ref.id !== createHash('sha256').update(bytes).digest('hex')) throw new StickerFileFailure('Sticker registration mismatch')
   return ref
 }

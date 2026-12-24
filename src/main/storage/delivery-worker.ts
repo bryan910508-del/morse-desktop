@@ -23,6 +23,7 @@ import { executeNoteCreation } from './space-note-creation-table'
 import { executeNoteDraft } from './space-note-drafts'
 import { executeChannelCreation } from './channel-creation-table'
 import { executePostCreation, executePostPhotos } from './channel-post-creation-table'
+import { cancelIntent } from './intent-cancel'
 import { executePostDraft } from './channel-post-drafts'
 import { executeCommentCreation } from './channel-comment-creation-table'
 import { executeCommentDraft } from './channel-comment-drafts'
@@ -38,9 +39,12 @@ import { mkdirSync, chmodSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { parentPort, workerData } from 'node:worker_threads'
 import { setStorageClock, storageNow } from './storage-clock'
+import { forgetSent, markSent, sentTimes, sentTimesTable } from './sent-times'
+import { commandMetDamage } from './damaged-store'
 import { isPlainDatabase, openEncryptedDatabase, rawKey } from './encrypted-database'
 import { identifier, draftText, sendableText } from '../../shared/validation'
 import { maxQueuedMessages } from '../../shared/delivery'
+import { writtenQueued } from './queued-counts'
 import { textDigest } from '../messaging/text-identity'
 import type { DeliveryCommand, StoredIntent } from './delivery-protocol'
 import { executeReadReceipt } from './read-receipt-table'
@@ -57,11 +61,17 @@ import { executeContactFlag } from './contact-flag-table'
 import { executeSticker } from './sticker-table'
 import { executeStickerReference } from './sticker-reference-table'
 import { executeEventReminder } from './event-reminder-table'
+import { executeHiddenPost } from './hidden-post-table'
+import { keepsStore } from './store-owner'
+import { executeLeftName, leftNameTable } from './left-name-table'
+import { executeFieldDraft, fieldDraftTable, pruneEditDrafts } from './field-draft-table'
 import { executeContactPhoto } from './contact-photo-table'
 import { executeContactDetails } from './contact-details-table'
-import { executeForward } from './forward-table'
+import { executeForward, executeShareText } from './forward-table'
 import { executeForwardTexts } from './forward-text-batch-table'
+import { executeNoticeReply } from './notice-reply-table'
 import { executeForwardBatch } from './forward-batch-table'
+import { forwardHeaderShown } from './forward-media-table'
 import { executeChatBackground } from './chat-background-table'
 import { executeProfileUpload } from './profile-photo-upload-table'
 import { executeGroupPhotoUpload } from './group-photo-upload-table'
@@ -69,14 +79,14 @@ import { UserpicStore } from './userpic-cache-table'
 import { MediaCacheStore } from './media-cache-table'
 import { draftPreviewChars } from '../../shared/chat-list-preview'
 
-const { directory, uid, scope, key } = workerData as { directory: string; uid: string; scope: string; key: string }
+const { directory, uid, scope, earlier, key } = workerData as { directory: string; uid: string; scope: string; earlier: string[]; key: string }
 identifier(uid)
 mkdirSync(directory, { recursive: true, mode: 0o700 })
 const file = join(directory, 'delivery.sqlite')
 const db = openEncryptedDatabase(file, key)
 chmodSync(file, 0o600)
 // Pictures already fetched live in their own cache file, sealed with the same local key.
-const userpics = new UserpicStore(join(directory, 'userpics.sqlite'), key)
+const userpics = new UserpicStore(join(directory, 'userpics.sqlite'), key, undefined, undefined, uid)
 // Storage::Cache::Database: media already fetched, kept in the account's own cache file under the same local key.
 const mediaFiles = new MediaCacheStore(join(directory, 'media.sqlite'), key)
 db.pragma('journal_mode = WAL'); db.pragma('synchronous = FULL'); db.pragma('busy_timeout = 5000'); db.pragma('secure_delete = ON')
@@ -132,7 +142,7 @@ db.transaction(() => {
     CREATE TABLE IF NOT EXISTS space_note_text_saves (id TEXT PRIMARY KEY, payload TEXT, state TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS space_note_edit_drafts (note_id TEXT PRIMARY KEY, payload TEXT, revision TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS space_note_creations (id TEXT PRIMARY KEY, payload TEXT, state TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS space_note_drafts (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER NOT NULL, revision TEXT NOT NULL UNIQUE);
+    CREATE TABLE IF NOT EXISTS space_note_drafts (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER NOT NULL, revision TEXT NOT NULL UNIQUE, kept INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS channel_creations (id TEXT PRIMARY KEY, payload TEXT, state TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS channel_post_creations (id TEXT PRIMARY KEY, payload TEXT, state TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS channel_post_photos (photo_id TEXT PRIMARY KEY, post_id TEXT NOT NULL, position INTEGER NOT NULL, source BLOB NOT NULL, session TEXT, uploaded INTEGER NOT NULL DEFAULT 0, UNIQUE(post_id, position));
@@ -157,18 +167,22 @@ db.transaction(() => {
     CREATE TABLE IF NOT EXISTS contact_details (peer_uid TEXT PRIMARY KEY, nickname TEXT NOT NULL, note TEXT NOT NULL, version TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS contact_name_sync (peer_uid TEXT PRIMARY KEY, state TEXT NOT NULL, operation_id TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS local_drafts (chat_id TEXT PRIMARY KEY, text TEXT NOT NULL);
+    ${fieldDraftTable};
+    ${leftNameTable};
     CREATE TABLE IF NOT EXISTS reply_drafts (chat_id TEXT PRIMARY KEY, selection_id TEXT NOT NULL, message_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS message_bookmarks (chat_id TEXT NOT NULL, message_id TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(chat_id, message_id));
+    CREATE TABLE IF NOT EXISTS hidden_posts (channel_id TEXT NOT NULL, post_id TEXT NOT NULL, hidden_at REAL NOT NULL, PRIMARY KEY(channel_id,post_id));
     CREATE TABLE IF NOT EXISTS event_reminders (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, title TEXT NOT NULL, event_start REAL NOT NULL, fire_at REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS hidden_chats (chat_id TEXT PRIMARY KEY, hidden_at REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS cleared_chats (chat_id TEXT PRIMARY KEY, cutoff REAL NOT NULL);
-    CREATE TABLE IF NOT EXISTS chat_flags (chat_id TEXT PRIMARY KEY, muted INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, category TEXT);
+    CREATE TABLE IF NOT EXISTS chat_flags (chat_id TEXT PRIMARY KEY, muted INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, category TEXT, silent INTEGER NOT NULL DEFAULT 0, muted_until INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS stickers (id TEXT PRIMARY KEY, kind TEXT NOT NULL, data BLOB NOT NULL, created_at REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS contact_flags (peer_uid TEXT PRIMARY KEY, favorite INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS hidden_messages (chat_id TEXT NOT NULL, message_id TEXT NOT NULL, hidden_at REAL NOT NULL, PRIMARY KEY(chat_id, message_id));
     CREATE TABLE IF NOT EXISTS peer_photos (uid TEXT NOT NULL, raw TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(uid, raw));
     CREATE TABLE IF NOT EXISTS pending_directs (chat_id TEXT PRIMARY KEY, peer_uid TEXT UNIQUE NOT NULL,
       display_name TEXT NOT NULL, created_at REAL NOT NULL);
+    ${sentTimesTable}
     CREATE TABLE IF NOT EXISTS intents (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
       chat_id TEXT NOT NULL, wire TEXT, digest TEXT NOT NULL, created_at REAL NOT NULL,
       state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '');
@@ -186,6 +200,12 @@ db.transaction(() => {
   if (version < 54) db.exec("INSERT OR IGNORE INTO story_reply_texts(draft_id,text,revision) SELECT id,'',id FROM story_reply_drafts WHERE payload IS NOT NULL")
   const draftColumns = new Set((db.pragma('table_info(channel_comment_drafts)') as { name: string }[]).map(column => column.name))
   if (!(db.pragma('table_info(chat_flags)') as { name: string }[]).some(column => column.name === 'category')) db.exec('ALTER TABLE chat_flags ADD COLUMN category TEXT')
+  // Review 11-30 18:0x ③: a chat's own sound off, kept with its other flags (chat-flag-table.ts).
+  if (!(db.pragma('table_info(chat_flags)') as { name: string }[]).some(column => column.name === 'silent')) db.exec('ALTER TABLE chat_flags ADD COLUMN silent INTEGER NOT NULL DEFAULT 0')
+  // #668: when a mute for a while ends (chat-flag-table.ts).
+  if (!(db.pragma('table_info(chat_flags)') as { name: string }[]).some(column => column.name === 'muted_until')) db.exec('ALTER TABLE chat_flags ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0')
+  // #742: whether a new note's words were kept by the box that opens with them (space-note-drafts.ts).
+  if (!(db.pragma('table_info(space_note_drafts)') as { name: string }[]).some(column => column.name === 'kept')) db.exec('ALTER TABLE space_note_drafts ADD COLUMN kept INTEGER NOT NULL DEFAULT 0')
   // #259: a room's own chat theme beside its background (null = the app's).
   if (!(db.pragma('table_info(chat_backgrounds)') as { name: string }[]).some(column => column.name === 'theme')) db.exec('ALTER TABLE chat_backgrounds ADD COLUMN theme TEXT')
   // B327: whether a boundary kept here deletes the chat (the row goes) or clears its history, and whether it has been put
@@ -202,10 +222,9 @@ db.transaction(() => {
   if (!localDraftColumns.has('edited_at')) db.exec('ALTER TABLE local_drafts ADD COLUMN edited_at REAL')
   for (const name of ['parent_id', 'parent_revision']) if (!draftColumns.has(name)) db.exec(`ALTER TABLE channel_comment_drafts ADD COLUMN ${name} TEXT`)
   const columns = new Set((db.pragma('table_info(intents)') as { name: string }[]).map(column => column.name))
-  for (const [name, type] of [['upload', 'TEXT'], ['source', 'BLOB'], ['source_digest', 'TEXT'], ['upload_request_digest', 'TEXT'], ['forward_operation_id', 'TEXT']]) if (!columns.has(name!)) db.exec(`ALTER TABLE intents ADD COLUMN ${name} ${type}`)
-  const owner = db.prepare('SELECT scope FROM owner LIMIT 1').get() as { scope: string } | undefined
-  if (owner?.scope !== scope) {
-    db.exec('DELETE FROM voice_drafts; DELETE FROM channel_post_photos; DELETE FROM story_publication_audios; DELETE FROM story_publication_commits; DELETE FROM story_photo_uploads; DELETE FROM story_video_commits; DELETE FROM story_video_uploads; DELETE FROM story_video_publications; DELETE FROM story_publications; DELETE FROM story_composer_audios; DELETE FROM story_composer_videos; DELETE FROM story_composer_photos; DELETE FROM story_composer_drafts; DELETE FROM story_reply_detachments; DELETE FROM story_reply_texts; DELETE FROM story_reply_drafts; DELETE FROM story_hidden_changes; DELETE FROM story_privacy_moves; DELETE FROM story_removals; DELETE FROM story_caption_saves; DELETE FROM story_caption_drafts; DELETE FROM space_note_removals; DELETE FROM space_note_text_saves; DELETE FROM space_note_edit_drafts; DELETE FROM space_note_creations; DELETE FROM space_note_drafts; DELETE FROM channel_creations; DELETE FROM channel_post_creations; DELETE FROM channel_post_drafts; DELETE FROM channel_comment_creations; DELETE FROM channel_comment_drafts; DELETE FROM channel_discussion_joins; DELETE FROM channel_join_decisions; DELETE FROM channel_access_changes; DELETE FROM channel_photo_uploads; DELETE FROM group_photo_uploads; DELETE FROM contact_personal_photos; DELETE FROM profile_photo_history; DELETE FROM profile_photo_upload; DELETE FROM chat_background_photos; DELETE FROM chat_backgrounds; DELETE FROM forward_receipts; DELETE FROM contact_details; DELETE FROM contact_name_sync; DELETE FROM reply_drafts; DELETE FROM message_bookmarks; DELETE FROM event_reminders; DELETE FROM pending_directs; DELETE FROM notification_receipts; DELETE FROM upload_parts; DELETE FROM intents; DELETE FROM local_drafts; DELETE FROM read_receipts; DELETE FROM hidden_chats; DELETE FROM cleared_chats; DELETE FROM hidden_messages; DELETE FROM peer_photos; DELETE FROM chat_flags; DELETE FROM contact_flags; DELETE FROM stickers; DELETE FROM message_actions; DELETE FROM inquiry_sends; DELETE FROM channel_operations; DELETE FROM history_clears; DELETE FROM owner;')
+  for (const [name, type] of [['upload', 'TEXT'], ['source', 'BLOB'], ['source_digest', 'TEXT'], ['upload_request_digest', 'TEXT'], ['forward_operation_id', 'TEXT'], ['queued', 'TEXT']]) if (!columns.has(name!)) db.exec(`ALTER TABLE intents ADD COLUMN ${name} ${type}`)
+  if (!keepsStore(db, scope, earlier)) {
+    db.exec('DELETE FROM field_drafts; DELETE FROM left_names; DELETE FROM voice_drafts; DELETE FROM channel_post_photos; DELETE FROM story_publication_audios; DELETE FROM story_publication_commits; DELETE FROM story_photo_uploads; DELETE FROM story_video_commits; DELETE FROM story_video_uploads; DELETE FROM story_video_publications; DELETE FROM story_publications; DELETE FROM story_composer_audios; DELETE FROM story_composer_videos; DELETE FROM story_composer_photos; DELETE FROM story_composer_drafts; DELETE FROM story_reply_detachments; DELETE FROM story_reply_texts; DELETE FROM story_reply_drafts; DELETE FROM story_hidden_changes; DELETE FROM story_privacy_moves; DELETE FROM story_removals; DELETE FROM story_caption_saves; DELETE FROM story_caption_drafts; DELETE FROM space_note_removals; DELETE FROM space_note_text_saves; DELETE FROM space_note_edit_drafts; DELETE FROM space_note_creations; DELETE FROM space_note_drafts; DELETE FROM channel_creations; DELETE FROM channel_post_creations; DELETE FROM channel_post_drafts; DELETE FROM channel_comment_creations; DELETE FROM channel_comment_drafts; DELETE FROM channel_discussion_joins; DELETE FROM channel_join_decisions; DELETE FROM channel_access_changes; DELETE FROM channel_photo_uploads; DELETE FROM group_photo_uploads; DELETE FROM contact_personal_photos; DELETE FROM profile_photo_history; DELETE FROM profile_photo_upload; DELETE FROM chat_background_photos; DELETE FROM chat_backgrounds; DELETE FROM forward_receipts; DELETE FROM contact_details; DELETE FROM contact_name_sync; DELETE FROM reply_drafts; DELETE FROM message_bookmarks; DELETE FROM event_reminders; DELETE FROM hidden_posts; DELETE FROM pending_directs; DELETE FROM notification_receipts; DELETE FROM upload_parts; DELETE FROM intents; DELETE FROM local_drafts; DELETE FROM read_receipts; DELETE FROM hidden_chats; DELETE FROM cleared_chats; DELETE FROM hidden_messages; DELETE FROM peer_photos; DELETE FROM chat_flags; DELETE FROM contact_flags; DELETE FROM stickers; DELETE FROM message_actions; DELETE FROM inquiry_sends; DELETE FROM channel_operations; DELETE FROM history_clears; DELETE FROM owner;')
     db.prepare('INSERT INTO owner(scope) VALUES(?)').run(scope)
     userpics.clear()
     // B359: another account's opened media and previews do not stay for this one (media-cache-table.ts clear: «a
@@ -265,7 +284,7 @@ function execute(command: DeliveryCommand): unknown {
     case 'story-composer-video-source': case 'story-composer-video-read': case 'story-composer-video-write': return executeStoryComposerVideo(db, command)
     case 'story-composer-photo-read': case 'story-composer-photo-source': case 'story-composer-photo-write': return executeStoryComposerPhoto(db, command)
     case 'story-composer-draft-read': case 'story-composer-draft-list': case 'story-composer-draft-write': return executeStoryComposerDraft(db, command, uid)
-    case 'note-draft-read': case 'note-draft-list': case 'note-draft-write': return executeNoteDraft(db, command)
+    case 'note-draft-read': case 'note-draft-list': case 'note-draft-open': case 'note-draft-write': return executeNoteDraft(db, command)
     case 'post-draft-read': case 'post-draft-list': case 'post-draft-write': return executePostDraft(db, command)
     case 'comment-draft-parent': case 'comment-draft-read': case 'comment-draft-list': case 'comment-draft-write': return executeCommentDraft(db, command)
     case 'discussion-join-read': case 'discussion-join-prepare': case 'discussion-join-state': return executeDiscussionJoin(db, command)
@@ -279,7 +298,9 @@ function execute(command: DeliveryCommand): unknown {
     case 'chat-background': case 'chat-background-save': case 'chat-background-photo': case 'background-storage-list': case 'background-storage-remove': return executeChatBackground(db, command)
     case 'forward-batch-known': case 'enqueue-forward-batch': return executeForwardBatch(db, uid, command)
     case 'forward-texts-known': case 'enqueue-forward-texts': return executeForwardTexts(db, uid, command)
+    case 'enqueue-notice-reply': return executeNoticeReply(db, uid, command)
     case 'forward-known': case 'enqueue-forward': case 'enqueue-forward-media': return executeForward(db, uid, command)
+    case 'share-text-known': case 'enqueue-share-text': return executeShareText(db, uid, command)
     case 'contact-photo-list': case 'contact-photo-source': case 'contact-photo-save': case 'contact-photo-remove': return executeContactPhoto(db, command)
     case 'contact-labels': case 'contact-details': case 'contact-details-save': case 'contact-name-pending': case 'contact-name-server': case 'contact-name-uploaded': case 'contact-name-refused': return executeContactDetails(db, command)
     case 'reply-draft': case 'reply-select': case 'reply-clear': return executeReplyDraft(db, command)
@@ -293,6 +314,9 @@ function execute(command: DeliveryCommand): unknown {
     case 'enqueue-sticker-reference': return executeStickerReference(db, uid, command)
     case 'userpic-read': case 'userpic-write': case 'userpic-owners': case 'userpic-owner': case 'userpic-usage': case 'userpic-clear': return userpics.execute(command)
     case 'media-cache-read': case 'media-cache-has': case 'media-cache-write': case 'media-cache-usage': case 'media-cache-clear': case 'media-cache-delete': return mediaFiles.execute(command)
+    case 'hidden-posts-read': case 'hidden-posts-save': return executeHiddenPost(db, command)
+    case 'field-draft-read': case 'field-draft-save': return executeFieldDraft(db, command)
+    case 'left-names-read': case 'left-name-save': return executeLeftName(db, command)
     case 'event-reminders': case 'event-reminder-add': case 'event-reminder-remove': return executeEventReminder(db, command)
     case 'text-known': {
       const wire = command.wire
@@ -316,9 +340,9 @@ function execute(command: DeliveryCommand): unknown {
     case 'ready': return null
     case 'list': {
       const rows = (command.chatId
-        ? db.prepare('SELECT sequence,id,chat_id,wire,created_at,state,reason,upload,forward_operation_id,upload_request_digest FROM intents WHERE wire IS NOT NULL AND chat_id=? ORDER BY sequence').all(identifier(command.chatId))
-        : db.prepare('SELECT sequence,id,chat_id,wire,created_at,state,reason,upload,forward_operation_id,upload_request_digest FROM intents WHERE wire IS NOT NULL ORDER BY sequence').all()) as
-        { sequence: number; id: string; chat_id: string; wire: string; created_at: number; state: StoredIntent['state']; reason: string; upload: string | null; forward_operation_id: string | null; upload_request_digest: string | null }[]
+        ? db.prepare('SELECT sequence,id,chat_id,wire,created_at,state,reason,upload,forward_operation_id,upload_request_digest,queued FROM intents WHERE wire IS NOT NULL AND chat_id=? ORDER BY sequence').all(identifier(command.chatId))
+        : db.prepare('SELECT sequence,id,chat_id,wire,created_at,state,reason,upload,forward_operation_id,upload_request_digest,queued FROM intents WHERE wire IS NOT NULL ORDER BY sequence').all()) as
+        { sequence: number; id: string; chat_id: string; wire: string; created_at: number; state: StoredIntent['state']; reason: string; upload: string | null; forward_operation_id: string | null; upload_request_digest: string | null; queued: string | null }[]
       return rows.map(row => {
         const wire = JSON.parse(row.wire) as StoredIntent['wire']
         if (wire.senderId !== uid || wire.chatId !== row.chat_id || wire.id !== row.id) throw new Error('Intent identity mismatch')
@@ -326,7 +350,8 @@ function execute(command: DeliveryCommand): unknown {
         const parts = upload ? listUploadParts(db, row.id) : undefined
         return { sequence: row.sequence, id: row.id, chatId: row.chat_id, wire, upload, parts, voicePreview:voiceQueueMetadata(wire,parts,row.upload_request_digest,!!row.forward_operation_id),
           text: parts && parts.length > 1 ? `사진 ${parts.length}장` : upload ? upload.name : wire.text,
-          createdAt: row.created_at, state: row.state, reason: row.reason, forwarded: Boolean(row.forward_operation_id), forwardOperationId: row.forward_operation_id ?? undefined }
+          createdAt: row.created_at, state: row.state, reason: row.reason, forwarded: forwardHeaderShown(wire, row.forward_operation_id), forwardOperationId: row.forward_operation_id ?? undefined,
+          ...(row.queued ? { queued: JSON.parse(row.queued) as NonNullable<StoredIntent['queued']> } : {}) }
       }) satisfies StoredIntent[]
     }
     case 'draft': return (db.prepare('SELECT text FROM local_drafts WHERE chat_id=?').get(identifier(command.chatId)) as { text: string } | undefined)?.text ?? ''
@@ -370,27 +395,40 @@ function execute(command: DeliveryCommand): unknown {
           return
         }
         requireReply(db, wire.chatId, command.reply, wire.replyToId)
-        const count = db.prepare('SELECT COUNT(*) AS count FROM intents WHERE wire IS NOT NULL').get() as { count: number }
-        if (count.count >= maxQueuedMessages) throw Object.assign(new Error('Outbox full'), { deliveryCode: 'capacity' })
+        if (writtenQueued(db) >= maxQueuedMessages) throw Object.assign(new Error('Outbox full'), { deliveryCode: 'capacity' })
         db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state) VALUES(?,?,?,?,?,'queued')")
           .run(wire.id, wire.chatId, JSON.stringify(wire), digest, storageNow())
         db.prepare('DELETE FROM local_drafts WHERE chat_id=? AND text=?').run(wire.chatId, command.expectedDraft)
         db.prepare('DELETE FROM reply_drafts WHERE chat_id=?').run(wire.chatId)
       })(); return null
     }
-    case 'claim': return db.prepare("UPDATE intents SET state='uncertain',reason='ack-pending' WHERE id=? AND state='queued' AND wire IS NOT NULL").run(command.id).changes === 1
+    case 'claim': return db.transaction(() => {
+      if (db.prepare("UPDATE intents SET state='uncertain',reason='ack-pending' WHERE id=? AND state='queued' AND wire IS NOT NULL").run(command.id).changes !== 1) return false
+      markSent(db, command.id, Date.now()); return true
+    })()
+    case 'sent-times': return sentTimes(db, Date.now())
     case 'release-unemitted':
       // Only the live drain can prove it never emitted this claimed intent.
       // Restart recovery must leave uncertain records for canonical lookup.
       db.prepare("UPDATE intents SET state='queued',reason='' WHERE id=? AND state='uncertain' AND reason='ack-pending' AND wire IS NOT NULL")
-        .run(identifier(command.id)); return null
+        .run(identifier(command.id)); forgetSent(db, command.id); return null
     case 'state':
       db.prepare('UPDATE intents SET state=?,reason=? WHERE id=? AND wire IS NOT NULL').run(command.state, command.reason, command.id); return null
     case 'finish':
       db.transaction(() => {
         db.prepare('DELETE FROM upload_parts WHERE intent_id=?').run(command.id)
-        db.prepare('UPDATE intents SET state=?,wire=NULL,upload=NULL,source=NULL,reason=? WHERE id=?').run(command.discarded ? 'discarded' : 'done', '', command.id)
+        db.prepare("UPDATE intents SET state=?,wire=NULL,upload=NULL,source=NULL,reason=? WHERE id=? AND state<>'revoking'").run(command.discarded ? 'discarded' : 'done', '', command.id)
       })(); return null
+    // #551: a cancelled send that went out leaves the list at once and stays as 'revoking' until the server has the revoke;
+    // a late answer of its send (finish above, state, release-unemitted — all on rows with a wire) never touches it.
+    case 'revoke':
+      db.transaction(() => {
+        db.prepare('DELETE FROM upload_parts WHERE intent_id=?').run(command.id)
+        db.prepare("UPDATE intents SET state='revoking',wire=NULL,upload=NULL,source=NULL,reason='' WHERE id=? AND wire IS NOT NULL").run(command.id)
+      })(); return null
+    case 'cancel': return cancelIntent(db, identifier(command.id), command.unemitted === true)
+    case 'revoke-list': return (db.prepare("SELECT id,chat_id FROM intents WHERE state='revoking' ORDER BY sequence").all() as { id: string; chat_id: string }[]).map(row => ({ id: row.id, chatId: row.chat_id }))
+    case 'revoke-done': db.prepare("UPDATE intents SET state='discarded' WHERE id=? AND state='revoking'").run(command.id); return null
     case 'prune': {
       const allowed = new Set(command.allowed)
       db.transaction(() => {
@@ -403,10 +441,11 @@ function execute(command: DeliveryCommand): unknown {
           db.prepare('DELETE FROM reply_drafts WHERE chat_id=?').run(chat_id)
           db.prepare('UPDATE voice_drafts SET payload=NULL,source=NULL,revision=? WHERE chat_id=?').run(randomUUID(),chat_id)
         }
+        pruneEditDrafts(db, allowed)
       })(); return null
     }
     case 'close':
-      if (command.purge) db.transaction(() => { db.exec('DELETE FROM voice_drafts; DELETE FROM channel_post_photos; DELETE FROM story_publication_audios; DELETE FROM story_publication_commits; DELETE FROM story_photo_uploads; DELETE FROM story_video_commits; DELETE FROM story_video_uploads; DELETE FROM story_video_publications; DELETE FROM story_publications; DELETE FROM story_composer_audios; DELETE FROM story_composer_videos; DELETE FROM story_composer_photos; DELETE FROM story_composer_drafts; DELETE FROM story_reply_detachments; DELETE FROM story_reply_texts; DELETE FROM story_reply_drafts; DELETE FROM story_hidden_changes; DELETE FROM story_privacy_moves; DELETE FROM story_removals; DELETE FROM story_caption_saves; DELETE FROM story_caption_drafts; DELETE FROM space_note_removals; DELETE FROM space_note_text_saves; DELETE FROM space_note_edit_drafts; DELETE FROM space_note_creations; DELETE FROM space_note_drafts; DELETE FROM channel_creations; DELETE FROM channel_post_creations; DELETE FROM channel_post_drafts; DELETE FROM channel_comment_creations; DELETE FROM channel_comment_drafts; DELETE FROM channel_discussion_joins; DELETE FROM channel_join_decisions; DELETE FROM channel_access_changes; DELETE FROM channel_photo_uploads; DELETE FROM group_photo_uploads; DELETE FROM contact_personal_photos; DELETE FROM profile_photo_history; DELETE FROM profile_photo_upload; DELETE FROM chat_background_photos; DELETE FROM chat_backgrounds; DELETE FROM forward_receipts; DELETE FROM contact_details; DELETE FROM contact_name_sync; DELETE FROM reply_drafts; DELETE FROM message_bookmarks; DELETE FROM event_reminders; DELETE FROM pending_directs; DELETE FROM notification_receipts; DELETE FROM upload_parts; DELETE FROM intents; DELETE FROM local_drafts; DELETE FROM read_receipts; DELETE FROM hidden_chats; DELETE FROM cleared_chats; DELETE FROM hidden_messages; DELETE FROM peer_photos; DELETE FROM chat_flags; DELETE FROM contact_flags; DELETE FROM stickers; DELETE FROM message_actions; DELETE FROM inquiry_sends; DELETE FROM channel_operations; DELETE FROM history_clears; DELETE FROM owner;') })()
+      if (command.purge) db.transaction(() => { db.exec('DELETE FROM field_drafts; DELETE FROM left_names; DELETE FROM voice_drafts; DELETE FROM channel_post_photos; DELETE FROM story_publication_audios; DELETE FROM story_publication_commits; DELETE FROM story_photo_uploads; DELETE FROM story_video_commits; DELETE FROM story_video_uploads; DELETE FROM story_video_publications; DELETE FROM story_publications; DELETE FROM story_composer_audios; DELETE FROM story_composer_videos; DELETE FROM story_composer_photos; DELETE FROM story_composer_drafts; DELETE FROM story_reply_detachments; DELETE FROM story_reply_texts; DELETE FROM story_reply_drafts; DELETE FROM story_hidden_changes; DELETE FROM story_privacy_moves; DELETE FROM story_removals; DELETE FROM story_caption_saves; DELETE FROM story_caption_drafts; DELETE FROM space_note_removals; DELETE FROM space_note_text_saves; DELETE FROM space_note_edit_drafts; DELETE FROM space_note_creations; DELETE FROM space_note_drafts; DELETE FROM channel_creations; DELETE FROM channel_post_creations; DELETE FROM channel_post_drafts; DELETE FROM channel_comment_creations; DELETE FROM channel_comment_drafts; DELETE FROM channel_discussion_joins; DELETE FROM channel_join_decisions; DELETE FROM channel_access_changes; DELETE FROM channel_photo_uploads; DELETE FROM group_photo_uploads; DELETE FROM contact_personal_photos; DELETE FROM profile_photo_history; DELETE FROM profile_photo_upload; DELETE FROM chat_background_photos; DELETE FROM chat_backgrounds; DELETE FROM forward_receipts; DELETE FROM contact_details; DELETE FROM contact_name_sync; DELETE FROM reply_drafts; DELETE FROM message_bookmarks; DELETE FROM event_reminders; DELETE FROM hidden_posts; DELETE FROM pending_directs; DELETE FROM notification_receipts; DELETE FROM upload_parts; DELETE FROM intents; DELETE FROM local_drafts; DELETE FROM read_receipts; DELETE FROM hidden_chats; DELETE FROM cleared_chats; DELETE FROM hidden_messages; DELETE FROM peer_photos; DELETE FROM chat_flags; DELETE FROM contact_flags; DELETE FROM stickers; DELETE FROM message_actions; DELETE FROM inquiry_sends; DELETE FROM channel_operations; DELETE FROM history_clears; DELETE FROM owner;') })()
       if (command.purge) { userpics.clear(); mediaFiles.clear() }
       userpics.close(); mediaFiles.close()
       db.pragma('wal_checkpoint(TRUNCATE)'); db.close(); return null
@@ -421,7 +460,7 @@ parentPort!.on('message', (request: { id: number; command: DeliveryCommand; cloc
   }
   catch (error) {
     const code = error && typeof error === 'object' && 'deliveryCode' in error ? error.deliveryCode : 'storage'
-    parentPort!.postMessage({ id: request.id, ok: false, code: code === 'capacity' || code === 'conflict' ? code : 'storage' })
+    parentPort!.postMessage({ id: request.id, ok: false, code: code === 'capacity' || code === 'conflict' ? code : commandMetDamage(error, db) ? 'damaged' : 'storage' })
   }
   finally {
     if (request.command.kind === 'channel-photo-upload-create') request.command.bytes.fill(0)

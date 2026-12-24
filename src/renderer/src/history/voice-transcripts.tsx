@@ -19,6 +19,9 @@ async function transcribe(accountUid: string, chatId: string, message: ChatMessa
   const key = transcriptKey(accountUid, chatId, message.id)
   if (loading.has(key)) return
   loading.add(key); expanded.add(key); changed()
+  // P2 gaps-79 V2 (iOS MorseVoiceTranscriptService.swift:334-336): writing out again that fails keeps the transcript there is.
+  const kept = transcripts.get(key)?.status === 'ok' ? transcripts.get(key)! : null
+  const failed = (status: Known['status']): void => { transcripts.set(key, kept ?? { status, text: '' }) }
   const id = crypto.randomUUID()
   try {
     const ready = await window.morse.openMedia(accountUid, chatId, { requestId: id, messageId: message.id, version: message.version, index: 0 })
@@ -26,8 +29,8 @@ async function transcribe(accountUid: string, chatId: string, message: ChatMessa
     const bytes = new Uint8Array(await (await fetch(ready.url)).arrayBuffer())
     const result = await window.morse.transcribeVoice(accountUid, bytes, chatId, message.id, language)
     bytes.fill(0)
-    transcripts.set(key, result.status === 'ok' ? { status: 'ok', text: result.text } : { status: result.status, text: '' })
-  } catch { transcripts.set(key, { status: 'failed', text: '' }) }
+    if (result.status === 'ok') transcripts.set(key, { status: 'ok', text: result.text }); else failed(result.status)
+  } catch { failed('failed') }
   finally { void window.morse.closeMedia(accountUid, id).catch(() => {}); loading.delete(key); changed() }
 }
 

@@ -57,7 +57,8 @@ test('RT-3 the room\'s screen, bubbles and motion take the room\'s theme, else t
   const css = readFileSync('src/renderer/src/styles/chat-themes.css', 'utf8')
   assert.doesNotMatch(css, /:root\[data-chat-picture\]/)
   // Review 12-07 12:3x: the compose bar's and the down button's theme glass are gone (b0107-theme-bars-light).
-  assert.equal(css.match(/\.history-widget\[data-chat-picture\]/g)?.length, 15)
+  // #493 (12-22) adds three: one's own round bubble stays clear, and the reply beside a round video takes the chip (×2).
+  assert.equal(css.match(/\.history-widget\[data-chat-picture\]/g)?.length, 18)
   // A «클래식» room under a picture app theme shows no picture; the box's preview shows the room's theme (added with the fix).
   assert.match(css, /\.history-widget:not\(\[data-chat-picture\]\) \{ --chat-image: none \}/)
   assert.match(readFileSync('src/renderer/src/boxes/chat-background-box.tsx', 'utf8'), /<div className=\{`background-preview\$\{photo \? ' movable' : ''\}`\} style=\{previewLook\}/ /* 12-07 17:0x b0107-background-box: the photo is dragged in it */)

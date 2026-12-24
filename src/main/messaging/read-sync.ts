@@ -25,6 +25,9 @@ export class ReadSync {
   private states = new Map<string, ReadSyncState>()
   private held = new Set<string>()
   private inFlight: string | null = null
+  // Whether the store still answers (outbox.ts storageUsable), and how many times in a row the reads stopped on it.
+  usable: () => boolean = () => false
+  private storeFailures = 0
 
   constructor(private readonly uid: string, private readonly auth: AccountAuthorization,
     private readonly storage: ReadReceiptStore, private readonly context: () => Context,
@@ -61,9 +64,19 @@ export class ReadSync {
     this.writes.add(operation)
     try { return await operation }
     catch (error) {
-      if (!this.closed) { this.failed = true; this.pause(); this.changed() }
+      // #587 (as OutboxPump.store): one failed command leaves the reads running (kick looks again); only a store that has given up stops them.
+      if (!this.closed && !this.usable()) { this.failed = true; this.pause(); this.changed() }
       throw error
     } finally { this.writes.delete(operation) }
+  }
+  // Backlog #56: a read the person pressed in a notification (tdesktop notificationReplied → sendAction readTillEnd,
+  // apiwrap.cpp:3838-3852) — decided by the press, so the window need not be the one reading.
+  async observePressed(chatId: string, target: MessagePosition): Promise<boolean> {
+    if (!this.active(this.generation.signal) || !this.eligible(chatId, target)) return false
+    await this.store({ kind: 'read-enqueue', chatId, target, recount: (this.context().dialogs.get(chatId)?.summary.unreadCount ?? 0) > 0 })
+    if (this.closed) return false
+    this.kick()
+    return true
   }
   async observe(chatId: string, target: MessagePosition): Promise<boolean> {
     if (!this.active(this.generation.signal, true) || !this.eligible(chatId, target)) return false
@@ -103,7 +116,12 @@ export class ReadSync {
     clearTimeout(this.wake)
     const task = this.drain(this.generation.signal)
     this.task = task
-    void task.catch(() => { /* store() exposes persistent storage failures */ }).finally(() => {
+    void task.then(() => { this.storeFailures = 0 }, () => {
+      // store() exposes a store that is gone; after any other failure the reads look again a little later.
+      if (this.closed || this.failed || this.task !== task) return
+      this.syncNeeded = true; clearTimeout(this.wake)
+      this.wake = setTimeout(() => this.kick(), Math.min(60000, 1000 * 2 ** this.storeFailures++))
+    }).finally(() => {
       if (this.task !== task) return
       this.task = null
       if (this.rerun) { this.rerun = false; this.kick() }

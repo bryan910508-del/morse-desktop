@@ -29,7 +29,7 @@ test('a picture pasted from a page is staged and shown like a picked one', async
   assert.equal(wire.imageCaption, '사진 설명')
 })
 
-test('several pictures paste as one album, and anything else is refused', () => {
+test('several pictures paste as one album, and anything else goes as a file', () => {
   const staging = new AttachmentStaging()
   const album = staging.receive('chat1', [{ name: 'a.png', bytes: png(1) }, { name: 'b.png', bytes: png(2) }], allowed)
   assert.equal(album.items.length, 2)
@@ -39,7 +39,10 @@ test('several pictures paste as one album, and anything else is refused', () => 
   assert.equal(video.kind, 'video')
   staging.clear()
   assert.throws(() => staging.receive('chat1', [{ name: 'a.png', bytes: png(1) }, { name: 'clip.mp4', bytes: mp4() }], allowed), /사진만/)
-  assert.throws(() => staging.receive('chat1', [{ name: 'note.txt', bytes: new Uint8Array([104, 105, 33, 10, 104, 105, 33, 10, 104, 105, 33, 10, 104, 105, 33, 10, 104, 105, 33, 10]) }], allowed), /형식/)
+  // #478 (가): what is not a picture or a video goes as a file, quietly, as tdesktop's — no longer refused (b478-heic-as-file).
+  const file = staging.receive('chat1', [{ name: 'note.txt', bytes: new Uint8Array([104, 105, 33, 10, 104, 105, 33, 10, 104, 105, 33, 10, 104, 105, 33, 10, 104, 105, 33, 10]) }], allowed)
+  assert.deepEqual([file.kind, file.items[0]!.kind, file.items[0]!.name], ['file', 'file', 'note.txt'])
+  staging.clear()
   assert.throws(() => staging.receive('chat1', [{ name: 'big.png', bytes: png(3, 10 * 1024 * 1024) }], allowed), /10 MB/)
   assert.throws(() => staging.receive('chat1', [], allowed))
   assert.throws(() => staging.receive('chat1', Array.from({ length: maxAlbumPhotos + 1 }, (_, index) => ({ name: `${index}.png`, bytes: png(index) })), allowed))

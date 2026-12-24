@@ -20,9 +20,10 @@ test('the Windows check: unit tests, build, silent install, version, a started w
   assert.match(check, /if: \$\{\{ always\(\) && env\.MORSE_EXE != '' \}\}\n\s+shell: pwsh\n\s+run: \|\n\s+Get-Process -Name Morse/, 'removal runs even after a failure')
 })
 
-test('the runner starts esbuild through its API and names the bundles relative to the project', () => {
+test('the runner starts esbuild through its API and gives Node one pattern, however many tests there are', () => {
   const runner = readFileSync('scripts/run-unit-tests.cjs', 'utf8')
   assert.ok(!/spawnSync\([^)]*\.bin\/esbuild/.test(runner), 'a shell script spawnSync cannot start on Windows')
   assert.match(runner, /esbuild\.buildSync\(/)
-  assert.match(runner, /outputs\.push\(relative\(root, file\)\)/)
+  // 12-24: 843 names in one command line had passed Windows' 32,767 characters (ENAMETOOLONG): not one test ran there.
+  assert.match(runner, /spawnSync\(process\.execPath, \['--test', '\.build-cache\/unit-tests\/\*\.test\.cjs'\], \{ cwd: root/)
 })

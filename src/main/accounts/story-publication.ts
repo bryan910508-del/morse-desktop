@@ -12,6 +12,7 @@ import type { BackgroundPhotoOwner } from '../platform/background-photos'
 import type { StoryPublicationCommand } from '../storage/story-publication-table'
 import { storyPublicationPrepare, type StoryPublicationPrepare, type PendingStoryPublication, type StoryPublicationSnapshot, type StoryPublicationAction } from '../../shared/story-publication'
 import { tr } from '../../shared/i18n'
+import { foreignError } from '../platform/foreign-error'
 import { storyEnded, storyTimeLeft } from '../network/story-clock'
 export class StoryPublication {
   private closed = false
@@ -138,7 +139,8 @@ export class StoryPublication {
           await update({ kind: 'story-publication-upload-ack', id, part, session, receipt });completedBytes+=photo.bytes.byteLength
         } catch (error) {
           if (error instanceof StoryPhotoUploadBlocked) await update({ kind: 'story-publication-upload-block', id, part, reason: error.reason })
-          throw error
+          // Review 11-21 22:2x S1: offline, a timeout or a stop is said as the upload's stop, not fetch's words.
+          throw foreignError(error) ? new Error(tr('사진 업로드가 중단되었습니다. 연결을 확인한 뒤 다시 게시해 주세요.')) : error
         }
       } finally { photo.bytes.fill(0) }
     }

@@ -12,6 +12,8 @@ export const photoSizeFreshMs = 30_000
 export const photoSizeMissMs = 10 * 60_000
 // §4-5 5: a grid cell may take a copy a little under its size (TI DirectMediaImageCache:333-336).
 export const gridSlack = 1.2
+// #619 S4: so may a photo in a bubble, by less: a phone's 3:4 portrait needs 840 on a 2x screen, and x is 800.
+export const bubbleSlack = 1.1
 
 // §4-6: only these folders get copies — the server's SOURCE list, kept the same here even where Desktop reads none of a
 // folder (inquiry_media) — only these extensions; never a copy of a copy, nor the old 480 preview.
@@ -20,7 +22,9 @@ const extensions = new Set(['jpg', 'jpeg', 'png', 'webp'])
 
 // The object name of a copy, or null when the server makes none for this original.
 export function photoSizePath(path: string, size: PhotoSizeName): string | null {
-  if (!folders.some(folder => path.startsWith(folder))) return null
+  // #399: an object of the second bucket carries its bucket before its path (storage-place.ts); its copies are beside it.
+  const own = path.replace(/^gs:\/\/[^/]+\//, '')
+  if (!folders.some(folder => own.startsWith(folder))) return null
   const slash = path.lastIndexOf('/'), dot = path.lastIndexOf('.')
   if (dot <= slash + 1) return null
   const base = path.slice(0, dot), extension = path.slice(dot + 1).toLowerCase()
@@ -33,6 +37,8 @@ export interface PhotoSizeFacts {
   // The cell's long side in device pixels (CSS × devicePixelRatio, aspect-fill); 0 or less: the original.
   need: number
   grid?: boolean
+  // A photo in a chat bubble (not the channel feed, whose pictures are never a step under their place).
+  bubble?: boolean
   // The original's long side when the message says it (EXIF already applied by the sender), else null.
   longEdge: number | null
   createdAt: number | null
@@ -46,7 +52,7 @@ export function pickPhotoSize(facts: PhotoSizeFacts): PhotoSizeName | null {
   if (facts.since === null || facts.createdAt === null || facts.createdAt < facts.since) return null
   if (facts.now - facts.createdAt < photoSizeFreshMs) return null
   if (!(facts.need > 0)) return null
-  const need = facts.grid ? facts.need / gridSlack : facts.need
+  const need = facts.need / (facts.grid ? gridSlack : facts.bubble ? bubbleSlack : 1)
   for (const size of ['m', 'x'] as const) {
     if (!photoSizePath(facts.path, size)) return null
     const edge = photoSizeEdges[size]

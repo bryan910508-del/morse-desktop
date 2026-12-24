@@ -99,11 +99,11 @@ test('② a jump let go ends with nothing put in; a page read up or down is not 
   let revision = 0
   const history = new HistoryReader(dialog, reader, snapshot => published.push(snapshot), () => ++revision)
   history.start(); await settle()
-  history.letEntryGo()
+  history.letEntryGo(history.moves)
   assert.equal(history.moves, 0, 'nothing on its way: no move')
   const moves = history.moves
   const jump = history.jump({ seconds: 1_750_000_003, nanoseconds: 0, id: 'm3' }, 'unread')
-  history.letEntryGo()
+  history.letEntryGo(history.moves) // the move the jump made names it (self-review 17 F-A)
   open()
   const result = await jump
   assert.equal(history.moves, moves + 2, 'the jump and its letting go')
@@ -116,9 +116,9 @@ test('② a page read up or down is not cut by a let-go', () => {
   const reader = { watch: () => () => {}, query: async () => [] } as unknown as FirestoreReader
   const history = new HistoryReader({ summary: { id: 'c', participantUids: ['me'], readPositions: {} }, cutoff: null, participantNames: {}, accountUid: 'me' } as unknown as ReadDialog,
     reader, () => {}, () => 1)
-  const inner = history as unknown as { paging: Promise<unknown> | null; jumpTask: Promise<unknown> | null }
+  const inner = history as unknown as { paging: Promise<unknown> | null; jumpTask: { task: Promise<unknown>; move: number } | null }
   inner.paging = new Promise(() => {}); inner.jumpTask = null
-  history.letEntryGo()
+  history.letEntryGo(history.moves)
   assert.equal(history.moves, 0)
   assert.notEqual(inner.paging, null, 'the page goes on')
 })

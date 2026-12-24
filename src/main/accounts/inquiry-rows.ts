@@ -31,6 +31,7 @@ export function messageLine(fields: Record<string, WireObject>): string {
   if (type === 'file') return stringField(fields, 'fileName', 1000) || text || '📎 File'
   if (type === 'event' && stringField(fields, 'eventTitle', 1000)) return `📅 ${stringField(fields, 'eventTitle', 1000)}`
   if (type === 'poll') return stringField(fields, 'pollQuestion', 1000)
+  if (type === 'video' && boolField(fields, 'isCircleVideo')) return '📹 Video message'
   return ({ image: '📷 Photo', video: '🎬 Video', voice: '🎤 Voice message', sticker: 'Sticker', location: 'Location', event: 'Event', contact: 'Contact' } as Record<string, string>)[type] ?? ''
 }
 // What a room's line shows in place of the room document's own when its newest messages are deleted here: the newest
@@ -182,6 +183,13 @@ export class InquiryRows {
     const owner = [...this.owner.values()].filter(doc => ownerRowId(stringField(doc.fields, 'channelId', 160)) === rowId && stringField(doc.fields, 'channelOwnerId', 160) === this.uid &&
       numberField(doc.fields, 'unreadForOwner') > 0)
     return [...subscriber, ...owner].map(name).filter(Boolean)
+  }
+  // Backlog #56: «읽음으로 표시» in a room's notification — the room to its newest message, as the row's (markMorseInquiryRead
+  // with no message).
+  async readRoom(inquiryId: string, call: typeof callMorseFunction = callMorseFunction): Promise<void> {
+    if (this.closed || this.locked) return
+    this.allowed()
+    await call(this.auth, 'markMorseInquiryRead', { inquiryId, expectedUid: this.uid }, AbortSignal.timeout(65000))
   }
   async readRow(rowId: string, call: typeof callMorseFunction = callMorseFunction): Promise<number> {
     if (this.closed || this.locked) throw new Error(tr('읽음 요청과 연결 상태를 확인해 주세요.'))

@@ -15,3 +15,7 @@ const end = (expires: MessagePosition | number): number => typeof expires === 'n
 export function storyEnded(expires: MessagePosition | number, now: number = serverNow()): boolean { return end(expires) <= now }
 // How long the story has left by the server's time (ms; zero or less when it has ended) — for a timer's delay.
 export function storyTimeLeft(expires: MessagePosition | number, now: number = serverNow()): number { return end(expires) - now }
+// #619 S21: how long an opened story's media is kept — to the story's own end (never more than a timer can count). It was a minute from the
+// opening (ten for a video), so the picture went from under a longer reply; tdesktop's pause only stops the progress
+// (media_stories_controller.cpp:196-212). The reading has a time of its own.
+export function storyMediaLife(expires: MessagePosition | number, now?: number): number { return Math.min(24 * 60 * 60_000, storyTimeLeft(expires, now)) }

@@ -143,12 +143,12 @@ test('SR18 F1 the read decided stays the furthest one decided in front', async (
   r.inquiries.readView(r.thread, { seenId: null, atBottom: true })
   await r.settle()
   await r.page(501)
-  const inner = (r.inquiries as unknown as { thread: { decided?: string } }).thread
-  assert.equal(inner.decided, 'm0501')
+  const inner = (r.inquiries as unknown as { thread: { decided?: { id: string } } }).thread
+  assert.equal(inner.decided?.id, 'm0501')
   // m0499: after the read position (m0498), before the one decided — a read of its own, not covered.
   r.inquiries.readView(r.thread, { seenId: 'm0499', atBottom: false })
   await r.settle()
-  assert.equal(inner.decided, 'm0501', 'not moved back to the message further up')
+  assert.equal(inner.decided?.id, 'm0501', 'not moved back to the message further up')
 })
 
 // Self-review 18 F3: the refusal's notice goes with a move (as the network's does) and when nothing is unread any more.

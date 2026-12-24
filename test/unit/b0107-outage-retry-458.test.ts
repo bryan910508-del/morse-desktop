@@ -4,6 +4,7 @@ import { createServer, type AddressInfo } from 'node:http'
 import { mock, test } from 'node:test'
 import { connectivityState, status } from '@grpc/grpc-js'
 import { io } from 'socket.io-client'
+import { WebSocketServer } from 'ws'
 import * as restore from '../../src/main/auth/restore-retry'
 import { FirestoreReader, type ReadCredentials } from '../../src/main/network/firestore-rpc'
 import { documents, type FirestoreDocument } from '../../src/main/network/firestore-values'
@@ -55,6 +56,25 @@ async function waits(error: object, tries: number, listen: (reader: FirestoreRea
     return found
   } finally { stop.abort(); r.reader.close(); mock.timers.reset() }
 }
+// The waits when every listen becomes current and is dropped `stays` later.
+async function waitsAfterCurrent(stays: number, tries: number, listen: (reader: FirestoreReader, signal: AbortSignal) => unknown): Promise<number[]> {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const r = rig(), stop = new AbortController(), found: number[] = []
+  try {
+    listen(r.reader, stop.signal); await tick()
+    for (let i = 0; i < tries; i++) {
+      const stream = r.streams.at(-1)!, id = (stream.written.at(-1) as { addTarget?: { targetId?: number } }).addTarget!.targetId!
+      stream.emit('data', { targetChange: { targetChangeType: 'CURRENT', targetIds: [id] } })
+      stream.emit('data', { targetChange: { targetChangeType: 'NO_CHANGE', targetIds: [], readTime: at, resumeToken: Buffer.from(`t${i}`) } })
+      for (let gone = 0; gone < stays; gone += 100) { mock.timers.tick(100); await tick() }
+      const seen = r.streams.length; assert.equal(r.streams.at(-1), stream, 'it stayed'); stream.emit('error', dropped); await tick()
+      let waited = 0
+      while (r.streams.length === seen && waited < 130000) { mock.timers.tick(100); waited += 100; await tick() }
+      found.push(waited)
+    }
+    return found
+  } finally { stop.abort(); r.reader.close(); mock.timers.reset() }
+}
 const one = (reader: FirestoreReader, signal: AbortSignal) => reader.watch(target, signal, { snapshot: () => {}, state: () => {} }, 81)
 const many = (reader: FirestoreReader, signal: AbortSignal) => reader.listenTargets(signal).add(target, { snapshot: () => {}, state: () => {} }, 81)
 
@@ -64,6 +84,11 @@ for (const [name, listen] of [['a watch', one], ['a shared listen', many]] as co
   })
   test(`${name} the server itself pushed back waits longer each time, as before`, { timeout: 60000 }, async () => {
     const all = await waits(busy, 7, listen); assert.ok(all.at(-1)! >= 20000, all.join(' '))
+  })
+  test(`${name} dropped 2 s after it was current, five times, waits longer each time; one that held 5 s begins again at 1 s (rule 3, 12-23)`, { timeout: 60000 }, async () => {
+    const short = await waitsAfterCurrent(2000, 5, listen)
+    assert.ok(short[0]! <= 1100 && short[1]! > 1500 && short[1]! <= 2100 && short.slice(2).every(ms => ms > 3100 && ms <= 4100), short.join(' '))
+    const long = await waitsAfterCurrent(6000, 4, listen); assert.ok(long.every(ms => ms <= 1100), long.join(' '))
   })
   test(`${name} waiting goes at once when its channel connects`, async () => {
     const r = rig(), stop = new AbortController()
@@ -151,4 +176,36 @@ test('a saved account that could not get out is restored again within 4 s; one t
   const delay = (restore as { restoreDelay?: (attempt: number, unreached: boolean) => number }).restoreDelay ?? restore.restoreRetryDelay
   for (const attempt of [0, 1, 2, 3, 9]) assert.ok(delay(attempt, true) <= 4000, String(delay(attempt, true)))
   assert.deepEqual([0, 1, 2, 3, 9].map(attempt => delay(attempt, false)), [5000, 15000, 45000, 120000, 120000])
+})
+
+// A server of Socket.IO's own words, that takes the registration and closes the line `stays` later; `gap`: from each close to the next connection.
+async function gapsAfterRegistering(stays: number, tries: number): Promise<number[]> {
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1' }), gaps: number[] = []
+  await once(server, 'listening')
+  let closed = 0
+  server.on('connection', line => {
+    if (closed) gaps.push(Date.now() - closed)
+    line.send('0{"sid":"s","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}')
+    line.on('message', data => {
+      const said = String(data)
+      if (said.startsWith('40')) line.send('40{"sid":"n"}')
+      else if (said.startsWith('42["register"')) {
+        line.send('42["registered",{"ok":true,"uid":"u1","clientProtocolVersion":2,"capabilities":["durable-message-ack","session-bound-registration"]}]')
+        setTimeout(() => { closed = Date.now(); line.terminate() }, stays)
+      }
+    })
+  })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const open = ((_url: string, options: object) => io(url, { ...options, randomizationFactor: 0, forceNew: true })) as unknown as ConstructorParameters<typeof SocketMessageTransport>[2]
+  const transport = new SocketMessageTransport('test', { state: () => {}, message: () => {}, needsReconciliation: () => {} }, open)
+  transport.connect({ uid: 'u1', sessionId: 's1', idToken: async () => 'a.b.c' })
+  try { for (let i = 0; i < 2500 && gaps.length < tries; i++) await new Promise(resolve => setTimeout(resolve, 10)) }
+  finally { transport.stop(); for (const line of server.clients) line.terminate(); server.close() }
+  return gaps
+}
+test('the socket dropped soon after it registered rests longer each time; one that held 5 s begins again at 1 s (rule 3, 12-23)', { timeout: 40000 }, async () => {
+  // One after the other: a socket that registers sends every other one that waits at once (reachability.returned).
+  const short = await gapsAfterRegistering(200, 3), long = await gapsAfterRegistering(5200, 2)
+  assert.ok(short.length === 3 && short[0]! < 1500 && short[1]! >= 1900 && short[1]! < 2600 && short[2]! >= 3100 && short[2]! < 4600, short.join(' '))
+  assert.ok(long.length === 2 && long.every(ms => ms < 1500), long.join(' '))
 })

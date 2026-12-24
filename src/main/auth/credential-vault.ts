@@ -1,11 +1,12 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
+import { createHash } from 'node:crypto'
 import { safeStorage } from 'electron'
 import { mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { identifier, object } from '../../shared/validation'
-import { AuthenticationFailure, type SavedCredential } from './contracts'
-import { rotationRecord, type Rotation } from './backup-code-rotation'
+import { AuthenticationFailure, maxEarlierScopes, type SavedCredential } from './contracts'
+import { rotationRecord, type RefusedMark, type Rotation } from './backup-code-rotation'
 import type { EndingSession } from './session-enders'
 
 function decodeCredential(value: unknown): SavedCredential {
@@ -16,10 +17,35 @@ function decodeCredential(value: unknown): SavedCredential {
       typeof profile.userId !== 'string' || typeof profile.displayName !== 'string' || profile.displayName.length > 512 || profile.userId.length > 160) {
     throw new AuthenticationFailure('storage')
   }
+  const earlierScopes = (Array.isArray(record.earlierScopes) ? record.earlierScopes : []).filter((scope): scope is string => typeof scope === 'string' && /^[^:]{1,200}:\d{1,16}$/.test(scope)).slice(0, maxEarlierScopes)
   return { version: 1, profile: { uid: identifier(profile.uid), userId: profile.userId, displayName: profile.displayName },
     sessionId: identifier(record.sessionId), refreshToken: record.refreshToken, authTime: Number(record.authTime),
     // How this device signed in, sent with every session start (contracts.ts SavedCredential.provider) — all three kinds.
-    ...(record.provider === 'apple.com' || record.provider === 'google.com' || record.provider === 'qr' ? { provider: record.provider } : {}) }
+    ...(record.provider === 'apple.com' || record.provider === 'google.com' || record.provider === 'qr' ? { provider: record.provider } : {}),
+    ...(earlierScopes.length ? { earlierScopes } : {}) }
+}
+// #579: a recovery code shown in its box and not yet said to be written down (BackupCodeBox): `previous` and `expired` as the
+// change's own answer (model.ts BackupCodeChange), `userId` for an account just made, which may not be on this device yet.
+export interface ShownCode { uid: string; code: string; userId?: string; previous?: string; expired?: boolean }
+function shownList(value: unknown): ShownCode[] {
+  const code = (item: unknown): item is string => typeof item === 'string' && /^[A-Z0-9-]{1,64}$/.test(item)
+  return (Array.isArray(value) ? value : []).flatMap((raw): ShownCode[] => {
+    if (!raw || typeof raw !== 'object') return []
+    const item = raw as Record<string, unknown>
+    if (typeof item.uid !== 'string' || !uidPattern.test(item.uid) || !code(item.code)) return []
+    return [{ uid: item.uid, code: item.code, ...(typeof item.userId === 'string' && item.userId.length <= 160 ? { userId: item.userId } : {}),
+      ...(code(item.previous) ? { previous: item.previous } : {}), ...(item.expired === true ? { expired: true } : {}) }]
+  }).slice(-16)
+}
+// Contract 697: the mark of a kept code the server refused, and which code it was by its digest.
+const codeDigest = (code: string): string => createHash('sha256').update(code).digest('hex')
+function refusedList(value: unknown): (RefusedMark & { code: string })[] {
+  return (Array.isArray(value) ? value : []).flatMap((raw): (RefusedMark & { code: string })[] => {
+    if (!raw || typeof raw !== 'object') return []
+    const { code, answer, at } = raw as Record<string, unknown>
+    if (typeof code !== 'string' || !/^[a-f0-9]{64}$/.test(code) || (answer !== 'wrong-code' && answer !== 'not-configured') || !Number.isSafeInteger(at) || Number(at) <= 0) return []
+    return [{ code, answer, at: Number(at) }]
+  }).slice(0, 1)
 }
 // The stored list of sessions to end: well-formed entries only, at most 64 (the oldest go first).
 export function endingList(value: unknown): EndingSession[] {
@@ -50,11 +76,13 @@ export class CredentialVault {
   private readonly codes: string
   private readonly rotations: string
   private readonly ending: string
+  private readonly shown: string
   constructor(private readonly directory: string) {
     this.legacy = join(directory, 'desktop-credential.bin'); this.accounts = join(directory, 'accounts'); this.indexFile = join(directory, 'accounts.json')
     this.codes = join(directory, 'backup-codes')
     this.rotations = join(directory, 'backup-code-rotations')
     this.ending = join(directory, 'ending-sessions.bin')
+    this.shown = join(directory, 'shown-codes.bin')
   }
 
   private async requireEncryption(): Promise<void> {
@@ -93,14 +121,19 @@ export class CredentialVault {
       throw new AuthenticationFailure('storage')
     }
     try {
-      await this.requireEncryption()
-      if (encrypted.byteLength > 131072) throw new AuthenticationFailure('storage')
-      const decoded = await safeStorage.decryptStringAsync(encrypted)
-      const credential = decodeCredential(JSON.parse(decoded.result))
-      if (decoded.shouldReEncrypt) await this.writeNow(credential)
+      // No encryption on this computer at all is the computer's storage ('storage'); a record that does not open with it
+      // is this record's (review 11-21 23:1x: 'vault-unreadable' — removed and signed in anew, not tried again).
+      try { await this.requireEncryption() } catch { throw new AuthenticationFailure('storage') }
+      let credential: SavedCredential, reencrypt: boolean
+      try {
+        if (encrypted.byteLength > 131072) throw new Error('too large')
+        const decoded = await safeStorage.decryptStringAsync(encrypted)
+        credential = decodeCredential(JSON.parse(decoded.result)); reencrypt = decoded.shouldReEncrypt
+      } catch { throw new AuthenticationFailure('vault-unreadable') }
+      // It opened: sealing it anew waits for the next write (#587, a full disk).
+      if (reencrypt) await this.writeNow(credential).catch(() => {})
       return credential
-    } catch { throw new AuthenticationFailure('storage') }
-    finally { encrypted.fill(0) }
+    } finally { encrypted.fill(0) }
   }
   private async migrate(): Promise<void> {
     if (this.migrated) return
@@ -177,34 +210,36 @@ export class CredentialVault {
           await rename(pending, target)
         } finally { encrypted.fill(0) }
       } catch { throw new AuthenticationFailure('storage') }
+      await this.writeList(this.refusedMark(uid), []).catch(() => {})
     })
   }
-  backupCode(uid: string): Promise<string | null> {
+  backupCode(uid: string): Promise<string | null> { return this.ordered(() => this.keptCode(uid)) }
+  private async keptCode(uid: string): Promise<string | null> {
+    let encrypted: Buffer
+    try { encrypted = await readFile(join(this.codes, `${identifier(uid)}.bin`)) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new AuthenticationFailure('storage') }
+    try {
+      await this.requireEncryption()
+      const code = (await safeStorage.decryptStringAsync(encrypted)).result
+      return /^[A-Z0-9-]{1,64}$/.test(code) ? code : null
+    } catch { throw new AuthenticationFailure('storage') }
+    finally { encrypted.fill(0) }
+  }
+  // Contract 697 §3 · §7: the server refused the kept code. The code's own file stays as it is — the only copy, and what a version up to
+  // 0.241.61 reads — and the mark lies beside it, tied to that code: another code kept since, by any version, has none.
+  private refusedMark(uid: string): string { return join(this.codes, `${identifier(uid)}.refused.bin`) }
+  refuseBackupCode(uid: string, code: string, mark: RefusedMark): Promise<void> {
     return this.ordered(async () => {
-      let encrypted: Buffer
-      try { encrypted = await readFile(join(this.codes, `${identifier(uid)}.bin`)) }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new AuthenticationFailure('storage') }
-      try {
-        await this.requireEncryption()
-        const code = (await safeStorage.decryptStringAsync(encrypted)).result
-        return /^[A-Z0-9-]{1,64}$/.test(code) ? code : null
-      } catch { throw new AuthenticationFailure('storage') }
-      finally { encrypted.fill(0) }
+      if (await this.keptCode(uid) !== code) return
+      await this.writeList(this.refusedMark(uid), refusedList([{ ...mark, code: codeDigest(code) }]))
     })
   }
-  // The kept code leaves while it is still `code` (iOS AuthService.forgetRefusedBackupCode): one the server refused.
-  forgetBackupCode(uid: string, code: string): Promise<void> {
+  backupCodeRefused(uid: string): Promise<RefusedMark | null> {
     return this.ordered(async () => {
-      const target = join(this.codes, `${identifier(uid)}.bin`)
-      let encrypted: Buffer
-      try { encrypted = await readFile(target) }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw new AuthenticationFailure('storage') }
-      let kept: string
-      try { await this.requireEncryption(); kept = (await safeStorage.decryptStringAsync(encrypted)).result }
-      catch { throw new AuthenticationFailure('storage') }
-      finally { encrypted.fill(0) }
-      if (kept !== code) return
-      try { await unlink(target) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new AuthenticationFailure('storage') }
+      const [mark] = await this.readList(this.refusedMark(uid), refusedList)
+      if (!mark) return null
+      const kept = await this.keptCode(uid)
+      return kept !== null && codeDigest(kept) === mark.code ? { answer: mark.answer, at: mark.at } : null
     })
   }
   // A3 §4: a recovery code change on its way — the code it proves ownership with and the new one — kept encrypted from
@@ -250,45 +285,60 @@ export class CredentialVault {
   }
   // auth/session-enders.ts: sessions this device still has to end, each with its own credential (tdesktop writes its
   // keys to destroy with the others). Not an account: nothing here is ever restored. Unreadable reads as none.
-  endingSessions(): Promise<EndingSession[]> {
+  endingSessions(): Promise<EndingSession[]> { return this.ordered(() => this.readList(this.ending, endingList)) }
+  saveEndingSessions(list: EndingSession[]): Promise<void> { return this.ordered(() => this.writeList(this.ending, endingList(list))) }
+  // #579: kept from before the server is asked until the person presses the box's button (dropShown), so a lock, another account
+  // or a quit in between does not take the only copy. One per account: a newer code replaces it.
+  shownCodes(): Promise<ShownCode[]> { return this.ordered(() => this.readList(this.shown, shownList)) }
+  keepShown(entry: ShownCode): Promise<void> {
     return this.ordered(async () => {
-      let encrypted: Buffer
-      try { encrypted = await readFile(this.ending) }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw new AuthenticationFailure('storage') }
-      try {
-        await this.requireEncryption()
-        return endingList(JSON.parse((await safeStorage.decryptStringAsync(encrypted)).result))
-      } catch { return [] }
-      finally { encrypted.fill(0) }
+      const [value] = shownList([entry])
+      if (!value) throw new AuthenticationFailure('storage')
+      await this.writeList(this.shown, [...(await this.readList(this.shown, shownList)).filter(item => item.uid !== value.uid), value])
     })
   }
-  saveEndingSessions(list: EndingSession[]): Promise<void> {
-    return this.ordered(async () => {
-      const value = endingList(list)
-      try {
-        if (!value.length) {
-          for (const file of [this.ending, `${this.ending}.pending`]) {
-            try { await unlink(file) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-          }
-          return
+  dropShown(leaves: (entry: ShownCode) => boolean): Promise<void> { return this.ordered(() => this.dropShownNow(leaves)) }
+  private async dropShownNow(leaves: (entry: ShownCode) => boolean): Promise<void> {
+    const list = await this.readList(this.shown, shownList), left = list.filter(item => !leaves(item))
+    if (left.length !== list.length) await this.writeList(this.shown, left)
+  }
+  private async readList<T>(path: string, checked: (value: unknown) => T[]): Promise<T[]> {
+    let encrypted: Buffer
+    try { encrypted = await readFile(path) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw new AuthenticationFailure('storage') }
+    try {
+      await this.requireEncryption()
+      return checked(JSON.parse((await safeStorage.decryptStringAsync(encrypted)).result))
+    } catch { return [] }
+    finally { encrypted.fill(0) }
+  }
+  private async writeList(path: string, value: readonly unknown[]): Promise<void> {
+    try {
+      if (!value.length) {
+        for (const file of [path, `${path}.pending`]) {
+          try { await unlink(file) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
         }
-        await this.requireEncryption()
-        await mkdir(this.directory, { recursive: true, mode: 0o700 })
-        const encrypted = await safeStorage.encryptStringAsync(JSON.stringify(value))
-        try {
-          const pending = `${this.ending}.pending`, file = await open(pending, 'w', 0o600)
-          try { await file.writeFile(encrypted); await file.sync() }
-          finally { await file.close() }
-          await rename(pending, this.ending)
-        } finally { encrypted.fill(0) }
-      } catch { throw new AuthenticationFailure('storage') }
-    })
+        return
+      }
+      await this.requireEncryption()
+      await mkdir(this.directory, { recursive: true, mode: 0o700 })
+      const encrypted = await safeStorage.encryptStringAsync(JSON.stringify(value))
+      try {
+        const pending = `${path}.pending`, file = await open(pending, 'w', 0o600)
+        try { await file.writeFile(encrypted); await file.sync() }
+        finally { await file.close() }
+        await rename(pending, path)
+      } finally { encrypted.fill(0) }
+    } catch { throw new AuthenticationFailure('storage') }
   }
-  remove(uid: string): Promise<void> {
+  // `keepShownCode`: an account just made whose first connection was stopped — its sign-in leaves this device, its code does not.
+  remove(uid: string, keepShownCode = false): Promise<void> {
     return this.ordered(async () => {
+      if (!keepShownCode) await this.dropShownNow(item => item.uid === uid).catch(() => {})
       // Delete both encrypted records and a kept recovery code; a leftover pending file is never restored.
       const target = this.file(uid), code = join(this.codes, `${identifier(uid)}.bin`), rotation = join(this.rotations, `${identifier(uid)}.bin`)
-      for (const file of [target, `${target}.pending`, code, `${code}.pending`, rotation, `${rotation}.pending`]) {
+      const refused = this.refusedMark(uid)
+      for (const file of [target, `${target}.pending`, code, `${code}.pending`, refused, `${refused}.pending`, rotation, `${rotation}.pending`]) {
         try { await unlink(file) }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new AuthenticationFailure('storage') }
       }

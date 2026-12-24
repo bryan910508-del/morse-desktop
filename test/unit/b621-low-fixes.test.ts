@@ -32,7 +32,7 @@ test('L5 · L6: the room looks again when a message leaves and when a layer open
   assert.match(panel, /const layers = useUi\(state => state\.layers\.length\)/)
   assert.match(panel, /const covered = layers > 0/)
   assert.match(panel, /if \(!covered\) for \(const row of element\.querySelectorAll<HTMLElement>\('\[data-inquiry-message\]'\)\)/)
-  assert.match(panel, /const atBottom = !covered && !newerNow\.current && element\.scrollHeight - element\.scrollTop - element\.clientHeight <= 80/)
+  assert.match(panel, /const atBottom = !covered && !newerNow\.current && endReached\(element\.scrollHeight - element\.scrollTop - element\.clientHeight\)/)
   // L5 · L6: the effect runs again — and looks at once — when the count of messages or of layers changes.
   assert.match(panel, /\}, \[accountUid, requestId, inquiryId, shownReady, newest, items\.length, layers\]\)/)
 })

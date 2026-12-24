@@ -22,8 +22,15 @@ export class SocketUnanswered extends ProtocolFailure {
   constructor(message: string, readonly reason: 'ack-timeout' | 'disconnected' | 'other') { super(message) }
 }
 export class NotEmitted extends Error {}
+// Review 11-23 10:3x (O3): the server said «not now» for this long and stored nothing — the callable's FLOOD_WAIT
+// (server plan ≈1-05 §7-1). Still a ProtocolFailure to whatever reads one; the outbox sends it again after waitMs, as
+// tdesktop delays that one request for FLOOD_WAIT_X (mtproto/mtp_instance.cpp:1616-1634 @42f8a36d4).
+export class FloodWaited extends ProtocolFailure {
+  constructor(message: string, readonly waitMs: number) { super(message) }
+}
 export class MessageMutationFailure extends Error {
-  constructor(message: string, readonly definitive = false) { super(message) }
+  // stale: refused only because the document is no longer the version the write was made on (#456: read again, once).
+  constructor(message: string, readonly definitive = false, readonly stale = false) { super(message) }
 }
 export class ServerRejection extends Error {
   // until: the end of an operator's restriction in ms (ACCOUNT_RESTRICTED, shared/sanctions.ts).

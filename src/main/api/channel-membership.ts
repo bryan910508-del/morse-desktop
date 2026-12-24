@@ -1,6 +1,7 @@
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
-import { documents, stringField } from '../network/firestore-values'
+import { boolField, documents, numberField, stringField, timestamp } from '../network/firestore-values'
 import { callChannelMembership, ChannelMembershipFailure } from '../network/channel-membership-api'
+import { featureAccessPath, featureOn } from './feature-switch'
 import { tr } from '../../shared/i18n'
 
 // Api::JoinChannel / LeaveChannel: one server call per user action. An unknown
@@ -9,14 +10,15 @@ import { tr } from '../../shared/i18n'
 export class ChannelMembershipApi {
   private closed = false
 
-  constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void) {}
+  constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void,
+    private readonly reader: () => Pick<FirestoreReader, 'getDocument' | 'close'> = () => new FirestoreReader(auth)) {}
 
   private start(): void {
     if (this.closed) throw new Error(tr('계정이 변경되었습니다.'))
     this.allowed()
   }
   private async observe(channelId: string): Promise<'joined' | 'pending' | 'none' | null> {
-    const reader = new FirestoreReader(this.auth)
+    const reader = this.reader()
     try {
       if (await reader.getDocument(`${documents}/users/${this.uid}/subscriptions/${channelId}`, this.auth.signal)) return 'joined'
       const request = await reader.getDocument(`${documents}/channels/${channelId}/joinRequests/${this.uid}`, this.auth.signal)
@@ -25,16 +27,54 @@ export class ChannelMembershipApi {
     finally { reader.close() }
   }
 
-  async join(channelId: string): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'unconfirmed'> {
-    this.start()
+  // #494: the invitation as its document says, read before it is used (iOS ChannelService.joinViaInvite does): the server
+  // joins the channel the code names, so one of another channel must not go. Whether it is over decides only the words of a
+  // refusal — the server answers a ban and an old link alike — and someone subscribed already is let in with either.
+  private async invitation(channelId: string, code: string): Promise<{ state: 'open' | 'over' | 'other'; asks: boolean }> {
+    const reader = this.reader()
     try {
-      const result = await callChannelMembership(this.auth, 'joinMorseChannel', channelId, this.auth.signal, this.allowed)
+      const doc = await reader.getDocument(`${documents}/channelInvites/${code}`, this.auth.signal, this.allowed)
+      if (!doc) return { state: 'over', asks: false }
+      if (stringField(doc.fields, 'channelId', 160) !== channelId) return { state: 'other', asks: false }
+      const until = doc.fields.expiresAt?.timestampValue, uses = numberField(doc.fields, 'maxUses')
+      // #490: one that asks the owner has no use limit (the server's inviteHolds).
+      const asks = boolField(doc.fields, 'requiresApproval')
+      return { asks, state: !boolField(doc.fields, 'isActive') || (until !== undefined && timestamp(until, '').seconds * 1000 <= Date.now()) || (!asks && uses > 0 && numberField(doc.fields, 'usedCount') >= uses) ? 'over' : 'open' }
+    } finally { reader.close() }
+  }
+  // #519: whether this link's button says «가입 요청» (tdesktop: chatInvite's request_needed). What the server's preview answers as
+  // requestNeeded is this field of the same document (morse-channel-preview.js:76). The switch off, or anything unread: no.
+  async asksApproval(channelId: string, code: string): Promise<boolean> {
+    this.start()
+    const reader = this.reader()
+    try {
+      const [config, access, invitation] = await Promise.all([
+        reader.getDocument(`${documents}/app_config/channel_invite_approval`, this.auth.signal).catch(() => null),
+        reader.getDocument(`${documents}/${featureAccessPath(this.uid)}`, this.auth.signal).catch(() => null), this.invitation(channelId, code)])
+      return featureOn('channel_invite_approval', config, access) && invitation.asks
+    } catch { return false }
+    finally { reader.close() }
+  }
+
+  async join(channelId: string, inviteCode?: string): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'unconfirmed'> {
+    this.start()
+    const gone = (): Error => new Error(tr('초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.'))
+    let invitation: { state: 'open' | 'over' | 'other'; asks: boolean } | null = null
+    if (inviteCode) {
+      try { invitation = await this.invitation(channelId, inviteCode) } catch { throw new Error(tr('채널에 가입하지 못했습니다.')) }
+      if (invitation.state === 'other') throw gone()
+      this.start()
+    }
+    try {
+      const result = await callChannelMembership(this.auth, 'joinMorseChannel', channelId, this.auth.signal, this.allowed, inviteCode)
       return result === 'pending' || result === 'joined-discussion-full' ? result : 'joined'
     }
     catch (error) {
-      if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw new Error(tr('채널에 가입할 수 없습니다. 채널이 없어졌거나 참여가 제한되었습니다.'))
+      if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw invitation?.state === 'over' ? gone() : new Error(tr('채널에 가입할 수 없습니다. 채널이 없어졌거나 참여가 제한되었습니다.'))
       const state = await this.observe(channelId)
-      return state === 'joined' || state === 'pending' ? state : 'unconfirmed'
+      // With an invitation that lets one in at once, a request seen waiting is one sent before it: whether this join went in is not
+      // known. One that asks the owner makes just such a request (#519).
+      return state === 'joined' || (state === 'pending' && (!inviteCode || invitation?.asks)) ? state : 'unconfirmed'
     }
   }
 

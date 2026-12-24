@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Check, File as FileIcon, Film, Image as ImageIcon, Pencil, Scissors } from 'lucide-react'
-import { overviewChosen, overviewTitle, sendGroups, type AttachmentDraft, type AttachmentMode, type VideoFacts } from '../../../shared/uploads'
+import { BellOff, Check, File as FileIcon, Film, Image as ImageIcon, Pencil, Scissors } from 'lucide-react'
+import { overviewChosen, overviewTitle, sendGroups, sendSteps, type AttachmentDraft, type AttachmentMode, type VideoFacts } from '../../../shared/uploads'
 import type { ReplyBinding } from '../../../shared/reply-draft'
 import { controller } from '../app/ui'
 import { bytes, duration as formatDuration, errorText } from '../app/format'
 import { readVideoFacts } from '../media/video-facts'
-import { trackWrite } from '../app/drafts'
+import { heldWords, trackWrite } from '../app/drafts'
 import { Box } from '../ui/layers'
 import { Spinner } from '../ui/controls'
-import { desktop } from '../app/store'
+import { desktop, useDesktop } from '../app/store'
 import { effectivePowerSaving } from '../app/power-saving'
 import { photoSendHdInitial, photoSendHdRemembered, photoSendMode, photoSendSpec, reencodedPhotoType, videoSendPreset, type PhotoSendChoice } from '../../../shared/photo-quality'
 import { Toggle } from '../settings/settings-box'
@@ -16,6 +16,12 @@ import { prepareChatPhoto } from '../photos/prepare-chat-photo'
 import { showPhotoEditor, type PhotoEdit } from '../media/photo-editor'
 import { showVideoEditor, type VideoEditValue } from '../media/video-editor'
 import { tr } from '../../../shared/i18n'
+import { popupMenu, pointFor } from '../ui/popup-menu'
+import { canSendSilently } from '../../../shared/silent-send'
+import { sendsOnEnter } from '../../../shared/shortcuts'
+import { giveBackFieldText, takeComposerText } from '../history/composer-text'
+import type { DeferredWhen } from '../../../shared/deferred-send'
+import { attachmentSendRows, queuedToast } from '../history/deferred-send'
 
 function Preview({ item, url, video }: { item: AttachmentDraft['items'][number]; url?: string; video: VideoFacts | null }) {
   const [failed, setFailed] = useState(false)
@@ -34,22 +40,35 @@ function Preview({ item, url, video }: { item: AttachmentDraft['items'][number];
 // edited picture is read at; restoreImage puts the picture as picked back («원래대로»).
 // editVideo: Editor::VideoEditor's part and quality, cut again from the picked file by the Mac helper.
 // B365: `highQuality` — this sender re-encodes photos at the box's «고화질» pick (a chat's); a 1:1 inquiry's has its own size.
-export interface AttachmentSender { send(caption: string, itemIds: string[], video: VideoFacts | null, options?: { hd: boolean; first?: boolean }): Promise<void>; discard(): void; highQuality?: true;
+// Review 11:4x S3 · 12:3x: `silent` — this sender can send «무음 전송» (a chat's, and a 1:1 inquiry's).
+// caption · giveBack (P2 gaps 11-27 #4): the words the box starts from, taken from the chat's field, and how they go back
+// to it when the box closes unsent (tdesktop SendFilesBox setCancelledCallback, history_widget.cpp:8022-8033).
+// Contract attach-schedule: `chat` — a chat's box, whose send menu is the field's (attachmentSendRows); `later` goes to its queue.
+export interface AttachmentSender { caption?: string; giveBack?(back?: string): Promise<void>; send(caption: string, itemIds: string[], video: VideoFacts | null, options?: { hd: boolean; first?: boolean; silent?: true; later?: DeferredWhen }): Promise<void>; discard(): void; sendWords?(text: string, options: { silent?: true; later?: DeferredWhen }): Promise<void>; highQuality?: true; silent?: true;
+  chat?: { accountUid: string; chatId: string };
   editImage?(itemId: string, bytes: Uint8Array): Promise<string>; restoreImage?(itemId: string): Promise<string>; editVideo?(itemId: string, value: VideoEditValue, overlay: Uint8Array | null): Promise<string> }
 
 // B518: what the box's edits were — kept for a box opened again, so each item opens again with its own.
 interface SendFilesEdits { urls: Record<string, string>; photos: Record<string, PhotoEdit>; videos: Record<string, VideoEditValue> }
 // What a box opened again after its send failed starts from: the same text, the items not yet sent, and why it failed.
-export interface SendFilesRetry { caption: string; itemIds: string[]; error: string; hd?: boolean; edits?: SendFilesEdits }
+// silent: the send was «무음 전송» (self-review silent F2) — the box opened again goes on as it was chosen.
+// later: self-review #2 — a scheduled send refused partway opens again still scheduled, as `silent` stays silent.
+// offset: review 11-21 11:0x — the reopened box's first group is the selection's group of that number, so its +ms stays after
+// those already queued (no two at one time; a group that did go in is the same press when pressed again).
+export interface SendFilesRetry { caption: string; itemIds: string[]; error: string; hd?: boolean; edits?: SendFilesEdits; silent?: true; later?: DeferredWhen; offset?: number }
 
-function SendFilesBox({ draft, sender, close, sent, retry }: { draft: AttachmentDraft; sender: AttachmentSender; close(): void; sent(): void; retry?: SendFilesRetry }) {
+function SendFilesBox({ draft, sender, close, sent, retry, onCaption }: { draft: AttachmentDraft; sender: AttachmentSender; close(): void; sent(): void; retry?: SendFilesRetry; onCaption?(value: string): void }) {
   const items = retry ? draft.items.filter(item => retry.itemIds.includes(item.id)) : draft.items
   // B518 (iOS MediaPreviewView, Telegram's picker grid): with more than one item, each tile is opened for editing by a
   // click, and the round mark at its top right chooses whether it goes; a single item keeps its edit button.
   const grid = items.length > 1
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(items.map(item => item.id)))
   const going = items.filter(item => chosen.has(item.id))
-  const [caption, setCaption] = useState(retry?.caption ?? '')
+  const [caption, setCaption] = useState(retry?.caption ?? sender.caption ?? '')
+  // The caption as it stands is what goes back if the box closes unsent (send_files_box.cpp:2544-2553).
+  useEffect(() => { onCaption?.(caption) }, [caption, onCaption])
+  // P2 gaps-69 B3 (:2074-2075 setSubmitSettings(sendSubmitWay)): Enter in the caption follows «Enter로 보내기».
+  const platform = useDesktop(snapshot => snapshot?.platform ?? 'unsupported'), enterToSend = useDesktop(snapshot => snapshot?.preferences.enterToSend ?? true)
   // B365: «고화질», from the last pick or the setting's default; settings «압축» or power saving's compression sends small.
   const choice = photoChoice()
   const [hd, setHd] = useState(retry?.hd ?? photoSendHdInitial(choice))
@@ -79,7 +98,8 @@ function SendFilesBox({ draft, sender, close, sent, retry }: { draft: Attachment
       void read.then(value => { if (mounted.current && reading.current[item.id]?.url === url) setFacts(current => ({ ...current, [item.id]: value })) })
     }
   }, [draft, urls])
-  const title = draft.kind === 'file' ? tr('파일 보내기') : grid ? overviewTitle(items) : items[0]?.kind === 'video' ? tr('동영상 보내기') : tr('사진 보내기')
+  // P2 gaps-41 F2 (send_files_box.cpp:2404-2418): several files are titled with how many.
+  const title = draft.kind === 'file' ? items.length > 1 ? tr('파일 {0}개', [items.length]) : tr('파일 보내기') : grid ? overviewTitle(items) : items[0]?.kind === 'video' ? tr('동영상 보내기') : tr('사진 보내기')
 
   const photoEditable = (item: AttachmentDraft['items'][number]): boolean => item.kind === 'image' && Boolean(sender.editImage) && Boolean(item.originalUrl ?? item.previewUrl) && !/\.gif$/i.test(item.name)
   // Windows has no video helper (index.ts sets the compressor on a Mac only): a video there has no original to cut from.
@@ -108,27 +128,42 @@ function SendFilesBox({ draft, sender, close, sent, retry }: { draft: Attachment
   // send_files_box.cpp:2704-2706). From the press the send is the account's: the box closes, the send runs as a tracked
   // write (quitting waits for it, drafts.ts), and a send refused before it is queued opens the box again as it was, with why.
   // B518: a mixed selection goes as several messages in its order (sendGroups) — photos that follow one another as one
-  // album, each video on its own — the words with the first. One that is refused stops the rest: the box opens again with
-  // the items not yet sent, and the words only if the first did not go.
-  function send(): void {
+  // album, each video on its own — the words with the first that can carry them, or before the files (sendSteps, #653). One that is
+  // refused stops the rest: the box opens again with the items not yet sent, and the words only if they did not go.
+  // Review 11:4x S3: «무음 전송» from the send button's menu (send_files_box.cpp:1059-1067) sends every message silently.
+  // Contract attach-schedule 2 단계 (review 10:2x): any selection — an album is one queued message, a mixed one a queued
+  // message per group (sendGroups), the same time and each group a millisecond after the one before.
+  const offset = retry?.offset ?? 0
+  function send(silent = retry?.silent === true, later = retry?.later): void {
     if (busy || !going.length) return
     setBusy(true)
-    const text = caption, pick = hd, groups = draft.kind === 'media' ? sendGroups(going) : [going.map(item => item.id)]
+    const text = caption, pick = hd, groups = draft.kind === 'media' || draft.kind === 'file' ? sendGroups(going) : [going.map(item => item.id)]
     const edits: SendFilesEdits = { urls, photos: photoEdits, videos: videoEdits }
+    const steps = sendSteps(groups, draft.items, text)
     sent(); close()
     let at = 0
     void trackWrite((async () => {
-      for (; at < groups.length; at++) {
-        const group = groups[at]!, first = draft.items.find(item => item.id === group[0])
+      for (; at < steps.length; at++) {
+        const { group, caption: words } = steps[at]!, how = { ...(silent ? { silent: true as const } : {}),
+          ...(later ? { later: { kind: later.kind, scheduledAt: later.scheduledAt === null ? null : later.scheduledAt + offset + at } } : {}) }
+        if (!group) {
+          if (!sender.sendWords) throw new Error(tr('첨부를 보내지 못했습니다.'))
+          await sender.sendWords(words, how); continue
+        }
+        const first = draft.items.find(item => item.id === group[0])
         const video = first?.kind === 'video' ? await (reading.current[first.id]?.facts ?? Promise.resolve(null)) : null
-        await sender.send(at === 0 ? text : '', group, video, { hd: pick, first: at === 0 })
+        await sender.send(words, group, video, { hd: pick, first: at === 0, ...how })
       }
-    })()).catch(reason => showAttachmentBox(draft, sender, { caption: at === 0 ? text : '', itemIds: groups.slice(at).flat(), hd: pick, edits,
-      error: errorText(reason, tr('첨부를 보내지 못했습니다.')) }))
+      if (later) queuedToast(later)
+    })()).catch(reason => { const left = steps.slice(at); showAttachmentBox(draft, sender, { caption: left.map(step => step.caption).join(''), itemIds: left.flatMap(step => step.group ?? []), hd: pick, edits, ...(silent ? { silent: true as const } : {}), ...(later ? { later, offset: offset + at } : {}),
+      error: errorText(reason, tr('첨부를 보내지 못했습니다.')) }) })
   }
   return <Box title={title} width={420} onClose={busy ? undefined : close} buttons={<>
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
-    <button className="button flat" data-autofocus disabled={busy || !going.length} onClick={send}>{busy ? <Spinner size={14} /> : null}{tr('보내기')}</button>
+    <button className="button flat" data-autofocus={draft.kind === 'file' ? true : undefined} disabled={busy || !going.length} onClick={() => send()}
+      onContextMenu={event => { event.preventDefault(); if (busy || !going.length) return
+        if (sender.chat) popupMenu.open(pointFor(event, event.currentTarget), attachmentSendRows(sender.chat.accountUid, sender.chat.chatId, true, (quiet, later) => send(quiet, later)))
+        else if (sender.silent) popupMenu.open(pointFor(event, event.currentTarget), [{ label: tr('무음 전송'), icon: <BellOff size={18} />, onSelect: () => send(true) }]) }}>{busy ? <Spinner size={14} /> : null}{tr('보내기')}</button>
   </>}>
     <div className={`send-files-grid${draft.kind === 'file' ? ' files' : ''}`}>
       {items.map(item => {
@@ -143,13 +178,13 @@ function SendFilesBox({ draft, sender, close, sent, retry }: { draft: Attachment
             {editedItem(item) && <span className="send-files-edited" title={tr('편집함')} aria-label={tr('편집함')}><Pencil size={11} /></span>}
           </> : editable && <button className="send-files-edit" aria-label={tr('{0} 편집', [item.name])} disabled={busy} onClick={() => edit(item)}>
             {item.kind === 'video' ? <Scissors size={13} /> : <Pencil size={13} />}</button>}
-          {draft.kind === 'file' && <span className="send-files-name"><strong className="ellipsis">{item.name}</strong><small>{bytes(item.size)}</small></span>}
+          {(draft.kind === 'file' || item.kind === 'file') && <span className="send-files-name"><strong className="ellipsis">{item.name}</strong><small>{bytes(item.size)}</small></span>}
         </div>
       })}
     </div>
     {grid && draft.kind !== 'file' && <p className="send-files-chosen">{overviewChosen(items, going.length)}</p>}
-    {draft.kind !== 'file' && <label className="field"><span>{tr('설명')}</span><textarea rows={2} maxLength={3000} value={caption} disabled={busy} placeholder={tr('설명 추가')} onChange={event => setCaption(event.target.value)}
-      onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }} /></label>}
+    {draft.kind !== 'file' && <label className="field"><span>{tr('설명')}</span><textarea rows={2} maxLength={3000} value={caption} disabled={busy} placeholder={tr('설명 추가')} data-autofocus onChange={event => setCaption(event.target.value)}
+      onKeyDown={event => { if (sendsOnEnter(event.nativeEvent, platform, enterToSend)) { event.preventDefault(); send() } }} /></label>}
     {hdOffered && <Toggle label={tr('고화질')} detail={compressing ? tr('절전·압축 중에는 작게 보내요') : tr('긴 변 2560px까지')}
       checked={hd && !compressing} disabled={busy || compressing} onChange={setHd} />}
     {error && <p className="box-error" role="alert">{error}</p>}
@@ -158,15 +193,28 @@ function SendFilesBox({ draft, sender, close, sent, retry }: { draft: Attachment
 
 export function showAttachmentBox(draft: AttachmentDraft, sender: AttachmentSender, retry?: SendFilesRetry): void {
   // Closing the box lets the selection go only if «보내기» was not pressed: a pressed one belongs to its send.
-  let delivered = false
-  controller.showLayer(close => <SendFilesBox draft={draft} sender={sender} close={close} sent={() => { delivered = true }} retry={retry} />, {
-    onClose: () => { if (!delivered) sender.discard() }
+  let delivered = false, given = false, latest: string | undefined
+  const onCaption = (value: string): void => { latest = value }
+  const giveBack = async (): Promise<void> => sender.giveBack?.(latest ?? (retry ? retry.caption : undefined))
+  // P2 gaps-69 B2 (send_files_box.cpp:890 setCloseByOutsideClick(false)): a click outside does not throw the files away.
+  const layer = controller.showLayer(close => <SendFilesBox draft={draft} sender={sender} close={close} sent={() => { delivered = true }} retry={retry} onCaption={onCaption} />, {
+    onClose: () => { heldWords.delete(leave); if (!delivered) { sender.discard(); if (!given) void giveBack().catch(() => {}) } }, keepOnOutsideClick: true
   })
+  // Quitting or restarting for an update with the box open closes it, as the lock does: its words are the chat's draft again. They are given back
+  // first: words that could not be written stay in the box, to be copied, and the quit stops (#442 D1).
+  const leave = async (): Promise<void> => { if (!delivered && !given) { await giveBack(); given = true } controller.closeLayer(layer) }
+  heldWords.add(leave)
 }
 
 export function showSendFilesBox(accountUid: string, chatId: string, draft: AttachmentDraft, reply: () => ReplyBinding | null): void {
+  const taken = takeComposerText(accountUid, chatId, draft.kind)
+  let alone: { text: string; id: string } | null = null
   showAttachmentBox(draft, {
-    highQuality: true,
+    // P2 gaps 11-27 #4: the field's words are the caption the box starts from, and come back if it closes unsent.
+    ...(taken ? { caption: taken.text, giveBack: (back?: string) => taken.giveBack(back) }
+      : draft.kind !== 'file' ? { giveBack: async (back?: string) => { if (back !== undefined) await giveBackFieldText(accountUid, chatId, back) } } : {}),
+    ...(canSendSilently(accountUid, chatId) ? { silent: true as const } : {}),
+    highQuality: true, chat: { accountUid, chatId },
     send: async (caption, itemIds, video, options) => {
       const choice = photoChoice(), hd = options?.hd ?? photoSendHdInitial(choice), first = options?.first !== false
       // B518: the press is the first message's; the rest of a mixed selection stays the send's (outbox.enqueueAttachment).
@@ -174,12 +222,21 @@ export function showSendFilesBox(accountUid: string, chatId: string, draft: Atta
       const photos = itemIds.filter(itemId => draft.items.find(item => item.id === itemId)?.kind === 'image')
       if (photos.length) await reencodePhotos(accountUid, chatId, draft, photos, photoSendMode(choice, hd))
       // The reply goes with the first message only.
-      await trackWrite(window.morse.sendAttachment(accountUid, chatId, draft.id, caption, itemIds, first ? reply() : null, video))
+      await trackWrite(window.morse.sendAttachment(accountUid, chatId, draft.id, caption, itemIds, first ? reply() : null, video, options?.silent === true, options?.later))
       // B365: the pick is kept for the next box once the photos are on their way (tdesktop saves SendFilesWay on send).
       if (photos.length) {
         const keep = photoSendHdRemembered(choice, hd)
         if (keep !== choice.photoSendHd) void window.morse.updatePreferences({ photoSendHd: keep }).catch(() => {})
       }
+    },
+    // #653: words no message of the selection can carry, before its files: pressed as the first of them would be, the reply with them. The
+    // same words pressed again after an error are the same message.
+    sendWords: async (text, options) => {
+      await window.morse.pressAttachment(accountUid, chatId, draft.id)
+      if (alone?.text !== text) alone = { text, id: crypto.randomUUID().toUpperCase() }
+      const { id } = alone, binding = reply()
+      if (options.later) await trackWrite(window.morse.sendDeferred(accountUid, { chatId, messageId: id, ...options.later, text, silent: options.silent === true, reply: binding }))
+      else await trackWrite(window.morse.sendText(accountUid, chatId, text, id, binding, options.silent === true))
     },
     discard: () => { void window.morse.discardAttachment(accountUid, draft.id).catch(() => {}) },
     editImage: async (itemId, bytes) => addressOf(await window.morse.replaceAttachmentImage(accountUid, chatId, draft.id, itemId, bytes), itemId),

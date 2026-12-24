@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { stickerVideoBitrate, stickerVideoFrameRate } from '../../shared/stickers'
 import type { TranscriptResult } from '../../shared/transcript'
 
 interface Waiting { resolve(value: Record<string, unknown>): void; timer: ReturnType<typeof setTimeout> }
@@ -94,6 +95,12 @@ export class MediaHelper {
     })
     return this.speech
   }
+  // #466: how many times this Mac's clipboard has changed; null with no helper. Nothing on it is read.
+  async clipboardCount(): Promise<number | null> {
+    if (!this.usable) return null
+    const reply = await this.request({ op: 'clipboard-count' }, 2000)
+    return reply.status === 'ok' && Number.isSafeInteger(reply.count) ? reply.count as number : null
+  }
   async transcribe(data: Uint8Array, locale: string): Promise<TranscriptResult> {
     const reply = await this.call('transcribe', data, { locale }, 120000)
     if (reply.status === 'ok' && typeof reply.text === 'string' && reply.text.trim()) {
@@ -113,7 +120,7 @@ export class MediaHelper {
   // «스티커 만들기» for a GIF or an MP4: the square at (x, y) with side `size`, drawn at `side` pixels; an MP4 only its part
   // from `range.start` for `range.seconds` (B458).
   async cropAnimated(data: Uint8Array, kind: 'gif' | 'mp4', square: { x: number; y: number; size: number }, side: number, range: { start: number; seconds: number } | null): Promise<Uint8Array | null> {
-    const reply = await this.call(kind === 'gif' ? 'crop-gif' : 'crop-mp4', data, { x: square.x, y: square.y, size: square.size, side, ...(kind === 'mp4' && range ? range : {}) }, 120000)
+    const reply = await this.call(kind === 'gif' ? 'crop-gif' : 'crop-mp4', data, { x: square.x, y: square.y, size: square.size, side, fps: stickerVideoFrameRate, bitrate: stickerVideoBitrate, ...(kind === 'mp4' && range ? range : {}) }, 120000)
     return reply.status === 'ok' && typeof reply.data === 'string' ? new Uint8Array(Buffer.from(reply.data, 'base64')) : null
   }
   close(): void {

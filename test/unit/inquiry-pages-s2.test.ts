@@ -64,7 +64,7 @@ function rig(total: number, read: number, unread: number) {
     tails().at(-1)!.events.snapshot(new Map(all.slice(-300).map(doc => [doc.name, doc])))
   }
   const value = () => inquiries.snapshot!.thread!
-  const marking = () => (inquiries as unknown as { thread: { marking: boolean } }).thread.marking
+  const marking = () => (inquiries as unknown as { thread: { sending: unknown } }).thread.sending !== null
   return { all, watches, queries, inquiries, thread, tails, open, settle, value, marking, fail: (on: boolean) => { failing = on } }
 }
 const call = <T>(inquiries: ChannelInquiries, method: string, thread: object): Promise<T> => (inquiries as unknown as Record<string, (request: object) => Promise<T>>)[method]!(thread)

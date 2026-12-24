@@ -36,10 +36,10 @@ test('the archive\'s line: what it holds and its unread chats, muted ones too; n
 })
 
 test('§5-1 · §5-2: moved to the menu the row is gone from «전체», and an unread archived chat does not bring it back', () => {
-  assert.match(widget, /if \(archive && !inMainMenu\) result\.push\(\{ kind: 'archive', count: archive\.count, unread: archive\.unread \}\)/)
+  assert.match(widget, /if \(archive && !inMainMenu\) result\.push\(\{ kind: 'archive', count: archive\.count, unread: archive\.unread, names: archiveList \}\)/)
   assert.match(widget, /if \(!archived && !needle && folder === 'all'\) \{\n(?:\s*\/\/.*\n)*\s*if \(archive && !inMainMenu\)/, 'only «전체» ever had it')
   assert.doesNotMatch(widget, /stored\.length \|\| storedInquiries\.length/, 'the line is worked out once (archive-placement), for the row and the menu')
-  assert.match(widget, /archive\?\.count, archive\?\.unread, inMainMenu, notes\]\)/, 'the rows follow the choice')
+  assert.match(widget, /archive\?\.count, archive\?\.unread, archiveKey, inMainMenu, notes\]\)/, 'the rows follow the choice')
 })
 
 test('§5-3 · §5-4: the menu item shows only when moved there and something is archived, with the row\'s grey count', async () => {

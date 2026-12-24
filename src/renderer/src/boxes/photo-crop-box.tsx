@@ -6,6 +6,7 @@ import { Box } from '../ui/layers'
 import { Spinner } from '../ui/controls'
 import { prepareBackgroundPhoto } from '../photos/prepare-background-photo'
 import { cropProfilePhoto } from '../photos/prepare-profile-photo'
+import { channelCoverShape } from '../../../shared/channel-photo-bytes'
 import { tr } from '../../../shared/i18n'
 
 interface Prepared { bytes: Uint8Array; preview: string; width: number; height: number }
@@ -25,8 +26,8 @@ function CropBox({ source, shape, title, done }: { source: Prepared; shape: 'squ
   const abort = useRef(new AbortController())
   useEffect(() => () => abort.current.abort(), [])
   // Same crop rectangle as profile-photo-worker: offset = (size - crop) * position.
-  const ratio = shape === 'cover' ? 8 / 3 : 1
-  const frameWidth = shape === 'cover' ? 384 : 280, frameHeight = Math.round(frameWidth / ratio)
+  const ratio = shape === 'cover' ? channelCoverShape.width / channelCoverShape.height : 1
+  const frameWidth = shape === 'cover' ? 300 : 280, frameHeight = Math.round(frameWidth / ratio)
   const cropWidth = Math.min(source.width, source.height * ratio) / zoom, cropHeight = cropWidth / ratio
   function drag(event: ReactPointerEvent<HTMLDivElement>): void {
     if (busy) return
@@ -61,7 +62,7 @@ function CropBox({ source, shape, title, done }: { source: Prepared; shape: 'squ
 }
 
 // Telegram's photo editor step. The picked bytes are normalized first (and zeroed by
-// prepareBackgroundPhoto); square output feeds profile/group photos, 8:3 channel covers.
+// prepareBackgroundPhoto); square output feeds profile/group photos, 4:5 channel covers (#560).
 export async function cropPhoto(picked: Uint8Array, shape: 'square' | 'cover', title: string): Promise<Uint8Array | null> {
   const bytes = await prepareBackgroundPhoto(picked, new AbortController().signal)
   try {

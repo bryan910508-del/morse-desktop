@@ -69,7 +69,8 @@ export function textDigest(wire: SendWire): string {
 const forwardId = /^[A-Za-z0-9_-]{1,160}$/
 export function forwardSourceShape(raw: unknown): { kind: string; roomId: string; messageId: string } | null {
   const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null
-  if (!value || (value.kind !== 'chat' && value.kind !== 'inquiry') || typeof value.roomId !== 'string' || !forwardId.test(value.roomId) ||
+  // B585 (다): a channel post's copy names its channel and post (morse-forward-info.js KINDS, review 11-24 19:1x ①).
+  if (!value || (value.kind !== 'chat' && value.kind !== 'inquiry' && value.kind !== 'channel') || typeof value.roomId !== 'string' || !forwardId.test(value.roomId) ||
       typeof value.messageId !== 'string' || !forwardId.test(value.messageId)) return null
   return { kind: value.kind, roomId: value.roomId, messageId: value.messageId }
 }
@@ -100,12 +101,33 @@ export const stickerReferenceRefusals = new Set(['STICKER_NOT_FOUND', 'STICKER_R
 // F-ST-003: READ_ONLY_CHAT (the notice chat, chat.type 'system') and FORWARD_SOURCE_SECRET (a secret chat's message as
 // a forward's original) are answers about the message itself, so it is not sent again (talky-shared
 // morse-message-authority.js SEND_ERRORS :448, READ_ONLY_CHAT :324).
-export const definiteRejections = new Set([...retryableRejections, 'INVALID_PAYLOAD', 'REPLY_MESSAGE_NOT_FOUND', 'CONFLICT', 'DIRECT_CHAT_EXISTS', 'ACCOUNT_BANNED', 'CHAT_RESTRICTED', 'READ_ONLY_CHAT', 'FORWARD_SOURCE_SECRET', ...stickerReferenceRefusals])
+// Review 11-27 10:4x ② (server dbfd4943 · talky 651771d): FORWARDS_RESTRICTED — a forward whose original is a private
+// channel's post (morse-forward-info.js channelPostHeader) — is one too, as iOS ends it (MorsePendingOutgoingSendQueue.swift
+// :822-826 beginTerminalRejectionResolution).
+export const definiteRejections = new Set([...retryableRejections, 'INVALID_PAYLOAD', 'REPLY_MESSAGE_NOT_FOUND', 'CONFLICT', 'DIRECT_CHAT_EXISTS', 'ACCOUNT_BANNED', 'CHAT_RESTRICTED', 'READ_ONLY_CHAT', 'FORWARD_SOURCE_SECRET', 'FORWARDS_RESTRICTED', ...stickerReferenceRefusals])
+// Review 11-30 14:0x (P1, the server's 1-19 review §6): every code the server answers a send with is final — the message
+// shows «보내지 못했어요» and its room's later messages go on — but those that say it was not stored and may go again:
+// PERSIST_FAILED (the server could not store it, morse-send-fallback.js:79; refusedReply names any error outside SEND_ERRORS
+// so, morse-message-authority.js:462), REJECTED (an ok:false with no code, committedSendAck — not an answer about the
+// message), FLOOD_WAIT and RATE_LIMITED (a wait; FLOOD_WAIT normally comes as FloodWaited, socket-transport.ts floodWaitDelay).
+// Those stay «uncertain», looked up and sent again (outbox.ts drain). tdesktop takes any error answer as the send failed
+// (ApiWrap::sendMessageFail → item->sendFailed(), apiwrap.cpp:515-629) and resends only FLOOD_WAIT and code ≥ 500
+// (mtproto/mtp_instance.cpp:1584-1640). A code a later server adds (FORWARDS_RESTRICTED from 1-19) no longer waits for ever.
+// #427: AFTER_NOT_ACCEPTED — the message it named as the one before was not taken (talky morse-message-authority.js:759); nothing was stored.
+export const afterNotAccepted = 'AFTER_NOT_ACCEPTED'
+export const transientRejections = new Set(['PERSIST_FAILED', 'REJECTED', 'FLOOD_WAIT', 'RATE_LIMITED', afterNotAccepted])
+export function sendRefusalFinal(reason: string): boolean { return definiteRejections.has(reason) || !transientRejections.has(reason) }
 // F-ST-003: the server keeps a deleted message's id retired (a tombstone, or acceptedMessages retired after a delete for
 // everyone or a cleared history, morse-message-authority.js :288-290, :443) and answers a send of that id with
 // MESSAGE_REVOKED: the message was deleted, so the copy waiting here goes as a deleted message does — iOS applies it as a
 // remote delete (MorsePendingOutgoingSendQueue.swift:800-806), Telegram destroys a deleted message's item.
 export const revokedRejection = 'MESSAGE_REVOKED'
+// Review 11-22 22:5x: SUSPENDED — the five minutes after more than 30 messages a minute. The row stays queued and the
+// whole queue waits for the end (outbox.ts drain, send-suspension.ts); the inquiry room says the same when refused.
+// Also the reason a callable names a suspension with (details.reason, server claude/server-suspended-reason; review
+// 11-23 12:2x: upper case, as the socket's error and the function's READ_ONLY_CHAT · ACCOUNT_BANNED).
+export const suspendedRejection = 'SUSPENDED'
+export const suspendedNotice = (): string => tr('현재 계정의 전송이 제한되어 있습니다.')
 export function deliveryReason(reason: string): string {
   if (rejectionCode(reason) === 'ACCOUNT_RESTRICTED') return restrictedNotice(rejectionUntil(reason))
   return ({ ACCOUNT_BANNED: bannedNotice(), CHAT_RESTRICTED: tr('이 대화는 Morse 운영 정책 위반으로 이용할 수 없습니다.'), BLOCKED: tr('차단 상태로 전송할 수 없습니다.'), PEER_GONE: tr('상대 계정을 확인할 수 없습니다.'),
@@ -115,16 +137,21 @@ export function deliveryReason(reason: string): string {
     'upload-expired': tr('업로드 세션이 만료되었습니다. 이 대기를 정리하고 파일을 다시 첨부해 주세요.'),
     'upload-metadata': tr('첨부 완료 정보를 확인하지 못했습니다. 다시 확인해 주세요.'),
     POSTING_RESTRICTED: tr('이 대화에 게시할 권한이 없습니다.'), NOT_PARTICIPANT: tr('대화 참여 권한이 없습니다.'),
-    CHAT_MISSING: tr('대화를 찾을 수 없습니다.'), SUSPENDED: tr('현재 계정의 전송이 제한되어 있습니다.'),
+    CHAT_MISSING: tr('대화를 찾을 수 없습니다.'), SUSPENDED: suspendedNotice(),
     REPLY_MESSAGE_NOT_FOUND: tr('답장 원본이 없어 전송되지 않았습니다. 최신 대화에서 다시 작성해 주세요.'),
     UNAUTHORIZED: tr('로그인 상태를 다시 확인해 주세요.'), INVALID_PAYLOAD: tr('전송할 수 없는 내용입니다.'),
     CONFLICT: tr('서버 기록과 전송 정보가 일치하지 않습니다.'),
     READ_ONLY_CHAT: tr('이 대화에는 메시지를 보낼 수 없습니다.'),
     FORWARD_SOURCE_SECRET: tr('비밀 대화의 메시지는 전달할 수 없습니다.'),
+    // A forward whose original is a private channel's post (morse-forward-info.js channelPostHeader; the 1-19 server's
+    // discussion copies too, its review §6) — the words 2-04 gives it (review 11-27 10:4x ②).
+    FORWARDS_RESTRICTED: tr('비공개 채널의 게시물은 전달할 수 없습니다.'),
     STICKER_NOT_FOUND: tr('서버에 없는 스티커라 보내지 못했습니다.'),
     STICKER_REFERENCE_OFF: tr('서버에 없는 스티커라 보내지 못했습니다.'),
     DIRECT_CHAT_EXISTS: tr('이 상대와의 대화가 이미 있습니다. 대화 목록의 기존 대화에서 다시 보내 주세요.'),
     'ack-pending': tr('전송 결과를 확인하고 있습니다.'),
     'not-found': tr('전송 여부를 확인할 수 없습니다. 대화 기록을 확인해 주세요.'),
-    'lookup-failed': tr('서버 기록을 확인하지 못했습니다. 다시 확인해 주세요.') } as Record<string, string>)[reason] ?? tr('전송 결과를 확인해야 합니다.')
+    'lookup-failed': tr('서버 기록을 확인하지 못했습니다. 다시 확인해 주세요.') } as Record<string, string>)[reason] ??
+    // A server's code these words do not name (sendRefusalFinal) failed all the same.
+    (/^[A-Z][A-Z0-9_]*$/.test(rejectionCode(reason)) ? tr('보내지 못했어요') : tr('전송 결과를 확인해야 합니다.'))
 }

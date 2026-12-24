@@ -1,6 +1,8 @@
+import { throughDrops } from '../network/picture-line'
+import { interruptedStatus, RangeInterrupted } from '../network/range-retry'
 import { maxDialogAvatars } from '../../shared/dialog-avatars'
 import type { GroupPhotoImage } from '../../shared/group-photo'
-import { backgroundImageInfo } from '../../shared/background-photo-bytes'
+import { backgroundImageInfo, maxBackgroundPixels } from '../../shared/background-photo-bytes'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import type { FirestoreDocument } from '../network/firestore-values'
 import { storageBucket } from '../media/media-document'
@@ -32,7 +34,8 @@ const idle = (): GroupPhotoImage => ({ status: 'idle', url: null, message: '' })
 
 const kinds = {
   avatar: { field: 'photoURL', root: 'channel_photos', route: '__channel-avatar', entries: maxDialogAvatars, retained: 48, jobs: 2, bytes: 2 * 1024 * 1024, pixels: 4 * 1024 * 1024, label: tr('대표 사진') },
-  cover: { field: 'coverURL', root: 'channel_covers', route: '__channel-cover', entries: 1, retained: 1, jobs: 1, bytes: 8 * 1024 * 1024, pixels: 8 * 1024 * 1024, label: tr('커버 사진') }
+  // #637: the iPhone cuts a cover 1024 × 1280 points at its screen's three pixels to a point (ImageCropperView.swift renderCroppedImage): 3072 × 3840.
+  cover: { field: 'coverURL', root: 'channel_covers', route: '__channel-cover', entries: 1, retained: 4, jobs: 1, bytes: 8 * 1024 * 1024, pixels: maxBackgroundPixels, label: tr('커버 사진') }
 } as const
 // The caller owns current channel metadata and scope; decorative images never grant post authority.
 export class ChannelImages {
@@ -66,6 +69,8 @@ export class ChannelImages {
     this.retained = [...this.wanted, ...this.retained.filter(id => !this.wanted.includes(id))].slice(0, this.options.retained)
     this.prune(); this.changed()
   }
+  // One that did not come is asked for again when its place is opened anew.
+  forgetFailed(id: string): void { const entry = this.entries.get(id); if (entry?.value.status === 'error') { this.entries.delete(id); this.release(entry) } }
   prune(): void {
     if (this.closed) return
     for (const [id, entry] of this.entries) {
@@ -97,7 +102,7 @@ export class ChannelImages {
       const entry = this.entries.get(id)
       if (!entry || entry.started) continue
       entry.started = true; entry.value = { status: 'loading', url: null, message: '' }
-      const task = Promise.resolve().then(() => this.download(entry)).catch(() => {
+      const task = Promise.resolve().then(() => throughDrops(() => this.download(entry), AbortSignal.any([this.auth.signal, entry.abort.signal]), () => this.validate(entry))).catch(() => {
         if (this.entries.get(id) !== entry || entry.abort.signal.aborted) return
         entry.bytes?.fill(0); entry.bytes = null
         entry.value = { status: 'error', url: null, message: tr('{0}을 표시하지 못했습니다. 다시 불러오거나 {1}를 새로고침해 주세요.', [this.options.label, this.surface === 'public-preview' ? tr('공개 채널 정보') : tr('채널 목록')]) }
@@ -131,7 +136,7 @@ export class ChannelImages {
     })
     const limit = this.options.bytes, header = response.headers.get('content-length'), size = header === null ? null : Number(header)
     if (response.status !== 200 || !response.body || (size !== null && (!Number.isSafeInteger(size) || size <= 0 || size > limit))) {
-      await response.body?.cancel(); throw new Error('Invalid channel photo response')
+      await response.body?.cancel(); throw interruptedStatus(response.status) ? new RangeInterrupted('Channel photo later') : new Error('Invalid channel photo response')
     }
     const reader = response.body.getReader(), chunks: Buffer[] = []
     let total = 0

@@ -1,6 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import type Database from 'better-sqlite3-multiple-ciphers'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, rmSync } from 'node:fs'
 import { openEncryptedDatabase } from './encrypted-database'
 
@@ -38,7 +39,9 @@ const validRaw = (raw: unknown): string => {
 export class UserpicStore {
   private db: Database.Database | null = null
   constructor(private readonly file: string, private readonly key: string, private readonly now: () => number = Date.now,
-    private readonly limits = { bytes: maxUserpicCacheBytes, entries: maxUserpicCacheEntries }) {}
+    private readonly limits = { bytes: maxUserpicCacheBytes, entries: maxUserpicCacheEntries },
+    // The account this file belongs to: its own photo stays when the oldest pictures give way (#505).
+    private readonly own = '') {}
 
   private open(): Database.Database {
     if (this.db) return this.db
@@ -103,10 +106,12 @@ export class UserpicStore {
   }
   private evict(db: Database.Database): void {
     let { bytes, count } = db.prepare('SELECT COALESCE(SUM(size),0) AS bytes, COUNT(*) AS count FROM userpics').get() as { bytes: number; count: number }
-    const oldest = db.prepare('SELECT key, size FROM userpics ORDER BY used_at, key LIMIT 64')
+    const mine = this.own ? db.prepare('SELECT raw FROM userpic_owners WHERE owner=?').get(`user:${this.own}`) as { raw: string } | undefined : undefined
+    const kept = mine ? createHash('sha256').update(mine.raw).digest('hex') : ''
+    const oldest = db.prepare('SELECT key, size FROM userpics WHERE key<>? ORDER BY used_at, key LIMIT 64')
     const remove = db.prepare('DELETE FROM userpics WHERE key=?')
     while (bytes > this.limits.bytes || count > this.limits.entries) {
-      const rows = oldest.all() as { key: string; size: number }[]
+      const rows = oldest.all(kept) as { key: string; size: number }[]
       if (!rows.length) break
       for (const row of rows) {
         if (bytes <= this.limits.bytes && count <= this.limits.entries) break

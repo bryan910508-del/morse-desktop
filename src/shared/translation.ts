@@ -4,8 +4,10 @@ export type TranslationResult =
   | { status: 'translated'; text: string }
   | { status: 'same-language' | 'unsupported' | 'not-installed' | 'unavailable' | 'failed' | 'rate-limited' }
 
-// The interface language of Morse Desktop; translations are made into it, as iOS translates into currentLanguage.
-export function translationTarget(): Language { return language() }
+// The interface language of Morse Desktop; translations are made into it, as iOS translates into currentLanguage — English
+// while the app is in Japanese (#105, review 12-04 22:13 덧): this line's translation helper takes ko · en · ru only
+// (native/morse-translate/main.swift), so a Japanese target would only wait out its time.
+export function translationTarget(): Language { return language() === 'ja' ? 'en' : language() }
 export const maxTranslationText = 10000
 
 // B51: what this device's own helpers can do. Translation uses the Translation framework's session API (macOS 26,

@@ -1,13 +1,14 @@
+import { messageKindLabel } from '../../shared/message-kinds'
 import type { MyHistoryClear } from './hidden-chats'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ChannelInquiriesSnapshot, InquiryAttachmentMode, InquiryAttachmentRequest, InquiryAutoDeleteRequest, InquiryVoiceRequest, InquiryListRequest, InquiryListSnapshot, InquiryMessageItem, InquiryMessageKind, InquiryPhotoRequest, InquiryReactionRequest, InquiryRole, InquirySummary,
   InquiryScheduleRequest, InquiryTargetRequest, InquiryTextRequest, InquiryThreadRequest, InquiryThreadSnapshot, InquiryReadView } from '../../shared/channel-inquiries'
-import { inquiryChatMessage, inquiryPreviewText, inquiryQueueChatId, maxInquiryPhotoBytes } from '../../shared/channel-inquiries'
+import { inquiryChatMessage, inquiryPreviewText, inquiryQueueChatId, inquiryText, maxInquiryPhotoBytes } from '../../shared/channel-inquiries'
 import type { HistoryClearRequest } from '../../shared/history-clears'
 import type { ForwardMediaSource } from '../media/forward-media'
 import type { PreparedForwardMedia } from '../storage/forward-media-protocol'
 import { maxScheduleAheadMs } from '../../shared/deferred-send'
-import { readCovers, readCursor, type ReadCursor } from '../../shared/read-receipts'
+import { compareReadCursor, readCovers, readCursor, type ReadCursor } from '../../shared/read-receipts'
 import { DeferredMessages, deferredCollections, deferredFields, type DeferredWireValue } from './deferred-messages'
 import { ExpiredMessages, nextExpiry } from './expired-messages'
 import type { MediaRequest } from '../../shared/media'
@@ -16,6 +17,7 @@ import { mediaResources, type MediaResource } from '../media/media-document'
 import { messageMediaMetadata } from '../media/message-media-metadata'
 import { DocumentWriteFailure, FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { autoDeleteLineText, autoDeleteNoticeFields, boolField, documents, documentVersion, mapField, messageForward, messageReactions, numberField, pageQuery, pageSize, pinnedMessageIds, ReadFailure, stringField, timestamp, type FirestoreDocument, type ReadDialog, type WireObject } from '../network/firestore-values'
+import { serverNow } from '../network/server-clock'
 import { autoDeleteNoticeText, autoDeleteWirePrefix } from '../../shared/auto-delete-notice'
 import { setMessageReaction } from '../network/message-reaction-api'
 import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
@@ -38,18 +40,22 @@ import { keptHistoryLimit } from './kept-histories'
 import { MessageSearch, type SearchSpace } from './message-search'
 import type { SearchSnapshot } from '../../shared/search'
 import { tr } from '../../shared/i18n'
-import { entryPassingFailure, liveOrBack } from './entry-wait'
+import { entryPassingFailure, inquiryReadAgain, inquiryReadCut, liveOrBack, retryDelay } from './entry-wait'
 import { reachability } from '../network/reachability'
 import { recordHistoryStep } from '../platform/history-diagnostics'
 
 interface Inquiry extends InquirySummary { role: InquiryRole; cutoff: number | null; autoDeleteSeconds: number; autoDeleteMyOnly: boolean; outboxRead: ReadCursor | null; readTill: ReadCursor | null }
 interface ListState { request: InquiryListRequest; stop: (() => void) | null; value: InquiryListSnapshot }
 // The listened documents stay so an explicit photo selection can be resolved against the same row.
-interface ThreadState { request: InquiryThreadRequest; stop: (() => void) | null; roomStop: (() => void) | null; inquiry: Inquiry | null; marked: string; marking: boolean
+interface ThreadState { request: InquiryThreadRequest; stop: (() => void) | null; roomStop: (() => void) | null; inquiry: Inquiry | null
   // #479: the room document as last known (its read, then its watch), kept with the live page as the room closes.
   roomDoc?: FirestoreDocument
+  // Self-review 18 F2 (review 21:2x): the read the server took from here, and the one on its way, by place (createdAt, id) —
+  // tdesktop's inboxReadBefore and sentReadTill (history.cpp:3816-3827, data_histories.cpp:286-289, :740). A place, not a
+  // row: the row may leave the window (a deletion, a search's read around it) and still nothing at or before it is sent.
+  marked: ReadCursor | null; sending: ReadCursor | null
   // Review 10:5x D-1: the message a read decided in front while the read before it was on its way — sent once that one ends.
-  decided?: string
+  decided?: ReadCursor
   // B618: what the room's window last said it shows (null until it says).
   view: InquiryReadView | null
   // What the room keeps about the person on the other side: their photo address (ChannelPeoplePhotos
@@ -81,7 +87,6 @@ interface ThreadState { request: InquiryThreadRequest; stop: (() => void) | null
   starts?: number }
 
 const kinds: readonly string[] = ['text', 'image', 'video', 'voice', 'file', 'sticker', 'location', 'event']
-const labels: Record<string, string> = { image: tr('사진'), video: tr('동영상'), voice: tr('음성 메시지'), sticker: tr('스티커') }
 function time(fields: Record<string, WireObject>, key: string): number | null {
   const raw = fields[key]?.timestampValue
   if (!raw) return null
@@ -152,7 +157,7 @@ export function decodeInquiryMessage(doc: FirestoreDocument, inquiry: Pick<Inqui
   if (inquiry.cutoff !== null && createdAt !== null && createdAt <= inquiry.cutoff) return null
   // The server stamps every message of a room with an auto-delete policy; a message past its time is not shown.
   const expires = time(f, 'deleteAt')
-  if (expires !== null && expires <= Date.now()) return null
+  if (expires !== null && expires <= serverNow()) return null
   // onInquiryAutoDeletePolicyUpdated writes the policy notice as a system message, as it does in a chat.
   const stored = stringField(f, 'text', 100000)
   if (boolField(f, 'isSystem') || stored.startsWith(autoDeleteWirePrefix)) {
@@ -162,7 +167,7 @@ export function decodeInquiryMessage(doc: FirestoreDocument, inquiry: Pick<Inqui
   const raw = stringField(f, 'type', 32) || 'text', kind = (kinds.includes(raw) ? raw : 'text') as InquiryMessageKind
   const caption = kind === 'image' || kind === 'video' ? inquiryMediaCaption(f, kind, inquiry.id) : stringField(f, 'imageCaption', 100000) || stringField(f, 'videoCaption', 100000)
   const label = kind === 'text' ? '' : kind === 'file' ? stringField(f, 'fileName', 512) || tr('파일') : kind === 'location' ? stringField(f, 'locationName', 512) || tr('위치')
-    : kind === 'event' ? stringField(f, 'eventTitle', 512) || tr('일정') : labels[kind] ?? tr('메시지')
+    : kind === 'event' ? stringField(f, 'eventTitle', 512) || tr('일정') : messageKindLabel(kind, boolField(f, 'isCircleVideo'))
   const attachments = mediaResources(doc, inquiry.id, kind, false, 'inquiry').map(resource => resource.summary)
   const circular = boolField(f, 'isCircleVideo'), metadata = attachments.length ? messageMediaMetadata(doc, kind, attachments.length, circular) : null
   const replyToId = stringField(f, 'replyToId', 160).trim()
@@ -172,7 +177,7 @@ export function decodeInquiryMessage(doc: FirestoreDocument, inquiry: Pick<Inqui
     text: kind === 'text' ? stringField(f, 'text', 30000) : caption, label, createdAt, edited: boolField(f, 'isEdited'),
     version: documentVersion(doc), ...(attachments.length ? { attachments } : {}),
     ...(metadata && Object.keys(metadata).length ? { mediaMetadata: metadata } : {}), ...(circular && kind === 'video' ? { circular: true as const } : {}),
-    ...(reactions.length ? { reactions } : {}), ...messageForward(f) }
+    ...(reactions.length ? { reactions } : {}), ...messageForward(f, stringField(f, 'senderType', 32) === 'owner' ? stringField(f, 'senderId', 160) : '') }
 }
 
 // HistoryMessageReply: the answered message as the bubble quotes it. A room holds its latest messages, so the
@@ -192,8 +197,9 @@ export function attachInquiryReplies(items: InquiryMessageItem[], peerName: stri
 // What a video or file message says besides its URL, as ChannelInquiryService.sendMessage sends it:
 // a video's caption in text with its whole seconds, a file's name in text and fileName with its size.
 // A video also carries its display size and thumbnail, which the server keeps (canonicalMessage).
-export function inquiryAttachmentFields(kind: 'video' | 'file', name: string, size: number, caption: string, video: VideoFacts | null): Record<string, unknown> {
-  if (kind === 'file') return { type: 'file', text: name, fileName: name, fileSize: size }
+// #539: a file also its picture (thumbData), which the server allows in an inquiry room as in a chat (contracts/539-file-thumb.md).
+export function inquiryAttachmentFields(kind: 'video' | 'file', name: string, size: number, caption: string, video: VideoFacts | null, thumb = ''): Record<string, unknown> {
+  if (kind === 'file') return { type: 'file', text: name, fileName: name, fileSize: size, ...(thumb ? { thumbData: thumb } : {}) }
   return { type: 'video', text: caption, ...(caption ? { videoCaption: caption } : {}),
     ...(video ? { videoDuration: Math.round(video.duration), videoWidthPx: video.width, videoHeightPx: video.height, ...(video.thumb ? { thumbData: video.thumb } : {}) } : {}) }
 }
@@ -207,7 +213,7 @@ export function inquiryVoiceFields(url: string, duration: number, waveform: numb
 // text through the same canonicalMessage, so nothing else of the shape differs (talky-scheduled-online-messages).
 export function inquiryQueueFields(request: InquiryScheduleRequest, uid: string): Record<string, DeferredWireValue> {
   const chatId = inquiryQueueChatId(request.inquiryId)
-  return { ...deferredFields({ chatId, messageId: request.messageId, kind: 'scheduled', text: request.text, scheduledAt: request.scheduledAt, silent: false, reply: null }, uid, request.text, ''),
+  return { ...deferredFields({ chatId, messageId: request.messageId, kind: 'scheduled', text: request.text, scheduledAt: request.scheduledAt, silent: request.silent === true, reply: null }, uid, request.text, ''),
     inquiryId: { stringValue: request.inquiryId } }
 }
 
@@ -233,7 +239,10 @@ export function newestRow(rows: Iterable<FirestoreDocument>): { id: string } | n
 // side's own messages count too (newestRow).
 // Plan 2026-11-15-inquiry-older-pages S2: nor one this account's read position in the room (`readTill`, the room document's)
 // already covers — the row last marked here may be outside the window, and the window may stand far up the room.
-export function inquiryReadTarget(rows: Iterable<FirestoreDocument>, _uid: string, view: InquiryReadView | null, marked: string, readTill: ReadCursor | null = null): { id: string } | null {
+// Self-review 18 F2: nor one at or before the read sent here (`marked`), compared by place, so a read only goes forward
+// whether or not that row is still in the window (data_histories.cpp:286-289 `sentReadTill >= tillId`). The answer is the
+// place read to.
+export function inquiryReadTarget(rows: Iterable<FirestoreDocument>, _uid: string, view: InquiryReadView | null, marked: ReadCursor | null, readTill: ReadCursor | null = null): ReadCursor | null {
   if (!view) return null
   const list = [...rows]
   const order = (doc: FirestoreDocument): { id: string; at: number } | null => {
@@ -248,11 +257,8 @@ export function inquiryReadTarget(rows: Iterable<FirestoreDocument>, _uid: strin
     const doc = list.find(row => row.name.slice(row.name.lastIndexOf('/') + 1) === view.seenId)
     if (doc) target = order(doc)
   }
-  if (!target || target.id === marked) return null
-  const read = marked ? list.map(order).find(item => item?.id === marked) : null
-  if (read && (target.at < read.at || (target.at === read.at && target.id < read.id))) return null
-  if (readCovers(readTill, target)) return null
-  return { id: target.id }
+  if (!target || readCovers(marked, target) || readCovers(readTill, target)) return null
+  return { at: target.at, id: target.id }
 }
 // Review 18:1x (마): a room this account never read (the server answered with no read position of its own) while it counts
 // unread messages is read from its beginning — its first unread is the other side's first message, under the bar, as a
@@ -277,10 +283,13 @@ function heldFor(how: 'network' | 'failed' | 'read' | 'none' | 'left' | 'found')
   return how === 'network' ? 'network' : how === 'failed' ? 'failed' : 'other'
 }
 
+// Review 12:3x: a send's «무음 전송» goes to the room's own send as isSilent (sendMorseInquiryMessage takes it, as iOS
+// ChannelInquiryChatView sends onSilent); the receiving side rings without sound (D2).
+const silentField = (request: { silent?: true }): { isSilent?: true } => request.silent ? { isSilent: true } : {}
 export class ChannelInquiries {
   // The video or file picked for the open room, held here until it is sent or put down.
   private readonly attachments = new AttachmentStaging('__inquiry-draft')
-  // Photos of the people listed, from the photo address this record keeps (see ChannelPeoplePhotos).
+  // Photos of the people listed; which one may be drawn is their own rule's, not this record's copy (listedPeoplePhotos, #632).
   people: PeoplePhotoResolver | null = null
   private photos = new Map<string, string>()
   // B327: this account's own boundaries for inquiry rooms, in milliseconds, and whether a room left the list.
@@ -324,16 +333,15 @@ export class ChannelInquiries {
         photo: this.people?.(this.thread.value.peerUid, this.thread.peer.photo || null) ?? null,
         scheduled: this.scheduled.snapshot(inquiryQueueChatId(this.thread.request.inquiryId))?.items ?? [] } : null }
   }
-  // «연락처에 추가» from the room that is open: the person's name and picture are the room's own copy, the
-  // one this account is already looking at. iOS makes the same stub of them
-  // (ChannelInquiryChatView.subscriberMorseUserStubForOwnerProfile) — a room carries no Morse ID, so the
-  // contact is saved without one and takes it from their profile once they can be read.
+  // «연락처에 추가» from the room that is open: the person's name is the room's own copy, the one this account
+  // is already looking at. A room carries no Morse ID, and its copy of their picture may be one they hide (#632):
+  // the contact is saved without either and takes both from their profile once they can be read.
   contactSource(inquiryId: string, uid: string): ContactCreateFields {
     const state = this.thread, inquiry = state?.inquiry
     if (this.closed || this.locked || !state || state.request.inquiryId !== inquiryId || !inquiry || inquiry.id !== inquiryId ||
       inquiry.role !== 'owner' || state.peer.deleted || !inquiry.peerUid || inquiry.peerUid !== uid || uid === this.uid ||
       !inquiry.peerName.trim()) throw new Error(tr('현재 문의방에서 상대를 확인할 수 없습니다.'))
-    return { uid, userId: '', displayName: inquiry.peerName.trim(), photoURL: state.peer.photo }
+    return { uid, userId: '', displayName: inquiry.peerName.trim(), photoURL: '' }
   }
   private get source(): FirestoreReader {
     if (this.closed) throw new Error(tr('계정이 변경되었습니다.'))
@@ -435,10 +443,12 @@ export class ChannelInquiries {
     this.list.stop?.(); this.list = null
     this.changed()
   }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { this.closeThread(); this.closeList() }
 
   openThread(request: InquiryThreadRequest): void {
     this.closeThread()
-    const state: ThreadState = { request, stop: null, roomStop: null, inquiry: null, marked: '', marking: false, view: null, rows: new Map(), reactionUpdates: new ReactionUpdates(),
+    const state: ThreadState = { request, stop: null, roomStop: null, inquiry: null, marked: null, sending: null, view: null, rows: new Map(), reactionUpdates: new ReactionUpdates(),
       peer: { photo: '', deleted: false },
       value: { ...request, channelId: '', role: 'subscriber', title: '', channelName: '', peerUid: '', status: 'loading', items: [], message: '', pinnedIds: [], autoDeleteSeconds: 0, autoDeleteMyOnly: false, scheduled: [], outboxRead: null, unread: 0, readTill: null, hasMore: false, newerAvailable: false } }
     this.thread = state
@@ -451,6 +461,7 @@ export class ChannelInquiries {
     state.reopen?.(); state.reopen = undefined
     const start = state.starts = (state.starts ?? 0) + 1
     const current = (): boolean => this.thread === state && state.starts === start
+    let readSignal: AbortSignal | null = null
     try {
       this.allowed()
       const reader = this.source
@@ -460,7 +471,7 @@ export class ChannelInquiries {
       // (history_widget.cpp:3839-3842). Any other room reads its document and listens to its messages together: the list
       // shows once both are in, not one after the other (the list's copy stays the read's stand-in when it meets no network).
       const kept = this.takeKept(state.request.inquiryId)
-      const readSignal = this.signal()
+      readSignal = this.signal()
       // What an earlier start left listening goes before this one listens (self-review 16 F6).
       state.stop?.(); state.stop = null; state.roomStop?.(); state.roomStop = null; state.expired?.close()
       const history = this.roomHistory(state, reader)
@@ -510,7 +521,8 @@ export class ChannelInquiries {
       // checkTTLs(): the open room takes an expired message from both sides, as ChatRoomView does for a chat.
       state.expired = new ExpiredMessages(
         entry => reader.deleteInquiryMessage(state.request.inquiryId, entry.id, this.signal()),
-        () => this.thread === state && !this.closed && !this.locked)
+        () => this.thread === state && !this.closed && !this.locked,
+        undefined, () => { if (this.thread === state) { this.expireMessages(state); this.changed() } })
       // The room document carries what both sides change — «모두에게 고정» above all — so it is followed, not read once.
       state.roomStop = reader.watch({ documents: { documents: [doc.name] } }, this.auth.signal, {
         snapshot: rows => {
@@ -538,12 +550,14 @@ export class ChannelInquiries {
       // The messages listen started with the room's read (above); a kept room's starts now on its kept page.
       if (kept) history.start(kept)
       else history.changedNow()
-    } catch {
+    } catch (error) {
       if (!current()) return
       // #479: the messages listen that started with the read goes with it.
       state.stop?.(); state.stop = null
+      if (inquiryReadCut(readSignal)) return
       state.value = { ...state.value, status: 'error', message: tr('문의를 열지 못했습니다. 연결을 확인해 주세요.') }
       this.changed()
+      if (inquiryReadAgain(error)) this.reopenWhenLive(state, retryDelay)
     }
   }
   // ChannelInquiryService.listenToMessages (see the start above): the room's messages as a window; nothing is drawn until the
@@ -717,7 +731,7 @@ export class ChannelInquiries {
   // the read ran out of time — so the room also tries again after a wait that doubles from 1 s to 60 s, while it is open and
   // its window in front (one that came due behind goes when the window is in front again), as a watch listens again after
   // its own growing wait (firestore-rpc.ts watch); the network's word still goes at once.
-  private reopenWhenLive(state: ThreadState): void {
+  private reopenWhenLive(state: ThreadState, clock: (attempt: number) => number = attempt => Math.min(60000, 1000 * 2 ** attempt)): void {
     state.reopen?.()
     const attempt = state.reopenAttempt ?? 0
     state.reopenAttempt = attempt + 1
@@ -733,7 +747,7 @@ export class ChannelInquiries {
       void this.startThread(state)
     }
     const unsubscribe = reachability.subscribe(() => go(true))
-    const timer = setTimeout(() => { if (this.windowAway()) due = true; else go() }, Math.min(60000, 1000 * 2 ** attempt))
+    const timer = setTimeout(() => { if (this.windowAway()) due = true; else go() }, clock(attempt))
     ;(timer as { unref?: () => void }).unref?.()
     const stop = (): void => {
       unsubscribe(); clearTimeout(timer)
@@ -771,13 +785,14 @@ export class ChannelInquiries {
   // unread is read around once more, after the read position the room opened with (contract B610 «덧 3»), unless the person
   // has moved meanwhile (their own input, a search result) or left. Found, the room stands at it under its bar
   // (entryFound) and reads as any room does; no network again, it waits again; otherwise it stays held, saying nothing.
-  private retryUnread(state: ThreadState, history: InquiryHistory, readTill: ReadCursor, candidate: (doc: FirestoreDocument) => boolean, now = false): void {
+  private retryUnread(state: ThreadState, history: InquiryHistory, readTill: ReadCursor, candidate: (doc: FirestoreDocument) => boolean, now = false, tries = 0): void {
     const retry = new AbortController()
     state.entryRetry = retry
     // Review 18:1x ③: a late room whose live page is current already reads now. Review 21:4x (SR16 P4, R3): otherwise on
     // the next live or the network said to be back, whichever comes first (liveOrBack) — a quiet room whose listen stayed
     // up while only the read failed hears no next live. The word goes with the retry (a lock, a move, the room left).
-    void (now ? Promise.resolve() : liveOrBack(history.nextLive(), retry.signal)).then(async () => {
+    // Review 23:1x (R3 덧 · R10): or R10's clock — a read the server answered busy hears no word from the network.
+    void (now ? Promise.resolve() : liveOrBack(history.nextLive(), retry.signal, retryDelay(tries))).then(async () => {
       if (this.thread !== state || state.entryRetry !== retry) return
       // Review 11:1x ②: the live page's watch ended in error — it is never current again. The hold stays, nothing said.
       if (history.failed) {
@@ -791,7 +806,7 @@ export class ChannelInquiries {
       if (this.thread !== state || state.entryRetry !== retry) return
       recordHistoryStep('inquiry-unread', `again ${found.how}`)
       state.entryRetry = undefined
-      if (found.how === 'network') { this.retryUnread(state, history, readTill, candidate); return }
+      if (found.how === 'network') { this.retryUnread(state, history, readTill, candidate, false, tries + 1); return }
       // Self-review 10 F4: the window is a new one — what the room's window last said it showed was the live page's.
       if (found.how === 'found' || found.how === 'read') state.view = null
       state.value = found.how === 'found' || found.how === 'read' ? { ...state.value, entryHeld: undefined,
@@ -938,7 +953,7 @@ export class ChannelInquiries {
   private expireMessages(state: ThreadState): void {
     clearTimeout(state.expiryTimer); state.expiryTimer = undefined
     if (this.thread !== state || !state.inquiry || state.value.status !== 'ready') return
-    const now = Date.now(), current = state.inquiry
+    const now = serverNow(), current = state.inquiry
     const items = state.value.items.filter(item => { const doc = state.rows.get(`${documents}/channelInquiries/${current.id}/messages/${item.id}`); return !doc || (time(doc.fields, 'deleteAt') ?? Number.MAX_SAFE_INTEGER) > now })
     if (items.length !== state.value.items.length) state.value = { ...state.value, items }
     state.expired?.sweep(state.rows.values())
@@ -997,6 +1012,10 @@ export class ChannelInquiries {
     return mediaResources(doc, inquiryId, item.kind, false, 'inquiry')[request.index] ?? null
   }
 
+  versionOf(inquiryId: string, messageId: string): string | null {
+    const state = this.thread
+    return state?.request.inquiryId === inquiryId ? state.value.items.find(entry => entry.id === messageId)?.version ?? null : null
+  }
   // A message of the open room as a forward source: what a chat message carries, and the objects it points at, so
   // the same preparation a chat forward uses downloads and re-sends them (Telegram forwards by re-sending content).
   forwardSource(inquiryId: string, messageId: string, version: string): ForwardMediaSource {
@@ -1022,7 +1041,7 @@ export class ChannelInquiries {
     if (!bytes.byteLength || bytes.byteLength >= maxInquiryPhotoBytes) throw new Error(tr('10 MB 미만의 사진만 보낼 수 있습니다.'))
     inquiryAttachmentPath(request.inquiryId, request.messageId, 'jpg')
     await this.sendHere({ id: request.messageId, inquiryId: request.inquiryId,
-      message: { senderType: state.value.role, type: 'image', ...(request.caption ? { imageCaption: request.caption } : {}), ...this.replyFields(state, request.replyToId) },
+      message: { senderType: state.value.role, type: 'image', ...(request.caption ? { imageCaption: request.caption } : {}), ...this.replyFields(state, request.replyToId), ...silentField(request) },
       preview: { kind: 'image', text: tr('사진') }, media: { bytes, extension: 'jpg', noun: tr('사진'), urlInText: true } })
     return 'queued'
   }
@@ -1034,7 +1053,7 @@ export class ChannelInquiries {
     const state = this.requireRoom(request)
     if (!/^[a-f0-9]{64}$/.test(sticker.id)) throw new Error(tr('스티커를 보내지 못했습니다.'))
     await this.sendHere({ id: request.messageId, inquiryId: request.inquiryId,
-      message: { senderType: state.value.role, type: 'sticker', text: '', stickerId: sticker.id, stickerKind: sticker.kind, ...(sticker.setId ? { stickerSetId: sticker.setId } : {}) },
+      message: { senderType: state.value.role, type: 'sticker', text: '', stickerId: sticker.id, stickerKind: sticker.kind, ...(sticker.setId ? { stickerSetId: sticker.setId } : {}), ...silentField(request) },
       preview: { kind: 'sticker', text: tr('스티커') } })
     return 'queued'
   }
@@ -1043,7 +1062,7 @@ export class ChannelInquiries {
     inquiryAttachmentPath(request.inquiryId, request.messageId, sticker.extension)
     if (!sticker.bytes.byteLength || sticker.bytes.byteLength >= maxInquiryAttachmentBytes) throw new Error(tr('스티커를 보내지 못했습니다.'))
     await this.sendHere({ id: request.messageId, inquiryId: request.inquiryId,
-      message: { senderType: state.value.role, type: 'sticker', text: '', mediaWidthPx: stickerSidePx, mediaHeightPx: stickerSidePx },
+      message: { senderType: state.value.role, type: 'sticker', text: '', mediaWidthPx: stickerSidePx, mediaHeightPx: stickerSidePx, ...silentField(request) },
       preview: { kind: 'sticker', text: tr('스티커') }, media: { bytes: sticker.bytes, extension: sticker.extension, noun: tr('스티커'), urlInText: false } })
     return 'queued'
   }
@@ -1058,6 +1077,8 @@ export class ChannelInquiries {
     return draft
   }
   discardAttachment(id: string): void { this.attachments.clear(id) }
+  // The app's own lock (session.ts setLocked).
+  dropAttachments(): void { this.attachments.clear() }
   attachmentPreview(path: string, request: Request): Response {
     const state = this.thread
     if (this.closed || this.locked || !state) return new Response(null, { status: 403 })
@@ -1077,7 +1098,7 @@ export class ChannelInquiries {
       const extension = kind === 'file' ? 'bin' : part.extension === 'mov' ? 'mov' : 'mp4'
       inquiryAttachmentPath(request.inquiryId, request.messageId, extension)
       await this.sendHere({ id: request.messageId, inquiryId: request.inquiryId,
-        message: { senderType: state.value.role, ...inquiryAttachmentFields(kind, part.name, part.size, request.caption, video), ...this.replyFields(state, request.replyToId) },
+        message: { senderType: state.value.role, ...inquiryAttachmentFields(kind, part.name, part.size, request.caption, video, part.thumb), ...this.replyFields(state, request.replyToId), ...silentField(request) },
         preview: { kind, text: kind === 'video' ? tr('동영상') : part.name }, media: { bytes: part.bytes, extension, noun, urlInText: false } })
       this.attachments.clear(request.draftId)
       return 'queued'
@@ -1108,7 +1129,7 @@ export class ChannelInquiries {
     const { mediaUrl: _url, ...voice } = inquiryVoiceFields('', request.duration, request.waveform)
     const seconds = Math.max(1, Math.round(request.duration))
     await this.sendHere({ id: request.messageId, inquiryId: request.inquiryId,
-      message: { senderType: state.value.role, ...voice, ...this.replyFields(state, request.replyToId) },
+      message: { senderType: state.value.role, ...voice, ...this.replyFields(state, request.replyToId), ...silentField(request) },
       preview: { kind: 'voice', text: tr('음성 메시지 · {0}:{1}', [Math.floor(seconds / 60), String(seconds % 60).padStart(2, '0')]) },
       media: { bytes: source, extension: 'm4a', noun: tr('음성 메시지'), urlInText: false } })
     return 'queued'
@@ -1148,28 +1169,32 @@ export class ChannelInquiries {
     // before it is on its way is sent once that one ends, wherever the window is then — as a chat's ReadSync sends a read
     // already decided (read-sync.ts, self-review 11 F3) and tdesktop's sendReadRequests send with no look at the window.
     // Self-review 18 F1: a read only goes forward — a later view further up (scrolled) does not replace one decided after it.
-    if (state.marking) {
-      if (!state.decided || inquiryReadTarget(state.rows.values(), this.uid, { seenId: latest.id, atBottom: false }, state.decided, null)) state.decided = latest.id
+    // Self-review 18 F2: nor is one at or before the read on its way decided (tdesktop returns for sentReadTill >= tillId,
+    // data_histories.cpp:286-289); it is behind what goes.
+    if (state.sending) {
+      if (!readCovers(state.decided ?? state.sending, latest)) state.decided = latest
       return
     }
-    this.sendRead(state, latest.id)
+    this.sendRead(state, latest)
   }
-  private sendRead(state: ThreadState, id: string): void {
-    state.marking = true
+  private sendRead(state: ThreadState, target: ReadCursor): void {
+    state.sending = target
     const ended = (done: boolean): void => {
-      state.marking = false
-      if (done) state.marked = id
+      state.sending = null
+      // Taken: the place read here moves forward only (History::setInboxReadTill accumulate_max, history.cpp:3816-3827).
+      // Refused or not answered: nothing moves, and a later look may send it again, as tdesktop clears sentReadTill.
+      if (done && (!state.marked || compareReadCursor(target, state.marked) > 0)) state.marked = target
       const decided = state.decided
       state.decided = undefined
       if (this.thread !== state) return
       // Still after what is read, still a row of the room, not covered by its read position — and the room neither locked,
       // closed nor holding its reading meanwhile.
       const next = decided && !this.locked && !this.closed && !state.value.entryWait && !state.value.entryHeld
-        ? inquiryReadTarget(state.rows.values(), this.uid, { seenId: decided, atBottom: false }, state.marked, state.value.readTill ?? null) : null
-      if (next) { this.sendRead(state, next.id); return }
+        ? inquiryReadTarget(state.rows.values(), this.uid, { seenId: decided.id, atBottom: false }, state.marked, state.value.readTill ?? null) : null
+      if (next) { this.sendRead(state, next); return }
       if (done) this.markRead(state)
     }
-    void callMorseFunction(this.auth, 'markMorseInquiryRead', { inquiryId: state.request.inquiryId, messageId: id, expectedUid: this.uid }, AbortSignal.timeout(65000))
+    void callMorseFunction(this.auth, 'markMorseInquiryRead', { inquiryId: state.request.inquiryId, messageId: target.id, expectedUid: this.uid }, AbortSignal.timeout(65000))
       .then(() => ended(true), () => ended(false))
   }
 
@@ -1178,7 +1203,7 @@ export class ChannelInquiries {
   async send(request: InquiryTextRequest & { replyToId?: string }): Promise<'queued'> {
     const state = this.requireRoom(request)
     await this.sendHere({ id: request.messageId, inquiryId: request.inquiryId,
-      message: { senderType: state.value.role, type: 'text', text: request.text, ...this.replyFields(state, request.replyToId) },
+      message: { senderType: state.value.role, type: 'text', text: request.text, ...this.replyFields(state, request.replyToId), ...silentField(request) },
       preview: { kind: 'text', text: request.text } })
     return 'queued'
   }
@@ -1190,6 +1215,19 @@ export class ChannelInquiries {
     return { replyToId }
   }
 
+  // Backlog #56 (review 11-27 13:1x ②): a reply written in the room's notification goes in through the room's own send, as
+  // a forward does (deliverForward) — the room need not be open; the server decides the side from the room document.
+  async noticeReply(inquiryId: string, text: string): Promise<void> {
+    const words = text.trim()
+    if (!words) return
+    inquiryText(words)
+    this.allowed()
+    const doc = await this.source.getDocument(`${documents}/channelInquiries/${inquiryId}`, this.signal())
+    if (!doc) throw new Error(tr('문의를 찾을 수 없습니다.'))
+    // Release security pass 12-01 P3: the composer's text rule (inquiryText, above) — length and the server's markers.
+    const inquiry = decodeInquiry(doc, this.uid)
+    await this.enqueue({ id: randomUUID().toUpperCase(), inquiryId, message: { senderType: inquiry.role, type: 'text', text: words }, preview: { kind: 'text', text: words } })
+  }
   // A message forwarded into a room, from a chat or from another room. Telegram re-sends the content, so it goes in
   // through the room's own send (sendMorseInquiryMessage) — the room does not have to be open, and the server decides
   // the sender's side from the room document, as it does for every message of a room. Each part is handed to the queue
@@ -1224,7 +1262,8 @@ export class ChannelInquiries {
       const voice = media.kind === 'voice' ? (({ mediaUrl: _url, ...fields }) => fields)(inquiryVoiceFields('', media.metadata.voiceDuration ?? 1, media.metadata.voiceWaveform ?? [])) : null
       const message = media.kind === 'image' ? { type: 'image', ...(caption ? { imageCaption: caption } : {}) }
         : voice ?? inquiryAttachmentFields(media.kind === 'video' ? 'video' : 'file', part.name, part.bytes.length, caption,
-          media.kind === 'video' ? { duration: media.metadata.videoDuration ?? 0, width: media.metadata.videoWidthPx ?? 0, height: media.metadata.videoHeightPx ?? 0, thumb: media.metadata.thumbData ?? '' } : null)
+          media.kind === 'video' ? { duration: media.metadata.videoDuration ?? 0, width: media.metadata.videoWidthPx ?? 0, height: media.metadata.videoHeightPx ?? 0, thumb: media.metadata.thumbData ?? '' } : null,
+          media.kind === 'file' ? media.metadata.thumbData ?? '' : '')
       const kind = media.kind === 'image' ? 'image' : media.kind === 'voice' ? 'voice' : media.kind === 'video' ? 'video' : 'file'
       await this.enqueue({ id: messageId, inquiryId, message: { senderType: inquiry.role, ...message, ...forwarded },
         preview: { kind, text: kind === 'file' ? part.name : noun }, media: { bytes: part.bytes, extension, noun, urlInText: media.kind === 'image' } })
@@ -1342,7 +1381,7 @@ export class ChannelInquiries {
     if (this.locked === locked) return
     this.locked = locked
     if (locked) {
-      this.attachments.clear(); this.scheduled.clear(); this.keptRooms.clear()
+      this.scheduled.clear(); this.keptRooms.clear()
       if (this.list) { this.list.stop?.(); this.list.stop = null }
       if (this.thread) {
         const thread = this.thread

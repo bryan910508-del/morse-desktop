@@ -1,3 +1,5 @@
+import { throughDrops } from '../network/picture-line'
+import { interruptedStatus, RangeInterrupted } from '../network/range-retry'
 import type { ProfileSnapshot } from '../../shared/profile'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { storageBucket } from '../media/media-document'
@@ -59,7 +61,11 @@ export class ProfilePhoto {
     if (!raw) return
     const path = pathFor(raw, this.uid)
     if (!path) { this.note('unsupported-photo-address', photoAddressShape(raw, this.uid)); this.value = { url: null, status: 'error', message: tr('이 프로필 사진을 Desktop에서 열 수 없습니다.') }; return }
-    if (this.attach(raw)) { this.changed(); return }
+    if (this.attach(raw)) {
+      const held = this.selected as Photo | null
+      if (held?.bytes) void userpicCacheFor(this.auth)?.keep(raw, held.bytes, held.mime)
+      this.changed(); return
+    }
     const owner: Photo = { raw, token: photoToken('picture', raw), abort: new AbortController(), bytes: null, mime: '' }
     this.selected = owner
     this.value = { url: null, status: 'loading', message: '' }
@@ -75,7 +81,7 @@ export class ProfilePhoto {
         return
       } catch { owner.bytes = null; stored.bytes.fill(0) }
     }
-    await this.download(owner, path).catch(error => {
+    await (this.display ? throughDrops(() => this.download(owner, path), AbortSignal.any([owner.abort.signal, this.auth.signal]), () => { this.display?.validate(); if (this.selected !== owner) throw new Error('Profile changed') }) : this.download(owner, path)).catch(error => {
       if (this.selected !== owner || owner.abort.signal.aborted) return
       this.note('download-failed', error instanceof Error ? error.message : 'unknown')
       owner.bytes?.fill(0); owner.bytes = null
@@ -107,7 +113,7 @@ export class ProfilePhoto {
     const length = response.headers.get('content-length'), size = length === null ? null : Number(length)
     const bound = this.display ? this.display.maxBytes + 1 : limit
     if (!response.ok || !response.body || (size !== null && (!Number.isSafeInteger(size) || size <= 0 || size >= bound))) {
-      await response.body?.cancel(); throw new Error(`Invalid profile image response status=${response.status} length=${length ?? 'none'}`)
+      await response.body?.cancel(); if (interruptedStatus(response.status)) throw new RangeInterrupted('Profile image later'); throw new Error(`Invalid profile image response status=${response.status} length=${length ?? 'none'}`)
     }
     const reader = response.body.getReader(), chunks: Buffer[] = []
     let total = 0

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { entryNoteFor, entryNoteKept, type EntryNote } from './entry-note'
+import type { SharedMediaFilter } from '../../../shared/search'
 
 // The left column shows chats (with folder tabs), the Morse note list, or the channels.
 // Telegram keeps a channel out of the folder strip - «All chats» and the folders a person made are
@@ -7,7 +8,8 @@ import { entryNoteFor, entryNoteKept, type EntryNote } from './entry-note'
 // (ChannelFeedView), not as a chat list filter.
 export type Section = 'chats' | 'notes' | 'channels'
 export type Folder = 'all' | 'personal' | 'groups' | 'unread' | `folder:${string}`
-export interface LayerEntry { id: string; render(close: () => void): ReactNode; dismissible: boolean; onClose?: () => void }
+// keepOnOutsideClick: Esc still closes it, a click on the shade does not (Ui::BoxContent::setCloseByOutsideClick(false)).
+export interface LayerEntry { id: string; render(close: () => void): ReactNode; dismissible: boolean; keepOnOutsideClick?: boolean; onClose?: () => void }
 export interface ToastEntry { id: string; text: string; tone: 'default' | 'error'; action?: { label: string; run(): void } }
 export type RightPanel = null | 'info' | 'search' | 'comments' | 'inquiry' | 'person'
 // B266: the person the 'person' panel shows, with the name the screen that opened them shows (for when no public profile
@@ -26,6 +28,8 @@ export interface UiState {
   channelId: string | null
   // A post the channel opens at (a post pressed in the channel tab's feed).
   channelPostId: string | null
+  // …and the picture of it the card was on (#557), null for the post itself.
+  channelPostMedia: number | null
   // The channel tab shows ChannelExplorePane instead of the feed.
   channelExplore: boolean
   noteId: string | null
@@ -42,6 +46,8 @@ export interface UiState {
   entryMessage: EntryNote | null
   searchFocus: number
   dialogsWidth: number
+  // #481: the info panel is asked to open on a chat's shared media, on one tab (taken once by the panel).
+  sharedMediaAsk: { chatId: string; filter: SharedMediaFilter; n: number } | null
 }
 
 function storedWidth(): number {
@@ -52,8 +58,8 @@ function storedWidth(): number {
 }
 
 let state: UiState = {
-  section: 'chats', folder: 'all', archived: false, chatId: null, channelId: null, channelPostId: null, channelExplore: false, noteId: null, right: null, person: null, inquiry: null,
-  dialogsQuery: '', mainMenu: false, layers: [], toasts: [], composerFocus: 0, entryMessage: null, searchFocus: 0, dialogsWidth: storedWidth()
+  section: 'chats', folder: 'all', archived: false, chatId: null, channelId: null, channelPostId: null, channelPostMedia: null, channelExplore: false, noteId: null, right: null, person: null, inquiry: null,
+  dialogsQuery: '', mainMenu: false, layers: [], toasts: [], composerFocus: 0, entryMessage: null, searchFocus: 0, dialogsWidth: storedWidth(), sharedMediaAsk: null
 }
 const listeners = new Set<() => void>()
 function set(patch: Partial<UiState>): void {
@@ -88,12 +94,19 @@ function inquiryShown(channelId: string, thread: string): boolean {
 
 // Window::SessionController: navigation is immediate. Editors persist their
 // own drafts continuously, so switching chats never waits for a dialog.
+let sharedMediaAsks = 0
 export const controller = {
   openChat(chatId: string): void {
     // B493 (tdesktop MainWidget::showHistory, mainwidget.cpp:1508-1538, :1578-1631): the chat already shown is not opened
     // again — nothing beside it closes, the composer takes the focus.
     if (state.section === 'chats' && state.chatId === chatId && state.inquiry === null) { set({ mainMenu: false, composerFocus: state.composerFocus + 1 }); return }
     set({ section: 'chats', chatId, channelId: null, noteId: null, inquiry: null, mainMenu: false, right: state.right === 'info' ? 'info' : null, composerFocus: state.composerFocus + 1 })
+  },
+  // #810: a chat with its search open, from the profile of whom it is with. The chat already shown stays as it is; one opened for this leaves the caret
+  // to the search field (composerFocus 0: its composer takes none as it loads).
+  openChatSearch(chatId: string): void {
+    if (state.section !== 'chats' || state.chatId !== chatId || state.inquiry !== null) { controller.openChat(chatId); set({ composerFocus: 0 }) }
+    controller.setRight('search')
   },
   // tdesktop Manager::openNotificationMessage: this account's own message opens exactly where it is.
   // The chat opens first, then the note is left for that open (set drops a note whose chat is not the one shown).
@@ -104,9 +117,13 @@ export const controller = {
     set({ entryMessage: null }); return entry.messageId
   },
   closeChat(): void { set({ chatId: null, channelId: null, inquiry: null, right: null }) },
-  openChannel(channelId: string, postId: string | null = null): void { set({ section: 'channels', channelId, channelPostId: postId, chatId: null, noteId: null, inquiry: null, mainMenu: false, right: null }) },
+  // #481 (tdesktop's «모든 사진 보기», showMediaOverview): the chat's info panel, on its shared media of one kind.
+  // Review ⑧: each ask its own number, never one again after the panel took the last (it opens the tab anew).
+  openSharedMedia(chatId: string, filter: SharedMediaFilter): void { set({ right: 'info', sharedMediaAsk: { chatId, filter, n: ++sharedMediaAsks } }) },
+  takeSharedMediaAsk(n: number): void { if (state.sharedMediaAsk?.n === n) set({ sharedMediaAsk: null }) },
+  openChannel(channelId: string, postId: string | null = null, media: number | null = null): void { set({ section: 'channels', channelId, channelPostId: postId, channelPostMedia: postId ? media : null, chatId: null, noteId: null, inquiry: null, mainMenu: false, right: null }) },
   showChannels(): void { set({ section: 'channels', chatId: null, noteId: null, inquiry: null, right: null, mainMenu: false, dialogsQuery: '', channelExplore: false, archived: false }) },
-  clearChannelPost(): void { if (state.channelPostId) set({ channelPostId: null }) },
+  clearChannelPost(): void { if (state.channelPostId) set({ channelPostId: null, channelPostMedia: null }) },
   setChannelExplore(channelExplore: boolean): void { if (state.channelExplore !== channelExplore) set({ channelExplore }) },
   // A channel opened from a row that is not in the channels tab: ChatListView keeps the list where
   // it is, so the row a person just pressed stays in front of them.
@@ -180,9 +197,9 @@ export const controller = {
     for (const layer of state.layers) layer.onClose?.()
     set({ section: 'chats', folder: 'all', archived: false, chatId: null, channelId: null, noteId: null, inquiry: null, right: null, dialogsQuery: '', layers: [], mainMenu: false })
   },
-  showLayer(render: LayerEntry['render'], options: { dismissible?: boolean; onClose?: () => void } = {}): string {
+  showLayer(render: LayerEntry['render'], options: { dismissible?: boolean; keepOnOutsideClick?: boolean; onClose?: () => void } = {}): string {
     const id = crypto.randomUUID()
-    set({ layers: [...state.layers, { id, render, dismissible: options.dismissible ?? true, onClose: options.onClose }], mainMenu: false })
+    set({ layers: [...state.layers, { id, render, dismissible: options.dismissible ?? true, keepOnOutsideClick: options.keepOnOutsideClick, onClose: options.onClose }], mainMenu: false })
     return id
   },
   closeLayer(id: string): void {

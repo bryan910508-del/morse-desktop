@@ -54,13 +54,20 @@ test('a send from here takes it to the bottom from anywhere, and it follows from
   assert.equal(fromBottom(list), 0, 'the next one that arrives too')
 })
 
-test('near the bottom counts as at it (80px, as the chat); the button takes it there', () => {
+// Review 19:5x (O2): only the very end is the bottom (keep-bottom.ts atEnd — tdesktop scrollTopMax, history_widget.cpp:8662),
+// as the chat's; 60 px above it is read further up. The button takes it there.
+test('only the very end counts as the bottom, as the chat; the button takes it there', () => {
   const follower = new EndFollower(), list = box(2000)
   list.scrollTop = 1500 - 60
   follower.scrolled(list)
   list.scrollHeight += 100
   follower.changed(list, 0)
-  assert.equal(fromBottom(list), 0)
+  assert.equal(fromBottom(list), 160, '60 px above the end keeps its place')
+  list.scrollTop = 1600 - 0.5
+  follower.scrolled(list)
+  list.scrollHeight += 100
+  follower.changed(list, 0)
+  assert.equal(fromBottom(list), 0, 'half a pixel above (a fractional scrollTop) is the end, followed')
   list.scrollTop = 100
   follower.scrolled(list)
   follower.toBottom(list)

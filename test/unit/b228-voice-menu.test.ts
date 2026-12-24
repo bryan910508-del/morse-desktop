@@ -28,6 +28,7 @@ test('VC-7 the other side\'s texts are read too: the rule is the sender\'s langu
 
 test('VC-8 «다른 언어로 텍스트 변환» is in the message menu after «번역» — a written-out voice message, outside secret chats', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
+  // 1-07 shape (12-08): this line has no #119 «다른 언어로 번역», so the entry comes right after «번역».
   assert.match(widget, /translate,\n\s+voiceTranscriptMenuEntry\(accountUid, chatId, message, owner\?\.kind\),/)
   const store = readFileSync('src/renderer/src/history/voice-transcripts.tsx', 'utf8')
   assert.match(store, /if \(message\.kind !== 'voice' \|\| roomKind === 'secret' \|\| message\.encrypted \|\| transcripts\.get\(key\)\?\.status !== 'ok'\) return null/)

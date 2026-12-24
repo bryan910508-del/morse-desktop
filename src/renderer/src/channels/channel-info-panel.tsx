@@ -1,6 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Camera, Copy, FileText, Hash, Image as ImageIcon, Link, LogOut, MessageCircle, Pencil, Shield, SlidersHorizontal, Trash2, UserPlus, Users, X, Inbox, MessageSquare, Flag } from 'lucide-react'
 import type { RightPanel } from '../app/ui'
 import { channelIntroductionLimit } from '../../../shared/channel-introduction'
@@ -27,6 +27,9 @@ import { channelSubtitle } from './channel-section'
 import { openInquiries, useCommentsPost, useInquiryTarget } from './channel-ui'
 import { ChannelInquiryPanel } from './channel-inquiry-panel'
 import { leaveDiscussionRoom } from './discussion-leave'
+import { leaveChannel } from './post-menu'
+import { SwipeBack, useSwipeBack } from '../history/use-swipe'
+import { ChannelCover } from './channel-cover'
 import { locale, tr } from '../../../shared/i18n'
 import { clampChatTitle, maxChatTitle } from '../../../shared/chat-title'
 
@@ -34,6 +37,7 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
   const channel = useDesktop(state => state?.channels?.items.find(item => item.id === channelId) ?? null)
   const discussionId = channel?.discussion?.status === 'known' ? channel.discussion.chatId : null
   const discussionListed = useDesktop(state => discussionId ? Boolean(state?.dialogs.some(dialog => dialog.id === discussionId)) : false)
+  const panel = useRef<HTMLElement>(null), swipe = useSwipeBack(panel, () => controller.setRight(null))
   const [shareRequestId] = useState(() => crypto.randomUUID())
   const [photoBusy, setPhotoBusy] = useState<'avatar' | 'cover' | null>(null)
   const [leaving, setLeaving] = useState(false), [joining, setJoining] = useState(false), [departing, setDeparting] = useState(false)
@@ -151,13 +155,8 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
   }
   const leave = async (): Promise<void> => {
     if (!ready || leaving) return
-    if (!await confirmBox({ title: tr('채널 나가기'), text: tr('{0} 채널 구독을 취소할까요?', [ready.name]), confirm: tr('나가기'), danger: true })) return
     setLeaving(true)
-    try {
-      const result = await trackWrite(window.morse.leaveChannel(accountUid, channelId))
-      if (result === 'done') { controller.toast(tr('채널에서 나갔습니다.')); controller.closeChat() }
-      else controller.toast(tr('나가기 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.'))
-    } catch (reason) { controller.toast(errorText(reason, tr('채널에서 나가지 못했습니다.')), 'error') }
+    try { await leaveChannel(accountUid, channelId, ready.name) }
     finally { setLeaving(false) }
   }
   // B105, tdesktop's «Delete channel» (edit_peer_info_box.cpp:1834-1841, 3066-3101): the owner's edit section ends with
@@ -180,14 +179,15 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
   }
 
   // Its own holder of the channels photo surface, for the same reason the channel screen is one.
-  return <AvatarScope accountUid={accountUid} enabled surface="channels"><section className="side-panel" aria-label={tr('채널 정보')}>
+  return <AvatarScope accountUid={accountUid} enabled surface="channels"><section ref={panel} className="side-panel" aria-label={tr('채널 정보')}>
+    <SwipeBack frames={swipe} />
     <header className="top-bar">
       <strong className="side-title">{tr('채널 정보')}</strong>
       <button className="icon-button" aria-label={tr('정보 닫기')} onClick={() => controller.setRight(null)}><X size={20} /></button>
     </header>
     <div className="side-panel-body">
       {!ready ? <div className="empty-state">{channel?.status === 'loading' || !channel ? tr('채널 정보를 불러오는 중…') : tr('채널 정보를 확인할 수 없습니다.')}</div> : <>
-        {coverUrl && <div className="channel-info-cover"><img src={coverUrl} alt="" draggable={false} /></div>}
+        {coverUrl && <ChannelCover url={coverUrl} place="info" />}
         <div className="info-cover">
           <PeerAvatar id={channelId} name={ready.name} image={ready.avatar} size={88} kind="channel" surface="channels" priority
             onOpen={ready.avatar?.status === 'ready' && ready.avatar.url ? () => showPhotoViewer(ready.avatar!.url!, ready.name) : undefined} />

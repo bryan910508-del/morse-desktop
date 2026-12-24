@@ -3,6 +3,7 @@ import { Package, Plus, Star } from 'lucide-react'
 import { maxStickerBytes, maxStickerVideoSeconds, stickerKind, stickerSidePx, stickerVideoRange, type StickerItem } from '../../../shared/stickers'
 import { maxStickerPackItems, maxStickerPackTitle, type StickerPack } from '../../../shared/sticker-packs'
 import { useDesktop } from '../app/store'
+import { stickerStill } from './sticker-still'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
@@ -152,14 +153,18 @@ function StickerEditor({ accountUid, close, done }: { accountUid: string; close(
     const end = (): void => { target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', end); target.removeEventListener('pointercancel', end) }
     target.addEventListener('pointermove', move); target.addEventListener('pointerup', end); target.addEventListener('pointercancel', end)
   }
+  // #369 §6: the pack's small picture of a moving sticker is made from its first frame; with none to give, the sticker goes alone.
+  async function stillOf(bytes: Uint8Array): Promise<Uint8Array | undefined> {
+    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'video/mp4' }))
+    try { return await stickerStill(url) ?? undefined } catch { return undefined } finally { URL.revokeObjectURL(url) }
+  }
   async function finish(send: boolean): Promise<void> {
     if (!source || !square || busy) return
     setBusy(true); setError('')
     try {
       let bytes: Uint8Array
       if (source.kind === 'animated') {
-        const cropped = await window.morse.stickerCropAnimated(accountUid, source.bytes, source.video ? 'mp4' : 'gif', square, part ?? undefined)
-        bytes = cropped ? new Uint8Array(cropped) : source.bytes
+        bytes = new Uint8Array(await window.morse.stickerCropAnimated(accountUid, source.bytes, source.video ? 'mp4' : 'gif', square, part ?? undefined))
       } else {
         const canvas = new OffscreenCanvas(stickerSidePx, stickerSidePx), context = canvas.getContext('2d')
         if (!context) throw new Error(tr('처리하지 못했습니다. 다시 시도해 주세요.'))
@@ -173,7 +178,7 @@ function StickerEditor({ accountUid, close, done }: { accountUid: string; close(
       // one put in a set is sent as that set's sticker (its id is its bytes' SHA-256) and is not kept in the favourites.
       if (destination.kind !== 'favorites') {
         const pack = destination.kind === 'pack' ? destination.pack : await window.morse.createStickerPack(accountUid, destination.title)
-        await window.morse.addStickerToPack(accountUid, pack.id, bytes)
+        await window.morse.addStickerToPack(accountUid, pack.id, bytes, stickerKind(bytes) === 'mp4' ? await stillOf(bytes) : undefined)
         controller.toast(tr('«{0}» 스티커팩에 추가했습니다.', [pack.title]))
         const itemId = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), byte => byte.toString(16).padStart(2, '0')).join('')
         done(send ? { kind: 'pack', setId: pack.id, itemId } : null); close(); return

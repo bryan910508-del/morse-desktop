@@ -9,6 +9,8 @@ import { tr } from '../../shared/i18n'
 export class ChannelSubscribersReader {
   // Photos of the people listed, from the photo address this record keeps (see ChannelPeoplePhotos).
   people: PeoplePhotoResolver | null = null
+  // #598: whose Morse ID is shown (ContactsSession.showsId); anyone else's stays here, as iOS's «@••••••» (ChannelSubscribersView).
+  idShown: ((uid: string) => boolean) | null = null
   private photos = new Map<string, string>()
   private value: ChannelSubscribersSnapshot | null = null
   private reader: FirestoreReader | null = null
@@ -24,7 +26,7 @@ export class ChannelSubscribersReader {
   }
   get snapshot(): ChannelSubscribersSnapshot | null {
     if (!this.value) return null
-    try { this.validate(this.value.channelId); return { ...this.value, rows: this.value.rows.map(row => ({ ...row, photo: this.people?.(row.uid, this.photos.get(row.uid) ?? null) ?? null, subscribed: row.subscribed ? { ...row.subscribed } : null })) } }
+    try { this.validate(this.value.channelId); return { ...this.value, rows: this.value.rows.map(row => ({ ...row, handle: this.idShown?.(row.uid) ? row.handle : '••••••', photo: this.people?.(row.uid, this.photos.get(row.uid) ?? null) ?? null, subscribed: row.subscribed ? { ...row.subscribed } : null })) } }
     catch { return { ...this.value, status: 'blocked', rows: [], message: tr('현재 소유자 권한을 확인할 수 없습니다. 구독자 목록을 다시 열어 주세요.') } }
   }
   open(request: ChannelSubscribersSelection): void {
@@ -79,5 +81,7 @@ export class ChannelSubscribersReader {
     }
   }
   dismiss(requestId: string): void { if (this.value?.requestId === requestId) { this.clear(); this.changed() } }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { if (this.value) this.dismiss(this.value.requestId) }
   clear(): void { this.generation++; this.stop?.(); this.stop = null; this.reader = null; this.value = null }
 }

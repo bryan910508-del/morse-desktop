@@ -17,7 +17,7 @@ const photo = (over: Record<string, unknown> = {}) => ({ id: randomUUID(), sha25
 test('a post photo may carry its size and blur; a record from before carries neither', () => {
   assert.deepEqual(postPhotoList([photo({ width: 1024, height: 768, blur: 'AAAA/+8=' })]).map(item => [item.width, item.height, item.blur]), [[1024, 768, 'AAAA/+8=']])
   assert.equal(postPhotoList([photo()])[0]!.width, undefined)
-  for (const bad of [{ width: 100 }, { width: 1025, height: 10 }, { width: 0, height: 10 }, { width: 10.5, height: 10 }, { blur: '' }, { blur: 'not base64!' }, { blur: 'A'.repeat(4097) }, { other: 1 }])
+  for (const bad of [{ width: 100 }, { width: 1921, height: 10 }, { width: 0, height: 10 }, { width: 10.5, height: 10 }, { blur: '' }, { blur: 'not base64!' }, { blur: 'A'.repeat(4097) }, { other: 1 }])
     assert.throws(() => postPhotoList([photo(bad)]), JSON.stringify(bad))
 })
 
@@ -82,6 +82,6 @@ test('the bubble draws the cancel ring while loading and the grid draws nothing 
   // B573: the states live in photo-load.ts (b573-refused-ring.test.ts); the bubble draws from its view.
   assert.match(source, /const view = photoLoadView\(load, showable, Boolean\(preview\), grid\)/)
   assert.match(source, /const \{ loading, cancels \} = view/)
-  assert.match(source, /cancels \? <span className="media-download media-loading" aria-hidden="true"><Spinner size=\{40\} \/><X size=\{20\} \/><\/span>\s*: loading \? null/)
+  assert.match(source, /cancels \? <span className="media-download media-loading" aria-hidden="true"><Spinner size=\{40\} \/><X size=\{20\} \/><\/span>\s*: loading \|\| \(grid && placeholder\) \? null/)
   assert.match(source, /else if \(cancels\) cancel\(\)/)
 })

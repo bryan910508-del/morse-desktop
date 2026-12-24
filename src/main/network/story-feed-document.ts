@@ -13,6 +13,7 @@ import { documents, documentVersion, timestamp, type FirestoreDocument, type Wir
 export type FeedCollection = 'stories' | 'publicStories' | 'closeFriendStories' | 'channel'
 const privacyOf: Record<Exclude<FeedCollection, 'channel'>, StoryPrivacy> = { stories: 'contacts', publicStories: 'everyone', closeFriendStories: 'closeFriends' }
 export interface FeedStory {
+  // authorId: a channel's story may name the channel, or no one, instead of the person who put it up (#561) — the channel then.
   ownerType: 'user' | 'channel'; ownerId: string; storyId: string; authorId: string; collection: FeedCollection; privacy: StoryPrivacy | 'channel'
   // The story document itself (users/{owner}/{collection}/{id} or channels/{id}/stories/{id}): where its views are written.
   storyPath: string; source: 'audience' | 'peer'; createdAt: number; expiresAt: number
@@ -50,7 +51,7 @@ export function feedStoryFromDocument(doc: FirestoreDocument, uid: string): Feed
   const caption = f.caption === undefined ? '' : text(f.caption, 8000)
   if (caption === null) throw new Error('Unsupported story caption')
   const media = text(f.mediaType, 16), thumbnailURL = text(f.thumbnailURL, 10000), audioURL = f.audioURL === undefined ? null : text(f.audioURL, 10000)
-  return { ownerType, ownerId, storyId, authorId: identifier(text(f.authorId, 128)), collection: collection as FeedCollection, privacy: collection === 'channel' ? 'channel' : privacyOf[collection as Exclude<FeedCollection, 'channel'>],
+  return { ownerType, ownerId, storyId, authorId: identifier(text(f.authorId, 128) ?? (ownerType === 'channel' ? ownerId : null)), collection: collection as FeedCollection, privacy: collection === 'channel' ? 'channel' : privacyOf[collection as Exclude<FeedCollection, 'channel'>],
     storyPath: expected, source: text(f.source, 16) === 'peer' ? 'peer' : 'audience', createdAt, expiresAt,
     caption, mediaType: media === 'image' ? 'image' : media === 'video' ? 'video' : 'unknown', hasThumbnail: Boolean(thumbnailURL),
     audio: f.audioURL === undefined ? 'none' : audioURL ? 'attached' : 'unknown', mediaURL, thumbnailURL: thumbnailURL || null, audioURL: audioURL || null,

@@ -1,5 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
+import { ownText } from '../../shared/own-words'
 import { channelOperationTarget, type ChannelOperationItem, type ChannelOperationRequest } from '../../shared/channel-operations'
 import { channelPostLikeRequest, type ChannelPostLikeRequest } from '../../shared/channel-post-like'
 import { channelPostTextEdit, type ChannelPostTextEdit } from '../../shared/channel-post-text-edit'
@@ -183,8 +184,9 @@ export class ChannelOperations {
   }
   private async drain(signal: AbortSignal): Promise<void> {
     while (this.active(signal)) {
-      const row = this.next(Date.now())
-      if (!row) { this.schedule(Date.now()); return }
+      // One look at the clock for the whole step (inquiry-sends.ts drain).
+      const now = Date.now(), row = this.next(now)
+      if (!row) { this.schedule(now); return }
       this.busy = row.request.id; this.publish()
       await this.attempt(row.request, row.createdAt, signal)
       this.busy = null
@@ -241,7 +243,7 @@ export class ChannelOperations {
         if (info.selected === request.liked) return 'done'
         let like: ChannelPostLikeRequest
         try { like = channelPostLikeRequest({ id: request.id, requestId: request.id, channelId: request.channelId, postId: request.postId, revision: channelPostRevision(doc), selected: info.selected, count: info.count, desired: request.liked }) }
-        catch (error) { return { refused: error instanceof Error ? error.message : tr('좋아요를 변경하지 못했습니다.') } }
+        catch (error) { return { refused: ownText(error) ?? tr('좋아요를 변경하지 못했습니다.') } }
         this.stage = 'commit'
         try { await session.like(like, doc, signal); return 'done' } catch (error) { return judge(error) }
       }
@@ -255,7 +257,7 @@ export class ChannelOperations {
         if (current !== request.original) return { refused: tr('다른 곳에서 본문이 바뀌어 수정을 반영하지 않았습니다. 입력한 글은 남아 있습니다.') }
         let edit: ChannelPostTextEdit
         try { edit = channelPostTextEdit({ id: request.id, requestId: request.id, channelId: request.channelId, postId: request.postId, revision: channelPostRevision(post), original: current, text: request.text }) }
-        catch (error) { return { refused: error instanceof Error ? error.message : tr('본문을 저장하지 못했습니다.') } }
+        catch (error) { return { refused: ownText(error) ?? tr('본문을 저장하지 못했습니다.') } }
         this.stage = 'commit'
         try { await session.text(edit, post, signal); return 'done' } catch (error) { return judge(error) }
       }
@@ -306,7 +308,7 @@ function judge(error: unknown): Outcome {
   const failure = error as { uncertain?: boolean; code?: number }
   if (failure?.uncertain) return { again: error }
   if (typeof failure?.code === 'number' && races.has(failure.code)) return 'race'
-  if (typeof failure?.code === 'number' && refusals.has(failure.code)) return { refused: error instanceof Error ? error.message : tr('서버가 이 변경을 받지 않았습니다.') }
+  if (typeof failure?.code === 'number' && refusals.has(failure.code)) return { refused: ownText(error) ?? tr('서버가 이 변경을 받지 않았습니다.') }
   return { again: error }
 }
 

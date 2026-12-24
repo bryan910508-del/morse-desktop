@@ -37,6 +37,8 @@ export function maskReportText(text: string, numbers: MaskNumbers = maskNumbers(
   out = out.replace(/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g, '[토큰]')
   out = out.replace(/\bBearer\s+(?!\[가림\])\S+/g, 'Bearer [가림]')
   out = out.replace(secretKey, (_all, key: string, sep: string) => `${key}${sep}[가림]`)
+  // #494: a channel invitation's code in its address.
+  out = out.replace(/([?&]invite=)(?!\[가림\])[^\s&#"')\]}]+/g, '$1[가림]')
   // 6 — mail.
   out = out.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[메일]')
   // 9 · 10 — paths: the person's home folder becomes «~», an iOS app container «<app>».

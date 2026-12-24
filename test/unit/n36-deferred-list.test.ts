@@ -13,7 +13,9 @@ function setup() {
   const listeners: Record<string, Snapshot> = {}
   const reader = { watch: (target: { query: { structuredQuery: { from: { collectionId: string }[] } } }, _signal: AbortSignal, handlers: { snapshot: Snapshot }) => {
     listeners[target.query.structuredQuery.from[0]!.collectionId] = handlers.snapshot; return () => {}
-  } } as unknown as FirestoreReader
+  },
+  // A refused online row reads its receipt (online-refusal-reason.test.ts); none here.
+  getDocument: async () => null } as unknown as FirestoreReader
   let changes = 0
   const deferred = new DeferredMessages('me', new AbortController().signal, () => { changes++ })
   deferred.bind('chat1', reader)
@@ -108,7 +110,8 @@ test('review: «다시 시도» of a lost answer writes the same id, with the fi
   assert.deepEqual(deferred.localEntry('chat1', 'scheduled', 'T')?.fields, fields)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   const retry = session.slice(session.indexOf('  async retryDeferred('), session.indexOf('  private pinLimit('))
-  assert.match(retry, /create: \(\) => reader\.createDeferredMessage\(collection, messageId, entry\.fields, signal\)/, 'the same id and fields')
+  assert.match(retry, /this\.deferredCheck\(reader, kind, messageId, entry\.fields\)/, 'the same id and fields')
+  assert.match(session, /create: \(\) => reader\.createDeferredMessage\(collection, messageId, fields, signal\)/)
   assert.match(session, /async createDeferredMessage|createDeferredMessage\(collection, request\.messageId, fields/)
   assert.match(retry, /recordDeferredStep\('retry-failed', `\$\{kind\} grpc-\$\{failure\.code \?\? 0\}`\)/, 'the log keeps the code only, never the detail')
   assert.doesNotMatch(session.slice(session.indexOf('  async sendDeferred('), session.indexOf('  private pinLimit(')), /recordDeferredStep\([^)]*detail/, 'nor does the first send')
@@ -126,7 +129,8 @@ test('review: a lost answer that did land turns into «대기 중» as soon as t
 // The window, by its source.
 test('§1-1: a clock in the composer, only while nothing is typed and nothing is edited; the bar under the header is gone', () => {
   const compose = readFileSync('src/renderer/src/history/compose.tsx', 'utf8')
-  assert.match(compose, /\{!hasText && !editing && dialog && !secret && <DeferredButton items=\{deferredItems\}/)
+  // Review 11-21 11:4x: a new 1:1 not made yet shows it too, once it has something queued.
+  assert.match(compose, /\{!hasText && !editing && \(dialog \|\| pending\) && !secret && <DeferredButton items=\{deferredItems\}/)
   assert.ok(compose.indexOf('<DeferredButton') < compose.indexOf('compose-entities'), 'inside the field\'s row, before the emoji button')
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.doesNotMatch(widget, /DeferredBar/)
@@ -137,7 +141,7 @@ test('§1-1: a clock in the composer, only while nothing is typed and nothing is
   assert.match(send, /const failed = items\.some\(item => item\.status === 'failed'\)/)
   assert.match(send, /\{failed && <span className="compose-deferred-dot"/, 'a dot for a message that could not be sent')
   assert.match(send, /\{item\.retry && actions\.retry && <button/, 'retry only where the state allows it')
-  assert.match(send, /if \(!await confirmBox\(\{ title: tr\('예약된 메시지'\), text: tr\('아직 대기 중인 메시지만 취소할 수 있어요\. 이미 보냈다면 취소로 지워지지 않아요\.'\)/, 'cancel asks once')
+  assert.match(send, /if \(!await confirmBox\(\{ title: tr\('예약된 메시지'\), text: \(refusal \? `\$\{refusal\}\\n` : ''\) \+ tr\('아직 대기 중인 메시지만 취소할 수 있어요\. 이미 보냈다면 취소로 지워지지 않아요\.'\)/, 'cancel asks once')
 })
 
 test('§3: the words, in all three tables', () => {

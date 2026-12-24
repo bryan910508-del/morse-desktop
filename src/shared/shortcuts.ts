@@ -32,6 +32,13 @@ export interface ShortcutInput {
 export function composingKey(input: Pick<ShortcutInput, 'key' | 'isComposing' | 'keyCode'>): boolean {
   return Boolean(input.isComposing || input.keyCode === 229 || ['Process', 'Dead', 'Unidentified'].includes(input.key))
 }
+// Preserve Latin keyboard layouts, while allowing the same letter position
+// when an input source produces Hangul or another non-Latin character.
+const otherLetter = (key: string): boolean => /^[^\x00-\x7f]$/u.test(key)
+// #466: that rule for one letter — what a viewer, an editor or the chat reads with ⌘/Ctrl held.
+export function letterKey(input: Pick<ShortcutInput, 'key' | 'code'>, letter: string): boolean {
+  return input.key.toLowerCase() === letter || (input.code === `Key${letter.toUpperCase()}` && otherLetter(input.key))
+}
 // Raw matching also lets main suppress only this application's menu accelerators.
 // Composition/repeat checks belong to the dispatcher, before any command executes.
 export function shortcutFor(input: ShortcutInput, platform: ShortcutPlatform): ShortcutCommand | null {
@@ -41,9 +48,7 @@ export function shortcutFor(input: ShortcutInput, platform: ShortcutPlatform): S
     const primary = Boolean(binding.primary)
     if (input.ctrlKey !== (primary && platform === 'Windows') || input.metaKey !== (primary && platform === 'macOS') || input.shiftKey !== Boolean(binding.shift)) continue
     if (input.key.toLowerCase() === binding.key.toLowerCase()) return command
-    // Preserve Latin keyboard layouts, while allowing the same letter position
-    // when an input source produces Hangul or another non-Latin character.
-    if (binding.code && input.code === binding.code && /^[^\x00-\x7f]$/u.test(input.key)) return command
+    if (binding.code && input.code === binding.code && otherLetter(input.key)) return command
   }
   return null
 }

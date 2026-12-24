@@ -4,6 +4,7 @@ import { object } from '../../shared/validation'
 import { channelPhotoUploadPath, channelPhotoUploadSession, channelPhotoUploadURL, type ChannelPhotoUploadRecord } from '../storage/channel-photo-upload-table'
 import { tr } from '../../shared/i18n'
 import { morseFetch } from './client-agent'
+import { refuseBroken, UploadCut } from './upload-again'
 
 async function json(response: Response): Promise<Record<string, unknown>> {
   if (!response.body) throw new Error(tr('사진 업로드 응답을 확인하지 못했습니다.'))
@@ -33,7 +34,7 @@ export async function uploadChannelPhoto(auth: ReadCredentials, uid: string, pho
       signal: bounded, redirect: 'error', credentials: 'omit', cache: 'no-store', headers: { ...init.headers,
         Authorization: `Firebase ${credentials.idToken}`, 'X-Firebase-AppCheck': credentials.appCheckToken } })
     if ([401, 403].includes(response.status)) { await response.body?.cancel(); throw new Error(tr('사진 업로드 권한을 확인하지 못했습니다. 계정 연결을 확인해 주세요.')) }
-    return response
+    return refuseBroken(response)
   }
   const metadata = async (): Promise<string | null> => {
     const response = await request(objectURL, { method: 'GET' })
@@ -78,7 +79,7 @@ export async function uploadChannelPhoto(auth: ReadCredentials, uid: string, pho
         'X-Goog-Upload-Command': end === offset ? 'finalize' : final ? 'upload, finalize' : 'upload' }, body: photo.bytes.subarray(offset, end) })
       const uploaded = part.headers.get('X-Goog-Upload-Status')
       await part.body?.cancel()
-      if (part.status !== 200 || uploaded !== (final ? 'final' : 'active')) throw new Error(tr('사진 업로드가 중단되었습니다. 업로드 계속을 선택하면 서버 위치부터 확인합니다.'))
+      if (part.status !== 200 || uploaded !== (final ? 'final' : 'active')) throw new UploadCut()
       offset = end; progress(offset / photo.bytes.byteLength)
       if (final) break
     }

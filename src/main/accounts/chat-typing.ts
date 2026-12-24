@@ -7,7 +7,8 @@ import { positionMilliseconds, type DialogSummary } from '../../shared/model'
 export const typingRepeatMs = 5000
 export const typingExpiryMs = 8000
 
-export interface TypingSnapshot { chatId: string; until: number }
+// uids (P2 gaps 11-27 #10): who is typing now, for a group's header to name.
+export interface TypingSnapshot { chatId: string; until: number; uids?: string[] }
 
 export function typingUntil(rows: Iterable<FirestoreDocument>, me: string, now: number): number {
   let until = 0
@@ -55,7 +56,9 @@ export class ChatTyping {
     const owner = this.owner
     if (!owner) return null
     const until = typingUntil(owner.rows.values(), this.uid, now)
-    return until ? { chatId: owner.chatId, until } : null
+    if (!until) return null
+    const uids = [...owner.rows.values()].flatMap(doc => typingUntil([doc], this.uid, now) ? [doc.name.slice(doc.name.lastIndexOf('/') + 1)] : [])
+    return { chatId: owner.chatId, until, uids }
   }
 
   // updateTypingStateIfNeeded: "typing" is repeated no sooner than every 5 seconds; "stopped" is sent once.

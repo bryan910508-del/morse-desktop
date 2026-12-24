@@ -1,4 +1,4 @@
-import { albumThumbs, mediaArrayFields, mediaMetadata, mediaNumberFields, maxThumbDataChars, type MediaMetadata } from '../../shared/media-metadata'
+import { albumThumbs, fileThumbOk, mediaArrayFields, mediaMetadata, mediaNumberFields, maxThumbDataChars, type MediaMetadata } from '../../shared/media-metadata'
 import type { FirestoreDocument } from '../network/firestore-values'
 
 // Malformed optional metadata does not hide readable media. It prevents a
@@ -29,7 +29,8 @@ export function messageMediaMetadata(doc: FirestoreDocument, kind: string, count
     // A placeholder from another client may be anything; an unreadable one is simply left out so
     // the rest of the picture's information survives.
     const thumb = doc.fields.thumbData?.stringValue
-    if (typeof thumb === 'string' && thumb && thumb.length <= maxThumbDataChars && /^[A-Za-z0-9+/]+={0,2}$/.test(thumb)) raw.thumbData = thumb
+    // #539: a file's is its picture before it is fetched, kept only when it is a whole JPEG.
+    if (typeof thumb === 'string' && thumb && thumb.length <= maxThumbDataChars && /^[A-Za-z0-9+/]+={0,2}$/.test(thumb) && (kind !== 'file' || fileThumbOk(thumb))) raw.thumbData = thumb
     // B310ⓑ: an album's placeholders, read as leniently — a malformed list is left out and the photos keep the rest.
     const thumbs = (doc.fields.thumbDatas?.arrayValue as { values?: Record<string, unknown>[] } | undefined)?.values
     if (kind === 'image' && Array.isArray(thumbs)) {

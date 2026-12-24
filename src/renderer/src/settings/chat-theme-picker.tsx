@@ -7,8 +7,8 @@ import { useDesktop } from '../app/store'
 
 // Chat themes ③ — the picker as decided (user 12-06 22:4x «매우 마음에 든다», contracts/chat-themes-decisions.md 22:2x ·
 // 22:4x; tdesktop's theme cards are SetupDefaultThemes, settings_chat.cpp:2351-, a preview and a name each, the chosen
-// one marked): a preview of the chosen theme in the mode in force above, then the strip — «클래식» first with «지금 모습»
-// under it, then the picture themes — each card half light and half dark with its name.
+// one marked): a preview of the chosen theme in the mode in force above, then the strip — «클래식» first
+// (#491: no words under it), then the picture themes — each card half light and half dark with its name.
 export function ChatThemePicker({ preferences, onChoose }: { preferences: Preferences; onChoose(chatTheme: ChatThemeId): void }) {
   const systemDark = useDesktop(snapshot => snapshot?.systemDark ?? true)
   const dark = preferences.theme === 'dark' || preferences.theme === 'black' || (preferences.theme === 'system' && systemDark)
@@ -26,7 +26,6 @@ export function ChatThemePicker({ preferences, onChoose }: { preferences: Prefer
         return <button key={id} type="button" className="chat-theme-card" aria-pressed={chosen === id} onClick={() => onChoose(id)}>
           <span className={`chat-theme-thumb${id === 'classic' ? ' classic' : ''}`} style={picture} aria-hidden="true" />
           <span className="chat-theme-name ellipsis">{chatThemeName(id)}</span>
-          {id === 'classic' && <span className="chat-theme-caption">{tr('지금 모습')}</span>}
         </button>
       })}
     </div>

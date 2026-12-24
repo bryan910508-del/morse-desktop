@@ -33,6 +33,15 @@ export function sendGroups(items: { id: string; kind: AttachmentFile['kind'] }[]
   }
   return groups
 }
+// #653: which message of the selection the typed words go with: the first that can carry them, a picture's or a video's. A file's message
+// has no place for words (tdesktop gives any file a caption, PreparedList::canAddCaption), so with files alone they go before them as a
+// message of their own (group null).
+export interface SendStep { group: string[] | null; caption: string }
+export function sendSteps(groups: string[][], items: readonly { id: string; kind: AttachmentFile['kind'] }[], text: string): SendStep[] {
+  const carrier = groups.findIndex(group => items.find(item => item.id === group[0])?.kind !== 'file')
+  const steps: SendStep[] = groups.map((group, index) => ({ group, caption: index === carrier ? text : '' }))
+  return carrier < 0 && text.trim() ? [{ group: null, caption: text }, ...steps] : steps
+}
 
 // B518 (the three apps' overview; Telegram's picker words photos, videos and items only where it tells them apart): a box
 // of several is named by what it holds — photos, videos, or items when both — and how many; the send button stays as it is.

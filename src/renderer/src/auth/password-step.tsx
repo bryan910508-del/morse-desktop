@@ -7,12 +7,15 @@ import { confirmBox } from '../ui/layers'
 import type { PasswordStep } from '../../../shared/auth'
 import { resetDateText } from '../../../shared/two-step'
 import { tr } from '../../../shared/i18n'
+import { useShortcut } from '../app/shortcuts'
 
 // A13-2 ② (tdesktop intro/intro_password_check.cpp): the sign-in's password step, whichever way the sign-in came — QR,
 // recovery code, Apple. The password field, the hint, «Next», and «Forgot password?», which — there being no recovery
 // email — asks for the 7-day reset (contract A13-2 §3-6, §5); a waiting reset shows the day it ends, and once it is due
 // asking again turns the password off. Words: contract §5.
 export function PasswordStepPanel({ step }: { step: PasswordStep }) {
+  // P2 gaps-17 ★6 (intro_widget.cpp:880-892): Esc cancels the sign-in waiting for the password, as «연결 취소» does — not while it checks.
+  useShortcut(11, command => { if (command !== 'back' || step.busy) return false; void window.morse.authentication.cancelSignIn().catch(() => {}); return true })
   const [password, setPassword] = useState('')
   const [now, setNow] = useState(() => Date.now())
   // A waiting reset turns into «you can reset now» when its day comes, without the person doing anything.

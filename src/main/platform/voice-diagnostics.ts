@@ -43,7 +43,7 @@ export function voiceErrorCode(error: unknown): string {
 }
 // Steps the recording bar reports from the renderer, where the microphone itself is opened.
 const rendererSteps = new Set(['recorder-unsupported', 'begin-failed', 'mic-open-failed', 'activate-failed', 'recording-started', 'recorder-error',
-  'size-limit', 'grant-revoked', 'too-short', 'send-failed', 'sent', 'unconfirmed', 'cancelled', 'recording-format', 'bitrate-refused'])
+  'size-limit', 'grant-revoked', 'too-short', 'send-failed', 'sent', 'unconfirmed', 'cancelled', 'recording-format', 'bitrate-refused', 'rested', 'rest-failed'])
 const errorNames = new Set(['NotAllowedError', 'NotFoundError', 'NotReadableError', 'AbortError', 'SecurityError', 'OverconstrainedError', 'TypeError', 'Error'])
 export function recordRendererVoiceStep(raw: unknown): void {
   if (typeof raw !== 'object' || raw === null) return

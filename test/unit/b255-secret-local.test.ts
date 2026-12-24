@@ -23,8 +23,9 @@ test('SL-1 a folder keeps no secret chat: on reading it, and on writing it from 
 test('SL-2 the window does not offer a secret chat to a folder', () => {
   const box = readFileSync('src/renderer/src/boxes/chat-folder-boxes.tsx', 'utf8')
   assert.match(box, /dialogs\.filter\(dialog => dialog\.kind !== 'secret' && \(!needle \|\| searchFold\(dialog\.title\)\.includes\(needle\)\)\)/)
-  // 0.241.58: this line keeps «폴더에 추가» in the chat row menu (dialogs-widget), not chat-flag-menu (3월 다음).
-  assert.match(readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8'), /\{ label: tr\('폴더에 추가'\), icon: <FolderPlus size=\{18\} \/>, disabled: dialog\.kind === 'secret',/)
+  // 2-04 (33): «폴더에 추가» lives in chat-flag-menu (the row's and the header's menus both take it), so the rule is there.
+  assert.match(readFileSync('src/renderer/src/dialogs/chat-flag-menu.tsx', 'utf8'), /folder: \{ label: tr\('폴더에 추가'\), icon: <FolderPlus size=\{18\} \/>, disabled: dialog\.kind === 'secret',/)
+  assert.match(readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8'), /flagItems\.folder/)
 })
 
 test('SL-3 a secret chat\'s mute and archive stay on this device: no dialog preference is written for it', () => {

@@ -20,7 +20,7 @@ test('a group with topics lists them in order, and sends into the chosen topic o
   assert.deepEqual(summary.forum?.categories.map(item => item.id), ['general', 'B'])
   assert.equal(decodeDialog(group({ isForumEnabled: { booleanValue: false } }), 'me').summary.forum, undefined)
   const db = new Database(':memory:')
-  db.exec('CREATE TABLE chat_flags (chat_id TEXT PRIMARY KEY, muted INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, category TEXT)')
+  db.exec('CREATE TABLE chat_flags (chat_id TEXT PRIMARY KEY, muted INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, category TEXT, silent INTEGER NOT NULL DEFAULT 0, muted_until INTEGER NOT NULL DEFAULT 0)')
   const flags = new ChatFlags((async (command: ChatFlagCommand) => executeChatFlag(db, command)) as never, () => {})
   flags.apply(summary)
   assert.equal(outgoingCategory(summary), 'general', '«모두» sends into the general topic')

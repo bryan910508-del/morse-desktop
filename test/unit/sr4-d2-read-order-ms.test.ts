@@ -34,8 +34,10 @@ test('an inquiry room reads in the server\'s order: whole milliseconds, then the
     fields: { senderId: { stringValue: 'peer' }, createdAt: { timestampValue: { seconds: String(base), nanos } }, text: { stringValue: id }, type: { stringValue: 'text' } }
   } as unknown as FirestoreDocument)
   const rows = [doc('a', 900_000), doc('b', 100_000)]
-  assert.deepEqual(inquiryReadTarget(rows, 'me', { seenId: 'b', atBottom: false }, 'a'), { id: 'b' }, 'b is after a for the server')
-  assert.deepEqual(inquiryReadTarget(rows, 'me', { seenId: 'a', atBottom: true }, ''), { id: 'b' }, 'the newest is b')
+  const a = inquiryReadTarget(rows, 'me', { seenId: 'a', atBottom: false }, null)
+  assert.deepEqual(a, { at: base * 1000, id: 'a' }, 'a read to a: its place in whole milliseconds')
+  assert.equal(inquiryReadTarget(rows, 'me', { seenId: 'b', atBottom: false }, a)?.id, 'b', 'b is after a for the server')
+  assert.equal(inquiryReadTarget(rows, 'me', { seenId: 'a', atBottom: true }, null)?.id, 'b', 'the newest is b')
   const source = readFileSync('src/main/accounts/channel-inquiries.ts', 'utf8')
   assert.match(source, /items\.sort\(\(a, b\) => wholeMs\(a\.createdAt\) - wholeMs\(b\.createdAt\) \|\| \(a\.id < b\.id \? -1 : a\.id > b\.id \? 1 : 0\)\)/)
   const panel = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')

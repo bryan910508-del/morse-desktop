@@ -19,3 +19,5 @@ export function takeJoinApprovedLine(accountUid: string, channelId: string, join
   try { localStorage.setItem(key(accountUid), JSON.stringify([...seen, channelId].slice(-maxSeen))) } catch { /* drawn this once anyway */ }
   return true
 }
+// The account left this Desktop for good (account-window-values.ts).
+export function forgetJoinApprovedLines(accountUid: string): void { try { localStorage.removeItem(key(accountUid)) } catch { /* nothing kept */ } }

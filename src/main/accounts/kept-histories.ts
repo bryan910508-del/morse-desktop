@@ -13,10 +13,15 @@ import type { LeftPlace } from '../../shared/left-place'
 // A bound stays against a session that opens very many chats: a kept chat is its last page (at most 81 messages,
 // firestore-values.ts pageSize), so 300 of them are in the order of tens of megabytes at most.
 export interface KeptHistory {
-  // The history query this snapshot answered (the chat's cutoff is part of it); another query starts afresh.
+  // The history query this snapshot answered (the chat's cutoff is part of it), its limit aside; another query starts afresh.
   query: string
+  // #294 ①: how many messages that query asked for. Its token resumes only the very same query, so the room listens on with it.
+  limit: number
   documents: FirestoreDocument[]
   token: WatchResumeToken
+  // #294 ①: the messages shown above that page and joined to it, newest first, and whether there are more above them.
+  older?: FirestoreDocument[]
+  hasMore?: boolean
 }
 export const keptHistoryLimit = 300
 

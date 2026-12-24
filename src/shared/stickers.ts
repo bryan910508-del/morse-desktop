@@ -9,6 +9,11 @@ export const stickerSidePx = 512
 // start, as iOS MorseStickerMedia.cropVideo keeps its part (tdesktop: kVideoStickerMaxDuration, sticker_creator_box.cpp:57,
 // is Telegram's server rule). A GIF keeps every frame, as on iOS; a received sticker plays as it is.
 export const maxStickerVideoSeconds = 5
+// backlog #368 (contracts/sticker-encode-limits-368.md): a sticker made from a video is written as Telegram's editor makes
+// one — at most 30 frames a second (MediaEditorValues.swift:1991-1996) at about 240 kbps (MediaEditorVideoFFMpegWriter.swift:49),
+// not at the highest quality (2–3 Mbps). The codec stays H.264 in an MP4.
+export const stickerVideoFrameRate = 30
+export const stickerVideoBitrate = 240_000
 // B472b (one rule in the three apps): a received MP4 sticker with no length, or a single frame, is shown as that frame and
 // not repeated. A looping video of length 0 restarts without a pause (Chromium: seek after seek, tens of thousands in
 // seconds); Telegram Desktop's reader keeps its loop to the clock instead (media_clip_ffmpeg.cpp:148-161). The length is

@@ -29,13 +29,13 @@ function serving(): () => void {
   return () => { globalThis.fetch = original }
 }
 
-test('before: the viewer\'s single slot refuses a second bubble while the first downloads', async () => {
+test('the viewer\'s single slot shows one at a time: a second open gives up the first (#387; until then it refused the second)', async () => {
   const restore = serving()
   try {
     const session = new MediaSession(credentials(), resolve, () => {})
     const first = session.open('chat1', request('s1'))
-    assert.throws(() => session.open('chat1', request('s2')), 'only the first sticker could load')
-    await first.catch(() => {})
+    const gone = first.then(() => 'shown', () => 'given up')
+    assert.equal((await session.open('chat1', request('s2'))).requestId, 'r-s2'); assert.equal(await gone, 'given up', 'only one could load')
     await session.close()
   } finally { restore() }
 })

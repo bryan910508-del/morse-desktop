@@ -1,3 +1,4 @@
+import type { MessagePoll } from './model'
 // 투표 결과의 막대 길이. 공식 Telegram 은 각 선택지의 몫을 정수 퍼센트로 적고, 모자란 만큼만 나머지가
 // 큰 순서로 채워 합을 100 으로 맞춘다 (history_view_poll.cpp CountNicePercent / AdjustPercentCount).
 
@@ -26,4 +27,12 @@ export function pollBars(counts: readonly number[], totalVoters: number): PollBa
 /** 결과를 보여줄 때인가. 내가 표를 넣었거나, 닫혔거나, 퀴즈에서 답을 골랐을 때다. */
 export function pollShowsResults(mine: readonly number[] | null, closed: boolean): boolean {
   return closed || (mine !== null && mine.length > 0)
+}
+
+/**
+ * 표를 받을 때인가 (backlog #203). 내 표가 이미 있으면 결과만 보이고 선택지는 단추가 아니다 — tdesktop Poll::canVote
+ * = !showVotes() && !_voted (history_view_poll.cpp:2329-2334). 다시 고르려면 메뉴의 «투표 취소» 로 먼저 거둔다.
+ */
+export function pollTakesVote(poll: Pick<MessagePoll, 'closed' | 'mine'>, sent: boolean): boolean {
+  return sent && !poll.closed && !(poll.mine ?? []).length
 }

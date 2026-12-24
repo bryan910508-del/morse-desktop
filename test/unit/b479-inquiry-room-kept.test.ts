@@ -88,7 +88,7 @@ test('#479 the lock and the account leaving the window forget the kept rooms', a
   assert.equal(value().status, 'loading')
   inquiries.close()
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session.slice(session.indexOf('  leaveWindow(): void {'), session.indexOf('  leaveWindow(): void {') + 700), /this\.channelInquiries\.forgetKept\(\)/)
+  assert.match(session.slice(session.indexOf('  leaveWindow(): void {'), session.indexOf('\n  }\n', session.indexOf('  leaveWindow(): void {'))), /this\.channelInquiries\.forgetKept\(\)/)
 })
 
 test('#479 a room opened from what it kept and left before its listen answered keeps it again — the next open is drawn at once too', async () => {

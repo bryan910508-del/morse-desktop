@@ -7,8 +7,10 @@ import { readFileSync } from 'node:fs'
 test('a pending join request shows «승인 대기 중» on the button and keeps its note', () => {
   const box = readFileSync('src/renderer/src/channels/channel-discovery-box.tsx', 'utf8')
   assert.match(box, /const requested = membership\?\.joinRequest === 'pending'/)
-  assert.match(box, /disabled=\{joining \|\| requested\}[^\n]*\{requested \? tr\('승인 대기 중'\) : tr\('가입'\)\}/)
-  assert.match(box, /\{requested && <p className="box-note">\{tr\('가입 요청을 보냈습니다\. 채널 소유자의 승인을 기다리고 있습니다\.'\)\}<\/p>\}/)
+  // #494: an invitation joins past it, so only a preview opened without one waits.
+  assert.match(box, /const waiting = requested && \(!invite \|\| inviteAsks\)\n/)
+  assert.match(box, /disabled=\{joining \|\| waiting\}[^\n]*\{waiting \? tr\('승인 대기 중'\) : inviteAsks \? tr\('가입 요청', \[\], 'button'\) : tr\('가입'\)\}/)
+  assert.match(box, /\{waiting && <p className="box-note">\{tr\('가입 요청을 보냈습니다\. 채널 소유자의 승인을 기다리고 있습니다\.'\)\}<\/p>\}/)
   assert.doesNotMatch(box, /가입 요청 보냄/)
   const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')) as Record<string, string>
   const ru = JSON.parse(readFileSync('src/shared/i18n/ru.json', 'utf8')) as Record<string, string>

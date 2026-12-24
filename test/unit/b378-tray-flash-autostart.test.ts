@@ -133,9 +133,9 @@ test('an inquiry flashes by its own switch and shows by the notifications\' (not
 test('a chat\'s message: the flash before the toast, and a shown toast goes when the notifications go (notifications.ts)', () => {
   const source = readFileSync('src/main/messaging/notifications.ts', 'utf8')
   // Review 06:0x D1: a silent message does not flash (silent-notify-flash.test.ts).
-  assert.match(source, /if \(alerts\.flash && message\.silent !== true\) this\.host\.alert\?\.\(\)\n\s*if \(!alerts\.show\) return\n\s*this\.remove\(hint\.chatId, 'replaced'\)/)
+  assert.match(source, /if \(alerts\.flash && message\.silent !== true\) this\.host\.alert\?\.\(\)\n\s*if \(!alerts\.show\) return\n\s*const view = notifyView\(/)
   assert.equal((source.match(/alerting\(this\.host\.preferences\(\)\)/g) ?? []).length, 2, 'receive and active look while either is on')
-  assert.match(source, /!notificationAlerts\(this\.host\.preferences\(\)\)\.show\) \{ this\.remove\(chatId, `resume:\$\{cause\}:inactive`\)/)
+  assert.match(source, /!notificationAlerts\(this\.host\.preferences\(\)\)\.show\) \{ this\.remove\(key, `resume:\$\{cause\}:inactive`\)/)
 })
 
 test('start with Windows: the login item carries the argument and is read back; a start the setting no longer wants ends', () => {
@@ -163,6 +163,7 @@ test('index.ts: the menus\' line, the refusals and the hidden first window', () 
   assert.match(index, /if \(autostartSkipped\(launch\)\) \{ toggleAutostart\(false\); app\.exit\(0\); return \}/)
   assert.match(index, /const hidden = startedHidden; startedHidden = false; if \(shutdown === 'running' && !hidden\) windowState\.show\(\)/)
   assert.match(index, /window\.on\('focus', \(\) => desktopShell\.windowFocused\(\)\)/)
-  assert.match(index, /alert: \(\) => desktopShell\.alert\(\)/)
+  // P2 gaps 3 #5: an account not in use alerts only while «모든 계정» is on.
+  assert.match(index, /alert: \(\) => \{ if \(notifiesNow\(\)\) desktopShell\.alert\(\) \}/)
   assert.match(index, /Boolean\(appLock\?\.locked\)\)\n\}/)
 })

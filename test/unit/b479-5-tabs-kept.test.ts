@@ -33,5 +33,5 @@ test('#479 ⑤ every tab of the rooms in use stays kept — three tabs of four r
   const kept = new KeptSharedMedia()
   const tabs: SharedMediaFilter[] = ['media', 'files', 'links']
   for (const chat of ['c1', 'c2', 'c3', 'c4']) for (const tab of tabs) kept.keep(dialogOf(chat), tab, [photo(chat, `${chat}-${tab}`, 1)])
-  for (const chat of ['c1', 'c2', 'c3', 'c4']) for (const tab of tabs) assert.equal(kept.take(dialogOf(chat), tab).length, 1, `${chat} ${tab}`)
+  for (const chat of ['c1', 'c2', 'c3', 'c4']) for (const tab of tabs) assert.equal(kept.take(dialogOf(chat), tab).docs.length, 1, `${chat} ${tab}`)
 })

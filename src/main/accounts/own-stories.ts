@@ -96,6 +96,8 @@ export class OwnStories {
     this.items.clear(); this.selected = null; this.value = empty(); this.publish()
   }
   dismiss(requestId: string): void { if (this.owner?.request.requestId === requestId) this.pause() }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { this.pause() }
   select(request: OwnStorySelection): void {
     if (!this.accessible() || !this.owner || this.owner.abort.signal.aborted || this.owner.request.requestId !== request.requestId || this.value.status !== 'ready') throw new Error(tr('현재 내 스토리 목록을 다시 읽어 주세요.'))
     const item = request.storyId ? this.items.get(request.storyId) : null

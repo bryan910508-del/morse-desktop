@@ -82,5 +82,7 @@ export class ChannelAdminsReader {
     }
   }
   dismiss(requestId: string): void { if (this.value?.requestId === requestId) { this.clear(); this.changed() } }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { if (this.value) this.dismiss(this.value.requestId) }
   clear(): void { this.generation++; this.stop?.(); this.stop = null; this.reader = null; this.value = null }
 }

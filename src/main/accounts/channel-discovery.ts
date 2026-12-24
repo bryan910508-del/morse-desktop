@@ -18,6 +18,8 @@ export class ChannelDiscovery {
     if (this.closed || !this.allowed() || this.value.status !== 'ready' || this.value.requestId !== request.searchRequestId || this.value.observedAt === null || Date.now() - this.value.observedAt >= 60000 || !this.value.rows.some(row => row.id === request.channelId && row.version === request.version)) throw new Error(tr('최신 공개 채널 검색 결과에서 다시 선택해 주세요.'))
   }
   dismiss(requestId: string): void { if (this.owner?.request.requestId === requestId || this.value.requestId === requestId) this.pause() }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { this.pause() }
   async search(input: ChannelDiscoveryRequest): Promise<void> {
     if (this.closed || !this.allowed()) throw new Error(tr('현재 계정 연결과 잠금을 확인해 주세요.'))
     const request = channelDiscoveryRequest(input), tag = discoveryTag(request.query)

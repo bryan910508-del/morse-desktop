@@ -1,6 +1,8 @@
 import { backgroundPhotoId } from './chat-background'
 import { identifier, object } from './validation'
 import { tr } from './i18n'
+// Review 11-30 12:4x (나): leaving is not the cap's (B581 §7) — a group or a discussion of any size Desktop reads can be left.
+import { roomMembersMax } from './member-limits'
 export interface DiscussionLeaveScope { channelId: string; version: string; title: string }
 export interface GroupLeaveRequest { discussion?: DiscussionLeaveScope; id: string; chatId: string; version: string; title: string; owner: boolean; participantCount: number }
 export type GroupLeaveState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
@@ -18,7 +20,7 @@ export function groupLeaveRequest(raw: unknown): GroupLeaveRequest {
   if (Object.keys(value).some(key => !['id', 'chatId', 'version', 'title', 'owner', 'participantCount', 'discussion'].includes(key)) ||
     typeof value.version !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(value.version) ||
     typeof value.title !== 'string' || !value.title || value.title.length > 512 || typeof value.owner !== 'boolean' ||
-    typeof value.participantCount !== 'number' || !Number.isInteger(value.participantCount) || value.participantCount < 1 || value.participantCount > (discussion ? 101 : 100)) throw new Error(tr('최신 그룹에서 나가기를 다시 선택해 주세요.'))
+    typeof value.participantCount !== 'number' || !Number.isInteger(value.participantCount) || value.participantCount < 1 || value.participantCount > roomMembersMax) throw new Error(tr('최신 그룹에서 나가기를 다시 선택해 주세요.'))
   return { id: backgroundPhotoId(value.id), chatId: identifier(value.chatId), version: value.version, title: value.title,
     owner: value.owner, participantCount: value.participantCount, ...(discussion ? { discussion } : {}) }
 }

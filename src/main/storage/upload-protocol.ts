@@ -13,6 +13,8 @@ export interface UploadRequest {
   caption: string
   itemIds: string[]
   reply: ReplyBinding | null
+  // Self-review #3: where the press sends it — now (absent) or into the queue — is part of the press's receipt.
+  queued?: QueuedSend
 }
 
 export interface UploadDescriptor extends Omit<AttachmentFile, 'kind'> {
@@ -25,11 +27,14 @@ export interface UploadDescriptor extends Omit<AttachmentFile, 'kind'> {
   session: string | null
 }
 export interface UploadPart { index: number; upload: UploadDescriptor; url: string | null }
+// Contract attach-schedule «검토 정함 00:5x»: an attachment that goes into the server's queue once it is up, not into the
+// chat (tdesktop SendFilesBox → DefaultCallback → sendCallback with options.scheduled, send_files_box.cpp:806-827).
+export interface QueuedSend { kind: 'scheduled' | 'online'; scheduledAt: number | null; recipientId: string }
 export type UploadCommand =
   | { kind: 'attachment-known'; request: UploadRequest }
   // replacesReference (B246): the same message, a sticker reference the server refused, goes again under its id by its
   // bytes — its row turns into this upload where it stands.
-  | { kind: 'enqueue-attachment'; request: UploadRequest; wire: MediaSendWire; parts: { upload: UploadDescriptor; bytes: Uint8Array }[]; replacesReference?: true }
+  | { kind: 'enqueue-attachment'; request: UploadRequest; wire: MediaSendWire; parts: { upload: UploadDescriptor; bytes: Uint8Array }[]; replacesReference?: true; queued?: QueuedSend }
   | { kind: 'upload-source'; id: string; index: number }
   | { kind: 'upload-session'; id: string; index: number; session: string }
   | { kind: 'upload-complete'; id: string; index: number; url: string }

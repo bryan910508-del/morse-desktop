@@ -13,10 +13,12 @@ import './styles/auth.css'
 import './styles/chat-themes.css'
 import { desktop, useDesktop } from './app/store'
 import { installShortcuts } from './app/shortcuts'
-import { flushDrafts } from './app/drafts'
+import { pageFailed, putAwayForClose } from './app/page-close'
+import { showWaitingCodes } from './boxes/shown-codes'
 import { controller } from './app/ui'
 import { preventFileDropNavigation } from './app/drop'
 import { MainWindow } from './window/main-window'
+import { InstallingUpdate } from './window/installing-update'
 import { openLink } from './app/links'
 import { language, tr } from '../../shared/i18n'
 import { useChannelOperationNotices } from './channels/channel-operations'
@@ -45,8 +47,10 @@ function openNotificationTarget(target: NotificationTarget | null, accountUid: s
 class ErrorBoundary extends Component<PropsWithChildren, { failed: boolean }> {
   state = { failed: false }
   static getDerivedStateFromError(): { failed: boolean } { return { failed: true } }
+  componentDidCatch(): void { pageFailed() }
   render() {
-    return this.state.failed ? <div className="boot"><img src="/morse.png" alt="" /><h1>{tr('화면을 불러오지 못했습니다')}</h1><p>{tr('앱을 다시 열어 주세요.')}</p></div> : this.props.children
+    return this.state.failed ? <div className="boot"><img src="/morse.png" alt="" /><h1>{tr('화면을 불러오지 못했습니다')}</h1><p>{tr('앱을 다시 열어 주세요.')}</p>
+      <button className="button primary" onClick={() => { window.location.reload() }}>{tr('다시 불러오기')}</button></div> : this.props.children
   }
 }
 
@@ -55,6 +59,7 @@ function useAppearance(): void {
   const systemDark = useDesktop(snapshot => snapshot?.systemDark ?? true)
   const fontSize = useDesktop(snapshot => snapshot?.preferences.messageFontSize ?? 14)
   const platform = useDesktop(snapshot => snapshot?.platform ?? 'unsupported')
+  const glass = useDesktop(snapshot => snapshot?.windowGlass === true)
   const chatTheme = useDesktop(snapshot => snapshot?.preferences.chatTheme ?? 'classic')
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -65,8 +70,9 @@ function useAppearance(): void {
     if (variables) root.dataset.chatPicture = chatTheme; else delete root.dataset.chatPicture
     for (const name of chatThemeVariableNames) { if (variables) root.style.setProperty(name, variables[name]!); else root.style.removeProperty(name) }
     root.dataset.platform = platform
+    root.dataset.glass = String(glass)
     root.style.setProperty('--message-font-size', `${fontSize}px`)
-  }, [theme, systemDark, fontSize, platform, chatTheme])
+  }, [theme, systemDark, fontSize, platform, glass, chatTheme])
 }
 
 function App() {
@@ -87,6 +93,8 @@ function App() {
   // local passcode lock is up: main keeps it, and it opens once the lock goes (review 11:4x, tdesktop checkStartUrls).
   const locked = useDesktop(snapshot => snapshot?.appLock.locked ?? false)
   useEffect(() => { if (ready && account && !locked) takeOpenLink() }, [ready, account, locked])
+  // #579: a recovery code whose box a lock, another account or a quit took before it was written down (after resetAccount above).
+  useEffect(() => { if (ready && !locked) void showWaitingCodes() }, [ready, account, locked])
   // B594 덧: accounts that left for good while this window was not listening (a fresh window, a reload).
   useEffect(() => { if (ready) takeForgottenAccounts() }, [ready])
   // 0.241.36: the last run ended without quitting — said once, with the logs folder for an inquiry (tdesktop asks at
@@ -97,6 +105,7 @@ function App() {
   const settled = useDesktop(snapshot => accountSettled(snapshot))
   const [expired, setExpired] = useState(false)
   useEffect(() => { if (!ready) return; const timer = setTimeout(() => setExpired(true), crashNoticeWait); return () => clearTimeout(timer) }, [ready])
+  const [installing, setInstalling] = useState(false)
   const crashNotice = useRef<CrashNotice | null>(null)
   crashNotice.current ??= new CrashNotice(() => window.morse.takeCrashNotice(), () => desktop.value?.activeAccountUid ?? null, action => {
     controller.toast(tr('지난번에 Morse가 예기치 않게 종료됐어요.'), 'default', action === 'report'
@@ -105,10 +114,9 @@ function App() {
   })
   useEffect(() => { crashNotice.current?.update({ ready, settled, expired }) }, [ready, settled, expired])
   useEffect(() => desktop.on(event => {
-    if (event.type === 'prepare-close') {
-      void flushDrafts().then(() => true, () => false).then(ok => window.morse.completeClose(event.requestId, ok)).catch(() => {})
-    } else if (event.type === 'error') controller.toast(event.message, 'error')
+    if (event.type === 'error') controller.toast(event.message, 'error')
     else if (event.type === 'attachment-preparing' && event.active) controller.toast(tr('동영상을 압축하고 있어요…'))
+    else if (event.type === 'installing-update') setInstalling(true)
     else if (event.type === 'reading-idle') setReadingIdle(event.idle)
     else if (event.type === 'reading-resumed') readingResumed()
     else if (event.type === 'open-link' && desktop.value?.activeAccountUid && !desktop.value.appLock.locked) takeOpenLink()
@@ -128,11 +136,14 @@ function App() {
     }
   }), [])
   if (!ready) return <div className="boot"><img src="/morse.png" alt="" />{failure ? <p>{failure}</p> : <span className="spinner" style={{ width: 22, height: 22 }} />}</div>
-  return <MainWindow />
+  return <><MainWindow />{installing && <InstallingUpdate />}</>
 }
 
 preventFileDropNavigation()
 installTapRecorder(lost => { void window.morse.recordLostTap(lost).catch(() => {}) })
+desktop.on(event => {
+  if (event.type === 'prepare-close') void putAwayForClose().then(ok => window.morse.completeClose(event.requestId, ok)).catch(() => {})
+})
 desktop.start()
 document.documentElement.lang = language()
 listenReadingInput(window)

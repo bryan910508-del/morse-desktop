@@ -1,5 +1,5 @@
 import type { StickerPack, StickerPackItem } from '../../shared/sticker-packs'
-import { maxStickerPackItems, maxStickerPackTitle, validStickerId } from '../../shared/sticker-packs'
+import { maxStickerPackItems, maxStickerPackTitle, validStickerId, validStickerOutline, validStickerThumbPath } from '../../shared/sticker-packs'
 import { identifier } from '../../shared/validation'
 import { childId, documents, stringField, type FirestoreDocument, type WireObject } from './firestore-values'
 import type { FirestoreReader } from './firestore-rpc'
@@ -16,6 +16,17 @@ export function stickerPackFromDocument(doc: FirestoreDocument): StickerPack | n
   if (!ownerUid || !title) return null
   const raw = (doc.fields.stickers as { arrayValue?: { values?: unknown } } | undefined)?.arrayValue?.values
   const items: StickerPackItem[] = [], seen = new Set<string>()
+  // #369 (contracts/sticker-outline-369-draft.md §3-6): the server's thumbs.{sha} = {o, t}, each checked here — a wrong
+  // outline or a path outside the sticker's own thumbnail is passed over, and the cell draws a rounded square.
+  const thumbs = (doc.fields.thumbs as { mapValue?: { fields?: Record<string, unknown> } } | undefined)?.mapValue?.fields
+  const thumbsOf = (itemId: string): Pick<StickerPackItem, 'outline' | 'thumb'> => {
+    const fields = thumbs && Object.hasOwn(thumbs, itemId) ? (thumbs[itemId] as { mapValue?: { fields?: Record<string, { stringValue?: unknown }> } })?.mapValue?.fields : undefined
+    const outline = fields?.o?.stringValue, thumb = fields?.t?.stringValue
+    return { ...(validStickerOutline(outline) ? { outline } : {}), ...(validStickerThumbPath(thumb, itemId) ? { thumb } : {}) }
+  }
+  // §6-2: an mp4 with no slot (an empty one is the server's answer) and no mark that its first frame went up.
+  const stills = (doc.fields.stills as { mapValue?: { fields?: Record<string, unknown> } } | undefined)?.mapValue?.fields
+  const needsStill = (itemId: string): boolean => !(thumbs && Object.hasOwn(thumbs, itemId)) && !(stills && Object.hasOwn(stills, itemId))
   for (const value of Array.isArray(raw) ? raw : []) {
     if (items.length >= maxStickerPackItems) break
     const fields = (value as { mapValue?: { fields?: Record<string, WireObject> } })?.mapValue?.fields
@@ -24,9 +35,9 @@ export function stickerPackFromDocument(doc: FirestoreDocument): StickerPack | n
     if (!validStickerId(itemId) || !kinds.has(kind) || path !== `sticker_sets/${id}/${itemId}.${kind}` || seen.has(itemId)) continue
     seen.add(itemId)
     const bytes = Number(fields.bytes?.integerValue ?? 0)
-    items.push({ id: itemId, kind: kind as StickerPackItem['kind'], path, emoji: stringField(fields, 'emoji', 32), bytes: Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0 })
+    items.push({ id: itemId, kind: kind as StickerPackItem['kind'], path, emoji: stringField(fields, 'emoji', 32), bytes: Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0, ...thumbsOf(itemId), ...(kind === 'mp4' && needsStill(itemId) ? { needsStill: true as const } : {}) })
   }
-  return { id, ownerUid, ownerName: stringField(doc.fields, 'ownerName', 50), title, items }
+  return { id, ownerUid, title, items }
 }
 
 export async function readStickerPack(reader: FirestoreReader, setId: string, signal: AbortSignal, validate: () => void): Promise<StickerPack | null> {

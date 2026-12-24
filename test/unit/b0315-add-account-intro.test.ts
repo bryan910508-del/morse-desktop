@@ -10,8 +10,8 @@ const intro = readFileSync('src/renderer/src/auth/intro.tsx', 'utf8')
 const form = intro.slice(intro.indexOf("<form className=\"intro-step\""))
 
 test('IA-1 the sign-in screen says the same thing when an account is added', () => {
-  assert.doesNotMatch(intro, /다른 Morse 계정을 이 데스크탑에 함께 연결합니다/)
-  assert.match(form, /<p className="intro-description">\{tr\('기존 Morse 계정을 이 데스크탑에 연결합니다\.'\)\}<\/p>/)
+  assert.doesNotMatch(intro, /다른 Morse 계정을 이 데스크[탑톱]에 함께 연결합니다/)
+  assert.match(form, /<p className="intro-description">\{tr\('기존 Morse 계정을 이 데스크톱에 연결합니다\.'\)\}<\/p>/)
 })
 
 test('IA-2 only the heading and the way back depend on adding; every way to sign in is the same', () => {

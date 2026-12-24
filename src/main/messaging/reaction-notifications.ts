@@ -7,6 +7,7 @@ import type { FirestoreReader } from '../network/firestore-rpc'
 import { decodeMessage, documents, historyReadable, mapField, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import { cleanNotice, messageWords, type NotificationHost } from './notifications'
 import { tr } from '../../shared/i18n'
+import { notifyView, type NotifyView } from '../../shared/notify-view'
 import { defaultReactionSettings, type ReactionSettings } from '../../shared/reaction-settings'
 
 // B545 (contracts/B545-reaction-push.md §9, reports/desktop/2026-11-04-b545-desktop.md §3): a reaction to this account's
@@ -67,13 +68,18 @@ export function reactedBy(doc: FirestoreDocument, actorUid: string): boolean {
 
 // The words, as the server's reaction push (morse-push-text.js reaction): who reacted, with what, to which message; or
 // only that one came, when the sender is not to be shown, the words are hidden, or the name or the message is missing.
-export function reactionNoticeText(chatTitle: string, name: string, emoji: string, preview: string, shown: boolean): { title: string; body: string } {
-  if (!shown || !name.trim() || !preview.trim()) return { title: 'Morse', body: tr('새 반응') }
+export function reactionNoticeText(chatTitle: string, name: string, emoji: string, preview: string, view: NotifyView): { title: string; body: string } {
+  if (view === 'nothing' || !name.trim() || !preview.trim()) return { title: 'Morse', body: tr('새 반응') }
+  // gaps-3 #4 (ShowName): the chat's name, not who reacted or to what.
+  if (view === 'name') return { title: cleanNotice(chatTitle, 80), body: tr('새 반응') }
   return { title: cleanNotice(chatTitle, 80), body: cleanNotice(tr('{0}님이 {1} 반응: “{2}”', [name, emoji, preview]), 240) }
 }
 
-interface Shown { hint: ReactionHint; position: MessagePosition; read: ReadCursor | undefined; close(): void; stop(): void; timer?: ReturnType<typeof setTimeout> }
-interface Context { ready: boolean; reader: FirestoreReader | null; dialogs: Map<string, ReadDialog>; reactions: ReactionSettings }
+interface Shown { hint: ReactionHint; position: MessagePosition; read: ReadCursor | undefined; detailed: boolean; close(): void; stop(): void; timer?: ReturnType<typeof setTimeout> }
+// hidden: a message this account deleted for itself only («나에게만 삭제», session hiddenMessages) — the room still holds it
+// for the other person, who may react to it; tdesktop destroys such a message with its notifications
+// (History::destroyMessage → notifications().clearFromItem, history/history.cpp:740-743), so it is never announced.
+interface Context { ready: boolean; reader: FirestoreReader | null; dialogs: Map<string, ReadDialog>; reactions: ReactionSettings; hidden?(chatId: string, messageId: string): boolean }
 const hour = 60 * 60 * 1000
 
 // One shown reaction a room (the server keeps one unseen reaction a room); the same person's reaction to the same message
@@ -97,6 +103,7 @@ export class ReactionNotifications {
     const dialog = this.context().dialogs.get(hint.chatId)
     if (!dialog || !historyReadable(dialog)) return 'no-dialog'
     if (dialog.summary.kind === 'secret') return 'secret'
+    if (this.context().hidden?.(hint.chatId, hint.messageId)) return 'hidden'
     if (!dialog.summary.participantUids.includes(this.uid)) return 'not-participant'
     if (dialog.summary.muted) return 'muted'
     const unseen = dialog.summary.unseenReaction
@@ -135,10 +142,11 @@ export class ReactionNotifications {
     this.remove(hint.chatId, 'replaced')
     for (const [key, at] of this.sent) if (this.now() - at >= hour) this.sent.delete(key)
     this.sent.set(pair, this.now())
-    const preview = this.host.preferences().showNotificationPreview && !this.host.hidden?.()
-    const text = reactionNoticeText(again.summary.title, again.participantNames[hint.actorUid] ?? '', hint.emoji, messageWords(message), preview && settings.showSender)
+    // The reaction settings' «show sender» off shows nothing of the reaction, as before.
+    const view = settings.showSender ? notifyView(this.host.preferences(), this.host.hidden?.() === true) : 'nothing'
+    const text = reactionNoticeText(again.summary.title, again.participantNames[hint.actorUid] ?? '', hint.emoji, messageWords(message), view)
     const silent = settings.sound === 'none' || (settings.sound === null && !this.host.preferences().notificationSound)
-    const entry: Shown = { hint, position: message.position, read: again.summary.readPositions[this.uid], close: () => {}, stop: () => {} }
+    const entry: Shown = { hint, position: message.position, read: again.summary.readPositions[this.uid], detailed: view !== 'nothing', close: () => {}, stop: () => {} }
     this.shown.set(hint.chatId, entry)
     const close = this.host.show({ chatId: hint.chatId, title: text.title, body: text.body, silent }, () => {
       if (this.shown.get(hint.chatId) !== entry || !this.active(signal)) return
@@ -167,9 +175,13 @@ export class ReactionNotifications {
   // The list again: seen on another device, the room gone, muted — and a read that moved forward in it over the message
   // (contract §6 A3). Only a new read takes it back: a reaction is to an older message of mine, always behind where the
   // room is already read, so looking at the stored read position again (focus, preferences) would take it back at once.
-  resume(cause: 'list' | 'focus' | 'history' | 'preferences' | 'other'): void {
+  resume(cause: 'list' | 'focus' | 'history' | 'preferences' | 'lock' | 'other'): void {
+    const asleep = !this.closed && !this.ownerSignal.aborted && this.dropped() // #744, as a message's (notifications.ts resume).
     for (const [chatId, entry] of this.shown) {
-      if (!this.active(this.generation.signal) || !notificationAlerts(this.host.preferences()).show) { this.remove(chatId, `reaction:resume:${cause}:inactive`); continue }
+      if ((!asleep && !this.active(this.generation.signal)) || !notificationAlerts(this.host.preferences()).show) { this.remove(chatId, `reaction:resume:${cause}:inactive`); continue }
+      // The app locked after it was shown: its words go with it.
+      if (entry.detailed && this.host.hidden?.()) { this.remove(chatId, `reaction:resume:${cause}:hidden`); continue }
+      if (asleep) continue
       const room = this.room(entry.hint)
       if (typeof room === 'string' && room !== 'foreground' && room !== 'in-app-off') { this.remove(chatId, `reaction:resume:${cause}:${room}`); continue }
       if (cause !== 'list' || typeof room === 'string') continue
@@ -188,4 +200,8 @@ export class ReactionNotifications {
     for (const chatId of [...this.shown.keys()]) this.remove(chatId, 'reaction:paused')
   }
   close(): void { this.closed = true; this.pause(); this.sent.clear() }
+}
+// #113 ②: users/{uid}/settings/notify.contactJoined.muted — on (not muted) when nothing is stored (EnableContactJoined).
+export function contactJoinedMutedOf(doc: FirestoreDocument | null | undefined): boolean {
+  return (mapField(doc?.fields ?? {}, 'contactJoined').muted as { booleanValue?: unknown } | undefined)?.booleanValue === true
 }

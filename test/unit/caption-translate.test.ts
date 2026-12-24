@@ -55,7 +55,8 @@ test('the account, the window and the bubble take the words from the one rule', 
   assert.equal((source.match(/translationText\(/g) ?? []).length, 2, 'the inquiry room and the chat')
   assert.doesNotMatch(source, /return (item|message)\.text/)
   // An inquiry room's item carries its caption as its text (channel-inquiries.ts inquiryMediaCaption), as its screen shows it.
-  assert.match(source, /item\.kind === 'image' \|\| item\.kind === 'video' \? \{ \.\.\.item, caption: item\.text \} : item/)
+  // Review 11-21 23:0x #2: the window's own mapping (inquiryChatMessage gives the caption as the item's text).
+  assert.match(source, /const shown = item \? inquiryChatMessage\(item, room\.roomId\) : null/)
   const window = readFileSync('src/renderer/src/app/translations.ts', 'utf8')
   assert.doesNotMatch(window, /message\.text/, 'what was translated is kept by the words the rule names')
   const bubble = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
@@ -64,5 +65,5 @@ test('the account, the window and the bubble take the words from the one rule', 
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   const auto = history.slice(history.indexOf('const translatableOnScreen'), history.indexOf('// B-menu-now'))
   assert.match(auto, /!entry\.own && menuTranslatable\(entry\.message, dialogRef\.current\?\.kind\)/, '«전체번역» takes captions too')
-  assert.match(auto, /translationText\(message\)\.length/)
+  assert.match(auto, /useTextsTurn\(translatableOnScreen\)/); assert.match(window, /messages\.flatMap\(message => \[message\.id, translationText\(message\)\]\)/)
 })

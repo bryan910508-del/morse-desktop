@@ -7,7 +7,7 @@ import type { DialogSummary } from '../../src/shared/model'
 
 function store(): (command: ChatFlagCommand) => Promise<unknown> {
   const db = new Database(':memory:')
-  db.exec('CREATE TABLE chat_flags (chat_id TEXT PRIMARY KEY, muted INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, category TEXT)')
+  db.exec('CREATE TABLE chat_flags (chat_id TEXT PRIMARY KEY, muted INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, category TEXT, silent INTEGER NOT NULL DEFAULT 0, muted_until INTEGER NOT NULL DEFAULT 0)')
   return async command => executeChatFlag(db, command)
 }
 const summary = (id: string, shared: boolean): DialogSummary => ({ id, muted: shared, archived: shared } as DialogSummary)

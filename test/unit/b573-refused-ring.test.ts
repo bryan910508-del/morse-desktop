@@ -41,7 +41,8 @@ test('a cancel while loading leaves the arrow; its press loads again, and a refu
 
 test('the shared-media grid draws nothing over a loading picture; a drawn or hidden picture is neither loading nor fetched', () => {
   assert.deepEqual(photoLoadView(photoLoadStart, true, false, true), { loading: true, cancels: false, fetches: false })
-  assert.deepEqual(photoLoadView(run('answered-none'), true, false, true), { loading: false, cancels: false, fetches: true })
+  // #619 S17: no arrow there either; a press opens the viewer.
+  assert.deepEqual(photoLoadView(run('answered-none'), true, false, true), { loading: false, cancels: false, fetches: false })
   for (const state of [photoLoadStart, run('answered-none'), run('answered-none', 'pressed-download')]) {
     assert.deepEqual(photoLoadView(state, true, true, false), { loading: false, cancels: false, fetches: false })
     assert.deepEqual(photoLoadView(state, false, false, false), { loading: false, cancels: false, fetches: false })
@@ -50,10 +51,10 @@ test('the shared-media grid draws nothing over a loading picture; a drawn or hid
 
 test('the bubble moves its load only through these steps, and asks main only when they say so', () => {
   const source = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
-  assert.match(source, /if \(!showable \|\| preview \|\| !photoLoadAsks\(\{ asked, held, stopped, refused \}\)\) return/)
+  assert.match(source, /if \(!showable \|\| preview \|\| !photoLoadAsks\(load\)\) return/)
   // A null answer is a held or failed picture; a thrown one is main's refusal (B573 덧).
-  assert.match(source, /if \(next\) setPreview\(next\); else step\('answered-none'\) \}\)\.catch\(\(\) => \{ if \(alive\) step\('refused'\) \}\)/)
-  assert.match(source, /\}, \[showable, asked, held, stopped, refused, preview,/)
+  assert.match(source, /else if \(next\) \{ drawnFit\.current = fit; setPreview\(next\) \} else step\('answered-none'\) \}\)\.catch\(\(\) => \{ if \(alive\) step\('refused'\) \}\)/)
+  assert.match(source, /\}, \[showable, asked, held, stopped, refused, load\.waiting, preview,/)
   assert.match(source, /useDesktopEvent\(event => \{ if \(event\.type === 'background-photo-availability' && event\.available\) step\('available'\) \}\)/)
   assert.match(source, /if \(fetches\) step\('pressed-download'\); else if \(cancels\) cancel\(\)/)
   assert.doesNotMatch(source, /setAsked|setHeld|setStopped/)

@@ -38,5 +38,5 @@ test('the socket\'s answer MESSAGE_REVOKED reaches the outbox as that refusal', 
 
 test('the outbox lets a deleted message\'s send go, as a deleted message goes, before it reads final refusals', () => {
   const outbox = readFileSync('src/main/messaging/outbox.ts', 'utf8')
-  assert.match(outbox, /if \(error instanceof ServerRejection && error\.reason === revokedRejection\) \{[\s\S]{0,300}this\.retryAt\.delete\(intent\.id\)\n\s*await this\.store\(\{ kind: 'finish', id: intent\.id, discarded: true \}\)\n\s*\} else if \(error instanceof ServerRejection && definiteRejections\.has\(error\.reason\)\)/)
+  assert.match(outbox, /if \(error instanceof ServerRejection && error\.reason === revokedRejection\) \{[\s\S]{0,300}this\.retryAt\.delete\(intent\.id\)\n\s*await this\.store\(\{ kind: 'finish', id: intent\.id, discarded: true \}\)\n\s*\} else if \(error instanceof ServerRejection && sendRefusalFinal\(error\.reason\)\)/)
 })

@@ -11,15 +11,19 @@ import { tr } from '../../../shared/i18n'
 // box's two buttons, as «대화 삭제» has them. For me: every device of this account (clearMorseHistoryForMe), and the
 // row stays without its messages. For everyone: clearMorseChatHistory, as before. The official notice chat has only its
 // own clear, for this account (B154 §2-2).
-export function showClearHistoryBox(accountUid: string, dialog: Pick<DialogSummary, 'id' | 'service' | 'kind'>): void {
+export function showClearHistoryBox(accountUid: string, dialog: Pick<DialogSummary, 'id' | 'service' | 'kind' | 'createdBy'>): void {
   if (dialog.service) { void clearForEveryone(accountUid, dialog, true); return }
+  // #301 (March gaps-34 #9): in a group only its creator may clear it for everyone — the server refuses the rest (clearMorseChatHistory,
+  // reports/server/2026-12-14-group-clear-history-perm.md), iOS · Android show it to the creator only, and tdesktop offers it
+  // only when it can be done (canRevokeFullHistory, delete_messages_box.cpp:348-349).
+  const forEveryone = dialog.kind !== 'group' || dialog.createdBy === accountUid
   controller.showLayer(close => {
-    const choose = (forEveryone: boolean): void => { close(); void (forEveryone ? clearForEveryone(accountUid, dialog, false) : clearForMe(accountUid, dialog.id)) }
+    const choose = (everyone: boolean): void => { close(); void (everyone ? clearForEveryone(accountUid, dialog, false) : clearForMe(accountUid, dialog.id)) }
     return <Box title={tr('대화 기록 삭제')} width={360} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('취소')}</button>}>
-      <p className="box-text">{tr('나에게만 지우면 내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 모두에게서 지우면 참여자 모두의 기록에서 지워져요. 어느 쪽이든 되돌릴 수 없어요.')}</p>
+      <p className="box-text">{forEveryone ? tr('나에게만 지우면 내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 모두에게서 지우면 참여자 모두의 기록에서 지워져요. 어느 쪽이든 되돌릴 수 없어요.') : tr('내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 되돌릴 수 없어요.')}</p>
       <DeleteChoice rows={[
         { label: tr('나에게만 삭제'), choose: () => choose(false) },
-        { label: tr('모두에게 삭제'), detail: dialog.kind === 'direct' ? tr('상대방 화면에서도 삭제돼요') : tr('모든 참여자의 화면에서 삭제돼요'), danger: true, choose: () => choose(true) }
+        forEveryone && { label: tr('모두에게 삭제'), detail: dialog.kind === 'direct' ? tr('상대방 화면에서도 삭제돼요') : tr('모든 참여자의 화면에서 삭제돼요'), danger: true, choose: () => choose(true) }
       ]} />
     </Box>
   })

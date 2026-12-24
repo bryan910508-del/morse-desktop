@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { floodWaitDelay, NotEmitted, ProtocolFailure, ServerRejection } from '../../src/main/network/contracts'
+import { FloodWaited, floodWaitDelay, NotEmitted, ProtocolFailure, ServerRejection } from '../../src/main/network/contracts'
 import { SocketMessageTransport } from '../../src/main/network/socket-transport'
 
 // B309 (contracts/B309-flood-wait.md; tdesktop mtp_instance.cpp:1585-1640): talky's FLOOD_WAIT is never a failure — the
@@ -27,11 +27,13 @@ const wire = { id: 'm1', chatId: 'c1', senderId: 'me', type: 'text', text: 'hi',
 const ack = { ok: true, persistedByServer: true, serverOwnedMessage: true, id: 'm1', chatId: 'c1', senderId: 'me', createdAt: 1, alreadyExisted: false }
 const flood = { ok: false, error: 'FLOOD_WAIT', reason: 'FLOOD_WAIT', retryAfterMs: 20 }
 
-test('a send told to wait goes again, the same message, and is answered — not failed', async () => {
-  const { transport, sent } = rig([flood, flood, ack])
-  const answer = await transport.send(wire, new AbortController().signal)
-  assert.equal(answer.id, 'm1')
-  assert.deepEqual(sent.map(item => item.event), ['sendMessage', 'sendMessage', 'sendMessage'])
+// Review 11-23 10:3x (send-priority.test.ts): a send's wait is the queue's now — handed back, not waited in the socket.
+test('a send told to wait hands the wait back to the queue, the same message asked once — not failed', async () => {
+  const { transport, sent } = rig([flood, ack])
+  const outcome = await transport.send(wire, new AbortController().signal).then(() => 'answered', (error: unknown) => error)
+  assert.ok(outcome instanceof FloodWaited && outcome.waitMs === 30)
+  assert.ok(!(outcome instanceof ServerRejection))
+  assert.deepEqual(sent.map(item => item.event), ['sendMessage'])
   assert.ok(sent.every(item => item.payload === wire), 'the same payload, the same id')
 })
 
@@ -47,12 +49,14 @@ test('a read and a reaction told to wait go again too', async () => {
 
 test('any other refusal is the caller\'s as before; giving up or losing the connection while waiting ends it', async () => {
   await assert.rejects(rig([{ ok: false, error: 'BLOCKED' }]).transport.send(wire, new AbortController().signal), ServerRejection)
+  // A read still waits in the socket: giving up or losing the connection meanwhile ends it.
+  const target = { seconds: 0, nanoseconds: 5_000_000, id: 'm5' }
   const stop = new AbortController(), aborted = rig([{ ...flood, retryAfterMs: 5000 }])
-  const pending = aborted.transport.send(wire, stop.signal)
+  const pending = aborted.transport.markRead('c1', 'me', target, stop.signal)
   setTimeout(() => stop.abort(), 10)
   await assert.rejects(pending, ProtocolFailure)
   const lost = rig([flood, ack])
-  const waiting = lost.transport.send(wire, new AbortController().signal)
+  const waiting = lost.transport.markRead('c1', 'me', target, new AbortController().signal)
   setTimeout(() => { lost.socket.connected = false }, 5)
   await assert.rejects(waiting, NotEmitted, 'a FLOOD_WAIT applied nothing: the queue sends it again as one that never went')
   assert.equal(lost.sent.length, 1)

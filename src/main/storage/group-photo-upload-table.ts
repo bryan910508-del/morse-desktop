@@ -37,39 +37,45 @@ export function validateGroupPhotoRecord(photo: GroupPhotoUploadRecord): void {
   if (['committing', 'confirmed', 'rejected'].includes(photo.stage)) groupPhotoVersion(photo.applyVersion)
   else if (photo.applyVersion !== null) return conflict()
 }
-function read(db: Database.Database): GroupPhotoUploadRecord | null {
+// Review 11-30 18:0x ③: one live record per group, as tdesktop holds one photo upload per peer (api_peer_photo.cpp
+// :331-356) — a group's pending photo never discards or blocks another group's.
+export const maxLiveGroupPhotos = 10
+function read(db: Database.Database): GroupPhotoUploadRecord[] {
   const rows = db.prepare(`SELECT id,payload,stage,session,url,CASE WHEN length(source)<=1048576 THEN source END AS source,sha256,md5,apply_version AS applyVersion
-    FROM group_photo_uploads WHERE payload IS NOT NULL LIMIT 2`).all() as { id: string; payload: string; stage: GroupPhotoUploadStage; session: string | null; url: string | null; source: Buffer; sha256: string; md5: string; applyVersion: string | null }[]
-  if (rows.length > 1) return conflict()
-  const row = rows[0]
-  if (!row) return null
-  if (row.payload.length > 10000) return conflict()
-  const request = groupPhotoUploadRequest(JSON.parse(row.payload))
-  if (request.id !== row.id) return conflict()
-  const photo = { ...request, stage: row.stage, session: row.session, url: row.url, bytes: row.source, sha256: row.sha256, md5: row.md5, applyVersion: row.applyVersion }
-  validateGroupPhotoRecord(photo); return photo
+    FROM group_photo_uploads WHERE payload IS NOT NULL ORDER BY rowid LIMIT ?`).all(maxLiveGroupPhotos + 1) as { id: string; payload: string; stage: GroupPhotoUploadStage; session: string | null; url: string | null; source: Buffer; sha256: string; md5: string; applyVersion: string | null }[]
+  if (rows.length > maxLiveGroupPhotos) return conflict()
+  const records = rows.map(row => {
+    if (row.payload.length > 10000) return conflict()
+    const request = groupPhotoUploadRequest(JSON.parse(row.payload))
+    if (request.id !== row.id) return conflict()
+    const photo = { ...request, stage: row.stage, session: row.session, url: row.url, bytes: row.source, sha256: row.sha256, md5: row.md5, applyVersion: row.applyVersion }
+    validateGroupPhotoRecord(photo); return photo
+  })
+  if (new Set(records.map(record => record.chatId)).size !== records.length) return conflict()
+  return records
 }
-export function executeGroupPhotoUpload(db: Database.Database, command: GroupPhotoUploadCommand): GroupPhotoUploadRecord | null {
+export function executeGroupPhotoUpload(db: Database.Database, command: GroupPhotoUploadCommand): GroupPhotoUploadRecord[] {
   if (command.kind === 'group-photo-upload-read') return read(db)
   return db.transaction(() => {
-    const old = read(db)
+    const records = read(db)
     if (command.kind === 'group-photo-upload-create') {
+      const old = records.find(record => record.chatId === command.request.chatId)
       const request = groupPhotoUploadRequest(command.request), bytes = profilePhotoBytes(command.bytes)
       const sha256 = createHash('sha256').update(bytes).digest('hex'), md5 = createHash('md5').update(bytes).digest('base64')
       if (old) {
         const previous = { id: old.id, chatId: old.chatId, version: old.version, title: old.title }
-        if (old.stage === 'upload' && old.sha256 === sha256 && JSON.stringify(request) === JSON.stringify(previous)) return old
+        if (old.stage === 'upload' && old.sha256 === sha256 && JSON.stringify(request) === JSON.stringify(previous)) return records
         return conflict()
       }
       if (db.prepare('SELECT 1 FROM group_photo_uploads WHERE id=?').get(request.id)) return conflict()
-      if ((db.prepare('SELECT COUNT(*) AS n FROM group_photo_uploads').get() as { n: number }).n >= 10000) throw Object.assign(new Error('Group photo record capacity'), { deliveryCode: 'capacity' })
+      if (records.length >= maxLiveGroupPhotos || (db.prepare('SELECT COUNT(*) AS n FROM group_photo_uploads').get() as { n: number }).n >= 10000) throw Object.assign(new Error('Group photo record capacity'), { deliveryCode: 'capacity' })
       db.prepare("INSERT INTO group_photo_uploads(id,payload,stage,source,sha256,md5) VALUES(?,?,'upload',?,?,?)").run(request.id, JSON.stringify(request), Buffer.from(bytes), sha256, md5)
     } else {
-      const id = backgroundPhotoId(command.id)
+      const id = backgroundPhotoId(command.id), old = records.find(record => record.id === id)
       if (!old || old.id !== id || old.stage !== command.from) return conflict()
       if (command.kind === 'group-photo-upload-discard') {
         db.prepare("UPDATE group_photo_uploads SET payload=NULL,source=NULL,session=NULL,url=NULL,sha256=NULL,md5=NULL,apply_version=NULL,stage='discarded' WHERE id=?").run(id)
-        return null
+        return read(db)
       }
       const allowed: Record<GroupPhotoUploadStage, GroupPhotoUploadStage[]> = { upload: ['upload', 'ready'], ready: ['committing'], committing: ['confirmed', 'rejected'], confirmed: [], rejected: [] }
       if (!allowed[old.stage].includes(command.stage)) return conflict()

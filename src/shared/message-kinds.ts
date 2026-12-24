@@ -14,7 +14,25 @@ const labels: Readonly<Record<string, () => string>> = {
   // Telegram names it in one line the same way where one line is all there is (Watch.Message.Unsupported).
   unsupported: () => tr('지원하지 않는 메시지')
 }
-export function messageKindLabel(kind: ChatMessage['kind'] | string): string { return (labels[kind] ?? (() => ''))() }
+// #482: a round video is a «영상 메시지» wherever a message is named, asked before the plain video as tdesktop does
+// (isVideoMessage, data_media_types.cpp:1271-1274 · :1332-1336 · :1371-1372).
+export function messageKindLabel(kind: ChatMessage['kind'] | string, circular = false): string {
+  return circular && kind === 'video' ? tr('영상 메시지') : (labels[kind] ?? (() => ''))()
+}
+// What a notice and the pinned bar call a message with no words of its own (one table; each had its copy).
+const lineLabels: Readonly<Record<string, () => string>> = { event: () => tr('이벤트'), channelPost: () => tr('게시물', [], 'kind') }
+const lineKinds: readonly string[] = ['image', 'video', 'voice', 'file', 'sticker', 'location']
+export function messageLineLabel(message: Pick<ChatMessage, 'kind' | 'circular'>): string {
+  return lineLabels[message.kind]?.() ?? (lineKinds.includes(message.kind) ? messageKindLabel(message.kind, message.circular) : tr('메시지'))
+}
+// A media tile's corner word: a blind one says so, a video its length, a round video its kind, the rest their kind. B585 (다)
+// (review 11-24 19:4x ②): a video copied from a channel post has no length, and its tile names its kind — as Android hides
+// the length.
+export function mediaTileLabel(part: { kind: string; blind?: boolean }, seconds: number | undefined, circular: boolean, length: (seconds: number) => string): string {
+  if (part.blind) return tr('가려진 {0}', [messageKindLabel(part.kind)])
+  if (part.kind === 'video' && seconds !== undefined) return length(seconds)
+  return messageKindLabel(part.kind, circular)
+}
 
 // The whole of what a message this version cannot read says, which belongs in the bubble and nowhere
 // else. Telegram puts the notice in the message's own text and draws all of it italic

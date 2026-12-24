@@ -40,9 +40,9 @@ export function operatorMailURL(sanction: Sanction, facts: MailFacts): string {
   const account = facts.userId ? `@${facts.userId} (${facts.uid})` : facts.uid
   const subject = account ? (sanction === 'banned' ? tr('Morse 계정 정지 이의 제기: {0}', [account]) : tr('Morse 보내기 제한 이의 제기: {0}', [account]))
     : sanction === 'banned' ? tr('Morse 계정 정지 이의 제기') : tr('Morse 보내기 제한 이의 제기')
-  const opening = sanction === 'banned' ? tr('Morse 에서 이 계정의 이용이 정지되었다고 나옵니다. 확인을 부탁드립니다.')
-    : facts.until ? tr('Morse 에서 {0}까지 서로 연락처인 사람에게만 보낼 수 있다고 나옵니다. 확인을 부탁드립니다.', [untilText(facts.until)])
-      : tr('Morse 에서 서로 연락처인 사람에게만 보낼 수 있다고 나옵니다. 확인을 부탁드립니다.')
+  const opening = sanction === 'banned' ? tr('Morse에서 이 계정의 이용이 정지되었다고 나옵니다. 확인을 부탁드립니다.')
+    : facts.until ? tr('Morse에서 {0}까지 서로 연락처인 사람에게만 보낼 수 있다고 나옵니다. 확인을 부탁드립니다.', [untilText(facts.until)])
+      : tr('Morse에서 서로 연락처인 사람에게만 보낼 수 있다고 나옵니다. 확인을 부탁드립니다.')
   // B73: a restriction's end on a line of its own, as the notice under the message shows it.
   const ends = sanction === 'restricted' && facts.until ? [tr('제한 끝: {0}', [untilText(facts.until)])] : []
   const body = [opening, '', `${tr('Morse 아이디:')} ${account}`, ...ends, tr('앱: Morse Desktop {0}', [facts.appVersion]), tr('시스템: {0}', [facts.system]), tr('언어: {0}', [locale()]), '', tr('(여기에 내용을 적어 주세요)')].join('\n')

@@ -5,7 +5,7 @@ import { channelPostAuthoring } from '../accounts/channel-post-authoring'
 import { database, documents, timestamp, type FirestoreDocument, type WireObject } from './firestore-values'
 import { object } from '../../shared/validation'
 import { storageBucket } from '../media/media-document'
-import { channelPostPhotoPath } from '../../shared/channel-post-photo'
+import { channelPostUploadPath } from '../../shared/channel-post-photo'
 import { grpcCode, grpcDelivery, type WriteDelivery } from './grpc-delivery'
 import { tr } from '../../shared/i18n'
 export interface PostCreationSource { channel: FirestoreDocument; admin: FirestoreDocument | undefined }
@@ -38,8 +38,15 @@ export async function writeChannelPostCreation(client: CommitClient, auth: Metad
   fields.likeCount = { integerValue: '0' }; fields.commentCount = { integerValue: '0' }; fields.likedBy = { arrayValue: { values: [] } }; fields.isPinned = { booleanValue: false }
   // ChannelService.createPost: mediaKeys hold gs:// paths in order, mediaTypes the matching kinds.
   if (request.photos.length) {
-    fields.mediaKeys = { arrayValue: { values: request.photos.map(photo => ({ stringValue: `gs://${storageBucket}/${channelPostPhotoPath(request.channelId, photo.id)}` })) } }
-    fields.mediaTypes = { arrayValue: { values: request.photos.map(() => ({ stringValue: 'image' })) } }
+    const gs = (path: string): { stringValue: string } => ({ stringValue: `gs://${storageBucket}/${path}` })
+    fields.mediaKeys = { arrayValue: { values: request.photos.map(photo => gs(channelPostUploadPath(request.channelId, { id: photo.id, kind: photo.kind === 'video' ? 'video' : 'image' }))) } }
+    fields.mediaTypes = { arrayValue: { values: request.photos.map(photo => ({ stringValue: photo.kind === 'video' ? 'video' : 'image' })) } }
+    // #545: a video's picture, in thumbnailKeys and previewKeys (iOS MorseChannelPostMediaFields), '' for a photo; only
+    // when the post has a video.
+    if (request.photos.some(photo => photo.kind === 'video')) {
+      const pictures = { arrayValue: { values: request.photos.map(photo => photo.poster ? gs(channelPostUploadPath(request.channelId, { id: photo.poster.id, kind: 'poster' })) : { stringValue: '' }) } }
+      fields.thumbnailKeys = pictures; fields.previewKeys = structuredClone(pictures)
+    }
     // B561: as MorseChannelPostMediaFields.firestoreFields (MorseChannelOutbox.swift:114-128) — an array only when
     // something in it is set, one entry for every picture in its order.
     if (request.photos.some(photo => photo.blur)) fields.thumbDataBase64 = { arrayValue: { values: request.photos.map(photo => ({ stringValue: photo.blur ?? '' })) } }

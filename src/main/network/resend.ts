@@ -26,7 +26,7 @@ export function unsentReason(error: unknown): string {
 function wait(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((done, fail) => {
     const timer = setTimeout(() => { signal.removeEventListener('abort', stop); done() }, milliseconds)
-    const stop = (): void => { clearTimeout(timer); fail(new Error('Resend cancelled')) }
+    const stop = (): void => { clearTimeout(timer); fail(Object.assign(new Error('Resend cancelled'), { name: 'AbortError' })) }
     signal.addEventListener('abort', stop, { once: true }); if (signal.aborted) stop()
   })
 }

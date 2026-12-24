@@ -65,7 +65,8 @@ test('this device\'s own lines carry their sender: the next message after one de
 
 test('main: the name is «나», or the name this account saved, or the room\'s copy; none for a line with no sender', () => {
   const apply = (AccountSession.prototype as unknown as { applyNames(this: unknown, value: unknown): void }).applyNames
-  const owner = { profile: { uid: 'me' }, contacts: { personName: (uid: string) => uid === 'u3' ? '저장한 이름' : '', personOfficial: () => null } }
+  const owner = Object.assign(Object.create(AccountSession.prototype), { profile: { uid: 'me' }, leftIn: new Map(), leftNames: { known: () => '', name: () => '' },
+    contacts: { personName: (uid: string) => uid === 'u3' ? '저장한 이름' : '', personOfficial: () => null } })
   const value = (topSenderId?: string, preview = '안녕') => ({ summary: { ...row({ preview }), topSenderId }, participantNames: { me: '내 이름', u2: '방 사본 이름', u3: '옛 이름' } })
   const name = (v: ReturnType<typeof value>) => { apply.call(owner, v); return (v.summary as { topSender?: string }).topSender }
   assert.equal(name(value('me')), '나')

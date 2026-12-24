@@ -64,7 +64,7 @@ test('the lock takes what the list draws before it marks itself locked: a prune 
   locked = true; avatars.prune()
   assert.deepEqual(avatars.drawnPictures(), [], 'taken after the prune, nothing is left to put back')
   void avatars.close(); forgetImages()
-  const session = readFileSync('src/main/accounts/session.ts', 'utf8'), body = session.slice(session.indexOf('  setLocked(locked: boolean): void {'))
+  const session = readFileSync('src/main/accounts/session.ts', 'utf8'), body = session.slice(session.indexOf('  setLocked(locked: boolean'))
   const taken = body.indexOf('const lockedDialogPictures = locked ? this.dialogAvatars.drawnPictures() : [], lockedRows = locked ? this.dialogAvatars.visibleIds() : []')
   const channel = body.indexOf('const lockedChannelPictures = locked ? this.discussionAvatars.drawnPictures() : []')
   const marked = body.indexOf('this.locked = locked'), rebuilt = body.indexOf('this.rebuild()')

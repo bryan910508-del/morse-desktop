@@ -27,7 +27,8 @@ test('the window holds reading exactly while its «waiting unread» mark is up, 
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   // Every change of the mark goes through one place that also says whether the tail is held.
   assert.equal((widget.match(/entryWaiting\.current = /g) ?? []).length, 1, 'the mark is set in one place only')
-  assert.match(widget, /const waitEntry = \(next: [^)]*\): void => \{ entryWaiting\.current = next; setUnreadTailHeld\(next\?\.kind === 'unread'\) \}/)
+  // Review 23:4x: an entry that failed for good ('failed') holds the same way (chat-entry-failure.test.ts).
+  assert.match(widget, /const waitEntry = \(next: [^)]*\): void => \{ entryWaiting\.current = next; setUnreadTailHeld\(next\?\.kind === 'unread' \|\| next\?\.kind === 'failed' \|\| next\?\.kind === 'message'\) \}/)
   // The hold (#5-D 'wait'), the late move under the divider, another focus, the room changing and the person's own
   // move all go through it.
   assert.match(widget, /waitEntry\(\{ accountUid, chatId, kind: 'unread' \}\)/)

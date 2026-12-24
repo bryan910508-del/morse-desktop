@@ -1,3 +1,4 @@
+import { leaveOutVideoMetadata } from '../media/capture-metadata'
 import { channelMediaResponse } from '../media/channel-media-response'
 import { backgroundImageInfo } from '../../shared/background-photo-bytes'
 import { storyVideoPosterRequest, type StoryVideoPosterRequest, type StoryVideoPoster } from '../../shared/story-composer-video'
@@ -8,6 +9,8 @@ import type { BackgroundPhotoOwner } from './background-photos'
 import { maxStoryVideoInputBytes, type StoryVideoCandidate } from '../../shared/story-composer-video'
 import { storyVideoHeaders } from '../media/story-video-headers'
 import { tr } from '../../shared/i18n'
+import { fileWords, foreignError } from './foreign-error'
+import { recordStoryStep } from './story-diagnostics'
 interface Input { owner: BackgroundPhotoOwner; bytes: Buffer; candidate: StoryVideoCandidate; timer: NodeJS.Timeout; token: string | null; poster: { info: StoryVideoPoster; bytes: Buffer } | null }
 export class StoryVideoInputs {
   private input: Input | null = null
@@ -29,13 +32,20 @@ export class StoryVideoInputs {
         while (offset < bytes.length) { validate(); const part = await file.read(bytes, offset, bytes.length - offset, offset); if (!part.bytesRead) break; offset += part.bytesRead }
         const after = await file.stat(); validate()
         if (offset !== before.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new Error(tr('선택한 영상 파일이 변경되었습니다. 다시 선택해 주세요.'))
-        const value = bytes.subarray(0, offset), info = storyVideoHeaders(value), id = randomUUID(), expiresAt = Date.now() + 15 * 60 * 1000
+        // #563: goes out as it was picked, but not its place, moment and device.
+        const value = bytes.subarray(0, offset); leaveOutVideoMetadata(value)
+        const info = storyVideoHeaders(value), id = randomUUID(), expiresAt = Date.now() + 15 * 60 * 1000
         const candidate: StoryVideoCandidate = { ...info, id, bytes: value.length, sha256: createHash('sha256').update(value).digest('hex'), expiresAt }
         const timer = setTimeout(() => this.release(id), expiresAt - Date.now()); timer.unref()
         this.input = { owner, bytes: Buffer.from(value), candidate, timer, token: null, poster: null }
         return { ...candidate }
       } finally { await file.close() }
-    } catch (error) { if (this.input?.owner === owner) this.release(this.input.candidate.id); throw error }
+    } catch (error) {
+      if (this.input?.owner === owner) this.release(this.input.candidate.id)
+      // Review 11-21 22:2x S3: a file that cannot be read says the pick's words; its code (never its path) goes to the log.
+      if (foreignError(error)) { recordStoryStep('input-read-failed', String((error as { code?: unknown }).code ?? (error as Error).name)); throw new Error(fileWords(error) ?? tr('이 영상을 읽지 못했습니다. 다른 MP4 영상을 선택해 주세요.')) }
+      throw error
+    }
     finally { bytes?.fill(0); this.picking = false }
   }
   private require(owner: BackgroundPhotoOwner, id: string): Input {

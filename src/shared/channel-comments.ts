@@ -2,7 +2,9 @@ import type { MessagePosition } from './model'
 import { identifier, object } from './validation'
 import { tr } from './i18n'
 export interface ChannelCommentsRequest { selectionId: string; requestId: string; channelId: string; postId: string; revision: string }
-export interface ChannelCommentItem { revision: string; id: string; authorId: string; authorName: string; own: boolean; text: string; position: MessagePosition | null; parent: 'none' | 'present' | 'unavailable' | 'invalid'; parentId: string | null; parentAuthorName: string; photo?: import('./group-photo').GroupPhotoImage | null }
+export interface ChannelCommentItem { revision: string; id: string; authorId: string; authorName: string; own: boolean; text: string; position: MessagePosition | null; parent: 'none' | 'present' | 'unavailable' | 'invalid'; parentId: string | null; parentAuthorName: string; photo?: import('./group-photo').GroupPhotoImage | null
+  // #447: written by the channel's owner, who is the channel here: authorName and photo are the channel's.
+  channel?: true }
 export interface ChannelCommentsSnapshot extends ChannelCommentsRequest {
   status: 'loading' | 'ready' | 'error' | 'blocked' | 'limit'; items: ChannelCommentItem[]; message: string
   // The pane's first read could not reach the server and waits for the connection (items, if any, were received earlier).

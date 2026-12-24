@@ -19,7 +19,7 @@ test('⌘/Ctrl+9 is the archive; ⌘/Ctrl+Shift+↓/↑ the next and the previou
 
 test('the window opens the archive; the chat list moves its tabs, leaving the keys to a text field that has the focus', () => {
   const window = readFileSync('src/renderer/src/window/main-window.tsx', 'utf8')
-  assert.match(window, /case 'show-archive': controller\.openArchive\(\); return true/)
+  assert.match(window, /case 'show-archive': if \(!\(dialogs \?\? \[\]\)\.some\(dialog => dialog\.archived\) && !shownArchiveLine\(accountUid\)\) return false; controller\.openArchive\(\); return true/)
   const list = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8')
   assert.match(list, /if \(\(command !== 'next-folder' && command !== 'previous-folder'\) \|\| editableFocused\(\)\) return false/)
   assert.match(list, /const tabs: Folder\[\] = \[\.\.\.folders\.map\(tab => tab\.id\), \.\.\.customFolders\.map\(item => `folder:\$\{item\.id\}` as Folder\)\]/)

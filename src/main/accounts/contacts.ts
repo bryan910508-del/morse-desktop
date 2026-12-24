@@ -10,7 +10,7 @@ import { boolField, childId, documents, documentVersion, stringField, type Fires
 import { ProfilePhoto } from './profile-photo'
 import { ContactAvatars } from './contact-avatars'
 import { ContactPhotos } from './contact-photos'
-import { contactNames, officialKind, PeerProfiles, photoPrivacyOf, publicProfilePath, registerPeerProfiles } from './peer-profiles'
+import { contactNames, idShown, officialKind, PeerProfiles, photoPrivacyOf, publicProfilePath, registerPeerProfiles } from './peer-profiles'
 import { photoVisible } from '../../shared/profile-photo'
 import { ContactNamesSync } from './contact-names-sync'
 import { userpicCacheFor } from './userpic-cache'
@@ -84,6 +84,10 @@ export class ContactsSession {
   private readonly profileNames: PeerProfiles
   // A11: the saved names and notes, kept the same as the server's users/{me}/contactNames.
   private readonly nameSync: ContactNamesSync
+  // Self-review 11-20 18:4x (Y1 · «차단 해제»): the people this account blocked, as the server has them — tdesktop keeps a
+  // user's isBlocked from the server's updatePeerBlocked, so a block or unblock on any device reaches the field, the drop
+  // and the share box at once. null until the first read; what was read stays through a reconnect.
+  private blockedUids: string[] | null = null
   // B266: the people being added from their profile, one save each at a time.
   private readonly profileAdds = new Map<string, Promise<ParticipantAddResult>>()
 
@@ -119,7 +123,7 @@ export class ContactsSession {
         this.status === 'ready' ? tr('이 사용자를 확인할 수 없습니다.') : this.message) : null
     return { status: this.status, message: this.message,
       items: this.ordered.map(item => ({ ...item, personalPhotoURL: this.personalPhotos.url(item.uid), avatar: this.listAvatars.snapshot(item.uid), ...(this.profileNames.official(item.uid) ? { official: this.profileNames.official(item.uid)! } : {}) })), personalPhotosStatus: this.personalPhotos.status,
-      marks: this.shownMarks(),
+      marks: this.shownMarks(), blocked: this.blockedUids,
       profile, mutation: this.mutation ? { ...this.mutation, undo: this.deleteGrace ? {
         operationId: this.deleteGrace.id, remainingMs: Math.max(0, this.deleteGrace.deadline - performance.now())
       } : null } : null }
@@ -130,7 +134,13 @@ export class ContactsSession {
     for (const uid of new Set([...this.shown.values()].flat())) { const kind = this.profileNames.official(uid); if (kind) marks[uid] = kind }
     return marks
   }
+  // #595 · #598: «서로 연락처인 친구에게만» — whether this device shows a person's Morse ID, as their profile does (visibility
+  // «visible», official accounts never); everywhere else it is «••••••».
+  showsId(uid: string): boolean { return this.has(uid) && idShown(this.profileNames.profile(uid)) }
   has(uid: string): boolean { return !this.closed && !this.locked && this.status === 'ready' && this.items.has(uid) }
+  uids(): ReadonlySet<string> { return new Set(this.items.keys()) }
+  // The people this account blocked, null until the server's list is first read.
+  get blocked(): readonly string[] | null { return this.blockedUids }
   get ready(): boolean { return !this.closed && !this.locked && this.status === 'ready' }
   closeFriendCandidate(uid: string): { displayName: string; version: string } {
     const doc = this.contactDocs.get(`${uid}`), item = this.items.get(uid)
@@ -150,6 +160,13 @@ export class ContactsSession {
     const item = this.items.get(peer.selection.uid)
     if (!item) throw new Error(tr('최신 연락처 프로필을 다시 선택해 주세요.'))
     return { uid: peer.selection.uid, displayName: this.nameOf(item) }
+  }
+  // Review 11-24 19:2x (B585 (다), step 1b): a contact chosen by uid in a channel post's forward box (iOS selectedContactIds) —
+  // a contact now, not this account.
+  contactPeer(uid: string): { uid: string; displayName: string } {
+    const item = this.items.get(uid)
+    if (!this.has(uid) || !item || uid === this.uid) throw new Error(tr('현재 연락처에서 다시 선택해 주세요.'))
+    return { uid, displayName: this.nameOf(item) }
   }
   // B266 — a profile's «메시지 보내기», for anyone opened (iOS ContactProfileView.openChat ProfileView.swift:1052-1068,
   // Android prepareChat AccountContactsController.kt:431-523: no contact needed). A withdrawn account, a profile not
@@ -189,6 +206,23 @@ export class ContactsSession {
     this.profileAdds.set(fields.uid, task)
     return task
   }
+  // Review 11-30 15:3x ③: the maker of an invite link, as the used link answered (InviteAcceptView addAsFriend →
+  // AppState.addContact, AppState.swift:6456; Android AccountContactsController.kt:453-465) — not looked up by public ID,
+  // which hides a private account. The same one write as from a profile; the 1-19 server may already have made it.
+  // `known`: they were in this list before the link was used — the write alone cannot tell (#433), it finds the server's contact.
+  async addFromInvite(fields: import('../network/contact-lookup').PublicContact, known: boolean): Promise<ParticipantAddResult> {
+    if (!this.ready || fields.uid === this.uid) throw new Error(tr('연락처 목록을 불러온 뒤 다시 선택해 주세요.'))
+    const reader = this.openReader()
+    try {
+      const outcome = await reader.addContact(this.uid, fields, this.auth.signal)
+      recordContactStep(`invite-${outcome}`)
+      return { outcome, message: outcome === 'added' || !known ? tr('내 연락처에 추가했습니다.') : tr('이미 저장된 연락처입니다. 기존 연락처 정보는 유지했습니다.') }
+    } catch (error) {
+      const uncertain = error instanceof ContactWriteFailure && error.uncertain
+      recordContactStep(uncertain ? 'invite-uncertain' : 'invite-rejected')
+      return { outcome: uncertain ? 'uncertain' : 'rejected', message: uncertain ? tr('저장 결과를 확인하지 못했습니다. 자동으로 다시 추가하지 않습니다. 연락처 목록을 확인해 주세요.') : tr('연락처를 추가하지 못했습니다. 연결을 확인해 주세요.') }
+    } finally { reader.close() }
+  }
   // The server's saved names are this device's copy now (A11): the labels, and an open profile's name and note.
   private namesMerged(): void {
     if (this.closed) return
@@ -210,6 +244,12 @@ export class ContactsSession {
     if (this.closed || this.locked) return ''
     if (this.profileNames.withdrawn(uid)) return tr('탈퇴한 계정')
     return this.labels.get(uid) || this.profileNames.name(uid)
+  }
+  // #562: the name a person shows to everyone, for what is sent to the server or to other people — never the name this
+  // account saved, nor the contact document's copy, which a phone may have written with it. '' while it is not known.
+  publicName(uid: string): string {
+    if (this.closed || this.locked) return ''
+    return this.profileNames.withdrawn(uid) ? tr('탈퇴한 계정') : this.profileNames.name(uid)
   }
   // B266/B153 §4: the picture this account may show of one of its contacts (the mutual rule, read with the list);
   // undefined for a person who is not a contact, whom the caller draws by what they show to everyone.
@@ -241,7 +281,7 @@ export class ContactsSession {
   private order(): void {
     this.names++
     // ⑥: the person's Morse ID too, which the chat list's search finds them by.
-    this.ordered = [...this.items.values()].map(item => ({ ...item, ...contactNames(item, this.labels.get(item.uid), this.profileNames.name(item.uid)), userId: this.profileNames.userId(item.uid) }))
+    this.ordered = [...this.items.values()].map(item => ({ ...item, ...contactNames(item, this.labels.get(item.uid), this.profileNames.name(item.uid)), userId: this.profileNames.userId(item.uid), idShown: idShown(this.profileNames.profile(item.uid)) }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName, locale()) || a.uid.localeCompare(b.uid))
   }
   private stopPeer(): void {
@@ -331,6 +371,16 @@ export class ContactsSession {
         }
       }, 10000, 8 * 1024 * 1024)
       this.nameSync.bind(reader, this.auth.signal)
+      reader.watch({ query: { parent, structuredQuery: { from: [{ collectionId: 'blocked' }] } } }, this.auth.signal, {
+        snapshot: blocked => {
+          if (!current()) return
+          this.blockedUids = [...blocked.values()].flatMap(doc => { try { return [childId(doc.name, `${parent}/blocked`)] } catch { return [] } }).sort()
+          this.publish()
+        },
+        // The same list is read again; the one read stays until then.
+        reconnecting: () => {},
+        state: () => {}
+      }, 10000, 4 * 1024 * 1024)
     } catch {
       this.invalidate(); this.status = 'error'; this.message = tr('연락처 연결을 준비하지 못했습니다. 다시 불러와 주세요.'); this.publish()
     }
@@ -347,6 +397,8 @@ export class ContactsSession {
     if (this.selection?.requestId !== requestId) return
     this.selection = null; this.stopPeer(); this.publish()
   }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  leaveWindow(): void { if (this.selection) this.closeProfile(this.selection.requestId) }
   private syncPeer(): void {
     const selection = this.selection, reader = this.reader
     if (!selection || !reader || !this.ready || selection.uid === this.uid) { this.stopPeer(); return }

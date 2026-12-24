@@ -1,3 +1,4 @@
+import { pathIn } from '../media/storage-place'
 import { ownStoryAudioPath } from '../media/own-story-audio-document'
 import { downloadOwnStoryAudio } from '../network/own-story-audio'
 import { randomUUID } from 'node:crypto'
@@ -18,7 +19,8 @@ import { mediaCacheFor } from './media-cache'
 import { recordStoryStep } from '../platform/story-diagnostics'
 import { MediaGone } from '../network/granted-storage-read'
 import { tr } from '../../shared/i18n'
-import { storyEnded, storyTimeLeft } from '../network/story-clock'
+import { idleTimeout, mediaIdleMs } from '../../shared/media-limits'
+import { storyEnded, storyMediaLife } from '../network/story-clock'
 // B408 S2: someone else's video and its sound come only from the addresses its feed copy names.
 // `gone`: the server says the video is not there (B423) — the story was deleted. Its sound alone missing is not that.
 // whole: the preloader's viewer — it fetches the video whole for the memory cache, as before B371.
@@ -55,19 +57,21 @@ export class OwnStoryVideo {
   dismiss(selectionId: string): void { if (this.value?.selectionId === selectionId) { this.clear(); this.publish() } }
   load(request: OwnStoryVideoRequest): Promise<void> {
     if (this.closed || this.job) throw new Error(tr('진행 중인 영상 읽기를 마친 뒤 다시 선택해 주세요.'))
-    const source = this.source(request), lifetime = Math.min(10 * 60000, storyTimeLeft(source.expires))
+    const source = this.source(request), lifetime = storyMediaLife(source.expires)
     if (source.mediaType !== 'video' || source.audio !== (request.mode === 'with-audio' ? 'attached' : 'none') || lifetime <= 0) throw new Error(tr('현재 만료되지 않은 영상 스토리를 선택해 주세요.'))
     this.clear()
     const media: Selection = { audioPath: null, audioBytes: null, audioMime: '', request: { ...request }, abort: new AbortController(), reader: new FirestoreReader(this.auth), token: randomUUID(), path: null, watched: false, bytes: null, mime: '', deadline: performance.now() + lifetime, ranged: null }
     this.selected = media; this.value = { ...request, status: 'loading', audioUrl: null, url: null, loaded: 0, total: null, message: tr('현재 스토리와 영상 권한을 확인하고 있습니다.') }
     this.timer = setTimeout(() => { if (this.selected === media) { this.clear(); this.publish() } }, lifetime)
-    const signal = AbortSignal.any([this.auth.signal, media.abort.signal, AbortSignal.timeout(45000)])
-    const task = this.shown(media, source) ? Promise.resolve() : this.download(media, signal).catch(error => {
+    // #630: given up when nothing of it came for 30 s, not 45 s after it began (a large one on a slow line never opened).
+    const idle = idleTimeout(mediaIdleMs, () => new Error('Story video stopped coming'))
+    const signal = AbortSignal.any([this.auth.signal, media.abort.signal, idle.signal])
+    const task = this.shown(media, source) ? Promise.resolve() : this.download(media, signal, idle).catch(error => {
       recordStoryStep('video-failed', error instanceof Error ? error.message : '')
       if (error instanceof MediaGone) this.options?.gone?.()
       if (this.selected !== media) return
       this.clear(); this.value = { ...request, status: 'error', audioUrl: null, url: null, loaded: 0, total: null, message: tr('영상의 현재 문서·권한·형식·크기를 확인하지 못했습니다. 스토리 목록을 다시 읽은 뒤 열어 주세요.') }
-    }).finally(() => { if (this.job === task) this.job = null; this.publish() })
+    }).finally(() => { idle.stop(); if (this.job === task) this.job = null; this.publish() })
     this.job = task; this.publish(); return task
   }
   private cacheKey(request: OwnStoryVideoRequest, source: OwnStoryDetail): string {
@@ -120,7 +124,7 @@ export class OwnStoryVideo {
       if (signal.aborted) cancel()
     })
   }
-  private async download(media: Selection, signal: AbortSignal): Promise<void> {
+  private async download(media: Selection, signal: AbortSignal, idle: ReturnType<typeof idleTimeout>): Promise<void> {
     // The feed copy already named where this video and its sound live, as stories.getPeerStories does for
     // Telegram; only this account's own story is read again.
     const named = this.options?.address(media.request)
@@ -129,11 +133,11 @@ export class OwnStoryVideo {
     if (this.options && !ready) throw new Error('Story video address missing')
     if (ready) { media.path = named!.path; media.audioPath = paired ? named!.audioPath : null; media.watched = true }
     const path = ready ? media.path! : await this.observe(media, signal)
-    signal.throwIfAborted(); this.validate(media)
+    signal.throwIfAborted(); this.validate(media); idle.touch()
     const abort = new AbortController(), bounded = AbortSignal.any([signal, abort.signal])
     const progress = { videoLoaded: 0, videoTotal: null as number | null, audioLoaded: 0, audioTotal: paired ? null as number | null : 0 }
     const update = (kind: 'video' | 'audio', loaded: number, total: number): void => {
-      this.validate(media)
+      idle.touch(); this.validate(media)
       if (kind === 'video') { progress.videoLoaded = loaded; progress.videoTotal = total } else { progress.audioLoaded = loaded; progress.audioTotal = total }
       if (this.value?.selectionId === media.request.selectionId) {
         this.value.loaded = progress.videoLoaded + progress.audioLoaded
@@ -148,12 +152,15 @@ export class OwnStoryVideo {
     // B371 2판 (§7-6): not kept here, not preloaded whole at this moment, and not the preloader itself — the video plays
     // while it downloads, through a grant renewed as it ages; the sound (if any) is still read whole beside it.
     let ranged: RangedVideo | null = null
-    if (!stored && !this.options?.whole && path.startsWith(`stories/user/${this.uid}/`) && !downloading(this.auth, storyVideoKey(path, media.request.storyId))) {
+    if (!stored && !this.options?.whole && pathIn(path).startsWith(`stories/user/${this.uid}/`) && !downloading(this.auth, storyVideoKey(path, media.request.storyId))) {
       const candidate = new RangedVideo(this.auth, path, grantedRange(this.auth, path, { label: 'Story video', custom: { storyId: media.request.storyId, ownerUid: this.uid }, contentTypes: storyVideoTypes }),
         files, () => this.validate(media), storyVideoKey(path, media.request.storyId))
-      try { if (await candidate.start() === 'stream' && candidate.total < 50 * 1024 * 1024) ranged = candidate }
+      // Its parts have 30 s of their own (granted-range.ts).
+      idle.stop()
+      try { if (await candidate.start(total => total < 50 * 1024 * 1024) === 'stream') ranged = candidate }
       catch (error) { candidate.close(); if (error instanceof MediaGone) throw error }
       if (ranged !== candidate) candidate.close()
+      idle.touch()
       signal.throwIfAborted(); this.validate(media)
     }
     const [video, audio] = await Promise.allSettled([

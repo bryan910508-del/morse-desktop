@@ -21,27 +21,27 @@ export interface ChatThemePalette {
 export const chatThemePalettes: Record<PictureThemeId, { light: ChatThemePalette; dark: ChatThemePalette }> = {
   // 구름 — 기본 · 노을 구름 / 먹구름
   cloud: {
-    light: { out: '#FFDFCB', in: '#FFFCFA', text: '#382A23', weak: '#766358', accent: '#DC4C15', accentText: '#C02F00', onAccent: '#111214', bar: 'rgba(255,246,241,.74)', barText: '#382A23', chip: 'rgba(64,46,37,.6)' },
+    light: { out: '#FFDFCB', in: '#FFFCFA', text: '#382A23', weak: '#766358', accent: '#DC4C15', accentText: '#C02F00', onAccent: '#111214', bar: 'rgba(255,246,241,.74)', barText: '#382A23', chip: 'rgba(64,46,37,.68)' },
     dark: { out: '#374960', in: '#1E2227', inAlpha: 0.9, text: '#F2F1EE', weak: '#ABB7C6', accent: '#FE6526', accentText: '#FF9E64', onAccent: '#111214', bar: 'rgba(20,25,31,.74)', barText: '#F2F1EE', chip: 'rgba(16,23,31,.62)' }
   },
   // 새벽 — 새벽 구름 / 밤 구름
   dawn: {
-    light: { out: '#DDE7FF', in: '#FCFDFF', text: '#292D3B', weak: '#616779', accent: '#5E7EDE', accentText: '#4562C0', onAccent: '#111214', bar: 'rgba(245,248,255,.74)', barText: '#292D3B', chip: 'rgba(45,50,66,.6)' },
+    light: { out: '#DDE7FF', in: '#FCFDFF', text: '#292D3B', weak: '#616779', accent: '#5E7EDE', accentText: '#4562C0', onAccent: '#111214', bar: 'rgba(245,248,255,.74)', barText: '#292D3B', chip: 'rgba(45,50,66,.66)' },
     dark: { out: '#37466E', in: '#1F2228', inAlpha: 0.9, text: '#F2F1EE', weak: '#AFB6C6', accent: '#EFCC83', accentText: '#EFCC83', onAccent: '#111214', bar: 'rgba(21,24,31,.74)', barText: '#F2F1EE', chip: 'rgba(18,22,31,.62)' }
   },
   // 보랏빛 노을 — 라벤더 구름 / 폭풍 노을
   dusk: {
-    light: { out: '#F3DFFF', in: '#FFFCFF', text: '#322A37', weak: '#6D6374', accent: '#9B63D3', accentText: '#834BB9', onAccent: '#111214', bar: 'rgba(251,246,254,.74)', barText: '#322A37', chip: 'rgba(56,47,62,.6)' },
+    light: { out: '#F3DFFF', in: '#FFFCFF', text: '#322A37', weak: '#6D6374', accent: '#9B63D3', accentText: '#834BB9', onAccent: '#111214', bar: 'rgba(251,246,254,.74)', barText: '#322A37', chip: 'rgba(56,47,62,.66)' },
     dark: { out: '#563C5E', in: '#242025', inAlpha: 0.9, text: '#F2F1EE', weak: '#BBB0BF', accent: '#FF7535', accentText: '#FF995C', onAccent: '#111214', bar: 'rgba(27,22,29,.74)', barText: '#F2F1EE', chip: 'rgba(26,19,28,.62)' }
   },
   // 오로라 — 컬러풀 오로라 / 원래 오로라
   aurora: {
-    light: { out: '#EDE1FF', in: '#FEFDFF', text: '#302B39', weak: '#6A6477', accent: '#7F5BCD', accentText: '#7550C2', onAccent: '#FFFFFF', bar: 'rgba(249,247,255,.74)', barText: '#302B39', chip: 'rgba(53,47,64,.6)' },
+    light: { out: '#EDE1FF', in: '#FEFDFF', text: '#302B39', weak: '#6A6477', accent: '#7F5BCD', accentText: '#7550C2', onAccent: '#FFFFFF', bar: 'rgba(249,247,255,.74)', barText: '#302B39', chip: 'rgba(53,47,64,.62)' },
     dark: { out: '#1D5246', in: '#1C2421', inAlpha: 0.9, text: '#F2F1EE', weak: '#A8BDB6', accent: '#52DB9C', accentText: '#52DB9C', onAccent: '#111214', bar: 'rgba(17,27,24,.74)', barText: '#F2F1EE', chip: 'rgba(12,25,21,.62)' }
   },
   // 오라 — 피치 오라 / 스틸 오라
   aura: {
-    light: { out: '#FFE1C7', in: '#FFFDF9', text: '#372B21', weak: '#756456', accent: '#C3501A', accentText: '#B44200', onAccent: '#FFFFFF', bar: 'rgba(255,247,241,.74)', barText: '#372B21', chip: 'rgba(62,47,35,.6)' },
+    light: { out: '#FFE1C7', in: '#FFFDF9', text: '#372B21', weak: '#756456', accent: '#C3501A', accentText: '#B44200', onAccent: '#FFFFFF', bar: 'rgba(255,247,241,.74)', barText: '#372B21', chip: 'rgba(62,47,35,.62)' },
     dark: { out: '#244F59', in: '#1B2325', inAlpha: 0.9, text: '#F2F1EE', weak: '#A6BCC1', accent: '#5ECBCB', accentText: '#5ECBCB', onAccent: '#111214', bar: 'rgba(16,26,29,.74)', barText: '#F2F1EE', chip: 'rgba(11,24,28,.62)' }
   },
   // 올리브 — 올리브 라일락 / 올리브 카키
@@ -51,7 +51,7 @@ export const chatThemePalettes: Record<PictureThemeId, { light: ChatThemePalette
   },
   // 수채 줄 — 수채 줄 / 데님 줄
   stripes: {
-    light: { out: '#FFDCDE', in: '#FFFCFC', text: '#39292A', weak: '#765F60', accent: '#C44F64', accentText: '#B13D54', onAccent: '#FFFFFF', bar: 'rgba(255,245,246,.74)', barText: '#39292A', chip: 'rgba(65,45,46,.6)' },
+    light: { out: '#FFDCDE', in: '#FFFCFC', text: '#39292A', weak: '#765F60', accent: '#C44F64', accentText: '#B13D54', onAccent: '#FFFFFF', bar: 'rgba(255,245,246,.74)', barText: '#39292A', chip: 'rgba(65,45,46,.64)' },
     dark: { out: '#364868', in: '#1E2228', inAlpha: 0.9, text: '#F2F1EE', weak: '#ADB6C6', accent: '#91C3F6', accentText: '#91C3F6', onAccent: '#111214', bar: 'rgba(21,24,31,.74)', barText: '#F2F1EE', chip: 'rgba(17,22,31,.62)' }
   },
   // 소용돌이 — 오렌지 소용돌이 / 먹 소용돌이
@@ -61,7 +61,7 @@ export const chatThemePalettes: Record<PictureThemeId, { light: ChatThemePalette
   },
   // 흐름 — 베이지 흐름 / 흑연 흐름
   drift: {
-    light: { out: '#F4E6D2', in: '#FFFDF9', text: '#352C20', weak: '#726555', accent: '#9B643D', accentText: '#925B34', onAccent: '#FFFFFF', bar: 'rgba(253,247,240,.74)', barText: '#352C20', chip: 'rgba(60,49,34,.6)' },
+    light: { out: '#F4E6D2', in: '#FFFDF9', text: '#352C20', weak: '#726555', accent: '#9B643D', accentText: '#925B34', onAccent: '#FFFFFF', bar: 'rgba(253,247,240,.74)', barText: '#352C20', chip: 'rgba(60,49,34,.64)' },
     dark: { out: '#4E4640', in: '#26201C', inAlpha: 0.9, text: '#F2F1EE', weak: '#C4B4A8', accent: '#E2C69F', accentText: '#E2C69F', onAccent: '#111214', bar: 'rgba(30,23,17,.74)', barText: '#F2F1EE', chip: 'rgba(29,20,13,.62)' }
   },
 }

@@ -1,3 +1,4 @@
+import { OwnWords } from '../../../shared/own-words'
 import type { ContactProfileSnapshot } from '../../../shared/contacts'
 import { desktop } from './store'
 import { controller } from './ui'
@@ -37,7 +38,7 @@ export async function withContactProfile<T>(accountUid: string, uid: string, wor
       const current = desktop.value?.contacts?.profile
       return current?.requestId === requestId && current.status !== 'loading' ? current : null
     }, 10000, tr('연락처 프로필을 불러오지 못했습니다.'))
-    if (profile.status !== 'ready') throw new Error(profile.message || tr('연락처 프로필을 확인할 수 없습니다.'))
+    if (profile.status !== 'ready') throw new OwnWords(profile.message || tr('연락처 프로필을 확인할 수 없습니다.'))
     return await work(requestId, profile)
   } finally { await releaseContactProfile(accountUid, requestId) }
 }

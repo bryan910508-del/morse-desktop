@@ -3,6 +3,7 @@ import { childId, documents, stringField, type FirestoreDocument } from '../netw
 import type { NotificationContent, NotificationHost } from '../messaging/notifications'
 import { alerting, notificationAlerts } from '../../shared/notification-alerts'
 import { tr } from '../../shared/i18n'
+import { notifyView } from '../../shared/notify-view'
 
 // B515: a join request the channel's owner approved. Telegram tells the person with a service message in their history —
 // «Your request to join the channel was approved» (Telegram-iOS `.joinedByRequest`, ServiceMessageStrings.swift:425-427;
@@ -27,7 +28,7 @@ export class ChannelJoinApprovals {
   private reader: FirestoreReader | null = null
   private stop: (() => void) | null = null
   private known: Set<string> | null = null
-  private readonly shown = new Map<string, () => void>()
+  private readonly shown = new Map<string, { close: () => void; detailed: boolean }>()
   private locked = false
   private closed = false
 
@@ -61,8 +62,10 @@ export class ChannelJoinApprovals {
     if (this.locked === locked) return
     this.locked = locked
     if (locked) this.pause(); else this.resume()
+    // #568: a notice that names the channel does not stay over the lock (InquiryNotifications.lockChanged).
+    if (locked) for (const [channelId, notice] of [...this.shown]) if (notice.detailed) { this.shown.delete(channelId); notice.close() }
   }
-  close(): void { this.closed = true; this.pause(); for (const close of this.shown.values()) close(); this.shown.clear() }
+  close(): void { this.closed = true; this.pause(); for (const notice of this.shown.values()) notice.close(); this.shown.clear() }
 
   private dropped(): boolean { return this.host.dropped ? this.host.dropped() : this.host.locked() }
   // The server's push: «"<채널>" 가입 요청이 승인되었어요», by the person's channel notification switch and sound
@@ -77,11 +80,12 @@ export class ChannelJoinApprovals {
     if (alerts.flash) this.host.alert?.()
     if (!alerts.show) return
     const name = doc ? stringField(doc.fields, 'name', 512).trim() : ''
-    const hidden = this.host.hidden?.() === true || !this.host.preferences().showNotificationPreview
-    const content: NotificationContent = { chatId: `channel:${channelId}`, title: hidden ? 'Morse' : name || tr('채널'),
-      body: hidden || !name ? tr('가입 요청이 승인되었어요.') : tr('"{0}" 가입 요청이 승인되었어요.', [name.slice(0, 80)]), silent: !this.host.preferences().notificationSound }
-    this.shown.get(channelId)?.()
+    // gaps-3 #4: the channel's name alone, or the line naming it too (shared/notify-view.ts).
+    const view = notifyView(this.host.preferences(), this.host.hidden?.() === true)
+    const content: NotificationContent = { chatId: `channel:${channelId}`, title: view === 'nothing' ? 'Morse' : name || tr('채널'),
+      body: view !== 'preview' || !name ? tr('가입 요청이 승인되었어요.') : tr('"{0}" 가입 요청이 승인되었어요.', [name.slice(0, 80)]), silent: !this.host.preferences().notificationSound }
+    this.shown.get(channelId)?.close()
     const close = this.host.show(content, () => { this.shown.delete(channelId); this.host.open(channelId) }, () => { this.shown.delete(channelId) })
-    if (close) this.shown.set(channelId, close)
+    if (close) this.shown.set(channelId, { close, detailed: view !== 'nothing' && Boolean(name) })
   }
 }

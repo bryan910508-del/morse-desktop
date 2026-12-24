@@ -57,7 +57,7 @@ test('② no first unread in the pages after the read position, the room still u
   // Self-review 16 F5: with no read position too (noReadPosition, at 0), as the network wait does.
   assert.match(body, /if \(!target && stillUnread\(\)\) \{\n\s+const read = await history\.dateTarget\(cursor\.at\)/)
   // F3: the page says it is the read position's (entry 'read'); the window does not match ids.
-  assert.match(body, /if \(read\) \{ const around = await history\.jump\(read, 'read'\); done\('read'\); return around \}/)
+  assert.match(body, /if \(read\) \{ jumping = true; const around = await history\.jump\(read, 'read'\); done\('read'\); return around \}/)
   assert.match(body, /this\.entryWait\.armUnread\(history, cursor, this\.profile\.uid, stillUnread\)/)
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(widget, /const standAtRead = \(id: string\): void => \{\n\s+firstUnread\.current = null; holdStart\.current = id; holdPlace\.current = null\n\s+pendingScroll\.current = \{ key: id, align: 'start' \}; bottom\.current = false/)

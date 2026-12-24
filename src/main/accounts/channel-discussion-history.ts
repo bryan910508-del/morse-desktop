@@ -6,7 +6,7 @@ import { channelAdminIndex } from './channel-admin-values'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { documents, stringField, timestamp, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
-import { channelDeleteRole } from './channel-delete-authority'
+import { channelDeleteRole, channelPinsMessages } from './channel-delete-authority'
 
 type Policy = { state: 'loading' | 'blocked' | 'ready'; cutoff: MessagePosition | null; message: string }
 interface Batch { ids: string[]; state: 'loading' | 'blocked' | 'ready'; rows: Map<string, FirestoreDocument>; stop(): void }
@@ -70,6 +70,7 @@ export class ChannelDiscussionHistory {
     if (!id) return
     let compose: DiscussionComposePolicy | undefined
     dialog.summary.moderates = false
+    dialog.summary.pins = false
     let policy: Policy = { state: 'blocked', cutoff: null, message: tr('토론방 기록 정책을 확인할 수 없습니다. 대화 목록을 다시 조회해 주세요.') }
     const batch = this.batches.find(value => value.ids.includes(id!))
     if (batch?.state === 'loading') policy = { state: 'loading', cutoff: null, message: tr('토론방 기록 공개 범위를 확인하는 중…') }
@@ -97,6 +98,8 @@ export class ChannelDiscussionHistory {
         }
         if (policy.state === 'ready') compose = discussionComposePolicy(this.uid, channel, batch.rows.get(`${path}/subscribers/${this.uid}`), batch.rows.get(`${path}/admins/${this.uid}`))
         dialog.summary.moderates = ['owner', 'moderator'].includes(channelDeleteRole(this.uid, channel, batch.rows.get(`${path}/admins/${this.uid}`), ''))
+        // #100: who pins for everyone here (shared/pin-permission.ts).
+        dialog.summary.pins = channelPinsMessages(this.uid, channel, batch.rows.get(`${path}/admins/${this.uid}`))
       } catch { /* Keep uncertainty closed; never turn failed lookup into unlimited history. */ }
     } else if (!batch && this.reader) policy.message = tr('토론방 기록 정책은 계정당 채널 100개까지 조회합니다. 이 토론방의 기록은 표시하지 않습니다.')
     this.assign(dialog, policy, compose)

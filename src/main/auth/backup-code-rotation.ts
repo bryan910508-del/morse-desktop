@@ -1,4 +1,5 @@
 import { MorseCallableFailure, transientAnswers } from '../network/morse-callable'
+import { noBackupCodeText } from '../../shared/backup-code-text'
 import { recordRetry } from '../platform/connection-diagnostics'
 import { tr } from '../../shared/i18n'
 
@@ -38,6 +39,10 @@ export function rotationRecord(value: unknown): Rotation | null {
   return old === null && (byProvider === 'apple' || byProvider === 'google') ? { old: null, next, byProvider, ...dated } : null
 }
 
+export interface RefusedMark { answer: 'wrong-code' | 'not-configured'; at: number }
+// A refused answer counts against the account's sign-in on the server (697 §4), so a marked code is tried once a day at most.
+export const refusedRestMs = 24 * 60 * 60000
+
 export interface RotationStore {
   read(uid: string): Promise<Rotation | null>
   save(uid: string, rotation: Rotation): Promise<void>
@@ -45,15 +50,20 @@ export interface RotationStore {
   // The code this device keeps for an account that signed up with Apple (iOS SavedAccount.backupCode), if any.
   kept(uid: string): Promise<string | null>
   keep(uid: string, code: string): Promise<void>
-  // The kept code leaves this device while it is still `code` — the one the server just refused (iOS
-  // AuthService.forgetRefusedBackupCode): settings then ask for the code instead of sending the wrong one again.
-  forget(uid: string, code: string): Promise<void>
+  // Contract 697 §3 · §7: a kept code the server refused stays on this device — it may be the only copy, and a server that reads its
+  // own codes wrongly refuses the right one too. While it is still `code` it is marked with the answer and when; `refused` is the
+  // mark of the code kept now, and keeping another code ends it.
+  refuse(uid: string, code: string, mark: RefusedMark): Promise<void>
+  refused(uid: string): Promise<RefusedMark | null>
+  // #579: the new code as its box shows it, kept until the person says it is written down; `unshow` takes off one the server refused.
+  show?(uid: string, shown: { code: string; previous?: string; expired?: boolean }): Promise<void>
+  unshow?(uid: string, code: string): Promise<void>
 }
 // One updateBackupCode: with the old code, or with the identity in its place.
 export type RotationRequest = { next: string; old: string } | { next: string; proof: ProviderProof }
 // updateBackupCode for an account, or null while it cannot be sent (not the active account, not connected).
 export type RotationSender = (uid: string) => ((request: RotationRequest) => Promise<void>) | null
-type Outcome = 'done' | 'wrong-code' | 'needs-proof' | 'identity-refused' | 'rate-limited' | 'sign-in' | 'password' | 'refused' | 'waiting' | 'expired'
+type Outcome = 'done' | 'wrong-code' | 'not-configured' | 'needs-proof' | 'identity-refused' | 'rate-limited' | 'sign-in' | 'password' | 'refused' | 'waiting' | 'expired'
 
 // What an answer to updateBackupCode does to the change (A3 §10, B14; the server's refusals,
 // reports/server/2026-11-01-b14-update-backup-code-refusals.md). The server writes the new code in one commit and refuses
@@ -79,6 +89,10 @@ export function rotationAnswer(error: unknown): Exclude<Outcome, 'done' | 'expir
     return 'refused'
   }
   if (error.status === 'RESOURCE_EXHAUSTED' && error.reason === 'rate-limited') return 'rate-limited'
+  // Review 11-21 22:3x: the account has no code (verifyBackupForUid «Backup code not configured.», no reason) — only an
+  // identity makes one; another precondition stays a refusal. Review 11-22 23:0x: the server is to name it
+  // (details.reason 'backup-not-configured', talky-security.js:440), so both are read.
+  if (error.status === 'FAILED_PRECONDITION' && (!error.reason || error.reason === 'backup-not-configured')) return 'not-configured'
   return transientAnswers.has(error.status) ? 'waiting' : 'refused'
 }
 
@@ -98,6 +112,7 @@ export function rateLimitedText(waitMs: number): string {
 }
 function refusal(outcome: Outcome, waitMs = 0): Error | null {
   if (outcome === 'rate-limited') return new Error(rateLimitedText(waitMs))
+  if (outcome === 'not-configured') return new Error(noBackupCodeText())
   return outcome === 'wrong-code' ? wrongCode() : outcome === 'identity-refused' ? identityRefused() : outcome === 'sign-in' ? signInAgain()
     : outcome === 'password' ? passwordFirst() : outcome === 'refused' ? tryAgain() : null
 }
@@ -114,24 +129,34 @@ export class BackupCodeRotations {
   constructor(private readonly store: RotationStore, private readonly sender: RotationSender, private readonly generate: () => string,
     private readonly now: () => number = Date.now) {}
 
+  // What the code this device keeps is good for: 'ready' to stand for the current one, or 'refused' within the last day, when the
+  // person is asked for the code instead.
+  async stored(uid: string): Promise<'ready' | 'refused' | null> {
+    if (!await this.store.kept(uid)) return null
+    const mark = await this.store.refused(uid).catch(() => null)
+    return mark && Math.abs(this.now() - mark.at) < refusedRestMs ? 'refused' : 'ready'
+  }
   // «새 코드 만들기»: `current` is the code the person typed, or null to use the one this device keeps. What is on its
   // way is finished first; while it cannot be, its new code is shown again, still waiting.
   change(uid: string, current: string | null): Promise<RotationResult> {
     return this.serial(uid, async () => {
       const waiting = await this.store.read(uid)
-      let old = current ?? await this.store.kept(uid)
+      let old = current ?? (await this.stored(uid) === 'ready' ? await this.store.kept(uid) : null)
       if (waiting) {
         const outcome = await this.send(uid, waiting)
-        if (outcome === 'waiting' || outcome === 'needs-proof') return { backupCode: waiting.next, confirmed: false, ...(outcome === 'needs-proof' ? { needsProof: true } : {}) }
-        if (outcome === 'expired') { await this.store.clear(uid).catch(() => {}); return expiredResult(waiting) }
+        if (outcome === 'waiting' || outcome === 'needs-proof') return this.shown(uid, { backupCode: waiting.next, confirmed: false, ...(outcome === 'needs-proof' ? { needsProof: true } : {}) })
+        if (outcome === 'expired') { const result = await this.shown(uid, expiredResult(waiting)); await this.store.clear(uid).catch(() => {}); return result }
         // The change on its way went through: the code the person knew then is no longer the account's.
         if (outcome === 'done' && (old === null || old === waiting.old || waiting.old === null)) old = waiting.next
         // Its old code was refused: the same code would only be refused again.
         if (outcome === 'wrong-code' && old === waiting.old) throw wrongCode()
+        if (outcome === 'not-configured' && old === waiting.old) throw new Error(noBackupCodeText())
       }
       if (!old) throw new Error(tr('현재 복구 코드를 입력해 주세요.'))
       const rotation: Rotation = { old, next: this.generate(), at: this.now() }
       await this.store.save(uid, rotation)
+      // Before it goes: a quit while the server answers must not take it.
+      await this.shown(uid, { backupCode: rotation.next, confirmed: false })
       const outcome = await this.send(uid, rotation)
       const refused = refusal(outcome, this.waits.get(uid))
       if (refused) throw refused
@@ -146,13 +171,15 @@ export class BackupCodeRotations {
       const waiting = await this.store.read(uid)
       if (waiting) {
         const outcome = await this.send(uid, waiting)
-        if (outcome === 'done') return { backupCode: waiting.next, confirmed: true }
-        if (outcome === 'waiting' || outcome === 'needs-proof') return { backupCode: waiting.next, confirmed: false, ...(outcome === 'needs-proof' ? { needsProof: true } : {}) }
-        if (outcome === 'expired') { await this.store.clear(uid).catch(() => {}); return expiredResult(waiting) }
+        if (outcome === 'done') return this.shown(uid, { backupCode: waiting.next, confirmed: true })
+        if (outcome === 'waiting' || outcome === 'needs-proof') return this.shown(uid, { backupCode: waiting.next, confirmed: false, ...(outcome === 'needs-proof' ? { needsProof: true } : {}) })
+        if (outcome === 'expired') { const result = await this.shown(uid, expiredResult(waiting)); await this.store.clear(uid).catch(() => {}); return result }
         if (outcome === 'identity-refused' || outcome === 'sign-in' || outcome === 'password' || outcome === 'rate-limited') throw refusal(outcome, this.waits.get(uid))!
       }
       const rotation: Rotation = { old: null, next: this.generate(), byProvider: proof.kind, at: this.now() }
       await this.store.save(uid, rotation)
+      // Before it goes: a quit while the server answers must not take it.
+      await this.shown(uid, { backupCode: rotation.next, confirmed: false })
       const outcome = await this.send(uid, rotation)
       // By identity there is no old code to be wrong: the server's «Invalid backup code.» is another refusal here.
       const refused = refusal(outcome === 'wrong-code' ? 'refused' : outcome, this.waits.get(uid))
@@ -174,6 +201,10 @@ export class BackupCodeRotations {
     if (retry?.timer) clearTimeout(retry.timer)
     this.retries.set(uid, { attempt: retry?.attempt ?? 0, timer: null })
     void this.serial(uid, async () => { const waiting = await this.store.read(uid); if (waiting) await this.send(uid, waiting) }).catch(() => {})
+  }
+  private async shown(uid: string, result: RotationResult): Promise<RotationResult> {
+    await this.store.show?.(uid, { code: result.backupCode, ...(result.previous ? { previous: result.previous } : {}), ...(result.expired ? { expired: true } : {}) }).catch(() => {})
+    return result
   }
   close(): void {
     this.closed = true
@@ -220,10 +251,12 @@ export class BackupCodeRotations {
       // Kept; the identity is asked for again.
       if (answer === 'needs-proof') { this.proofs.delete(uid); this.forget(uid); return 'needs-proof' }
       // The server kept the old code.
+      await this.store.unshow?.(uid, rotation.next).catch(() => {})
       await this.store.clear(uid).catch(() => {})
       this.forget(uid)
       if (answer === 'identity-refused') this.proofs.delete(uid)
-      if (answer === 'wrong-code' && rotation.old !== null) await this.store.forget(uid, rotation.old).catch(() => {})
+      // Refused as not the account's (wrong, or none at all): the kept code stays, marked, and is not sent again for a day.
+      if ((answer === 'wrong-code' || answer === 'not-configured') && rotation.old !== null) await this.store.refuse(uid, rotation.old, { answer, at: this.now() }).catch(() => {})
       return answer
     }
     // ok, applied or not: the new code is the account's. Made by identity, it is the code this device keeps from now on

@@ -14,7 +14,7 @@ export function groupFullOf(error: unknown): number | null {
 // What a group's answer may hold at most: the shape of the room document Desktop reads (firestore-values decodeDialog
 // takes up to 10,000), not the cap in app_config/limits — a lowered cap must not turn a larger group's answer away.
 export const groupAnswerMembersMax = 10000
-export async function addGroupMembers(auth: ReadCredentials, uid: string, request: GroupMembersRequest, signal: AbortSignal, validate: () => void): Promise<void> {
+export async function addGroupMembers(auth: ReadCredentials, uid: string, request: GroupMembersRequest, signal: AbortSignal, validate: () => void): Promise<string[]> {
   let result: Record<string, unknown>
   // Only an outcome the request may have caused is uncertain: one that never left, or that the server refused, is not.
   try { result = await callMorseFunction(auth, 'updateMorseGroupMembers', { chatId: request.chatId, addUids: request.addUids }, signal, { validate, limit: 1024 * 1024 }) }
@@ -22,8 +22,21 @@ export async function addGroupMembers(auth: ReadCredentials, uid: string, reques
   try {
     if (result.ok !== true || !Array.isArray(result.participantUids) || result.participantUids.length < 2 || result.participantUids.length > groupAnswerMembersMax) throw new Error('Invalid answer')
     const members = result.participantUids.map(identifier)
-    if (new Set(members).size !== members.length || ![uid, ...request.addUids].every(id => members.includes(id))) throw new Error('Invalid answer')
+    // ③: checked against those asked minus the ones the server left out.
+    const missing = missingOf(result.missingUids, request.addUids), added = request.addUids.filter(id => !missing.includes(id))
+    if (new Set(members).size !== members.length || ![uid, ...added].every(id => members.includes(id))) throw new Error('Invalid answer')
     const info = object(result.participantInfo)
-    for (const id of request.addUids) object(info[id])
+    for (const id of added) object(info[id])
+    return missing
   } catch { throw new GroupMembersFailure(true) }
+}
+// Review 11-30 19:3x ③ (server #7 0c6a6e06): the people the server left out — blocked either way with the one adding them —
+// named in the answer's missingUids, as Telegram's messages.invitedUsers names missing_invitees (tdesktop
+// add_participants_box.cpp:1105 → ChatInviteForbidden). An older server's answer has none.
+export function missingOf(raw: unknown, asked: readonly string[]): string[] {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw) || raw.length > asked.length) throw new Error('Invalid answer')
+  const missing = raw.map(identifier)
+  if (new Set(missing).size !== missing.length || missing.some(id => !asked.includes(id))) throw new Error('Invalid answer')
+  return missing
 }

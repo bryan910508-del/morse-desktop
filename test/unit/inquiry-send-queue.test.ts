@@ -32,6 +32,11 @@ function queue(db: Database.Database, send: (payload: Sent, call: number) => Pro
 }
 const text = (messageId: string, words: string) => ({ id: messageId, inquiryId: room, message: { senderType: 'subscriber', type: 'text', text: words }, preview: { kind: 'text' as const, text: words } })
 const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds))
+// P3 (review 11-28 13:0x 2): until what is waited for has happened (or a deadline), not a fixed time a busy machine may overrun.
+async function until(done: () => boolean, deadline = 10000): Promise<void> {
+  const end = Date.now() + deadline
+  while (!done()) { if (Date.now() > end) return; await wait(20) }
+}
 
 test('the wait before sending an inquiry message again grows to a minute', () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 9].map(inquiryRetryDelay), [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000])
@@ -109,7 +114,7 @@ test('a photo is uploaded once and its address goes with every attempt', async (
   await q.sends.load()
   await q.sends.enqueue({ id: messageId, inquiryId: room, message: { senderType: 'subscriber', type: 'image' }, preview: { kind: 'image', text: '사진' },
     media: { bytes, extension: 'jpg', noun: '사진', urlInText: true } })
-  await wait(inquiryRetryDelay(1) + 300)
+  await until(() => q.sent.length >= 2 && q.sends.items().every(item => item.state === 'sent'), inquiryRetryDelay(1) + 10000)
   assert.deepEqual(q.uploads, [messageId], 'uploaded once, under the message id')
   assert.equal(q.sent.length, 2)
   for (const payload of q.sent) { assert.equal(payload.mediaUrl, 'https://storage/x?alt=media&token=t'); assert.equal(payload.text, payload.mediaUrl) }

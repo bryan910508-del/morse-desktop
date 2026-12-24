@@ -1,3 +1,4 @@
+import { OwnWords } from '../../../shared/own-words'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, EllipsisVertical, Eye, EyeOff, Globe, Link, Pause, Pencil, Play, Star, Trash2, Users, Volume2, VolumeX, X } from 'lucide-react'
 import { storyPrivacyNames, type OwnStoryRow, type StoryPrivacy } from '../../../shared/own-stories'
@@ -37,7 +38,7 @@ interface OwnPage { requestId: string; rows: OwnStoryRow[]; number: number; next
 const maxOwnPages = 20
 async function ownPage(requestId: string): Promise<OwnPage> {
   const state = await waitFor(() => { const value = desktop.value?.ownStories; return value?.requestId === requestId && value.status !== 'loading' && value.status !== 'idle' ? value : null }, 15000, tr('내 스토리를 불러오지 못했습니다.'))
-  if (state.status !== 'ready') throw new Error(state.message || tr('내 스토리를 불러오지 못했습니다.'))
+  if (state.status !== 'ready') throw new OwnWords(state.message || tr('내 스토리를 불러오지 못했습니다.'))
   return { requestId, rows: state.rows, number: state.page.number, next: state.limited ? state.page.next : null }
 }
 async function openPrivacy(accountUid: string, privacy: StoryPrivacy): Promise<OwnPage> {
@@ -90,7 +91,7 @@ function OwnStoryMedia({ accountUid, requestId, row, ...props }: { accountUid: s
 
 // B550 (contracts/B550-story-viewers-live.md): the list is listened to while this box is open, so a person who views or
 // reacts meanwhile joins it; closing the box ends that listen (the story's counts go on while it is shown).
-function ViewersBox({ accountUid, initial, contacts, close }: { accountUid: string; initial: StoryViewRecordsResult; contacts: ContactSummary[]; close(): void }) {
+function ViewersBox({ accountUid, initial, contacts, close, closeViewer }: { accountUid: string; initial: StoryViewRecordsResult; contacts: ContactSummary[]; close(): void; closeViewer(): void }) {
   const [result, setResult] = useState(initial)
   useEffect(() => {
     const id = initial.id
@@ -106,11 +107,12 @@ function ViewersBox({ accountUid, initial, contacts, close }: { accountUid: stri
       : !rows.length ? <div className="empty-state">{tr('아직 조회한 사람이 없습니다.')}</div>
         : <div className="peer-list tall">{rows.map(row => {
           const name = names.get(row.uid) ?? tr('연락처에 없는 사용자')
-          return <div key={row.uid} className="peer-row">
+          // P2 gaps-79 S5 (media_stories_recent_views.cpp:540; iOS StoryViewerView.swift:1324-1329): a viewer opens as a person.
+          return <button key={row.uid} type="button" className="peer-row" onClick={() => { close(); closeViewer(); controller.openPersonInfo(row.uid, names.get(row.uid) ?? '') }}>
             <UserAvatar uid={row.uid} name={name} size={42} />
             <span className="peer-row-text"><strong className="ellipsis">{name}</strong><small>{[row.viewed ? tr('조회함') : '', row.latestAt ? storyAgo(row.latestAt) : ''].filter(Boolean).join(' · ')}</small></span>
             {row.reaction && <span className="story-viewer-reaction" aria-label={tr('반응 {0}', [row.reaction])}>{row.reaction}</span>}
-          </div>
+          </button>
         })}</div>}
   </Box>
 }
@@ -410,7 +412,7 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
       <button type="button" className="story-tap previous" aria-label={tr('이전')} tabIndex={-1} onClick={previous} />
       <button type="button" className="story-tap next" aria-label={tr('다음')} tabIndex={-1} onClick={next} />
       {selected && <div className="story-owner-bar">
-        <button type="button" className="story-owner-views" disabled={!views} onClick={() => { if (views) controller.showLayer(closeBox => <ViewersBox accountUid={accountUid} initial={views} contacts={contacts} close={closeBox} />) }}>
+        <button type="button" className="story-owner-views" disabled={!views} onClick={() => { if (views) controller.showLayer(closeBox => <ViewersBox accountUid={accountUid} initial={views} contacts={contacts} close={closeBox} closeViewer={close} />) }}>
           <Eye size={18} />{views?.current ? tr('{0}명', [views.current.counts.viewers.toLocaleString(locale())]) : tr('조회')}
         </button>
         <span className="story-owner-privacy">{privacyIcons[selected.row.privacy]}{storyPrivacyNames[selected.row.privacy]}</span>

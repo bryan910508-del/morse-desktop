@@ -1,5 +1,5 @@
 import type { ReportRequest } from '../../shared/reports'
-import { autoDeleteMonthsOf, defaultSessionTtlDays, sessionTtlDayOptions, type AccountPrivacy, type BlockTarget, type BlockedUser, type DataExport, type PrivacyKey, type PrivacyRule, type SessionPlatform, type SignInSession, type SignInSessions } from '../../shared/account-tools'
+import { autoDeleteMonthsOf, defaultSessionTtlDays, hideReadTimeOf, inviteAddBackAnswer, inviteAddBackOf, inviteLinkHours, sessionTtlDayOptions, type AccountPrivacy, type BlockTarget, type BlockedUser, type DataExport, type PrivacyKey, type PrivacyRule, type SessionPlatform, type SignInSession, type SignInSessions } from '../../shared/account-tools'
 import { normalizeBackupCode } from '../../shared/auth'
 import type { AccountAuthorization } from '../messaging/outbox'
 import type { ProviderKind, ProviderProof } from '../auth/backup-code-rotation'
@@ -7,7 +7,7 @@ import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
 import { maxFolderChats, maxFolders, type ChatFolder, secretChatIdPattern } from '../../shared/chat-folders'
 import { DocumentWriteFailure, FirestoreReader } from '../network/firestore-rpc'
 import { boolField, childId, documents, numberField, ownMemoRoom, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
-import { callMorseFunction, MorseCallableFailure } from '../network/morse-callable'
+import { callMorseFunction, MorseCallableFailure, noSuchFunction } from '../network/morse-callable'
 import { tr } from '../../shared/i18n'
 import { deleteOwnAccount, type PasswordAnswer } from './account-deletion'
 import type { DeleteAccountOutcome } from '../../shared/two-step'
@@ -99,6 +99,8 @@ export function linkedIdentities(idToken: string): ProviderKind[] {
     return (['apple', 'google'] as const).filter(kind => `${kind}.com` in identities)
   } catch { return [] }
 }
+// The person who made an invite link.
+interface InviteMaker { uid: string; userId: string; displayName: string; bio: string; photoURL: string }
 export class AccountToolsApi {
   constructor(private readonly uid: string, private readonly auth: AccountAuthorization, private readonly allowed: () => unknown) {}
   private get sessionId(): string { const scope = this.auth.storageScope; return scope.slice(0, scope.lastIndexOf(':')) }
@@ -218,9 +220,14 @@ export class AccountToolsApi {
       return legacy
     })
   }
-  setAccountAutoDeleteDefault(seconds: number): Promise<'done' | 'unconfirmed'> {
-    return this.documentWrite((reader, signal) => reader.setAccountDefaultAutoDelete(this.uid, seconds, signal),
-      tr('자동 삭제 설정을 저장할 수 없어요. 연결을 확인해 주세요.'))
+  setAccountAutoDeleteDefault(seconds: number, deviceSeconds: number): Promise<number | 'unconfirmed'> {
+    return this.stands(seconds, this.documentWrite((reader, signal) => reader.setAccountDefaultAutoDelete(this.uid, seconds, signal),
+      tr('자동 삭제 설정을 저장할 수 없어요. 연결을 확인해 주세요.')), () => this.accountAutoDeleteDefault(deviceSeconds))
+  }
+  // #832: what a setting is after it was written. A write without an answer may have been carried out: the server is asked once what it has.
+  private async stands<T>(value: T, write: Promise<'done' | 'unconfirmed'>, read: () => Promise<T>): Promise<T | 'unconfirmed'> {
+    if (await write === 'done') return value
+    try { return await read() } catch { return 'unconfirmed' }
   }
   private async documentWrite(work: (reader: FirestoreReader, signal: AbortSignal) => Promise<void>, failure: string): Promise<'done' | 'unconfirmed'> {
     try { await this.read(work); return 'done' }
@@ -257,18 +264,34 @@ export class AccountToolsApi {
   // InviteLinkService.createLink uses its defaults: one use, valid for 24 hours.
   async createInviteLink(): Promise<{ token: string; url: string; expiresAt: number }> {
     let result: Record<string, unknown>
-    try { result = await this.call('createInviteLink', { oneTime: true, expiresInHours: 24 }) } catch { throw new Error(tr('초대 링크를 만들지 못했습니다.')) }
+    try { result = await this.call('createInviteLink', { oneTime: true, expiresInHours: inviteLinkHours }) } catch { throw new Error(tr('초대 링크를 만들지 못했습니다.')) }
     if (typeof result.token !== 'string' || typeof result.url !== 'string' || typeof result.expiresAt !== 'number' || !/^https:\/\//.test(result.url)) throw new Error(tr('초대 링크를 만들지 못했습니다.'))
     return { token: result.token, url: result.url, expiresAt: result.expiresAt }
   }
-  // InviteLinkService.useLink returns the person who made the link; adding the contact is a separate step.
-  async useInviteLink(token: string): Promise<{ uid: string; userId: string; displayName: string; bio: string }> {
+  // Review 11-30 14:0x (contracts/invite-check.md §3 · its 1-19 addendum): opening a link only looks at it — checkInviteLink
+  // writes nothing, so a one-time link stays for whoever adds its maker — and «연락처에 추가» uses it, `add: true` asking the
+  // 1-19 server for the contacts and the maker's notice (invite-mutual-contact.md), before the contact is written here.
+  // Telegram checks an invite on opening and imports it on joining (TA LaunchActivity.java:4883 · :4989).
+  // A server before 1-19 has no checkInviteLink: the link is used as it is opened, as 0.241.61 did, and its maker is kept for the button — a one-time link used
+  // here is refused the second time, by its own user too.
+  private usedInvite: { token: string; maker: InviteMaker } | null = null
+  async checkInviteLink(token: string): Promise<InviteMaker> {
+    try { return await this.inviteAnswer('checkInviteLink', { token }) }
+    catch (error) {
+      if (!noSuchFunction((error as Error).cause)) throw error
+      if (this.usedInvite?.token !== token) this.usedInvite = { token, maker: await this.inviteAnswer('useInviteLink', { token }) }
+      return this.usedInvite.maker
+    }
+  }
+  async useInviteLink(token: string): Promise<InviteMaker> { return this.usedInvite?.token === token ? this.usedInvite.maker : this.inviteAnswer('useInviteLink', { token, add: true }) }
+  // Both answer the same: the person who made the link (InviteLinkService.useLink).
+  private async inviteAnswer(name: 'checkInviteLink' | 'useInviteLink', data: Record<string, unknown>): Promise<InviteMaker> {
     let result: Record<string, unknown>
-    try { result = await this.call('useInviteLink', { token }) } catch { throw new Error(tr('초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.')) }
+    try { result = await this.call(name, data) } catch (cause) { throw new Error(tr('초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.'), { cause }) }
     const value = (key: string, max: number): string => typeof result[key] === 'string' ? (result[key] as string).slice(0, max) : ''
     if (typeof result.creatorId !== 'string' || !result.creatorId) throw new Error(tr('초대 링크를 열지 못했습니다.'))
     if (result.creatorId === this.uid) throw new Error(tr('내가 만든 초대 링크입니다.'))
-    return { uid: result.creatorId, userId: value('creatorUserId', 160), displayName: value('displayName', 512), bio: value('bio', 500) }
+    return { uid: result.creatorId, userId: value('creatorUserId', 160), displayName: value('displayName', 512), bio: value('bio', 500), photoURL: value('photoURL', 10000) }
   }
   // A report the way iOS files one; firestore.rules v4.8.10 allows only this create, under the reporter's own uid.
   // B52: whether this account closed the «unknown person» bar for a peer, on any of its devices.
@@ -292,23 +315,46 @@ export class AccountToolsApi {
       const fields = (doc?.fields ?? {}) as Record<string, WireObject>
       const privacy = ((fields.privacy as { mapValue?: { fields?: Record<string, WireObject> } } | undefined)?.mapValue?.fields ?? {})
       const stored = autoDeleteMonthsOf(privacy.autoDeleteAccountMonths === undefined ? undefined : numberField(privacy, 'autoDeleteAccountMonths'))
-      return { isPrivate: doc ? boolField(fields, 'isPrivate') : false, autoDeleteMonths: stored }
+      return { isPrivate: doc ? boolField(fields, 'isPrivate') : false, autoDeleteMonths: stored,
+        inviteAddBack: inviteAddBackOf(privacy.inviteAddBack === undefined ? undefined : boolField(privacy, 'inviteAddBack')),
+        hideReadTime: hideReadTimeOf(privacy.hideReadTime === undefined ? undefined : boolField(privacy, 'hideReadTime')) }
     })
   }
   // PrivacyModeRowView.save: AuthService.updateProfile(uid, ["isPrivate": value]).
-  async setPrivateMode(value: boolean): Promise<'done' | 'unconfirmed'> {
-    return this.documentWrite((reader, signal) => reader.updateUserFields(this.uid, { isPrivate: { booleanValue: value } }, ['isPrivate'], signal), tr('비공개 모드를 바꾸지 못했습니다.'))
+  setPrivateMode(value: boolean): Promise<boolean | 'unconfirmed'> {
+    return this.stands(value, this.documentWrite((reader, signal) => reader.updateUserFields(this.uid, { isPrivate: { booleanValue: value } }, ['isPrivate'], signal), tr('비공개 모드를 바꾸지 못했습니다.')),
+      async () => (await this.accountPrivacy()).isPrivate)
   }
   // PrivacyService.syncSettings(autoDeleteAccountMonths:).
-  async setAutoDeleteMonths(months: number): Promise<void> {
-    try { await this.call('syncPrivacySettings', { autoDeleteAccountMonths: months }) }
-    catch { throw new Error(tr('자동 회원 탈퇴 기간을 저장하지 못했습니다.')) }
+  setAutoDeleteMonths(months: number): Promise<number | 'unconfirmed'> {
+    const write = async (): Promise<'done' | 'unconfirmed'> => {
+      try { await this.call('syncPrivacySettings', { autoDeleteAccountMonths: months }); return 'done' }
+      catch (error) { if (error instanceof MorseCallableFailure && error.uncertain) return 'unconfirmed'; throw new Error(tr('자동 회원 탈퇴 기간을 저장하지 못했습니다.')) }
+    }
+    return this.stands(months, write(), async () => (await this.accountPrivacy()).autoDeleteMonths)
+  }
+  // #113: only through syncPrivacySettings (the server's own write, contracts/invite-mutual-contact.md §4); 'unsupported'
+  // when the server is older than the field and skipped it.
+  async setInviteAddBack(value: boolean): Promise<'done' | 'unsupported'> {
+    let result: Record<string, unknown>
+    try { result = await this.call('syncPrivacySettings', { inviteAddBack: value }) }
+    catch { throw new Error(tr('초대 연락처 설정을 저장하지 못했습니다.')) }
+    return inviteAddBackAnswer(result)
+  }
+  // #87 (contracts/read-times.md §4-1): only through syncPrivacySettings — it also drops this account's read times in every
+  // group when turned on (dropReadTimesFor); a server before 2-16 skips the field ('unsupported', the same answer as #113's).
+  async setHideReadTime(value: boolean): Promise<'done' | 'unsupported'> {
+    let result: Record<string, unknown>
+    try { result = await this.call('syncPrivacySettings', { hideReadTime: value }) }
+    catch { throw new Error(tr('읽은 시각 설정을 저장하지 못했습니다.')) }
+    return inviteAddBackAnswer(result)
   }
   // PrivacyService.requestDataExport: a JSON file on the server and a signed address that expires.
   async requestDataExport(): Promise<DataExport> {
     let result: Record<string, unknown>
     try { result = await this.call('requestDataExport', {}) }
-    catch { throw new Error(tr('데이터를 준비하지 못했습니다. 잠시 후 다시 시도해 주세요.')) }
+    // #752: the server makes one an hour; the file made before is still good (Android data_export_error_rate_limited).
+    catch (error) { throw new Error(error instanceof MorseCallableFailure && error.status === 'RESOURCE_EXHAUSTED' ? tr('최근에 요청했어요. 1시간 후 다시 시도해 주세요.') : tr('데이터를 준비하지 못했습니다. 잠시 후 다시 시도해 주세요.')) }
     const url = typeof result.downloadURL === 'string' ? result.downloadURL : '', expiresAt = Number(result.expiresAt), size = Number(result.fileSizeBytes)
     let parsed: URL | null = null
     try { parsed = new URL(url) } catch { parsed = null }

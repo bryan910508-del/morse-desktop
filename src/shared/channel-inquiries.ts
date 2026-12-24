@@ -81,7 +81,8 @@ export interface InquiryThreadSnapshot {
 export interface ChannelInquiriesSnapshot { list: InquiryListSnapshot | null; thread: InquiryThreadSnapshot | null }
 export interface InquiryListRequest { requestId: string; channelId: string }
 export interface InquiryThreadRequest { requestId: string; inquiryId: string }
-export interface InquiryTargetRequest extends InquiryThreadRequest { messageId: string }
+// silent: «무음 전송» (review 12:3x; iOS ChannelInquiryChatView onSilent), present only when set — on the sends that carry it.
+export interface InquiryTargetRequest extends InquiryThreadRequest { messageId: string; silent?: true }
 export interface InquiryTextRequest extends InquiryTargetRequest { text: string }
 // Server canonicalMessage and the messages update rule: text up to 30,000 characters.
 export const maxInquiryText = 30000
@@ -172,6 +173,13 @@ export function inquiryChatMessage(item: InquiryMessageItem, inquiryId: string):
     serverConfirmed: true, encrypted: false, silent: false, state: 'sent', readEligible: true, edited: item.edited, system: item.system === true, reactions: item.reactions ?? [] } as ChatMessage
 }
 
+// #444: to the person who asked, whoever reacts on the channel's side is the channel — its name and picture, never the
+// operator's own (tdesktop: a channel's side of a direct-messages room is the channel itself, history_item_helpers.cpp:747-755).
+export function channelReactors(reactions: ChatMessage['reactions'], me: string, channel: { id: string; name: string; photo: string | null }): ChatMessage['reactions'] {
+  return reactions.map(reaction => reaction.users ? { ...reaction, users: reaction.users.map(user => user.uid === me ? user
+    : { uid: user.uid, name: channel.name, channel: { id: channel.id, photo: channel.photo } }) } : reaction)
+}
+
 // «예약 전송» in an inquiry room. The queue document names the room, and its chatId is the client's
 // id of that room, which firestore.rules requires: chatId == 'sub_inq_' + inquiryId.
 export const inquiryQueueChatId = (inquiryId: string): string => `sub_inq_${inquiryId}`
@@ -192,6 +200,7 @@ export function inquiryPreviewText(raw: string): string {
   switch (raw) {
     case '📷 Photo': return tr('사진')
     case '🎬 Video': return tr('동영상')
+    case '📹 Video message': return tr('영상 메시지')
     case '🎤 Voice message': return tr('음성 메시지')
     case '📎 File': return tr('파일')
     case 'Sticker': return tr('스티커')
@@ -214,19 +223,29 @@ export function forwardWireSource(source: { chatId: string; messageId: string })
   const inquiry = inquiryOfQueueChatId(source.chatId)
   return inquiry ? { kind: 'inquiry', roomId: inquiry, messageId: source.messageId } : { kind: 'chat', roomId: source.chatId, messageId: source.messageId }
 }
-export interface InquiryScheduleRequest extends InquiryTextRequest { scheduledAt: number }
+export interface InquiryScheduleRequest extends InquiryTextRequest { scheduledAt: number; silent?: true }
 export function inquiryScheduleRequest(raw: unknown): InquiryScheduleRequest {
-  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'text', 'scheduledAt'])
+  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'text', 'scheduledAt', 'silent'])
   if (typeof value.scheduledAt !== 'number' || !Number.isSafeInteger(value.scheduledAt)) throw new Error(tr('예약 시간을 다시 선택해 주세요.'))
-  return { ...inquirySendRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId, text: value.text }), scheduledAt: value.scheduledAt }
+  return { ...inquirySendRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId, text: value.text }), scheduledAt: value.scheduledAt, ...inquirySilent(value.silent) }
 }
 // ChannelInquiryService.sendMessage uses UUID().uuidString as the client message id.
 const clientMessageId = /^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/
+// A send's «무음 전송»: true or left out; anything else is refused.
+function inquirySilent(value: unknown): { silent?: true } {
+  if (value !== undefined && typeof value !== 'boolean') throw new Error(tr('보내는 방식을 다시 선택해 주세요.'))
+  return value === true ? { silent: true } : {}
+}
+// A sticker into a room: its target and whether it goes silently.
+export function inquiryStickerRequest(raw: unknown): InquiryTargetRequest {
+  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'silent'])
+  return { ...inquiryTargetRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId }), ...inquirySilent(value.silent) }
+}
 export function inquirySendRequest(raw: unknown): InquiryTextRequest & { replyToId?: string } {
-  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'text', 'replyToId'])
+  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'text', 'replyToId', 'silent'])
   const request = inquiryEditRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId, text: value.text })
   if (!clientMessageId.test(request.messageId)) throw new Error(tr('메시지를 다시 보내 주세요.'))
-  return { ...request, ...inquiryReplyTo(value.replyToId) }
+  return { ...request, ...inquiryReplyTo(value.replyToId), ...inquirySilent(value.silent) }
 }
 
 // ChatListView merges inquiry rooms into the chat list (MorseListStorageChatId): a subscriber sees
@@ -310,31 +329,31 @@ export function inquiryVoiceTarget(raw: unknown): InquiryVoiceTarget {
   return { ...inquiryThreadRequest({ requestId: value.requestId, inquiryId: value.inquiryId }), captureId: backgroundPhotoId(value.captureId) }
 }
 export function inquiryVoiceRequest(raw: unknown): InquiryVoiceRequest {
-  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'duration', 'waveform', 'captureId', 'sha256', 'replyToId'])
+  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'duration', 'waveform', 'captureId', 'sha256', 'replyToId', 'silent'])
   const target = inquiryTargetRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId })
   if (!clientMessageId.test(target.messageId)) throw new Error(tr('음성 메시지를 다시 보내 주세요.'))
   if (typeof value.duration !== 'number' || !Number.isFinite(value.duration) || value.duration < .5 || value.duration > 61) throw new Error(tr('0.5초에서 60초 사이의 음성만 보낼 수 있습니다.'))
   if (!Array.isArray(value.waveform) || !value.waveform.length || value.waveform.length > 64 ||
       value.waveform.some(level => typeof level !== 'number' || !Number.isFinite(level) || level < 0 || level > 1)) throw new Error(tr('음성 파형을 확인할 수 없습니다.'))
   if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) throw new Error(tr('녹음 원본을 다시 확인해 주세요.'))
-  return { ...target, duration: value.duration, waveform: [...value.waveform as number[]], captureId: backgroundPhotoId(value.captureId), sha256: value.sha256, ...inquiryReplyTo(value.replyToId) }
+  return { ...target, duration: value.duration, waveform: [...value.waveform as number[]], captureId: backgroundPhotoId(value.captureId), sha256: value.sha256, ...inquiryReplyTo(value.replyToId), ...inquirySilent(value.silent) }
 }
 
 // A video or file picked for an inquiry (ChannelInquiryChatView also sends these), staged in the main process.
 export type InquiryAttachmentMode = 'video' | 'file'
 export interface InquiryAttachmentRequest extends InquiryTargetRequest { draftId: string; itemId: string; caption: string; replyToId?: string }
 export function inquiryAttachmentRequest(raw: unknown): InquiryAttachmentRequest {
-  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'draftId', 'itemId', 'caption', 'replyToId'])
+  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'draftId', 'itemId', 'caption', 'replyToId', 'silent'])
   const target = inquiryTargetRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId })
   if (!clientMessageId.test(target.messageId)) throw new Error(tr('첨부를 다시 보내 주세요.'))
   if (typeof value.caption !== 'string' || value.caption.length > maxInquiryCaption) throw new Error(tr('설명을 확인해 주세요.'))
-  return { ...target, draftId: identifier(value.draftId), itemId: identifier(value.itemId), caption: value.caption.trim(), ...inquiryReplyTo(value.replyToId) }
+  return { ...target, draftId: identifier(value.draftId), itemId: identifier(value.itemId), caption: value.caption.trim(), ...inquiryReplyTo(value.replyToId), ...inquirySilent(value.silent) }
 }
 export interface InquiryPhotoRequest extends InquiryTargetRequest { caption: string; replyToId?: string }
 export function inquiryPhotoRequest(raw: unknown): InquiryPhotoRequest {
-  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'caption', 'replyToId'])
+  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'caption', 'replyToId', 'silent'])
   const target = inquiryTargetRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId })
   if (!clientMessageId.test(target.messageId)) throw new Error(tr('사진을 다시 보내 주세요.'))
   if (typeof value.caption !== 'string' || value.caption.length > maxInquiryCaption) throw new Error(tr('사진 설명을 확인해 주세요.'))
-  return { ...target, caption: value.caption, ...inquiryReplyTo(value.replyToId) }
+  return { ...target, caption: value.caption, ...inquiryReplyTo(value.replyToId), ...inquirySilent(value.silent) }
 }

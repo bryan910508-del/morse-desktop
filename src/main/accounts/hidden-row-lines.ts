@@ -1,4 +1,5 @@
 import type { DialogSummary, MessagePosition } from '../../shared/model'
+import { serverNow } from '../network/server-clock'
 
 // B327b: a row whose message was deleted for me takes the newest message left, as tdesktop's History does when its
 // last item goes (History::requestChatListMessage, history.cpp:227-235; data_histories.cpp:1019-1030). The room
@@ -15,7 +16,7 @@ export class HiddenRowLines {
   private closed = false
 
   constructor(private readonly hidden: { has(chatId: string, messageId: string): boolean; count(chatId: string): number },
-    private readonly read: (chatId: string) => Promise<HiddenRowLine[]>, private readonly changed: () => void, private readonly now: () => number = Date.now) {}
+    private readonly read: (chatId: string) => Promise<HiddenRowLine[]>, private readonly changed: () => void, private readonly now: () => number = serverNow) {}
 
   // In the list's rebuild, after the row has its line from the server and from this device's own deletions.
   apply(summary: DialogSummary, open: OpenRowLines | null): boolean {
@@ -73,7 +74,7 @@ export class ExpiredRowLines {
   private closed = false
 
   constructor(private readonly hidden: { has(chatId: string, messageId: string): boolean; count(chatId: string): number },
-    private readonly read: (chatId: string) => Promise<HiddenRowLine[]>, private readonly changed: () => void, private readonly now: () => number = Date.now) {}
+    private readonly read: (chatId: string) => Promise<HiddenRowLine[]>, private readonly changed: () => void, private readonly now: () => number = serverNow) {}
 
   // After expiredTop left the row with no line. `expired`: the id of the message that went. The line's own deleteAt, for
   // the list's next look, or null.

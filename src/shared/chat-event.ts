@@ -16,11 +16,13 @@ export const eventAlarmOptions = [
 export type EventAlarm = typeof eventAlarmOptions[number]['id']
 export const maxEventTitle = 200
 
-// chat.dateMonthDayTime: "M월 d일 a h:mm" in Korean, "MMM d h:mm a" in English and "d MMM HH:mm" in Russian.
+// chat.dateMonthDayTime: "M월 d일 a h:mm" in Korean, "MMM d h:mm a" in English and "d MMM HH:mm" in Russian; Japanese
+// "M月d日 HH:mm" (#105, contracts/i18n-ja-glossary.md §2 dates, 24-hour).
 export function eventDateLine(ms: number): string {
   const date = new Date(ms), hour = date.getHours(), h12 = hour % 12 === 0 ? 12 : hour % 12
   const lang = language()
   if (lang === 'ko') return `${date.getMonth() + 1}월 ${date.getDate()}일 ${hour < 12 ? '오전' : '오후'} ${h12}:${String(date.getMinutes()).padStart(2, '0')}`
+  if (lang === 'ja') return `${date.getMonth() + 1}月${date.getDate()}日 ${String(hour).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
   const parts = (options: Intl.DateTimeFormatOptions): Partial<Record<Intl.DateTimeFormatPartTypes, string>> =>
     Object.fromEntries(new Intl.DateTimeFormat(locale(), options).formatToParts(date).map(part => [part.type, part.value]))
   if (lang === 'en') { const p = parts({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }); return `${p.month} ${p.day} ${p.hour}:${p.minute} ${p.dayPeriod}` }

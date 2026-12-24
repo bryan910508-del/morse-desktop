@@ -1,4 +1,4 @@
-import { createElement, useSyncExternalStore } from 'react'
+import { createElement, useRef, useSyncExternalStore } from 'react'
 import { Languages } from 'lucide-react'
 import type { ChatMessage } from '../../../shared/model'
 import { menuTranslatable, serverTranslationBatch, translationAvailable, translationMessage, translationText, type TranslationResult, type TranslationRoute } from '../../../shared/translation'
@@ -13,7 +13,39 @@ export type TranslationState =
   | { status: 'shown'; manual: boolean; source: string; text: string }
 
 const states = new Map<string, TranslationState>()
-const dismissed = new Set<string>(), skipped = new Set<string>(), queued = new Set<string>()
+const dismissed = new Set<string>()
+// What is being asked, by its text; `edited`: the message said something else before its answer came, so it is asked again after it (#718).
+const queued = new Map<string, string>(), edited = new Set<string>()
+function asking(key: string, source: string): boolean {
+  const asked = queued.get(key)
+  if (asked !== undefined && asked !== source) edited.add(key)
+  return asked !== undefined
+}
+function asked(keys: string[]): void {
+  let again = false
+  for (const key of keys) { queued.delete(key); again = edited.delete(key) || again }
+  if (again) { retryTurn++; emit() }
+}
+// What automatic translation leaves alone: a text judged once (this window's language, not one to translate) while it stays
+// that text, and one that failed for a while — it is asked again after each of these waits, then left until it changes (#718).
+export const autoRetryWaits: readonly number[] = [30_000, 120_000, 600_000]
+const skipped = new Map<string, { source: string; until: number; failures: number }>()
+const leftAlone = (key: string, source: string): boolean => { const skip = skipped.get(key); return skip?.source === source && Date.now() < skip.until }
+function skip(key: string, source: string, failed: boolean): void {
+  const before = skipped.get(key), failures = failed ? (before?.source === source ? before.failures : 0) + 1 : 0
+  const wait = failed ? autoRetryWaits[failures - 1] ?? Infinity : Infinity
+  skipped.set(key, { source, until: Date.now() + wait, failures })
+  if (wait !== Infinity) setTimeout(() => { retryTurn++; emit() }, wait + 50)
+}
+// Goes up when a failed one may be asked again: the history asks anew for what is on screen.
+let retryTurn = 0
+export function useAutoTranslateTurn(): number { return useSyncExternalStore(subscribe, () => retryTurn, () => retryTurn) }
+// Another number whenever the messages on screen are others or say something else: 7시 for 8시 has the same length (#718).
+export function useTextsTurn(messages: ChatMessage[]): number {
+  const last = useRef<{ texts: string[]; turn: number }>({ texts: [], turn: 0 }), texts = messages.flatMap(message => [message.id, translationText(message)])
+  if (texts.length !== last.current.texts.length || texts.some((text, at) => text !== last.current.texts[at])) last.current = { texts, turn: last.current.turn + 1 }
+  return last.current.turn
+}
 const listeners = new Set<() => void>()
 const queue: (() => Promise<void>)[] = []
 let running = 0, notInstalledShown = false
@@ -46,12 +78,12 @@ function report(result: TranslationResult, manual: boolean): void {
   }
   if (manual) controller.toast(translationMessage(result), result.status === 'same-language' ? 'default' : 'error')
 }
-// One message's answer: shown, or let go (an automatic one is not asked again until the text changes).
+// One message's answer: shown, or let go (an automatic one is not asked again until the text changes, a failed one after a while).
 function settle(key: string, source: string, result: TranslationResult): { manual: boolean } | null {
   const current = states.get(key)
   if (!current || current.source !== source || current.status !== 'loading') return null
   if (result.status === 'translated') states.set(key, { status: 'shown', manual: current.manual, source, text: result.text })
-  else { states.delete(key); if (!current.manual) skipped.add(key) }
+  else { states.delete(key); if (!current.manual) skip(key, source, result.status === 'failed') }
   return { manual: current.manual }
 }
 
@@ -140,15 +172,15 @@ function pump(): void {
 export function autoTranslate(accountUid: string, chatId: string, messages: ChatMessage[], server = false): void {
   if (server) { autoTranslateOnServer(accountUid, chatId, messages); return }
   for (const message of messages) {
-    const key = keyOf(accountUid, chatId, message.id)
-    if (dismissed.has(key) || skipped.has(key) || queued.has(key) || states.get(key)?.source === translationText(message)) continue
-    queued.add(key)
+    const key = keyOf(accountUid, chatId, message.id), source = translationText(message)
+    if (dismissed.has(key) || leftAlone(key, source) || asking(key, source) || states.get(key)?.source === source) continue
+    queued.set(key, source)
     queue.push(async () => {
       try {
-        const differs = await window.morse.translationGate(accountUid, chatId, message.id).catch(() => false)
-        if (!differs) { skipped.add(key); return }
+        const differs = await window.morse.translationGate(accountUid, chatId, message.id).catch(() => null)
+        if (!differs) { skip(key, source, differs === null); return }
         await run(accountUid, chatId, message, false)
-      } finally { queued.delete(key) }
+      } finally { asked([key]) }
     })
   }
   pump()
@@ -157,12 +189,12 @@ function autoTranslateOnServer(accountUid: string, chatId: string, messages: Cha
   const room = `${accountUid}\n${chatId}`
   if (limitedRooms.has(room)) return
   const fresh = messages.filter(message => {
-    const key = keyOf(accountUid, chatId, message.id)
-    return !dismissed.has(key) && !skipped.has(key) && !queued.has(key) && states.get(key)?.source !== translationText(message)
+    const key = keyOf(accountUid, chatId, message.id), source = translationText(message)
+    return !dismissed.has(key) && !leftAlone(key, source) && !asking(key, source) && states.get(key)?.source !== source
   })
   for (let start = 0; start < fresh.length; start += serverTranslationBatch) {
     const batch = fresh.slice(start, start + serverTranslationBatch).map(message => ({ id: message.id, key: keyOf(accountUid, chatId, message.id), source: translationText(message) }))
-    for (const item of batch) { queued.add(item.key); states.set(item.key, { status: 'loading', manual: false, source: item.source }) }
+    for (const item of batch) { queued.set(item.key, item.source); states.set(item.key, { status: 'loading', manual: false, source: item.source }) }
     emit()
     queue.push(async () => {
       try {
@@ -179,7 +211,7 @@ function autoTranslateOnServer(accountUid: string, chatId: string, messages: Cha
         emit()
         // The server's rate: automatic translation stops in this room, said once (a press of «번역» still asks).
         if (limited && !limitedRooms.has(room)) { limitedRooms.add(room); report({ status: 'rate-limited' }, true) }
-      } finally { for (const item of batch) queued.delete(item.key) }
+      } finally { asked(batch.map(item => item.key)) }
     })
   }
   pump()

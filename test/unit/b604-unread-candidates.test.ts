@@ -71,7 +71,7 @@ test('the rule is readEligible alone, in the room and in main\'s read around the
   assert.match(source, /return Boolean\(message\.senderId\) && message\.senderId !== self && message\.readEligible && !postCovered\(message, postMark\) &&\n\s+!readCovers\(cursor, readCursor\(message\.position\)\)\n/)
   assert.match(readFileSync('src/main/accounts/history-reader.ts', 'utf8'), /unreadCandidate\(message, cursor, self, this\.dialog\.summary\.postReadMark\)/, 'unreadTarget picks with the same rule')
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.equal(widget.match(/accountUid, owner\?\.postReadMark\)/g)?.length, 3, 'every entry decision passes the post read mark (B610-D kept recheck; the #5-D late window takes main focus, B610 addendum 3)')
+  assert.equal(widget.match(/accountUid, owner\?\.postReadMark(?:, owner)?\)/g)?.length, 3, 'every entry decision passes the post read mark (B610-D kept recheck; the #5-D late window takes main focus, B610 addendum 3)')
 })
 
 // B604 덧 (reports/server/2026-11-12-b602-b604-apps-crosscheck.md §4, review 11-12 12:2x).

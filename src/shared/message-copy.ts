@@ -6,11 +6,11 @@ import type { ChatMessage } from './model'
 // «[short date time] name: words» on its own line; a single message copies as its words alone. A message without words
 // gives its kind's name and caption the way Telegram's clipboardText does («[ 사진 ]», the caption on the next line).
 // What «텍스트 복사» leaves out — an end-to-end encrypted or a system message — is left out here as well.
-type Copyable = Pick<ChatMessage, 'kind' | 'text' | 'caption' | 'encrypted' | 'system' | 'position'>
+type Copyable = Pick<ChatMessage, 'kind' | 'text' | 'caption' | 'encrypted' | 'system' | 'position' | 'circular'>
 export function messageCopyText(message: Copyable): string {
   if (message.encrypted || message.system) return ''
   if (message.kind === 'text') return message.text
-  const label = messageKindLabel(message.kind), caption = message.caption?.trim() ?? ''
+  const label = messageKindLabel(message.kind, message.circular), caption = message.caption?.trim() ?? ''
   return label ? (caption ? `[ ${label} ]\n${caption}` : `[ ${label} ]`) : caption
 }
 export function selectedMessagesText<T extends Copyable>(messages: T[], nameOf: (message: T) => string): string {

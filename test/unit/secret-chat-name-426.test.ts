@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
@@ -20,8 +20,7 @@ test('#426 the help\'s texts under that name keep their translation in en, ru an
   const support = readFileSync('src/renderer/src/settings/support-boxes.tsx', 'utf8')
   const texts = [...support.matchAll(/tr\('([^']*비밀 대화[^']*)'/g)].map(match => match[1]!)
   assert.ok(texts.length >= 4, `${texts.length} texts`)
-  // 0.241.61 carries en and ru only (ja came after it on the 1-07 line).
-  for (const code of ['en', 'ru', 'ja'].filter(code => existsSync(`src/shared/i18n/${code}.json`))) {
+  for (const code of ['en', 'ru', 'ja']) {
     const table = JSON.parse(readFileSync(`src/shared/i18n/${code}.json`, 'utf8')) as Record<string, string>
     for (const text of texts) assert.ok(table[text], `${code}: ${text.slice(0, 40)}`)
   }

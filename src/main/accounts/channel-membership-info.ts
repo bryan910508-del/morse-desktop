@@ -15,7 +15,7 @@ export class ChannelMembershipReader {
   private stop: (() => void) | null = null
   private generation = 0
   constructor(private readonly uid: string, private readonly auth: ReadCredentials,
-    private readonly source: (id: string) => { doc: FirestoreDocument; reader: FirestoreReader }, private readonly changed: () => void, private readonly preview = false) {}
+    private readonly source: (id: string) => { doc: FirestoreDocument; reader: FirestoreReader; answered?: true }, private readonly changed: () => void, private readonly preview = false) {}
   private validate(channelId: string): ReturnType<ChannelMembershipReader['source']> {
     this.auth.signal.throwIfAborted()
     const source = this.source(channelId)
@@ -36,20 +36,24 @@ export class ChannelMembershipReader {
     const channel = `${documents}/channels/${request.channelId}`
     const subscriber = `${channel}/subscribers/${this.uid}`, subscription = `${documents}/users/${this.uid}/subscriptions/${request.channelId}`, join = `${channel}/joinRequests/${this.uid}`
     const admin = `${channel}/admins/${this.uid}`
-    const names = [channel, subscriber, subscription, join, admin], generation = this.generation
+    // Review 11-30 21:0x C (A8 S-a): a closed channel previewed from previewMorseChannel's answer is not read; its join state
+    // comes from this account's own records alone, and it is not this account's (an owner's answer says joined).
+    const answered = source.answered === true
+    const names = answered ? [subscriber, subscription, join, admin] : [channel, subscriber, subscription, join, admin], generation = this.generation
     const current = () => generation === this.generation && this.value?.requestId === request.requestId
     // One bounded document target: no collection-wide subscriber or request scan.
     this.stop = source.reader.watch({ documents: { documents: names } }, this.auth.signal, {
       snapshot: rows => {
         if (!current() || !this.value) return
         try {
-          this.validate(request.channelId)
+          const now = this.validate(request.channelId)
           if (rows.size > names.length || [...rows].some(([name, doc]) => !names.includes(name) || doc.name !== name)) throw new Error('Unexpected membership scope')
-          const root = rows.get(channel)
+          if ((now.answered === true) !== answered) throw new Error('Channel read lifetime changed')
+          const root = answered ? now.doc : rows.get(channel)
           if (!root) throw new Error('Channel no longer exists')
           // The preview decides which channels it shows (ChannelPublicPreview.begin); here the document must be one.
-          if (this.preview) linkedChannelMetadata(root)
-          const owner = identifier(stringField(root.fields, 'ownerId', 160))
+          if (this.preview && !answered) linkedChannelMetadata(root)
+          const owner = answered ? null : identifier(stringField(root.fields, 'ownerId', 160))
           const boundField = (path: string, key: string, expected: string) => {
             const doc = rows.get(path)
             // Older records can lack the redundant identity. The document path still binds the subject.

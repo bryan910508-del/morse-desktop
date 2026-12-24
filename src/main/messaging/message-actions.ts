@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import type { ChatMessage } from '../../shared/model'
 import type { MessageActionRequest, MessageActionsSnapshot } from '../../shared/message-actions'
+import { messageContent } from '../../shared/message-content'
 import { DeliveryCommandFailure } from '../storage/delivery-client'
 import type { MessageActionCommand, MessageActionStore, StoredMessageAction } from '../storage/message-action-protocol'
 import { boolField, decodeMessage, historyReadable, documentVersion, documents, mapField, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
@@ -11,6 +13,13 @@ import type { AccountAuthorization } from './outbox'
 import { recordRetry } from '../platform/connection-diagnostics'
 import { tr } from '../../shared/i18n'
 import { forwardedCopy } from '../../shared/forward'
+
+// #456: the digest the queue keeps of what the person saw. An edit, a delete or a reaction goes on over a newer document whose
+// message is still that; an action an earlier build left has none and needs its own version, as before.
+const contentDigest = (content: string): string => createHash('sha256').update(content).digest('hex')
+const unchanged = (action: Pick<StoredMessageAction, 'version' | 'seen'>, doc: FirestoreDocument, message: ChatMessage | null): boolean =>
+  documentVersion(doc) === action.version || Boolean(message && action.seen !== undefined && contentDigest(messageContent(message)) === action.seen)
+const changedReason = (): string => tr('메시지가 변경되었습니다. 최신 메시지에서 다시 선택해 주세요.')
 
 interface Context { ready: boolean; reader: FirestoreReader | null; dialogs: Map<string, ReadDialog> }
 export function canApplyAction(request: Pick<MessageActionRequest, 'kind'>, message: ChatMessage, dialog: ReadDialog): boolean {
@@ -33,7 +42,8 @@ export function canApplyAction(request: Pick<MessageActionRequest, 'kind'>, mess
 // vote). So one the connection could not settle goes again after a growing wait of up to a minute, for as long as it
 // is unsettled, instead of stopping on the account (user decision 2026-09-29; Telegram resends under the same
 // random_id, iOS MorsePendingReactionSync doubles from a second). Only the server's own refusal ends it.
-// An edit or a delete is a conditional write on one version and is never sent again on its own.
+// An edit or a delete is a conditional write on the version just read, and is never sent again on its own — but for one
+// more reading when the document moved between that reading and the write (#456).
 // The wait starts again from a second after each reconnection — pause() clears it — as MTProto resends what it holds
 // as soon as the connection is back.
 export function reactionRetryDelay(attempt: number): number { return Math.min(60000, 1000 * 2 ** (attempt - 1)) }
@@ -47,9 +57,14 @@ export class MessageActions {
   private writes = new Set<Promise<unknown>>()
   private rerun = false
   private checked = new Set<string>()
+  // Read once more already, for a write the document moved under (#456).
+  private reread = new Set<string>()
   private retries = new Map<string, { attempt: number; at: number }>()
   private waking: ReturnType<typeof setTimeout> | null = null
   private views = new Set<string>()
+  // Whether the store still answers (outbox.ts storageUsable), and how many times in a row the queue stopped on it.
+  usable: () => boolean = () => false
+  private storeFailures = 0
   private busy: string | null = null
   private revision = 0
 
@@ -63,7 +78,8 @@ export class MessageActions {
     const task = this.storage<T>(command); this.writes.add(task)
     try { return await task }
     catch (error) {
-      if (!(error instanceof DeliveryCommandFailure) || error.code === 'storage') { this.failed = true; this.pause() }
+      // #587 (as OutboxPump.store): one failed command leaves the queue running (kick looks again); only a store that has given up stops it.
+      if ((!(error instanceof DeliveryCommandFailure) || error.code === 'storage') && !this.usable()) { this.failed = true; this.pause() }
       throw error
     } finally { this.writes.delete(task) }
   }
@@ -73,7 +89,8 @@ export class MessageActions {
     return { revision, ready: visible && this.active(this.generation.signal),
       message: this.failed ? tr('메시지 작업을 저장하지 못했습니다. 앱을 다시 열어 주세요.') : '',
       items: visible ? rows.filter(row => row.chatId === chatId).map(row => ({ id: row.id, messageId: row.messageId,
-        kind: row.kind, preview: row.preview, state: row.state, reason: row.reason, busy: row.id === this.busy })) : [] }
+        kind: row.kind, preview: row.preview, state: row.state, reason: row.reason, busy: row.id === this.busy,
+        ...(row.state === 'failed' && row.reason === changedReason() ? { changed: true as const } : {}) })) : [] }
   }
   async snapshot(chatId: string): Promise<MessageActionsSnapshot> {
     this.views.add(chatId)
@@ -92,7 +109,7 @@ export class MessageActions {
   async enqueue(chatId: string, request: MessageActionRequest, message: ChatMessage): Promise<void> {
     const dialog = this.context().dialogs.get(chatId)
     if (!this.active(this.generation.signal) || !dialog || !canApplyAction(request, message, dialog) || message.version !== request.version) throw new Error(tr('최신 메시지를 다시 선택해 주세요.'))
-    try { await this.store({ kind: 'action-enqueue', action: { ...request, chatId, preview: message.text.slice(0, 160), state: 'queued', reason: '' } }) }
+    try { await this.store({ kind: 'action-enqueue', action: { ...request, seen: contentDigest(request.seen ?? messageContent(message)), chatId, preview: message.text.slice(0, 160), state: 'queued', reason: '' } }) }
     catch (error) {
       if (error instanceof DeliveryCommandFailure && error.code !== 'storage') throw new Error(tr('이 메시지에 진행 중인 작업이 있거나 대기 목록이 가득 찼습니다. 먼저 결과를 확인해 주세요.'))
       throw error
@@ -119,7 +136,12 @@ export class MessageActions {
     if (this.task) { this.rerun = true; return }
     const task = this.drain(this.generation.signal)
     this.task = task
-    void task.catch(() => {}).finally(() => {
+    void task.then(() => { this.storeFailures = 0 }, () => {
+      if (this.closed || this.failed || this.task !== task) return
+      // What was marked as possibly sent is looked up again.
+      this.checked.clear(); this.unschedule()
+      this.waking = setTimeout(() => { this.waking = null; this.kick() }, reactionRetryDelay(++this.storeFailures))
+    }).finally(() => {
       if (this.task !== task) return
       this.task = null; this.busy = null; void this.publish()
       if (this.rerun) { this.rerun = false; this.kick() }
@@ -170,10 +192,12 @@ export class MessageActions {
       }
       return 'unknown'
     }
-    if (documentVersion(doc) !== action.version) {
-      if (action.kind === 'edit' && stringField(doc.fields, 'text', 100000) === action.text && boolField(doc.fields, 'isEdited')) {
-        await this.store({ kind: 'action-finish', id: action.id })
-      } else await this.store({ kind: 'action-state', id: action.id, state: 'failed', reason: tr('메시지가 변경되었습니다. 최신 메시지에서 다시 선택해 주세요.') })
+    const dialog = this.context().dialogs.get(action.chatId), message = dialog ? decodeMessage(doc, dialog) : null
+    if (action.kind === 'edit' && documentVersion(doc) !== action.version && stringField(doc.fields, 'text', 100000) === action.text && boolField(doc.fields, 'isEdited')) {
+      await this.store({ kind: 'action-finish', id: action.id }); return 'done'
+    }
+    if (!unchanged(action, doc, message)) {
+      await this.store({ kind: 'action-state', id: action.id, state: 'failed', reason: changedReason() })
       return 'done'
     }
     return 'same'
@@ -213,8 +237,8 @@ export class MessageActions {
         // (morse-release-authority.js keeps it in pollVotes/{uid}). Requiring the version here killed a
         // vote with «메시지가 변경되었습니다» whenever someone else answered first, which in a busy poll
         // is most of the time.
-        const moved = documentVersion(doc) !== action.version
-        if (!dialog || (moved && action.kind !== 'poll-vote') || !canApplyAction(action, message, dialog)) throw new MessageMutationFailure(tr('메시지가 변경되었습니다. 최신 메시지에서 다시 선택해 주세요.'), true)
+        // The others need only that it still is what the person saw (#456); the write is made on the version read here.
+        if (!dialog || (action.kind !== 'poll-vote' && !unchanged(action, doc, message)) || !canApplyAction(action, message, dialog)) throw new MessageMutationFailure(changedReason(), true)
         if (action.kind === 'delete' && await this.exact(action, signal, 'revokedForAll')) throw new MessageMutationFailure(tr('이미 삭제 기록이 있는 메시지입니다. 대화를 새로 불러와 주세요.'), true)
         if (!this.active(signal)) return
         // An edit or a delete is marked as possibly sent before it goes, so one an ended app left mid-send is checked
@@ -229,7 +253,7 @@ export class MessageActions {
         else if (action.kind === 'poll-vote') await setMessagePollVote(this.auth, this.uid, action.chatId, action.messageId, action.options!, action.id, signal)
         else await setMessageReaction(this.auth, this.uid, action, signal)
         if (!this.active(signal)) return
-        this.retries.delete(action.id)
+        this.retries.delete(action.id); this.reread.delete(action.id)
         await this.store({ kind: 'action-finish', id: action.id })
       } catch (error) {
         // A reaction or a vote interrupted by the connection going is still 'queued' and goes when it is back.
@@ -239,8 +263,13 @@ export class MessageActions {
           await this.retried(action, attempted && !(error instanceof NotEmitted), signal, attempted ? 'send' : 'read', error); continue
         }
         recordRetry(action.kind, attempted ? 'send' : 'read', error)
+        // #456: the document moved between the reading and the write. Nothing was written; it is read once more, and goes if it still is what was seen.
+        if (error instanceof MessageMutationFailure && error.stale && !this.reread.has(action.id)) {
+          this.reread.add(action.id); await this.store({ kind: 'action-state', id: action.id, state: 'queued', reason: '' }); continue
+        }
+        this.reread.delete(action.id)
         if (!attempted || error instanceof NotEmitted || (error instanceof MessageMutationFailure && error.definitive)) {
-          await this.store({ kind: 'action-state', id: action.id, state: 'failed', reason: error instanceof MessageMutationFailure ? error.message : tr('요청을 보내지 못했습니다. 연결과 최신 메시지를 확인해 주세요.') })
+          await this.store({ kind: 'action-state', id: action.id, state: 'failed', reason: error instanceof MessageMutationFailure ? error.stale ? changedReason() : error.message : tr('요청을 보내지 못했습니다. 연결과 최신 메시지를 확인해 주세요.') })
         } else {
           await this.store({ kind: 'action-state', id: action.id, state: 'uncertain', reason: tr('결과를 확인하지 못했습니다. 기록을 확인해 주세요.') })
           try { await this.resolve(action, signal) } catch { /* canonical reads may also be unavailable */ }

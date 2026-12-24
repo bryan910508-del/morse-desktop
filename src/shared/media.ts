@@ -23,6 +23,12 @@ export interface MediaRequest {
   fit?: number
   grid?: boolean
 }
+// The version of a message this device drew before the server took it.
+export const localMediaVersion = '0:0'
+// #613: the first frame kept of a video, drawn in its bubble (video-frames.ts): its long side in pixels, as a photo's own copy for a
+// bubble has (photo-sizes.ts), and how large its JPEG may be.
+export const videoFrameEdge = 800
+export const maxVideoFrameBytes = 256 * 1024
 export interface MediaReady {
   requestId: string
   url: string | null
@@ -38,3 +44,5 @@ export function mediaRequest(value: unknown): MediaRequest {
   return { requestId: identifier(input.requestId), messageId: identifier(input.messageId), version: input.version, index: input.index,
     ...(fit ? { fit } : {}), ...(input.grid === true ? { grid: true } : {}) }
 }
+// #515: what photoPreview answers when the line dropped — neither a picture nor a refusal; the tile asks again.
+export const previewInterrupted = 'interrupted'

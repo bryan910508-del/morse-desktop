@@ -17,11 +17,12 @@ const entry = widget.slice(widget.indexOf('  const jumpEntryMessage = (messageId
 const open = widget.slice(widget.indexOf('  const goToEntryMessage = (): void => {'), widget.indexOf('  // The chat was open already when the notice was pressed'))
 
 test('R15 main: a message the server does not have is an answer, not an error — not found, or gone around it', () => {
-  assert.match(body, /async jumpMessage\(chatId: string, messageId: string\): Promise<HistorySnapshot \| 'missing'>/)
+  // Review 23:4x: 'failed' too, for a failure that is not the network (chat-entry-failure.test.ts).
+  assert.match(body, /async jumpMessage\(chatId: string, messageId: string\): Promise<HistorySnapshot \| 'missing' \| 'failed'>/)
   assert.match(body, /if \(!target\) return 'missing'/, 'no such message')
   assert.match(body, /if \(error instanceof JumpFailure && error\.code === 'missing'\) return 'missing'/, 'the jump found it gone (B597)')
   assert.equal(body.match(/entryNetworkFailure\(error\)\) throw this\.entryWait\.arm\(history, messageId\)/g)?.length, 2, 'the network still waits (B598 gap 2)')
-  assert.match(readFileSync('src/shared/model.ts', 'utf8'), /jumpMessage\(accountUid: string, chatId: string, messageId: string\): Promise<HistorySnapshot \| 'missing'>/)
+  assert.match(readFileSync('src/shared/model.ts', 'utf8'), /jumpMessage\(accountUid: string, chatId: string, messageId: string\): Promise<HistorySnapshot \| 'missing' \| 'failed'>/)
 })
 
 test('R15 window: a room opened by a missing message says so and enters as an ordinary unread entry', () => {

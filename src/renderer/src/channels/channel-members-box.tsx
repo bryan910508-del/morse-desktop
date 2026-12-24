@@ -1,3 +1,4 @@
+import { OwnWords } from '../../../shared/own-words'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Shield, ShieldOff, SlidersHorizontal, UserRound, X } from 'lucide-react'
 import type { ChannelSummary } from '../../../shared/channels'
@@ -152,7 +153,7 @@ function ChannelMembersBox({ accountUid, channel, kind, close }: { accountUid: s
     controller.showLayer(closeBox => <PermissionsBox title={tr('관리자 지정')} label={name} initial={emptyChannelAdminPermissions()} submitLabel={tr('지정')} close={closeBox} submit={async permissions => {
       const request = { id: crypto.randomUUID(), requestId: crypto.randomUUID(), subscribersRequestId: requestId, adminsRequestId: adminsList, channelId: channel.id, version, title: channel.name, userId: uid, subscriberVersion, label: name, permissions }
       const result = await runEdit(request, value => window.morse.openChannelAdminAppointment(accountUid, value), value => window.morse.appointChannelAdmin(accountUid, value), id => window.morse.closeChannelAdminAppointment(accountUid, id))
-      if (result.outcome === 'rejected') throw new Error(result.message)
+      if (result.outcome === 'rejected') throw new OwnWords(result.message)
       report(result, tr('{0}님을 관리자로 지정했습니다.', [name]))
       void openAdmins().catch(() => {})
     }} />)
@@ -173,7 +174,7 @@ function ChannelMembersBox({ accountUid, channel, kind, close }: { accountUid: s
         const changes = Object.fromEntries(permissionKeys.filter(key => values[key] !== current[key] || row.permissions[key].value === null).map(key => [key, values[key]]))
         const request = { ...base, id: crypto.randomUUID(), requestId: crypto.randomUUID(), changes }
         const result = await runEdit(request, value => window.morse.openChannelAdminPermissions(accountUid, value), value => window.morse.saveChannelAdminPermissions(accountUid, value), id => window.morse.closeChannelAdminPermissions(accountUid, id))
-        if (result.outcome === 'rejected') throw new Error(result.message)
+        if (result.outcome === 'rejected') throw new OwnWords(result.message)
         report(result, tr('관리자 권한을 바꿨습니다.'))
         void openAdmins().catch(() => {})
       }} />) },

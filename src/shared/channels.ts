@@ -30,6 +30,8 @@ export interface ChannelSummary {
   updated: MessagePosition | null
 }
 export interface ChannelsSnapshot {
+  // The list as it was when its surface was left (#638), not read again yet.
+  kept?: true
   status: 'idle' | 'loading' | 'ready' | 'error'
   message: string
   items: ChannelSummary[]

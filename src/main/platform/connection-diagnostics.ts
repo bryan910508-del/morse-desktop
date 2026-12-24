@@ -28,6 +28,9 @@ export function recordRetry(queue: string, stage: string, failure: unknown, wait
   const wait = waitMs === undefined ? '' : ` wait=${Math.round(waitMs / 100) / 10}s`
   write('retry', `${queue} ${stage} ${delivery} ${code}${wait}`.replace(/[^\w:/=. -]/g, '').slice(0, 120))
 }
+// #476: a handler's error whose words are not this app's own, so the window did not get them: which request, and the
+// words as they were, masked (window-errors.ts maskedReason).
+export function recordRefusal(line: string): void { write('request-refused', line) }
 // A5 contract §4: why an account is being signed out — which of the server's answers (§3-1) it was, as this build's own
 // names for them (a step, a failure code, a socket reason). Nothing that names the account or the session goes in, so
 // the detail is kept whole, as recordRetry keeps its codes.

@@ -7,7 +7,7 @@ import { test } from 'node:test'
 // media-cache-table.ts's clear() names as one of its reasons; previews now keep more there, so it is cleared too.
 test('the owner change clears the media disk cache beside the avatars', () => {
   const worker = readFileSync('src/main/storage/delivery-worker.ts', 'utf8')
-  const start = worker.indexOf("if (owner?.scope !== scope) {"), block = worker.slice(start, worker.indexOf('\n  }\n', start))
+  const start = worker.indexOf("if (!keepsStore(db, scope, earlier)) {"), block = worker.slice(start, worker.indexOf('\n  }\n', start))
   assert.ok(start > 0)
   assert.match(block, /userpics\.clear\(\)/)
   assert.match(block, /mediaFiles\.clear\(\)/, 'another account\'s pictures do not stay')

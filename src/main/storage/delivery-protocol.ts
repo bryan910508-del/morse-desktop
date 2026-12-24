@@ -43,6 +43,9 @@ import type { HiddenChatCommand } from './hidden-chat-table'
 import type { HiddenMessageCommand } from './hidden-message-table'
 import type { ChatFlagCommand } from './chat-flag-table'
 import type { ContactFlagCommand } from './contact-flag-table'
+import type { HiddenPostCommand } from './hidden-post-table'
+import type { FieldDraftCommand } from './field-draft-table'
+import type { LeftNameCommand } from './left-name-table'
 import type { StickerCommand } from './sticker-table'
 import type { StickerReferenceCommand } from './sticker-reference-table'
 import type { UserpicCommand } from './userpic-cache-table'
@@ -51,7 +54,7 @@ import type { PeerPhotoCommand } from './peer-photo-table'
 import type { EventReminderCommand } from './event-reminder-table'
 import type { ReplyBinding } from '../../shared/reply-draft'
 import type { ContactDetailsCommand } from './contact-details-table'
-import type { ForwardCommand } from './forward-table'
+import type { ForwardCommand, ShareTextCommand } from './forward-table'
 import type { ForwardTextBatchCommand } from './forward-text-batch-table'
 import type { ForwardBatchCommand } from './forward-batch-protocol'
 import type { ChatBackgroundCommand } from './chat-background-table'
@@ -61,6 +64,8 @@ import type { GroupPhotoUploadCommand } from './group-photo-upload-table'
 
 export interface StoredIntent extends Omit<LocalOutgoing, 'busy' | 'retryable'> {
   forwardOperationId?: string
+  // Contract attach-schedule: goes into the server's queue once uploaded, not into the chat.
+  queued?: import('./upload-protocol').QueuedSend
   sequence: number
   wire: SendWire
   upload?: UploadDescriptor
@@ -89,6 +94,9 @@ export type DeliveryCommand =
   | HiddenMessageCommand
   | ChatFlagCommand
   | ContactFlagCommand
+  | HiddenPostCommand
+  | FieldDraftCommand
+  | LeftNameCommand
   | StickerCommand
   | StickerReferenceCommand
   | UserpicCommand
@@ -97,6 +105,7 @@ export type DeliveryCommand =
   | EventReminderCommand
   | ContactDetailsCommand
   | ForwardCommand
+  | ShareTextCommand
   | ForwardTextBatchCommand
   | ForwardBatchCommand
   | UploadCommand
@@ -114,9 +123,17 @@ export type DeliveryCommand =
   | { kind: 'unsynced-drafts' }
   | { kind: 'text-known'; wire: TextSendWire }
   | { kind: 'enqueue'; wire: TextSendWire; expectedDraft: string; reply: ReplyBinding | null }
+  | import('./notice-reply-table').NoticeReplyCommand
   | { kind: 'claim'; id: string }
   | { kind: 'release-unemitted'; id: string }
+  | { kind: 'sent-times' }
   | { kind: 'state'; id: string; state: 'queued' | 'failed' | 'uncertain' | 'uploading' | 'upload-failed'; reason: string }
   | { kind: 'finish'; id: string; discarded: boolean }
+  // #551: a cancelled send that went out — off the list, kept until the server has its revoke.
+  | { kind: 'revoke'; id: string }
+  // Review ③: a cancel decided in the worker (intent-cancel.ts).
+  | { kind: 'cancel'; id: string; unemitted?: true }
+  | { kind: 'revoke-list' }
+  | { kind: 'revoke-done'; id: string }
   | { kind: 'prune'; allowed: string[] }
   | { kind: 'close'; purge: boolean }

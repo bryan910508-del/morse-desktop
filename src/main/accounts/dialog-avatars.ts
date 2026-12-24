@@ -6,9 +6,10 @@ import type { ReadCredentials } from '../network/firestore-rpc'
 import { documentVersion, type FirestoreDocument } from '../network/firestore-values'
 import { GroupPhoto, groupPhotoFields } from './group-photo'
 import { avatarDisplayLimits } from './profile-photo'
-import { DirectAvatar, type DirectAvatarSource } from './direct-avatar'
+import { DirectAvatar, directPictureRaw, type DirectAvatarSource } from './direct-avatar'
 import { recordAvatarStep } from '../platform/avatar-diagnostics'
-import { userpicURL } from './userpic-cache'
+import { userpicCacheFor, userpicURL } from './userpic-cache'
+import { peerProfilesFor } from './peer-profiles'
 import { holdsImage } from './userpic-images'
 
 interface Entry { raw: string; photo: GroupPhoto; started: boolean }
@@ -33,6 +34,12 @@ export class DialogAvatars {
       try { this.directSource(chatId); return this.direct.get(chatId)?.snapshot ?? { status: 'idle', url: null, message: '' } }
       catch { return null }
     }
+  }
+  // P2 gaps #6: the picture a chat's notification carries — the group's own, or the person's as their row draws it
+  // (tdesktop: the history peer's userpic, notifications_manager.cpp:1614). '' when there is none to give.
+  noticeRaw(chatId: string): string {
+    try { return groupPhotoFields(this.source(chatId)).raw ?? '' } catch { /* not a group this account is in */ }
+    try { return directPictureRaw(this.directSource(chatId), peerProfilesFor(this.auth), userpicCacheFor(this.auth)) } catch { return '' }
   }
   peerName(chatId: string): string { return this.direct.get(chatId)?.profileName ?? '' }
   peerOfficial(chatId: string): OfficialKind | null { return this.direct.get(chatId)?.profileOfficial ?? null }

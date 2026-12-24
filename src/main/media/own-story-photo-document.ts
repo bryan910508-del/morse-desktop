@@ -1,18 +1,13 @@
 import type { FirestoreDocument } from '../network/firestore-values'
 import type { OwnStoryPhotoRequest } from '../../shared/own-story-photo'
-import { storageBucket } from './media-document'
+import { locate, placeOf } from './storage-place'
 export function ownStoryMediaPath(raw: unknown, uid: string): string {
   if (typeof raw !== 'string' || !raw || raw.length > 10000) throw new Error('Unsupported story media source')
-  let path: string
-  if (raw.startsWith(`gs://${storageBucket}/`)) path = raw.slice(storageBucket.length + 6)
-  else {
-    const url = new URL(raw), prefix = `/v0/b/${storageBucket}/o/`
-    if (url.protocol !== 'https:' || url.hostname !== 'firebasestorage.googleapis.com' || url.port || url.username || url.password || url.hash || !url.pathname.startsWith(prefix)) throw new Error('Unsupported story media URL')
-    path = decodeURIComponent(url.pathname.slice(prefix.length))
-  }
-  const parts = path.split('/')
+  const place = locate(raw)
+  if (!place) throw new Error('Unsupported story media URL')
+  const path = place.path, parts = path.split('/')
   if (path.length > 1024 || parts.length !== 4 || parts[0] !== 'stories' || parts[1] !== 'user' || parts[2] !== uid || parts.some(part => !part || part === '.' || part === '..' || /[\x00-\x1f\x7f\\?#]/.test(part))) throw new Error('Story media owner path mismatch')
-  return path
+  return placeOf(place)
 }
 export function ownStoryPhotoPath(doc: FirestoreDocument, uid: string, presentation: OwnStoryPhotoRequest['presentation']): string {
   const poster = presentation === 'video-poster'

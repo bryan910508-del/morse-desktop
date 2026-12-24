@@ -11,6 +11,7 @@ import type { StoryVideoUploadSource } from '../media/story-video-upload-record'
 import type { StoryVideoPublicationCommand } from '../storage/story-video-publication-table'
 import { storyVideoUploadRequest, type StoryVideoUploadRequest, type PendingStoryVideoPublication } from '../../shared/story-video-publication'
 import { tr } from '../../shared/i18n'
+import { foreignError } from '../platform/foreign-error'
 export class StoryVideoUpload {
   private job: Promise<PendingStoryVideoPublication> | null = null
   private observationJob: Promise<StoryVideoObservation> | null = null
@@ -46,7 +47,10 @@ export class StoryVideoUpload {
       }
       if (current.state !== 'uploaded' || !current.uploads || Object.values(current.uploads).some(state=>state!=='acknowledged')) throw new Error(tr('준비한 모든 파일의 완료 응답을 확인해 주세요.'))
       return current
-    })().finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null })
+    })().catch(error => {
+      // Review 11-21 22:2x S2: «업로드 중단», offline or a timeout — the upload's words.
+      throw abort.signal.aborted ? new Error(tr('영상 업로드를 중단했습니다.')) : foreignError(error) ? new Error(tr('스토리를 올리지 못했습니다. 연결을 확인해 주세요.')) : error
+    }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null })
     this.job = task; return task
   }
   commit(raw: StoryVideoPublishRequest, active: () => void): Promise<PendingStoryVideoPublication> {

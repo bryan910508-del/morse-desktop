@@ -74,5 +74,8 @@ export class ContactDiscovery {
     } finally { this.links.delete(abort) }
   }
   closeSearch(id: string): void { if (this.owner?.id === id && !this.job) { this.pause(); this.value.requestId = null; this.publish() } }
+  // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
+  // A search whose «추가» is under way stays, as with the window's close (the write goes on).
+  leaveWindow(): void { if (this.owner) this.closeSearch(this.owner.id) }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.job }
 }

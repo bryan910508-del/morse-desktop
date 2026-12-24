@@ -1,3 +1,4 @@
+import { ownText } from '../../shared/own-words'
 import { continuableAccessStates, type ChannelAccessAction, type ChannelAccessRequest, type ChannelAccessEditSnapshot, type ChannelAccessState, type PendingChannelAccess } from '../../shared/channel-access-edit'
 import type { ChannelAccessCommand } from '../storage/channel-access-table'
 import { ChannelAccessFailure } from '../network/channel-access-write'
@@ -45,7 +46,7 @@ export class ChannelAccessEditor {
     const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
     const signal = AbortSignal.any([abort.signal, this.auth.signal, AbortSignal.timeout(210000)])
     const task = Promise.resolve().then(() => { signal.throwIfAborted(); return work(signal) }).catch(error => {
-      this.value.status = 'error'; this.value.message = error instanceof Error ? error.message : tr('설정 기록을 확인하지 못했습니다. 다시 불러와 주세요.'); throw error
+      this.value.status = 'error'; this.value.message = ownText(error) ?? tr('설정 기록을 확인하지 못했습니다. 다시 불러와 주세요.'); throw error
     }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.remoteChannel = null; this.value.busy = false; this.publish() })
     this.job = task; this.publish(); return task
   }

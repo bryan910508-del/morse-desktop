@@ -24,7 +24,8 @@ test('one view draws every MP4 sticker: paused on its first frame, repeated only
   const view = read('history/sticker-video.tsx')
   assert.doesNotMatch(view, /autoPlay|\bloop\b(?!\s*=)/, 'no autoplay or loop attribute: a file of length 0 would restart without end')
   assert.match(view, /preload="auto"/)
-  assert.match(view, /onDurationChange=\{event => \{\n      const video = event\.currentTarget\n      if \(stickerMoves\(video\.duration\)\) \{ video\.loop = true; void video\.play\(\)\.catch\(\(\) => \{\}\) \}\n      else \{ video\.loop = false; video\.pause\(\) \}/)
+  // Review 11-22 09:5x: playing is the watcher's (sticker-playback.ts), only while it can be seen; a still one stays.
+  assert.match(view, /onDurationChange=\{event => \{\n      const video = event\.currentTarget, moves = stickerMoves\(video\.duration\)\n      video\.loop = moves\n      watch\.current\?\.setMoves\(moves\)/)
 })
 
 test('a bubble, the sticker panel and a pack\'s sheet all use it', () => {

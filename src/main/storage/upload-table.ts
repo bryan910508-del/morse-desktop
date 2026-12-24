@@ -6,12 +6,13 @@ import { forwardMediaFormat } from '../media/forward-media-format'
 import type Database from 'better-sqlite3-multiple-ciphers'
 import { createHash } from 'node:crypto'
 import type { MediaSendWire } from '../../shared/model'
-import type { UploadCommand, UploadDescriptor, UploadPart, UploadRequest } from './upload-protocol'
+import type { QueuedSend, UploadCommand, UploadDescriptor, UploadPart, UploadRequest } from './upload-protocol'
 import { identifier } from '../../shared/validation'
 import { replyBinding } from '../../shared/reply-draft'
 import { requireReply } from './reply-draft-table'
 import { maxAlbumPhotos } from '../../shared/uploads'
 import { maxQueuedMessages } from '../../shared/delivery'
+import { writtenQueued } from './queued-counts'
 import { storageBucket } from '../media/media-document'
 import { textDigest, forwardSourceValid } from '../messaging/text-identity'
 import { storageNow } from './storage-clock'
@@ -26,10 +27,16 @@ export function listUploadParts(db: Database.Database, id: string): UploadPart[]
     return { index, upload, url: row.url }
   })
 }
-function validateReference(raw: string, upload: UploadDescriptor): void {
+// The sent object's own address: its gs:// name (review 11-30 21:0x E, #10) or, as before, its download-token link.
+export function validateUploadReference(raw: string, upload: UploadDescriptor): void {
+  if (raw.startsWith('gs://')) { if (raw !== `gs://${storageBucket}/${upload.path}`) throw new Error('Invalid uploaded reference'); return }
   const url = new URL(raw)
   if (url.protocol !== 'https:' || url.host !== 'firebasestorage.googleapis.com' || url.username || url.password || url.hash ||
       url.pathname !== `/v0/b/${storageBucket}/o/${encodeURIComponent(upload.path)}` || url.searchParams.get('alt') !== 'media' || !url.searchParams.get('token')) throw new Error('Invalid uploaded reference')
+}
+const queuedReceipt = (raw: QueuedSend): QueuedSend => {
+  if ((raw.kind !== 'scheduled' && raw.kind !== 'online') || (raw.scheduledAt !== null && !Number.isSafeInteger(raw.scheduledAt)) || typeof raw.recipientId !== 'string') throw new Error('Invalid attachment request')
+  return { kind: raw.kind, scheduledAt: raw.scheduledAt, recipientId: raw.recipientId }
 }
 function requestDigest(uid: string, request: UploadRequest): string {
   identifier(request.id); identifier(request.chatId)
@@ -43,7 +50,16 @@ function requestDigest(uid: string, request: UploadRequest): string {
   // This receipt survives removal of the original bytes and finalized wire. It
   // recognizes a lost enqueue response without constructing/uploading a new send.
   return createHash('sha256').update(JSON.stringify({ id: request.id, chatId: request.chatId, senderId: uid,
-    caption: request.caption, itemIds: request.itemIds.map(identifier), reply: replyBinding(request.reply),...(voice?{voice}:{}),...(voiceDraftRevision?{voiceDraftRevision}:{}),...(request.sticker?{sticker:request.sticker}:{}) })).digest('hex')
+    caption: request.caption, itemIds: request.itemIds.map(identifier), reply: replyBinding(request.reply), ...(request.queued ? { queued: queuedReceipt(request.queued) } : {}),...(voice?{voice}:{}),...(voiceDraftRevision?{voiceDraftRevision}:{}),...(request.sticker?{sticker:request.sticker}:{}) })).digest('hex')
+}
+// Contract attach-schedule: one picture, video, voice or file (1 단계) and an album of 2–10 photos (2 단계, review 10:2x —
+// tdesktop sends an album with its options, the schedule date in its one SendMultiMedia); a sticker never.
+function queuedSend(raw: QueuedSend, wire: MediaSendWire, parts: number): QueuedSend {
+  const ok = (raw.kind === 'scheduled' && Number.isSafeInteger(raw.scheduledAt) && raw.recipientId === '') ||
+    (raw.kind === 'online' && raw.scheduledAt === null && typeof raw.recipientId === 'string' && raw.recipientId.length > 0)
+  if (!ok || parts < 1 || parts > maxAlbumPhotos || (parts > 1 && wire.type !== 'image') || !['image', 'video', 'file', 'voice'].includes(wire.type) || Object.keys(raw).length !== 3) throw new Error('Invalid queued attachment')
+  if (raw.recipientId) identifier(raw.recipientId)
+  return { kind: raw.kind, scheduledAt: raw.scheduledAt, recipientId: raw.recipientId }
 }
 export function executeUpload(db: Database.Database, uid: string, command: UploadCommand): unknown {
   if (command.kind === 'attachment-known') {
@@ -55,14 +71,18 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
   }
   if (command.kind === 'enqueue-attachment') return db.transaction(() => {
     const { wire, parts, request } = command, replacing = command.replacesReference === true
+    const queued = command.queued === undefined ? null : queuedSend(command.queued, wire, parts.length)
+    if (JSON.stringify(request.queued ?? null) !== JSON.stringify(command.queued ?? null)) throw new Error('Upload request mismatch')
+    if (queued && replacing) throw new Error('Invalid queued attachment')
     const receipt = requestDigest(uid, request)
     identifier(wire.id); identifier(wire.chatId)
     if (request.id !== wire.id || request.chatId !== wire.chatId || request.itemIds.length !== parts.length ||
         (replacing ? request.reply !== null || wire.type !== 'sticker' : (request.reply?.messageId ?? undefined) !== wire.replyToId) ||
         (wire.type !== 'file' && wire.type !== 'sticker' && (wire.type === 'image' ? wire.imageCaption ?? '' : wire.videoCaption ?? '') !== request.caption) ||
         (wire.type === 'sticker') !== (request.sticker !== undefined)) throw new Error('Upload request mismatch')
-    // A silent message keeps its flag when the same message goes again by bytes (B246); a new upload is never silent.
-    if (wire.senderId !== uid || wire.isEncrypted !== false || wire.protocolVersion !== 3 || (replacing ? typeof wire.isSilent !== 'boolean' : wire.isSilent !== false) ||
+    // A silent message keeps its flag when the same message goes again by bytes (B246); a new upload may be silent too
+    // («무음 전송», review 11:4x — the server takes isSilent for any kind, morse-message-authority.js:86).
+    if (wire.senderId !== uid || wire.isEncrypted !== false || wire.protocolVersion !== 3 || typeof wire.isSilent !== 'boolean' ||
         wire.mediaUrl !== '' || wire.mediaKeys !== undefined || !['image', 'video', 'file','voice','sticker'].includes(wire.type) ||
         !parts.length || parts.length > maxAlbumPhotos || (parts.length > 1 && wire.type !== 'image')) throw new Error('Invalid upload intent')
     if(wire.type==='voice'){
@@ -93,7 +113,7 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
     }
     // Keep the original single-attachment digest format; album order is part of
     // its identity, independent of mutable upload sessions and completed URLs.
-    const source = parts.length === 1 ? { wire, upload: parts[0]!.upload } : { wire, uploads: parts.map(part => part.upload) }
+    const source = parts.length === 1 ? { wire, upload: parts[0]!.upload, ...(queued ? { queued } : {}) } : { wire, uploads: parts.map(part => part.upload) }
     const digest = createHash('sha256').update(JSON.stringify(source)).digest('hex')
     const old = db.prepare('SELECT chat_id,source_digest,upload_request_digest FROM intents WHERE id=?').get(wire.id) as
       { chat_id: string; source_digest: string; upload_request_digest: string | null } | undefined
@@ -121,11 +141,11 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
     }
     if(wire.type==='voice')requireVoiceDraftForSend(db,wire.chatId,wire.id,voiceUploadProof(request.voice),parts[0]!.bytes.byteLength,request.voiceDraftRevision)
     requireReply(db, wire.chatId, request.reply, wire.replyToId)
-    const count = db.prepare('SELECT COUNT(*) AS count FROM intents WHERE wire IS NOT NULL').get() as { count: number }
     const originals = db.prepare('SELECT COALESCE(SUM(length(source)),0) AS size FROM upload_parts').get() as { size: number }
-    if (count.count >= maxQueuedMessages || originals.size + size > 250 * 1024 * 1024) throw Object.assign(new Error('Upload capacity exceeded'), { deliveryCode: 'capacity' })
+    if (writtenQueued(db) >= maxQueuedMessages || originals.size + size > 250 * 1024 * 1024) throw Object.assign(new Error('Upload capacity exceeded'), { deliveryCode: 'capacity' })
     db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,upload,source_digest,upload_request_digest) VALUES(?,?,?,?,?,'uploading',?,?,?)")
       .run(wire.id, wire.chatId, JSON.stringify(wire), '', storageNow(), JSON.stringify(parts[0]!.upload), digest, receipt)
+    if (queued) db.prepare('UPDATE intents SET queued=? WHERE id=?').run(JSON.stringify(queued), wire.id)
     const insert = db.prepare('INSERT INTO upload_parts(intent_id,part_index,descriptor,source) VALUES(?,?,?,?)')
     for (const [index, part] of parts.entries()) insert.run(wire.id, index, JSON.stringify(part.upload), Buffer.from(part.bytes.buffer, part.bytes.byteOffset, part.bytes.byteLength))
     // Consume only the reply bound to this enqueue; a separately typed text
@@ -142,7 +162,7 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
     if (parts.some(part => part.upload.chatId !== wire.chatId || part.upload.kind !== wire.type)) throw new Error('Upload owner mismatch')
     if (command.kind === 'upload-ready') {
       if (parts.some(part => !part.url) || (parts.length > 1 && wire.type !== 'image')) throw new Error('Upload incomplete')
-      const urls = parts.map(part => { validateReference(part.url!, part.upload); return part.url! })
+      const urls = parts.map(part => { validateUploadReference(part.url!, part.upload); return part.url! })
       wire.mediaUrl = urls[0]!
       if (wire.type !== 'file' && wire.type !== 'voice') wire.text = urls[0]!
       if (urls.length > 1) wire.mediaKeys = urls
@@ -166,7 +186,7 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
       db.prepare('UPDATE upload_parts SET descriptor=? WHERE intent_id=? AND part_index=?').run(JSON.stringify(upload), command.id, command.index)
       return null
     }
-    validateReference(command.url, upload)
+    validateUploadReference(command.url, upload)
     upload.session = null
     db.prepare('UPDATE upload_parts SET descriptor=?,url=? WHERE intent_id=? AND part_index=?').run(JSON.stringify(upload), command.url, command.id, command.index)
     return null

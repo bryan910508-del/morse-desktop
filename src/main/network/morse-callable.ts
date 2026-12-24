@@ -39,11 +39,24 @@ const partial = new Set(['INTERNAL', 'UNAVAILABLE', 'DEADLINE_EXCEEDED'])
 // expired. The request goes again later; only the other answers refuse it (B40).
 export const transientAnswers: ReadonlySet<string> = new Set(['RESOURCE_EXHAUSTED', 'ABORTED', 'UNAUTHENTICATED'])
 
+// Review 11-23 10:3x (O3): how long the callable's FLOOD_WAIT says to wait before the same request goes again —
+// resource-exhausted {reason FLOOD_WAIT, retryAfterSec}, which the server gives as 1–60 s (its window is a minute,
+// server plan ≈1-05 §7-1). None, or an odd one, is 0: the queue keeps its own backoff.
+export const callableFloodWaitLongestSec = 60
+export function callableWaitMs(error: unknown): number {
+  return error instanceof MorseCallableFailure && error.delivery === 'answered' && error.status === 'RESOURCE_EXHAUSTED' && error.reason === 'FLOOD_WAIT' &&
+    error.retryAfterSec >= 1 && error.retryAfterSec <= callableFloodWaitLongestSec ? error.retryAfterSec * 1000 : 0
+}
+
+// The server has no function of this name: the front of the functions answers 404 with a page of its own (measured 12-24 on two names, text/html). Nothing was
+// carried out, so what an older server is asked instead may be asked at once. The delivery stays 'unknown', as for every page: a queue goes on trying.
+export const noSuchFunction = (error: unknown): boolean => error instanceof MorseCallableFailure && error.transport === 'no-function'
+
 // What the function's answer says, from the status line and the body as they came.
-export function callableAnswer(ok: boolean, body: string): Record<string, unknown> {
+export function callableAnswer(ok: boolean, body: string, status = 0): Record<string, unknown> {
   let raw: Record<string, unknown>
   // Not JSON: a page from the load balancer in front of the function, not the function's answer.
-  try { raw = object(JSON.parse(body)) } catch { throw new MorseCallableFailure('unknown', 'UNKNOWN', '', 'non-json') }
+  try { raw = object(JSON.parse(body)) } catch { throw new MorseCallableFailure('unknown', 'UNKNOWN', '', status === 404 ? 'no-function' : 'non-json') }
   if (!ok || raw.error !== undefined) {
     const error = raw.error && typeof raw.error === 'object' && !Array.isArray(raw.error) ? raw.error as Record<string, unknown> : {}
     const details = error.details && typeof error.details === 'object' && !Array.isArray(error.details) ? error.details as Record<string, unknown> : {}
@@ -72,7 +85,7 @@ const resendDelays: readonly number[] = [1000, 2000, 4000]
 
 export function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((done, fail) => {
-    const stop = (): void => { clearTimeout(timer); fail(new Error('Resend cancelled')) }
+    const stop = (): void => { clearTimeout(timer); fail(Object.assign(new Error('Resend cancelled'), { name: 'AbortError' })) }
     const timer = setTimeout(() => { signal.removeEventListener('abort', stop); done() }, milliseconds)
     signal.addEventListener('abort', stop, { once: true }); if (signal.aborted) stop()
   })
@@ -127,6 +140,6 @@ export async function callFunctionAt(url: string, auth: ReadCredentials, data: R
     if (response.status === 401 && options.refreshUnauthenticated && proof === 0) { await response.body?.cancel().catch(() => {}); continue }
     let body: string
     try { body = await readText(response, options.limit ?? 256 * 1024, bounded) } catch { throw new MorseCallableFailure('unknown', 'UNKNOWN', '', 'body') }
-    return callableAnswer(response.ok, body)
+    return callableAnswer(response.ok, body, response.status)
   }
 }
