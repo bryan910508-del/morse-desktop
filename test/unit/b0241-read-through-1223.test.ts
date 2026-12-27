@@ -29,7 +29,7 @@ test('① a sticker says no place, neither in a set nor in the favourites, and i
     assert.ok(Buffer.from(clean(out)).equals(out))
   }
   const session = readFileSync('src/main/accounts/session.ts', 'utf8'), main = readFileSync('src/main/index.ts', 'utf8'), editor = readFileSync('src/renderer/src/history/sticker-editor.tsx', 'utf8')
-  assert.match(session, /this\.stickerLibrary\.faveBytes\(stickerToSend\(bytes\)\)\)\.id/); assert.match(session, /this\.stickerPacks\.addToPack\(setId, stickerToSend\(bytes\), still\)/)
+  assert.match(session, /this\.stickerLibrary\.faveBytes\(stickerToSend\(bytes\)\)\n/); assert.match(session, /this\.stickerPacks\.addToPack\(setId, stickerToSend\(bytes\), still\)/)
   assert.match(main, /return stickerToSend\(cropped \?\? bytes\)/); assert.doesNotMatch(editor, /: source\.bytes\n/, 'the editor sends what main gave back, never what was picked')
 })
 
@@ -106,7 +106,7 @@ test('⑥ · ⑦ the viewer opens again only once the posts are read; a chat’s
   const viewer = readFileSync('src/renderer/src/channels/channel-media-viewer.tsx', 'utf8')
   assert.match(viewer, /if \(media \|\| reading \|\| had\.current !== selectionId \|\| again\.current === index\) return/); assert.match(viewer, /\}, \[media, reading, selectionId, index\]\)/)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /if \(this\.closed\) return null\n[^\n]*\n\s+if \(this\.locked\) throw new Error\(tr\('화면 잠금을 해제해 주세요\.'\)\)\n[^\n]*\n[^\n]*'Not sent yet'\)\n\s+if \(!limits\) return this\.photoPreviews\.load/)
+  assert.match(session, /if \(this\.closed\) return null\n[^\n]*\n\s+if \(this\.locked\) throw new Error\(tr\('화면 잠금을 해제해 주세요\.'\)\)\n[^\n]*\n[^\n]*'Not sent yet'\)\n\s+if \(!(?:limits|settings)\) return this\.photoPreviews\.load/)
   assert.match(session, /opened\(chatId\)\.then\(\(\) => \{ if \(this\.locked\) throw new Error/)
   assert.match(readFileSync('src/renderer/src/history/message.tsx', 'utf8'), /\.catch\(\(\) => \{ if \(alive\) step\('refused'\) \}\)/)
 })

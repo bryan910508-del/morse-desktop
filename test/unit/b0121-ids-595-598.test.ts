@@ -60,7 +60,7 @@ test('#598 a subscriber and someone asking to join show their id only when it ma
 test('#595 #598 the wiring', () => {
   const session = source('src/main/accounts/session.ts')
   assert.match(session, /this\.channels\.subscribers\.idShown = this\.channels\.joinRequests\.idShown = uid => this\.contacts\.showsId\(uid\)/)
-  assert.match(session, /handle: uid === this\.profile\.uid \|\| this\.contacts\.showsId\(uid\) \? userId : '••••••'/)
+  assert.match(session, /handle: uid === this\.profile\.uid \|\| this\.contacts\.showsId\(uid\) \? userId \|\| this\.contacts\.shownId\(uid\) : '••••••'/) // #596: the ID from its own place where the copy is empty
   assert.match(source('src/renderer/src/dialogs/dialogs-widget.tsx'), /peerSearchWords\(dialog\.title, directContact\(dialog\), query\)/)
   const likers = source('src/renderer/src/channels/post-likers-box.tsx')
   assert.doesNotMatch(likers, /searchFold\(item\.handle\)/); assert.match(likers, /contactMatches\(/)

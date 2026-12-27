@@ -18,9 +18,30 @@ export const featureSwitches = { qr_login: 'qrLogin', two_step: 'twoStep', syste
   channel_forward_media: 'channelForwardMedia',
   // channel_invite_approval (contracts/490-channel-two-types.md): an invitation link may ask the owner first.
   channel_invite_approval: 'channelInviteApproval',
+  // group_add_privacy (#171, contracts/group-add-privacy.md): the server judges privacy.groupAdds and takes groupAddsPrivacy —
+  // the settings row shows only while it is on (an older server would skip the field and leave everyone able to add).
+  group_add_privacy: 'groupAddPrivacy',
+  // profile_photo_privacy (#170 B · C): the server answers profilePhotosFor and takes photoPrivacy — other people's pictures
+  // are asked of it and the «프로필 사진» row shows only while it is on (reports/desktop/2026-12-02-plan-170c-desktop.md §3).
+  profile_photo_privacy: 'profilePhotoPrivacy',
+  // message_privacy (#173, contracts/message-privacy.md §4): the server judges privacy.messages and takes messagesPrivacy —
+  // the «메시지» row shows only while it is on.
+  message_privacy: 'messagePrivacy',
   // chat_media_gs_send (#181, contracts/chat-media-token.md 끝 덧): a chat object goes named by gs:// — a new attachment's
   // address and a forward's shared copies — only while it is on (iOS 1.0.32 cannot read a gs:// chat photo).
-  chat_media_gs_send: 'chatMediaGsSend' } as const
+  chat_media_gs_send: 'chatMediaGsSend',
+  // voice_listened (#179, server plan 2026-12-04 §3): the «played» dot of voice and round video messages and its command —
+  // drawn and sent only while it is on; app_config/voice_listened.since is the day before which everything counts as played.
+  voice_listened: 'voiceListened',
+  // group_member_rights (#100 ③, contracts/group-permissions.md §3): the server takes chats.memberRights — the creator's «멤버 권한»
+  // row shows only while it is on (off, the server refuses every memberRights write).
+  group_member_rights: 'groupMemberRights',
+  // group_invite_links (#118 · #903, contracts/group-invite-link.md §9-2): a group's invite links — its owner sees the places to make and send them
+  // only while it is on; until the phones open such a link it is off.
+  group_invite_links: 'groupInviteLinks',
+  // channel_new_post_push (#818, contracts/818-channel-new-post-push.md): a channel's new post told to subscribers outside its discussion
+  // room — the phones by push, this window by its own listen (accounts/channel-new-posts.ts), all from the day it is on.
+  channel_new_post_push: 'channelNewPostPush' } as const
 export type FeatureSwitchName = keyof typeof featureSwitches
 export const featureAccessPath = (uid: string): string => `users/${uid}/featureAccess/state`
 

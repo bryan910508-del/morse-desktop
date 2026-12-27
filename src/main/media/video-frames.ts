@@ -71,7 +71,7 @@ export class VideoFrames {
       const info = backgroundImageInfo(frame)
       if (info.type !== 'image/jpeg' || Math.max(info.width, info.height) > videoFrameEdge || frame.length > maxVideoFrameBytes) throw new Error('Not a frame')
     } catch { this.none.add(path); return null }
-    this.cache.write(framePath(path), frame)
+    this.cache.write(framePath(path), frame, 'video')
     return frame.toString('base64')
   }
   response(token: string, request: Request): Response {

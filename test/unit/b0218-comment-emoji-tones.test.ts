@@ -17,7 +17,8 @@ test('T-1 one emoji grid for the chat\'s panel and a comment\'s: tones grouped, 
   assert.match(grid, /onPointerDown=\{event => press\(base, event\)\}/)
   assert.match(grid, /className="entity-emoji-all"/)
   assert.match(grid, /className="entity-emoji-picker" role="menu"/)
-  assert.equal((panel.match(/<EmojiGrid pick=\{pick\} recent=\{recent\}(?: inBox=\{inBox\})? \/>/g) ?? []).length, 2, 'both panels draw it')
+  // Bundle 0315 (#143 over it): the grid also carries the panel's search.
+  assert.equal((panel.match(/<EmojiGrid pick=\{pick\} recent=\{recent\} search=\{search\}(?: inBox=\{inBox\})? \/>/g) ?? []).length, 2, 'both panels draw it')
   assert.equal((panel.match(/grouped\.cells\.map/g) ?? []).length, 1, 'drawn in one place')
 })
 

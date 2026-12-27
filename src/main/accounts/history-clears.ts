@@ -1,6 +1,9 @@
+import { status } from '@grpc/grpc-js'
 import { millisDown, type HistoryClearRequest, type HistoryClearUpTo } from '../../shared/history-clears'
 import type { HistoryClearCommand, StoredHistoryClear } from '../storage/history-clear-table'
 import { MorseCallableFailure } from '../network/morse-callable'
+import { DocumentWriteFailure } from '../network/firestore-rpc'
+import type { WireObject } from '../network/firestore-values'
 import { recordRetry } from '../platform/connection-diagnostics'
 import { tr } from '../../shared/i18n'
 
@@ -34,18 +37,30 @@ export function clearForMeRefused(error: MorseCallableFailure): boolean {
   return ['INVALID_ARGUMENT', 'PERMISSION_DENIED'].includes(error.status) || ['SECRET_CHAT', 'CHAT_MISSING', 'NOT_PARTICIPANT', 'INVALID_REQUEST', 'ACCOUNT_CHANGED'].includes(error.reason)
 }
 
+type Moment = { seconds: number; nanoseconds: number }
+export interface InquiryRoomNow { made: Moment; clearedTo: Moment | null; version: WireObject }
 export interface HistoryClearSession {
   // The newest message of a chat at or before `seen` (the room's last message as the person saw it), after the room's
   // current boundary; null when there is none.
   newest(chatId: string, seen: { seconds: number; nanoseconds: number }, signal: AbortSignal, mine?: boolean): Promise<{ id: string; seconds: number; nanoseconds: number } | null>
   call(name: string, data: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>>
+  // An inquiry room as the server has it now, null when there is no such room.
+  inquiryRoom?(inquiryId: string, signal: AbortSignal): Promise<InquiryRoomNow | null>
+  // Its newest message at or before a moment, and whether one lies after its boundary (all of them, without one).
+  inquiryNewest?(inquiryId: string, at: Moment, signal: AbortSignal): Promise<({ id: string } & Moment) | null>
+  inquiryLater?(inquiryId: string, clearedTo: Moment | null, signal: AbortSignal): Promise<boolean>
+  // Its document's removal, only as it was read (`version`): anything sent to the room since has changed it.
+  deleteInquiryRoom?(inquiryId: string, version: WireObject, signal: AbortSignal): Promise<void>
 }
-type Outcome = { done: number | null } | { refused: string } | { again: unknown; held: boolean }
+type Outcome = { done: number | null; left?: true } | { refused: string } | { again: unknown; held: boolean }
 const callables: Record<HistoryClearRequest['kind'], string> = { 'chat-clear': 'clearMorseChatHistory', 'direct-delete': 'deleteDirectChatHistory',
-  'inquiry-clear': 'clearMorseInquiryHistory', 'chat-clear-me': 'clearMorseHistoryForMe' }
-const failure = (kind: HistoryClearRequest['kind']): string => kind === 'direct-delete' ? tr('대화를 삭제하지 못했습니다.') : tr('대화 기록을 삭제하지 못했습니다.')
+  'inquiry-clear': 'clearMorseInquiryHistory', 'inquiry-delete': 'clearMorseInquiryHistory', 'chat-clear-me': 'clearMorseHistoryForMe' }
+const failure = (kind: HistoryClearRequest['kind']): string => kind === 'direct-delete' ? tr('대화를 삭제하지 못했습니다.') : kind === 'inquiry-delete' ? tr('문의를 삭제하지 못했습니다.') : tr('대화 기록을 삭제하지 못했습니다.')
 // Whether a request may go now: a held one only with its boundary, once the server is known to take one.
 const sendable = (row: StoredHistoryClear, applies: boolean): boolean => row.state === 'queued' || (applies && row.request.upTo !== null)
+
+// How often a room that changed between its read and its removal is read again at once, before the queue's own wait.
+const removalLooks = 3
 
 export class HistoryClears {
   private rows: StoredHistoryClear[] = []
@@ -59,6 +74,9 @@ export class HistoryClears {
   // Whoever pressed waits for the first try only: 'done', or 'unconfirmed' while the queue carries on.
   private readonly waiting = new Map<string, { resolve(value: 'done' | 'unconfirmed'): void; reject(error: Error): void }>()
   private wake: ReturnType<typeof setTimeout> | null = null
+  // #867: rooms whose deletion is over and which stay, for what was sent there after it was pressed or because this person wrote in them again
+  // (channel-outcome.ts asks).
+  private readonly left = new Set<string>()
 
   constructor(private readonly allowed: () => void, private readonly store: <T>(command: HistoryClearCommand) => Promise<T>,
     private readonly open: () => HistoryClearSession,
@@ -74,6 +92,7 @@ export class HistoryClears {
   async enqueue(request: HistoryClearRequest): Promise<'done' | 'unconfirmed'> {
     if (this.closed) throw new Error(tr('계정이 변경되었습니다.'))
     if (!this.loaded) await this.load()
+    this.left.delete(request.targetId)
     const replaces = this.rows.filter(row => row.request.kind === request.kind && row.request.targetId === request.targetId).map(row => row.request.id)
     await this.store({ kind: 'history-clear-put', request, replaces, createdAt: Date.now() })
     for (const id of replaces) { this.retries.delete(id); this.answer(id, 'unconfirmed') }
@@ -91,6 +110,19 @@ export class HistoryClears {
     await this.store({ kind: 'history-clear-put', request, replaces, createdAt: Date.now() })
     for (const id of replaces) { this.retries.delete(id); this.answer(id, 'unconfirmed') }
     await this.reload(); this.kick()
+  }
+  waits(kind: HistoryClearRequest['kind'], targetId: string): boolean { return this.rows.some(row => row.request.kind === kind && row.request.targetId === targetId) }
+  stayed(targetId: string): boolean { return this.left.has(targetId) }
+  // Written in again before its deletion went: the room is wanted, so what still waits for it does not go any more.
+  async withdraw(kind: HistoryClearRequest['kind'], targetId: string): Promise<void> {
+    const rows = this.rows.filter(row => row.request.kind === kind && row.request.targetId === targetId)
+    if (!rows.length) return
+    if (kind === 'inquiry-delete') this.left.add(targetId)
+    // At once, before the store: one being carried out looks here between its steps.
+    this.rows = this.rows.filter(row => !rows.includes(row))
+    for (const row of rows) await this.store({ kind: 'history-clear-remove', id: row.request.id })
+    await this.reload()
+    for (const row of rows) { this.retries.delete(row.request.id); this.answer(row.request.id, 'unconfirmed') }
   }
   // The network is back: what waits goes now, its waits started over.
   retryNow(): void { this.retries.clear(); this.unschedule(); this.kick() }
@@ -153,6 +185,7 @@ export class HistoryClears {
     catch (error) { outcome = { again: error, held: false } }
     if (!this.active(signal) && !('done' in outcome) && !('refused' in outcome)) return
     if ('done' in outcome) {
+      if (outcome.left) this.left.add(request.targetId)
       await this.store({ kind: 'history-clear-remove', id: request.id })
       this.retries.delete(request.id); this.settled(sent, outcome.done, true); this.answer(request.id, 'done')
     } else if ('refused' in outcome) {
@@ -166,8 +199,54 @@ export class HistoryClears {
       this.answer(request.id, 'unconfirmed')
     }
   }
+  // «문의 삭제»: every step may be done twice, so it goes again until the room is not there — but only that room. The one read first tells the room asked to
+  // go from one made after it under the same id (channel_subscriber), and one written in again meanwhile was taken out of the queue (withdraw).
+  // #867: and only what was there when it was pressed, as Telegram's max_id: it may go hours later. The history goes up to that message; a room with a
+  // message after it stays with that one alone, and says nothing. Every message changes the room's document in its own commit (sendMorseInquiryMessage,
+  // the auto-delete notice, scheduled ones), so a removal bound to the document as read before the look for later ones misses none.
+  private async deleteInquiry(session: HistoryClearSession, request: HistoryClearRequest, signal: AbortSignal): Promise<{ outcome: Outcome; sent: HistoryClearRequest }> {
+    const id = request.targetId
+    let sent = request
+    const there = async (): Promise<InquiryRoomNow | null> => {
+      const now = await session.inquiryRoom!(id, signal)
+      return now && now.made.seconds === request.seen?.seconds && now.made.nanoseconds === request.seen.nanoseconds ? now : null
+    }
+    const over = (left = false): { outcome: Outcome; sent: HistoryClearRequest } => ({ outcome: { done: null, ...(left ? { left: true as const } : {}) }, sent })
+    try {
+      if (!await there()) return over()
+      if (!sent.upTo && sent.last) {
+        const newest = await session.inquiryNewest!(id, sent.last, signal)
+        if (newest) {
+          sent = { ...sent, upTo: { messageId: newest.id, createdAtMillis: millisDown(newest) } }
+          await this.store({ kind: 'history-clear-update', request: sent, state: 'queued' })
+        }
+      }
+      // No message when it was pressed: nothing to clear, and a call without a boundary would clear up to now.
+      if (sent.upTo) await session.call(callables['inquiry-delete'], { inquiryId: id, upTo: sent.upTo }, signal)
+      let changed: unknown = null
+      for (let look = 0; look < removalLooks; look++) {
+        const now = await there()
+        if (!now) return over()
+        if (await session.inquiryLater!(id, now.clearedTo, signal)) return over(true)
+        if (!this.waits('inquiry-delete', id)) return over()
+        try { await session.deleteInquiryRoom!(id, now.version, signal); return over() }
+        catch (error) {
+          // Not as it was read any more: read again from the start of this step.
+          if (!(error instanceof DocumentWriteFailure) || ![status.FAILED_PRECONDITION, status.NOT_FOUND].includes(error.code)) throw error
+          changed = error
+        }
+      }
+      return { outcome: { again: changed, held: false }, sent }
+    } catch (error) {
+      const refused = error instanceof MorseCallableFailure ? error.delivery === 'answered' : error instanceof DocumentWriteFailure && error.code === status.PERMISSION_DENIED
+      if (!refused) return { outcome: { again: error, held: false }, sent }
+      // Refused because the other side deleted it first: it is gone, as asked.
+      try { return await there() ? { outcome: { refused: failure(request.kind) }, sent } : over() } catch { return { outcome: { again: error, held: false }, sent } }
+    }
+  }
   private async perform(request: HistoryClearRequest, signal: AbortSignal): Promise<{ outcome: Outcome; sent: HistoryClearRequest }> {
     const session = this.open()
+    if (request.kind === 'inquiry-delete') return this.deleteInquiry(session, request, signal)
     let sent = request
     // The first send finds the message the person saw last and keeps it: every later send carries the same boundary.
     // B327: a clear for me looks past this device's own boundary, which it has drawn already.

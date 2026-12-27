@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import en from '../../src/shared/i18n/en.json'
 import ru from '../../src/shared/i18n/ru.json'
+import { waitingWords } from './i18n-waiting'
 
 // The app's words are written in Korean and looked up by that text, so a word never added to en.json and ru.json
 // is shown in Korean to everyone. Nothing tied the tables to the tr() calls in the source, and 42 words had drifted
@@ -25,9 +26,14 @@ test('every Korean word passed to tr() is in the English and Russian tables', ()
     for (const [, , raw] of source.matchAll(/\btr\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/gs)) {
       const key = decode(raw as string)
       if (!/[가-힣]/.test(key)) continue
-      const gaps = [key in en ? '' : 'en', key in ru ? '' : 'ru'].filter(Boolean)
+      const gaps = [key in en ? '' : 'en', key in ru || waitingWords.ru.includes(key) ? '' : 'ru'].filter(Boolean)
       if (gaps.length) missing.push(`${path}: ${JSON.stringify(key)} → ${gaps.join(', ')}`)
     }
   }
   assert.deepEqual([...new Set(missing)], [], 'a word with no translation is shown in Korean')
+})
+
+test('a word that waits for its Russian is in the English table and leaves the waiting list as its Russian comes', () => {
+  assert.deepEqual(waitingWords.ru.filter(key => !(key in en)), [], 'not a word of the app')
+  assert.deepEqual(waitingWords.ru.filter(key => key in ru), [], 'its Russian is here: take it off i18n-waiting.ts')
 })

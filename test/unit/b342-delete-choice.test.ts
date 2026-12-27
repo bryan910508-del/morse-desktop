@@ -18,11 +18,11 @@ test('no button in the app is both primary and danger', () => {
 })
 
 test('the message, chat and history delete boxes choose with the one DeleteChoice', () => {
-  for (const [path, box] of [['src/renderer/src/history/history-widget.tsx', 'function DeleteMessagesBox'], ['src/renderer/src/dialogs/dialogs-widget.tsx', 'function ChatDeleteBox'],
+  for (const [path, box] of [['src/renderer/src/history/history-widget.tsx', 'function DeleteMessagesBox'], ['src/renderer/src/dialogs/chat-delete-box.tsx', 'function ChatDeleteBox'],
     ['src/renderer/src/dialogs/clear-history-box.tsx', 'export function showClearHistoryBox']] as const) {
     const source = readFileSync(path, 'utf8'), start = source.indexOf(box)
     assert.ok(start >= 0, box)
-    const body = source.slice(start, start + 1800)
+    const body = source.slice(start, start + 2800)
     assert.match(body, /<DeleteChoice rows=/, box)
     assert.match(body, /danger: true/, `${box}: the one for everyone is the danger row`)
     assert.doesNotMatch(body, /delete-choice-row|button primary/, `${box}: no row or button of its own`)

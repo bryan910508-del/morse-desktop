@@ -14,11 +14,21 @@ export interface PeerBarFacts {
   contact: boolean | null
   blocked: boolean | null
   hidden: boolean | null
+  // #172 (contracts/archive-unknown.md §3): the server archived and muted this new chat from a stranger (dialog_ operationId
+  // «server-autoarchive-», dialog-preference-watch.ts autoArchivedPreference) — tdesktop PeerBarSetting::AutoArchived.
+  autoArchived?: boolean
 }
-export function peerBarShown(facts: PeerBarFacts): boolean {
+// #172 (contracts/archive-unknown.md §4 · §6): which bar a stranger's 1:1 shows — tdesktop ContactStatus picks
+// UnarchiveOrBlock for an auto-archived chat in place of the add bar (history_view_contact_status.cpp:809-810); the add bar's
+// × (hidden) does not take that one away.
+export function peerBarKind(facts: PeerBarFacts): 'none' | 'add' | 'unarchive' {
   const peer = facts.peerUid
-  return facts.kind === 'direct' && Boolean(peer) && peer !== facts.accountUid && !facts.chatId.startsWith('memo_') && facts.createdBy === peer
-    && !facts.peerDeleted && facts.contact === false && facts.blocked === false && facts.hidden === false
+  const stranger = facts.kind === 'direct' && Boolean(peer) && peer !== facts.accountUid && !facts.chatId.startsWith('memo_') && facts.createdBy === peer
+    && !facts.peerDeleted && facts.contact === false && facts.blocked === false
+  if (!stranger) return 'none'
+  if (facts.autoArchived) return 'unarchive'
+  return facts.hidden === false ? 'add' : 'none'
 }
+export function peerBarShown(facts: PeerBarFacts): boolean { return peerBarKind(facts) !== 'none' }
 // Whether the bar's setting is worth reading at all: everything else already says it would be shown.
 export function peerBarWorthAsking(facts: PeerBarFacts): boolean { return peerBarShown({ ...facts, hidden: false }) }

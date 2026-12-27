@@ -17,7 +17,7 @@ const rule = (selector: string): string => {
   assert.ok(from >= 0, `${selector} has a rule`)
   return all.slice(from, all.indexOf('}', from))
 }
-const markup = widget.slice(widget.indexOf('<section className="history-widget"'))
+const markup = widget.slice(widget.indexOf('<section ref={section} className="history-widget"'))
 const list = markup.slice(markup.indexOf('<div className="history" ref={historyBox}'))
 
 test('#403 the background and its motion stand in the whole chat column, not in the part the composer and bars leave', () => {

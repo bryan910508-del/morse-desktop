@@ -29,7 +29,7 @@ import { ChannelPostPictures, type PictureSource } from './channel-post-pictures
 import type { ChannelPostsRequest, ChannelPostsSnapshot, ChannelPostText } from '../../shared/channel-posts'
 import { comparePosition, type MessagePosition } from '../../shared/model'
 import { identifier } from '../../shared/validation'
-import type { FirestoreReader, ReadCredentials } from '../network/firestore-rpc'
+import type { FirestoreReader, ReadCredentials, WatchResumeToken } from '../network/firestore-rpc'
 import { childId, documents, numberField, stringField, timestamp, type FirestoreDocument } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 import { channelPostCopyable, channelPostWords } from './forward-media-share'
@@ -77,7 +77,8 @@ const firstPosts = 12
 // #638 (the user, 12-24: «채널 나갔다 들어올 때마다 사진 계속 다시그리는데»): what a channel showed when it was left, for this session — opened again it
 // is there at once, and the watches begun anew replace it, as tdesktop draws the History it holds while it reads what came since. Let go with
 // the access that read it, and by the lock.
-interface KeptPosts { rows: Map<string, FirestoreDocument>; policy: PostPolicy; scope: PostScope; shown: Map<string, boolean> }
+// With the token of the snapshot they came in, as a room's (kept-histories.ts): the server is asked only for what changed since.
+interface KeptPosts { rows: Map<string, FirestoreDocument>; token: WatchResumeToken | null; policy: PostPolicy; scope: PostScope; shown: Map<string, boolean> }
 const keptChannels = 8
 
 export class ChannelPosts {
@@ -89,6 +90,7 @@ export class ChannelPosts {
   readonly media: ChannelPostMediaSession
   readonly pictures: ChannelPostPictures
   private rows = new Map<string, FirestoreDocument>()
+  private token: WatchResumeToken | null = null
   private value: ChannelPostsSnapshot | null = null
   private stop: (() => void) | null = null
   private stopPolicy: (() => void) | null = null
@@ -309,7 +311,7 @@ export class ChannelPosts {
     if (!value) return
     if (value.status !== 'ready' || !value.scope || !this.policy) { if (value.status !== 'loading') this.kept.delete(value.channelId); return }
     this.kept.delete(value.channelId)
-    this.kept.set(value.channelId, { rows: new Map(this.rows), policy: this.policy, scope: value.scope, shown: new Map(this.shown) })
+    this.kept.set(value.channelId, { rows: new Map(this.rows), token: this.token, policy: this.policy, scope: value.scope, shown: new Map(this.shown) })
     for (const oldest of this.kept.keys()) { if (this.kept.size <= keptChannels) break; this.kept.delete(oldest) }
   }
   // Only what the channel's list and the same reach of this account still give.
@@ -321,7 +323,7 @@ export class ChannelPosts {
       const scope = this.scope(value.channelId)
       if (scope !== kept.scope) throw new Error('Post access changed')
       const posts = this.decoded(kept.rows, value.channelId, scope)
-      this.rows = new Map(kept.rows); value.scope = scope; value.posts = posts; value.status = 'ready'; value.message = ''; this.fromKept = true
+      this.rows = new Map(kept.rows); this.token = kept.token; value.scope = scope; value.posts = posts; value.status = 'ready'; value.message = ''; this.fromKept = true
       for (const [id, all] of kept.shown) if (!this.shown.has(id)) this.shown.set(id, all)
       this.wantPictures()
     } catch { this.kept.delete(value.channelId); this.policy = null }
@@ -333,7 +335,7 @@ export class ChannelPosts {
   private clearFeed(): void {
     this.fromKept = false
     this.pinEditor.pause(); this.extraPinEditor.pause(); this.pinResolutionEditor.pause(); this.visibilityEditor.pause(); this.comments.clear()
-    this.feedGeneration++; this.stop?.(); this.stop = null; this.rows.clear(); this.media.clear()
+    this.feedGeneration++; this.stop?.(); this.stop = null; this.rows.clear(); this.token = null; this.media.clear()
     // #619 S11 · #616: what was still coming, held back or refused is asked for anew when the channel is opened again.
     this.pictures.setWanted([])
     if (this.value) { this.value.authoring = null; this.value.posts = []; this.value.media = null; this.value.comments = null; this.value.scope = null }
@@ -355,6 +357,7 @@ export class ChannelPosts {
     this.stop = source.reader.watch({ query: { parent: `${documents}/channels/${request.channelId}`, structuredQuery: {
       from: [{ collectionId: 'posts' }], where: { fieldFilter: { field: { fieldPath: 'visibility' }, ...filter } }, limit: { value: 501 }
     } } }, this.auth.signal, {
+      resumeToken: token => { if (current()) this.token = token },
       snapshot: rows => {
         if (!current()) return
         this.fromKept = false
@@ -374,7 +377,7 @@ export class ChannelPosts {
         request.message = state === 'loading' ? tr('게시물 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('게시물 조회에 필요한 서버 인덱스를 확인해야 합니다.') : tr('게시물을 읽지 못했습니다. 연결·권한을 확인한 뒤 다시 불러와 주세요.')
         this.changed()
       }
-    }, 501, 8 * 1024 * 1024, undefined, { shared: true })
+    }, 501, 8 * 1024 * 1024, this.fromKept && this.token ? { token: this.token, documents: new Map(this.rows) } : undefined, { shared: true })
   }
   open(request: ChannelPostsRequest): void {
     this.keep(); this.clear(); this.shown.clear()

@@ -124,7 +124,8 @@ export function StoriesRow({ bar, kind = 'main' }: { bar: StoryBar; kind?: 'main
   if (!rows.length && !mine) return null
   const order = rows.map(entry => entry.uid)
   return <AvatarScope accountUid={accountUid} enabled surface="contacts">
-    <div className={`stories-row${kind === 'archive' ? ' archive' : ''}`} role="list" aria-label={kind === 'archive' ? tr('숨긴 스토리') : tr('스토리')}>
+    <div className={`stories-row${kind === 'archive' ? ' archive' : ''}`} role="list" aria-label={kind === 'archive' ? tr('숨긴 스토리') : tr('스토리')}
+      onWheel={event => { if (event.deltaX || !event.deltaY) return; event.currentTarget.scrollLeft += event.deltaY }}>
       {kind === 'main' && <button type="button" role="listitem" className="story-peer add" aria-label={tr('스토리 올리기')} onClick={() => showStoryComposer(accountUid, bar.refresh)}>
         <span className="story-ring"><span className="story-add-icon"><Plus size={22} /></span></span>
         <span className="story-peer-name ellipsis">{tr('스토리 추가')}</span>

@@ -186,7 +186,7 @@ export class ChannelPostPictures {
     try {
       signal.throwIfAborted(); this.validate(entry)
       this.accept(entry, bytes, object)
-      writeOnce(cache, object, bytes)
+      writeOnce(cache, object, bytes, 'channel')
     } catch (error) { bytes.fill(0); throw error }
   }
   // B364 §4-5: which server copy this picture draws (null: the original).

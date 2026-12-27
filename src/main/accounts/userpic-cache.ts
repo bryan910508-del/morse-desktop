@@ -65,6 +65,11 @@ export class UserpicCache {
     if (stored) stored.bytes.fill(0); else this.write(raw, copy, mime)
     copy.fill(0)
   }
+  // Bundle 0315 security pass P2: a picture the server's rule now hides leaves the cache file.
+  forget(raw: string): void {
+    if (this.closed || !raw) return
+    void this.store({ kind: 'userpic-forget', key: UserpicCache.key(raw) }).catch(() => {})
+  }
   usage(): Promise<number> { return this.closed ? Promise.resolve(0) : this.store<number>({ kind: 'userpic-usage' }).catch(() => 0) }
   async clear(): Promise<void> {
     if (this.closed) return

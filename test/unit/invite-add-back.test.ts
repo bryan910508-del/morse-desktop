@@ -29,6 +29,6 @@ test('wired: read with the privacy, written through syncPrivacySettings alone, t
   const main = readFileSync('src/main/index.ts', 'utf8')
   assert.match(main, /handle\('set-invite-add-back', \(uid, value\) => \{/)
   const page = readFileSync('src/renderer/src/settings/settings-box.tsx', 'utf8')
-  assert.match(page, /<Toggle label=\{tr\('내 초대로 들어온 사람을 내 연락처에 더하기'\)\}/)
+  assert.match(page, /<Toggle label=\{tr\('내 초대로 친구가 된 사람을 연락처에 추가'\)\}/)
   assert.match(page, /if \(answer === 'unsupported'\) \{ setValue\(\{ \.\.\.current, inviteAddBack: !next \}\); controller\.toast\(tr\('서버가 아직 이 설정을 받지 않아요\. 나중에 다시 바꿔 주세요\.'\)\) \}/)
 })

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { PeerRowName } from '../ui/official-mark'
-import { BellOff, Bookmark, Clock, Search, Wifi } from 'lucide-react'
+import { BellOff, Bookmark, CheckSquare, Clock, Search, Wifi, X } from 'lucide-react'
 import type { ChatMessage } from '../../../shared/model'
 import type { ForwardProgress, ForwardTarget } from '../../../shared/forward'
 import type { InquiryForwardRoom } from '../../../shared/channel-inquiries'
-import { maxForwardTargets } from '../../../shared/forward'
+import { maxForwardTargets, maxInquiryForwardTargets } from '../../../shared/forward'
 import { searchFold } from '../../../shared/search'
 import { controller } from '../app/ui'
 import { desktop, useDesktop, useDesktopEvent } from '../app/store'
@@ -18,9 +18,12 @@ import { Avatar } from '../ui/avatar'
 import { tr } from '../../../shared/i18n'
 import { forwardOpensDraft, type ForwardDraftView } from '../../../shared/forward-draft'
 import { blockedChoice, forwardSheetRows } from '../../../shared/forward-sheet'
+import { forwardToRooms } from '../../../shared/forward-rooms'
 import { blockedUidsNow } from '../app/blocked-users'
 import { pointFor, popupMenu } from '../ui/popup-menu'
 import { showScheduleBox } from '../history/deferred-send'
+import { clearsSearch, pickClearsSearch } from '../ui/search-keys'
+import { composingKey } from '../../../shared/shortcuts'
 
 // Where the messages come from: a chat, or an open inquiry room, which the queue names by its client id.
 export type ShareOrigin = { kind: 'chat' } | { kind: 'inquiry'; inquiryId: string }
@@ -45,14 +48,24 @@ function ShareBox({ accountUid, items, close }: { accountUid: string; items: Sha
   const [rooms, setRooms] = useState<InquiryForwardRoom[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [selectedRooms, setSelectedRooms] = useState<string[]>([])
+  // P2 gaps-10 #15 (window_peer_menu.cpp:3266-3307 · :3532-3578): one press goes to that chat — it opens with the forward in
+  // its field, nothing sent (submit → forwardOpensDraft) — and several are chosen after «채팅 선택» from the right button, or a
+  // press with Shift, Ctrl or ⌘. An inquiry room is always chosen (it is sent to, not drafted).
+  // An inquiry's own message goes at once wherever it goes (forwardOpensDraft), so chats are chosen for it from the start and «전달» sends: one press never does.
+  // «채팅 선택» at the foot (the phones' «선택») begins choosing too.
+  const [picking, setPicking] = useState(inquiry), [chosenOne, setChosenOne] = useState(false)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [operationId] = useState(() => crypto.randomUUID())
+  // #837: pressed again, the box sends the same thing, not another copy: the ids of the chats' messages are kept, and once the chats have theirs a later
+  // press is another operation. The rooms' ids come from the operation (main inquiry-copy-id.ts).
+  const chatsOperation = useRef(operationId), copies = useRef(new Map<string, string[]>())
+  const copyIds = (chatId: string): string[] => { let ids = copies.current.get(chatId); if (!ids) { ids = messages.map(() => crypto.randomUUID()); copies.current.set(chatId, ids) } return ids }
   const [progress, setProgress] = useState<ForwardProgress | null>(null)
   // A draft's messages are read again in main, and may hold media to prepare.
   const media = Boolean(draft) || messages.some(message => message.kind !== 'text')
-  useDesktopEvent(event => { if (event.type === 'forward-progress' && event.accountUid === accountUid && event.progress.operationId === operationId) setProgress(event.progress) })
+  useDesktopEvent(event => { if (event.type === 'forward-progress' && event.accountUid === accountUid && event.progress.operationId === chatsOperation.current) setProgress(event.progress) })
   useEffect(() => {
     let current = true
     if (draft) {
@@ -73,6 +86,9 @@ function ShareBox({ accountUid, items, close }: { accountUid: string; items: Sha
   // peerListPartitionRows(isSelf): Saved Messages leads the whole list, above the inquiry rooms as well.
   const saved = useMemo(() => shown.find(target => target.chatId.startsWith('memo_')) ?? null, [shown])
   const others = useMemo(() => shown.filter(target => target !== saved), [shown, saved])
+  // P2 gaps-10 #16 (PeerListBox addSelectItem, peer_list_box.cpp:363-377 · :134-140): the chats chosen as chips; ✕ takes one off.
+  const chips = [...selected.map(chatId => ({ id: chatId, title: (targets ?? []).find(target => target.chatId === chatId)?.title ?? tr('대화'), remove: () => toggle(chatId, true) })),
+    ...selectedRooms.map(inquiryId => ({ id: `room:${inquiryId}`, title: rooms.find(room => room.inquiryId === inquiryId)?.title ?? tr('1:1 문의'), remove: () => toggleRoom(inquiryId, true) }))]
   const chosen = selected.length + selectedRooms.length
   // Contract «다름 6»: the send menu's rows (tdesktop ShareBox::sendMenuDetails). The queue takes copies once
   // forward_media_share is on; «온라인시 보내기» needs the one 1:1's last seen shown, watched while it is chosen.
@@ -119,10 +135,21 @@ function ShareBox({ accountUid, items, close }: { accountUid: string; items: Sha
   // Review 09:5x ④ (D3): a send now from this box began putting copies in — no schedule from it after, so they are not
   // queued a second time (self-review ② the other way).
   const [sentNow, setSentNow] = useState(false)
-  const toggle = (chatId: string): void => setSelected(current => current.includes(chatId) ? current.filter(id => id !== chatId)
-    : chosen < maxForwardTargets ? [...current, chatId] : current)
-  const toggleRoom = (inquiryId: string): void => setSelectedRooms(current => current.includes(inquiryId) ? current.filter(id => id !== inquiryId)
-    : chosen < maxForwardTargets ? [...current, inquiryId] : current)
+  const toggle = (chatId: string, keep = false): void => { if (pickClearsSearch(!selected.includes(chatId), keep)) setQuery(''); setSelected(current => current.includes(chatId) ? current.filter(id => id !== chatId)
+    : chosen < maxForwardTargets ? [...current, chatId] : current) }
+  const toggleRoom = (inquiryId: string, keep = false): void => { if (pickClearsSearch(!selectedRooms.includes(inquiryId), keep)) setQuery(''); setSelectedRooms(current => current.includes(inquiryId) ? current.filter(id => id !== inquiryId)
+    : chosen < maxForwardTargets && selectedRooms.length < maxInquiryForwardTargets ? [...current, inquiryId] : current) }
+  function choose(chatId: string, event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): void {
+    if (picking || event.shiftKey || event.ctrlKey || event.metaKey) { setPicking(true); toggle(chatId, event.shiftKey); return }
+    setSelected([chatId]); setSelectedRooms([]); setChosenOne(true)
+  }
+  useEffect(() => {
+    if (!chosenOne || selected.length !== 1 || selectedRooms.length) return
+    setChosenOne(false); void submit()
+  }, [chosenOne, selected, selectedRooms])
+  const pickMenu = (chatId: string) => (event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); popupMenu.open(pointFor(event, event.currentTarget), [
+    { label: tr('채팅 선택'), icon: <CheckSquare size={18} />, onSelect: () => { setPicking(true); if (!selected.includes(chatId)) toggle(chatId, true) } }
+  ]) }
   // P2 gaps-35 S3 (history_widget.cpp:10966-10978 → window_peer_menu.cpp:3573-3574 · :3673-3674): the success callback — the
   // chosen messages behind the box are let go only now.
   const forwarded = (): void => { if (items.kind === 'messages') items.done?.() }
@@ -154,14 +181,16 @@ function ShareBox({ accountUid, items, close }: { accountUid: string; items: Sha
     }
     setBusy(true); setError('')
     try {
-      if (selected.length) await forwardToChats(silent)
-      if (selectedRooms.length) {
-        setSentNow(true)
-        // A room is sent to, not queued for: each message goes in on its own, in the order it was picked.
-        for (const [index, message] of messages.entries()) {
-          await trackWrite(window.morse.forwardToInquiries(accountUid, { id: `${operationId}-${index}`,
-            source: { chatId: sourceChatId(message, origin), messageId: message.id, version: message.version }, inquiryIds: selectedRooms }))
-        }
+      if (selected.length) { await forwardToChats(silent); chatsOperation.current = crypto.randomUUID(); copies.current.clear() }
+      if (selectedRooms.length) setSentNow(true)
+      const { missed, why } = await forwardToRooms(messages.length, selectedRooms, (index, inquiryIds) => trackWrite(window.morse.forwardToInquiries(accountUid, { id: `${operationId}-${index}`,
+        source: { chatId: sourceChatId(messages[index]!, origin), messageId: messages[index]!.id, version: messages[index]!.version }, inquiryIds })), reason => errorText(reason, tr('메시지를 전달하지 못했습니다.')))
+      if (missed.length) {
+        // Only what is left stays chosen: pressed again, the chats and rooms that have it get nothing more.
+        const went = chosen - missed.length
+        setSelected([]); setSelectedRooms(missed)
+        setError(went ? [tr('대화 {0}곳에 전달했고, {1}곳에는 전달하지 못했어요.', [went, missed.length]), why].filter(Boolean).join(' ') : why || tr('메시지를 전달하지 못했습니다.'))
+        return
       }
       // Saved Messages alone, sent at once from another chat, says where it went (lng_share_message_to_saved_messages).
       const toSaved = selected.length === 1 && !selectedRooms.length && selected[0] === savedId
@@ -184,14 +213,14 @@ function ShareBox({ accountUid, items, close }: { accountUid: string; items: Sha
     await savedReady()
     setSentNow(true)
     // The draft's messages are read again in main and sent from there; the draft leaves its chat once they are queued.
-    if (draft) { await trackWrite(window.morse.sendForwardDraft(accountUid, draft.chatId, operationId, selected, silent)); return }
+    if (draft) { await trackWrite(window.morse.sendForwardDraft(accountUid, draft.chatId, chatsOperation.current, selected, silent)); return }
     // A silent forward goes as a batch, which carries the silence to each copy (prepareForwardBatch).
     if (messages.length > 1 || silent) {
-      const batch = { id: operationId, sources: messages.map(message => ({ chatId: sourceChatId(message, origin), messageId: message.id, version: message.version })),
-        targets: selected.map(chatId => ({ chatId, messageIds: messages.map(() => crypto.randomUUID()) })), ...(silent ? { silent: true as const } : {}) }
+      const batch = { id: chatsOperation.current, sources: messages.map(message => ({ chatId: sourceChatId(message, origin), messageId: message.id, version: message.version })),
+        targets: selected.map(chatId => ({ chatId, messageIds: copyIds(chatId) })), ...(silent ? { silent: true as const } : {}) }
       await trackWrite(inquiry ? window.morse.forwardInquiryBatch(accountUid, batch) : window.morse.forwardBatch(accountUid, batch))
     } else {
-      const request = { id: operationId, source: { chatId: sourceChatId(first!, origin), messageId: first!.id, version: first!.version }, targets: selected.map(chatId => ({ chatId, messageId: crypto.randomUUID() })) }
+      const request = { id: chatsOperation.current, source: { chatId: sourceChatId(first!, origin), messageId: first!.id, version: first!.version }, targets: selected.map(chatId => ({ chatId, messageId: copyIds(chatId)[0]! })) }
       await trackWrite(inquiry ? (media ? window.morse.forwardInquiryMedia(accountUid, request) : window.morse.forwardInquiryText(accountUid, request))
         : media ? window.morse.forwardMedia(accountUid, request) : window.morse.forwardText(accountUid, request))
     }
@@ -224,36 +253,40 @@ function ShareBox({ accountUid, items, close }: { accountUid: string; items: Sha
     ])
   }
   const cancel = (): void => {
-    if (busy && media) void window.morse.cancelForward(accountUid, operationId).catch(() => {})
+    if (busy && media) void window.morse.cancelForward(accountUid, chatsOperation.current).catch(() => {})
     close()
   }
   return <Box title={count > 1 ? tr('메시지 {0}개 전달', [count]) : tr('전달')} width={400} className="share-box" buttons={<>
     <button className="button flat" onClick={cancel}>{tr('취소')}</button>
-    <button className="button flat" disabled={busy || !chosen || queuedSome} onClick={() => { void submit() }}
+    {picking || chosen || busy ? <button className="button flat" disabled={busy || !chosen || queuedSome} onClick={() => { void submit() }}
       onContextMenu={event => { event.preventDefault(); openSendMenu(pointFor(event, event.currentTarget)) }}>{busy && <Spinner size={14} />}{chosen ? tr('전달 ({0})', [chosen]) : tr('전달')}</button>
+      : <button className="button flat" onClick={() => setPicking(true)}>{tr('채팅 선택')}</button>}
   </>}>
-    <label className="search-field"><Search size={16} /><input value={query} placeholder={tr('대화 검색')} data-autofocus onChange={event => setQuery(event.target.value)} /></label>
+    {chips.length > 0 && <div className="peer-chips">{chips.map(chip => <button key={chip.id} type="button" className="peer-chip" disabled={busy} onClick={chip.remove}>
+      <span className="ellipsis">{chip.title}</span><X size={12} /></button>)}</div>}
+    <label className="search-field"><Search size={16} /><input value={query} placeholder={tr('대화 검색')} data-autofocus onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (clearsSearch(event.key, query)) { event.preventDefault(); event.stopPropagation(); setQuery('') }
+      else if (event.key === 'Enter' && others[0] && !composingKey(event.nativeEvent)) { event.preventDefault(); choose(others[0].chatId, event) } }} /></label>
     <div className="peer-list" aria-busy={targets === null}>
       {targets === null ? <div className="empty-state"><Spinner size={22} /></div> : !shown.length && !shownRooms.length ? <div className="empty-state">{query ? tr('검색 결과가 없습니다.') : tr('전달할 수 있는 대화가 없습니다.')}</div>
-        : <>{saved && <button type="button" className="peer-row" aria-pressed={selected.includes(saved.chatId)} disabled={busy || (!selected.includes(saved.chatId) && chosen >= maxForwardTargets)} onClick={() => toggle(saved.chatId)}>
+        : <>{saved && <button type="button" className="peer-row" aria-pressed={selected.includes(saved.chatId)} disabled={busy || (!selected.includes(saved.chatId) && chosen >= maxForwardTargets)} onClick={event => choose(saved.chatId, event)} onContextMenu={pickMenu(saved.chatId)}>
           <span className="avatar avatar-saved" style={{ width: 42, height: 42 }} aria-hidden="true"><Bookmark size={20} /></span>
           <span className="peer-row-text"><strong className="ellipsis">{saved.title}</strong><small>{tr('나만 볼 수 있어요')}</small></span>
-          <RoundCheck checked={selected.includes(saved.chatId)} />
+          {picking && <RoundCheck checked={selected.includes(saved.chatId)} />}
         </button>}
         {shownRooms.map(room => {
           const checked = selectedRooms.includes(room.inquiryId)
-          return <button key={room.inquiryId} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxForwardTargets)} onClick={() => toggleRoom(room.inquiryId)}>
+          return <button key={room.inquiryId} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && (chosen >= maxForwardTargets || selectedRooms.length >= maxInquiryForwardTargets))} onClick={event => { setPicking(true); toggleRoom(room.inquiryId, event.shiftKey) }}>
             <Avatar name={room.title} size={42} />
             <span className="peer-row-text"><strong className="ellipsis">{room.title}</strong><small>{tr('1:1 문의')}</small></span>
-            <RoundCheck checked={checked} />
+            {picking && <RoundCheck checked={checked} />}
           </button>
         })}
         {others.map(target => {
           const checked = selected.includes(target.chatId)
-          return <button key={target.chatId} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxForwardTargets)} onClick={() => toggle(target.chatId)}>
+          return <button key={target.chatId} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxForwardTargets)} onClick={event => choose(target.chatId, event)} onContextMenu={pickMenu(target.chatId)}>
             <DialogAvatar chatId={target.chatId} name={target.title} size={42} />
-            <span className="peer-row-text"><PeerRowName name={target.title} official={target.official} /><small>{target.kind === 'group' ? tr('그룹', [], 'kind') : tr('개인 대화')}</small></span>
-            <RoundCheck checked={checked} />
+            <span className="peer-row-text"><PeerRowName name={target.title} official={target.official} /><small>{target.kind === 'group' ? target.memberCount ? tr('참여자 {0}명', [target.memberCount]) : tr('그룹', [], 'kind') : tr('개인 대화')}</small></span>
+            {picking && <RoundCheck checked={checked} />}
           </button>
         })}</>}
     </div>

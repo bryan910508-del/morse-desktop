@@ -10,6 +10,8 @@ import { identifier } from '../../shared/validation'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { childId, documents, documentVersion, positionValue, timestamp, type FirestoreDocument } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
+// Notes format (contracts/notes-format.md §3-3): the row's line without the note's marks.
+import { notePreview } from '../../shared/notes-markdown'
 const empty = (): SpaceNotesSnapshot => ({ revision: null, page: { number: 1, canPrevious: false, older: null }, requestId: null, status: 'idle', message: '', limited: false, rows: [], selected: null })
 export function noteFromDocument(doc: FirestoreDocument, uid: string): SpaceNoteDetail {
   const id = identifier(childId(doc.name, `${documents}/users/${uid}/spaceNotes`)), f = doc.fields
@@ -19,7 +21,7 @@ export function noteFromDocument(doc: FirestoreDocument, uid: string): SpaceNote
   let created: SpaceNoteRow['created'] = null
   try { if (f.createdAt?.timestampValue) created = timestamp(f.createdAt.timestampValue, id) } catch { /* Do not replace missing/invalid original dates with now. */ }
   const pinned = f.isPinned === undefined ? false : typeof f.isPinned.booleanValue === 'boolean' ? f.isPinned.booleanValue : null
-  return { id, version: documentVersion(doc), title, body, preview: body.slice(0, 160).replace(/\s+/g, ' '), created, updated, pinned }
+  return { id, version: documentVersion(doc), title, body, preview: notePreview(body), created, updated, pinned }
 }
 export class SpaceNotesReader {
   private closed = false
@@ -157,6 +159,9 @@ export class SpaceNotesReader {
         } catch { this.remoteDocs.clear(); this.notes.clear(); this.selectedId = null; this.value = { ...empty(), page, requestId, status: 'error', message: tr('노트의 형식이나 조회 범위를 확인하지 못했습니다. 원문을 자르거나 일부 노트를 누락한 목록으로 표시하지 않습니다.') } }
         this.publish()
       },
+      // #1149: the line gone for a moment, the list, the note open and what is being written over it stay as they are, as the chat list's do; the next
+      // answer takes their place. Without this every short drop emptied the notes under a spinner.
+      reconnecting: () => {},
       state: (state, error) => {
         if (!current() || state === 'ready') return
         this.remoteDocs.clear(); this.notes.clear(); this.selectedId = null

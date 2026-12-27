@@ -7,6 +7,7 @@ import { desktop, useDesktop } from '../app/store'
 import { controller } from '../app/ui'
 import { errorText, messageTime, positionTime, serviceDate } from '../app/format'
 import { copyText } from '../app/clipboard'
+import { joinOutcome, pressed } from '../app/channel-outcome'
 import { trackWrite } from '../app/drafts'
 import { waitFor } from '../app/contacts'
 import { retainChannels } from '../app/channel-visibility'
@@ -147,12 +148,12 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
   function open(channelId: string): void { close(); controller.openChannel(channelId) }
   async function join(): Promise<void> {
     if (!preview || joining) return
-    const channelId = preview.channelId
+    const channelId = preview.channelId, unknown = pressed(accountUid, channelId), atOnce = Boolean(invite) && !inviteAsks
     setJoining(true)
     try {
       const result = await trackWrite(window.morse.joinChannel(accountUid, channelId, invite ?? undefined))
       if (result === 'pending') { setInvite(null); controller.toast(tr('가입 요청을 보냈어요. 채널 소유자 승인 후 입장됩니다.')) }
-      else if (result === 'unconfirmed') controller.toast(tr('가입 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.'))
+      else if (result === 'unconfirmed') { controller.toast(tr('가입 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.')); void unknown(joinOutcome(accountUid, channelId, atOnce)) }
       else {
         // B581 §4: subscribed, but the discussion is at its cap — said once, here, as Android says it after joining.
         controller.toast(result === 'joined-discussion-full' ? tr('채널을 구독했어요. 토론방은 인원이 다 차서 댓글은 쓸 수 없어요.') : tr('채널에 가입했습니다.'))

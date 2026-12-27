@@ -15,6 +15,11 @@ import type { StickerSheetTarget } from './sticker-sheet-target'
 // Without `sendSilent` the line is not there (the panel's `silent` off).
 const failed = (reason: unknown): void => controller.toast(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.')), 'error')
 
+// Kept among the favourites. #865: the oldest one that left for it is told, as on the phones.
+export function tellFavourite(full: number | null, words = tr('즐겨찾기에 저장했어요')): void {
+  controller.toast(full ? tr('즐겨찾기는 최대 {0}개예요. 가장 오래된 것이 빠졌어요.', [full]) : words)
+}
+
 // A favourite (this device's library): send it, or take it out (StickersListWidget::fillContextMenu,
 // stickers_list_widget.cpp:2618-2705 — «Send», «Remove from Favorites»).
 export function favouriteStickerMenu(accountUid: string, item: StickerItem, send: () => void, sendSilent?: () => void): MenuEntry[] {
@@ -31,7 +36,7 @@ export function recentStickerMenu(accountUid: string, item: StickerItem, send: (
   return [
     { label: tr('보내기'), icon: <Send size={18} />, onSelect: send },
     sendSilent && { label: tr('무음 전송'), icon: <BellOff size={18} />, onSelect: sendSilent },
-    !faved && { label: tr('즐겨찾기에 추가'), icon: <Star size={18} />, onSelect: () => { void window.morse.faveSticker(accountUid, item.id).then(() => controller.toast(tr('즐겨찾기에 저장했어요'))).catch(failed) } },
+    !faved && { label: tr('즐겨찾기에 추가'), icon: <Star size={18} />, onSelect: () => { void window.morse.faveSticker(accountUid, item.id).then(full => tellFavourite(full)).catch(failed) } },
     { label: tr('최근에서 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void window.morse.removeRecentSticker(accountUid, item.id).catch(failed) } }
   ]
 }
@@ -42,10 +47,17 @@ export function packStickerMenu(accountUid: string, pack: StickerPack, item: Sti
   return [
     send && { label: tr('보내기'), icon: <Send size={18} />, onSelect: send },
     send && sendSilent && { label: tr('무음 전송'), icon: <BellOff size={18} />, onSelect: sendSilent },
-    { label: tr('즐겨찾기에 추가'), icon: <Star size={18} />, onSelect: () => { void window.morse.savePackSticker(accountUid, pack.id, item.id).then(() => controller.toast(tr('즐겨찾기에 저장했어요'))).catch(failed) } },
+    { label: tr('즐겨찾기에 추가'), icon: <Star size={18} />, onSelect: () => { void window.morse.savePackSticker(accountUid, pack.id, item.id).then(full => tellFavourite(full)).catch(failed) } },
     openSet && { label: tr('스티커팩 보기'), icon: <Layers size={18} />, onSelect: () => openStickerPackSheet(accountUid, pack.id, place) },
     pack.ownerUid === accountUid && { label: tr('스티커팩에서 빼기'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void removeFromPack(accountUid, pack, item) } }
   ]
+}
+
+// P2 gaps-22 ★4 (StickersListWidget::removeSet → MakeConfirmRemoveSetBox, stickers_list_widget.cpp:4062-4071 · :4130-4188): a set
+// someone else made leaves the panel only once asked, by its name.
+async function removePack(accountUid: string, pack: StickerPack): Promise<void> {
+  if (!await confirmBox({ text: tr('«{0}» 스티커팩을 제거할까요?', [pack.title]), confirm: tr('제거'), danger: true })) return
+  try { await window.morse.uninstallStickerPack(accountUid, pack.id); controller.toast(tr('스티커팩을 제거했습니다.')) } catch (reason) { failed(reason) }
 }
 
 // A set on the panel's strip: open it, and delete it when this account made it or remove it otherwise
@@ -56,7 +68,7 @@ export function stickerSetMenu(accountUid: string, pack: StickerPack, place: Sti
     { label: tr('스티커팩 보기'), icon: <Layers size={18} />, onSelect: () => openStickerPackSheet(accountUid, pack.id, place) },
     pack.ownerUid === accountUid
       ? { label: tr('스티커팩 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void deletePack(accountUid, pack) } }
-      : { label: tr('스티커팩 제거'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void window.morse.uninstallStickerPack(accountUid, pack.id).then(() => controller.toast(tr('스티커팩을 제거했습니다.'))).catch(failed) } }
+      : { label: tr('스티커팩 제거'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void removePack(accountUid, pack) } }
   ]
 }
 

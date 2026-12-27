@@ -34,6 +34,15 @@ export function sessionActiveTime(time: number, now = Date.now()): string {
   return week(time) === week(now) ? weekday.format(time) : shortDate.format(time)
 }
 export function messageTime(time: number): string { return clock.format(time) }
+// P2 gaps-17 #8 (Ui::FormatDateTimeSavedFrom, ui/text/format_values.cpp:106-125): a message kept in Saved Messages, at its original's
+// time — today «오늘 …», yesterday «어제 …», within a year the month and day with the time, older with the year.
+const monthDayTime = new Intl.DateTimeFormat(locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+const yearDayTime = new Intl.DateTimeFormat(locale(), { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+export function savedFromTime(time: number, now = Date.now()): string {
+  if (sameDay(time, now)) return tr('오늘 {0}', [clock.format(time)])
+  if (sameDay(time, startOfDay(now) - 1)) return tr('어제 {0}', [clock.format(time)])
+  return Math.abs(now - time) < 365 * 86400000 ? monthDayTime.format(time) : yearDayTime.format(time)
+}
 // Backlog #63: a list row's unread count (Ui::FormatUnreadCounter, ui/unread_counter_format.cpp @42f8a36d4) — the wide
 // list writes the whole number; only Telegram's narrow list (avatars only, which Desktop has not) shortens it.
 export function unreadCounterText(count: number): string { return count > 0 ? String(count) : '' }

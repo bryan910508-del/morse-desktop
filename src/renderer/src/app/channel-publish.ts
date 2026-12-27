@@ -7,18 +7,49 @@ import { trackWrite } from './drafts'
 import { controller } from './ui'
 import { errorText } from './format'
 import { confirmBox } from '../ui/layers'
+import { follow, settleNow, type Ending, type UnknownRequest } from './unknown-outcome'
 import { tr } from '../../../shared/i18n'
 
 type CreationState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 interface CreationAction { id: string; state: CreationState; action: 'send' | 'check' | 'dismiss' }
-interface JournalSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; message: string; pending: { id: string; state: CreationState } | null; progress?: { loaded: number; total: number } | null; canCheck?: boolean; observation?: { message: string } | null }
+interface JournalSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; message: string; pending: { id: string; state: CreationState } | null; progress?: { loaded: number; total: number } | null; canCheck?: boolean; observation?: { message: string; outcome?: string; observedAt?: number } | null }
 export interface Journal {
   current(): JournalSnapshot | null
   refresh(): Promise<void>
   action(action: CreationAction): Promise<void>
   prepare(id: string): Promise<void>
 }
-export interface JournalMessages { waiting: string; denied: string; rejected: string }
+export interface JournalMessages { waiting: string; denied: string; rejected: string
+  // #840: how one whose answer never came is told of once the server was read for it (unknown-outcome.ts): what its check's outcome means, and the words.
+  unknown?: UnknownWords }
+// same: whether the one still unknown is what is pressed now; without it, the box that asks keeps what was typed and the person sees it is there already.
+export interface UnknownWords { accountUid: string; meaning(outcome: string): Ending | null; done: string; not: string; after?(ending: Ending): void
+  same?(old: Readonly<Record<string, unknown>>): boolean }
+function unknownRequest(pipeline: Journal, id: string, words: UnknownWords): UnknownRequest {
+  // An account shown again starts with its records unread.
+  const record = async (): Promise<JournalSnapshot | null> => {
+    const value = pipeline.current()
+    if (value && (value.status !== 'loading' || value.busy)) return value
+    await pipeline.refresh(); return pipeline.current()
+  }
+  return {
+    look: async () => {
+      const value = await record()
+      if (!value || value.status !== 'ready') return null
+      if (value.pending?.id !== id || value.pending.state !== 'submitted') return 'closed'
+      // What was seen the time before stays for a while (30 s), and the answer can come ahead of the state that carries the new one.
+      const before = value.observation?.observedAt
+      await pipeline.action({ id, state: 'submitted', action: 'check' })
+      const seen = await waitFor(() => { const now = pipeline.current(); return now && !now.busy && now.observation && now.observation.observedAt !== before ? now.observation : null }, 5000)
+      return seen.outcome ? words.meaning(seen.outcome) : null
+    },
+    ended: async ending => {
+      await trackWrite(pipeline.action({ id, state: 'submitted', action: 'dismiss' }))
+      controller.toast(ending === 'done' ? words.done : words.not, ending === 'done' ? 'default' : 'error')
+      words.after?.(ending)
+    }
+  }
+}
 
 // Thrown after the user was already told what happened; errorText turns it into no message.
 export class SilentError extends Error { constructor() { super('silent'); this.name = 'SilentError' } }
@@ -50,10 +81,18 @@ export async function runJournal(pipeline: Journal, messages: JournalMessages, i
   let state = await waitFor(idle, 10000, messages.waiting)
   if (state.status === 'error') { await pipeline.refresh(); state = await waitFor(idle, 10000, messages.waiting) }
   if (state.status !== 'ready') throw new OwnWords(state.message || messages.waiting)
-  const previous = state.pending
+  let previous = state.pending
+  if (previous?.state === 'submitted' && messages.unknown) {
+    const request = unknownRequest(pipeline, previous.id, messages.unknown), ending = await settleNow(request)
+    // It did go: that is said, and what was pressed now stays in its box — it may be the same thing once more. Another note, story or person is not.
+    if (ending === 'done' && (messages.unknown.same?.({ ...previous }) ?? true)) { await request.ended(ending); throw new SilentError() }
+    if (ending) previous = pipeline.current()?.pending ?? null
+    if ((ending === 'not' || ending === 'done') && previous?.state === 'submitted') { await trackWrite(pipeline.action({ id: previous.id, state: 'submitted', action: 'dismiss' })); previous = null }
+  }
   if (previous?.state === 'submitted') {
-    const latest = (): { id: string; state: CreationState } | null => { const value = pipeline.current()?.pending; return value?.id === previous.id ? value : null }
-    offerRecovery(`journal:${previous.id}`, state.canCheck === undefined ? null : async () => {
+    const old = previous
+    const latest = (): { id: string; state: CreationState } | null => { const value = pipeline.current()?.pending; return value?.id === old.id ? value : null }
+    offerRecovery(`journal:${old.id}`, state.canCheck === undefined ? null : async () => {
       const current = latest()
       if (!current) return null
       await pipeline.action({ id: current.id, state: current.state, action: 'check' })
@@ -76,7 +115,9 @@ export async function runJournal(pipeline: Journal, messages: JournalMessages, i
   const outcome = await waitFor(() => { const value = record(); return value && value.pending!.state !== 'prepared' ? value.pending!.state : null }, 5000).catch(() => null)
   if (outcome === 'confirmed' || outcome === 'rejected') await pipeline.action({ id, state: outcome, action: 'dismiss' }).catch(() => {})
   if (outcome === 'rejected') throw new Error(messages.rejected)
-  return outcome === 'confirmed' ? 'done' : 'unconfirmed'
+  if (outcome === 'confirmed') return 'done'
+  if (messages.unknown) void follow(messages.unknown.accountUid, id, unknownRequest(pipeline, id, messages.unknown))
+  return 'unconfirmed'
 }
 
 // A post or a comment goes through a journal that carries it on by itself (channel-post-creation.ts): what never left

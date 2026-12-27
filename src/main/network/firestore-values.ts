@@ -1,5 +1,6 @@
 import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
 import { autoDeleteNoticeText, autoDeleteWirePrefix, type AutoDeleteNotice } from '../../shared/auto-delete-notice'
+import { callLine, callLineText } from '../../shared/call-line'
 import { chatListPreviewText } from '../../shared/chat-list-preview'
 import { memoNoteListLine } from '../../shared/memo-note'
 import { findTextLinks } from '../../shared/text-links'
@@ -275,7 +276,7 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
     const event = systemEventOf(mapField(f, 'lastSystemEvent'))
     if (event) preview = systemNoticeText(event, preview)
   }
-  else { preview = chatListPreviewText(preview, stringField(f, 'lastMessageType', 64)); lineSender = groupLineSender(f, kind) }
+  else { preview = callLineOfRow(f, uid) ?? chatListPreviewText(preview, stringField(f, 'lastMessageType', 64)); lineSender = groupLineSender(f, kind) }
   const topLine = kind === 'secret' || service || memberLine || autoDeleteLine !== null || expires || !top || (cutoff && withinCutoff(top, cutoff)) ? undefined : roomTopLine(f, participants)
   return { summary: { id, version: documentVersion(doc), kind: kind as DialogSummary['kind'], title, participantUids: participants, ...(roomRestricted(f) ? { restricted: true } : {}),
     // B52: whether a 1:1 peer withdrew (the «unknown person» bar is not offered then).
@@ -289,9 +290,12 @@ export function decodeDialog(doc: FirestoreDocument, uid: string): ReadDialog {
     // isArchived / isMuted in the shared room document are another person's choice as often as this one's;
     // this device's own flags are applied by the session (ChatFlags).
     pinned: false, pinVersion: '', archived: false, muted: false,
-    discussion: boolField(f, 'isChannelDiscussion'), channelId: stringField(f, 'channelId', 160) || undefined, autoDeleteSeconds: autoDeleteSecondsValue(numberField(f, 'autoDeleteSeconds')), autoDeleteMyOnly: boolField(f, 'autoDeleteMyOnly'), createdBy: stringField(f, 'createdBy', 160), pinnedForAll: pinnedMessageIds(f), unseenReaction: unseenReaction(f, uid), forum: kind === 'group' ? forumState(f) : undefined }, cutoff, participantNames, accountUid: uid, ...(noticeless ? { noticeless: true } : {}), ...(memberLine ? { memberEvent: memberLine } : {}), ...(topLine ? { topLine } : {}),
-    // #100: a public group (chats.isPublic, B390) — its creator pins for everyone (shared/pin-permission.ts).
+    discussion: boolField(f, 'isChannelDiscussion'), channelId: stringField(f, 'channelId', 160) || undefined, autoDeleteSeconds: autoDeleteSecondsValue(numberField(f, 'autoDeleteSeconds')), autoDeleteMyOnly: boolField(f, 'autoDeleteMyOnly'), createdBy: stringField(f, 'createdBy', 160), pinnedForAll: pinnedMessageIds(f), unseenReaction: unseenReaction(f, uid), forum: kind === 'group' ? forumState(f) : undefined,
+    // #100: a public group (chats.isPublic, B390) — its creator pins for everyone (shared/pin-permission.ts). Inside the summary:
+    // until 12-05 this and memberRights sat after it closed, on the ReadDialog, so no summary ever said publicGroup (MR-1).
     ...(kind === 'group' && boolField(f, 'isPublic') ? { publicGroup: true } : {}),
+    // #100 ③: a plain private group's memberRights (contracts/group-member-rights.md §1) — no field, open.
+    ...(kind === 'group' && !boolField(f, 'isPublic') && !boolField(f, 'isChannelDiscussion') && !id.startsWith('channel_discuss_') && f.memberRights?.mapValue ? { memberRights: memberRightsOf(f) } : {}) }, cutoff, participantNames, accountUid: uid, ...(noticeless ? { noticeless: true } : {}), ...(memberLine ? { memberEvent: memberLine } : {}), ...(topLine ? { topLine } : {}),
     ...(topExpiresAt !== null ? { topExpiresAt } : {}), ...(unwritten ? { unwritten: true } : {}), ...(channelVoice ? { channelVoice } : {}) }
 }
 // #294 first open D (review 18:3x · 18:5x): the line the server wrote with the room's newest message (lastMessage, its whole
@@ -307,6 +311,11 @@ function roomTopLine(f: Record<string, WireObject>, participants: string[]): Roo
   if (stringField(f, 'lastMessageType', 64) !== 'text' || !id || !senderId || !participants.includes(senderId) || stringField(f, 'lastSenderType', 32) === 'channel_post') return undefined
   if (!text.trim() || text.length >= 300 || text.startsWith('__') || text.startsWith(autoDeleteWirePrefix) || memoNoteListLine(text) !== null || findTextLinks(text).length) return undefined
   return { id, text, senderId }
+}
+// #100 ③: each key false only when written false (a missing or odd value is Telegram's open default).
+export function memberRightsOf(f: Record<string, WireObject>): { pinMessages: boolean; changeInfo: boolean } {
+  const rights = mapField(f, 'memberRights')
+  return { pinMessages: rights.pinMessages?.booleanValue !== false, changeInfo: rights.changeInfo?.booleanValue !== false }
 }
 // B291 (contract «서버 가지» 17:2x): a channel post's mirror is the channel's, not its writer's; then lastSenderId says
 // whether the row's message is this account's. A secret chat's row shows no state.
@@ -429,7 +438,7 @@ function messagePoll(f: Record<string, WireObject>): MessagePoll | undefined {
   // notifications are ordinary messages from 777000 — a bubble drawn from its kind, read like any other.
   const notice = dialog.summary.service ? systemNoticeOf(f) : null
   const rawKind = notice ? 'text' : messageFlag(f, 'isCircleVideo') && (!declaredKind || declaredKind === 'text') ? 'video' : declaredKind || 'unsupported'
-  const kind = ['text', 'image', 'video', 'voice', 'file', 'sticker', 'channelPost', 'location', 'event', 'poll'].includes(rawKind) ? rawKind : 'unsupported'
+  const kind = ['text', 'image', 'video', 'voice', 'file', 'sticker', 'channelPost', 'location', 'event', 'poll', 'call'].includes(rawKind) ? rawKind : 'unsupported'
   const senderId = stringField(f, 'senderId', 160)
   const system = !notice && (messageFlag(f, 'isSystem') || text.startsWith(autoDeleteWirePrefix))
   const member = system && dialog.summary.kind === 'group' ? memberEventOfMessage(f) : null
@@ -465,6 +474,9 @@ function messagePoll(f: Record<string, WireObject>): MessagePoll | undefined {
     replyToId: replyId || undefined,
     categoryId: encrypted || system ? undefined : stringField(f, 'categoryId', 160) || undefined,
     ...(kind === 'poll' ? { poll: messagePoll(f) } : {}),
+    ...(kind === 'call' ? { call: callLine(displayField(f, 'callOutcome', 64), wholeNumber(f, 'callSeconds'), senderId === dialog.accountUid, displayField(f, 'callKind', 64)) } : {}),
+    // #179: when someone other than its sender first played a voice or round video message (server plan §2).
+    ...(!encrypted && !system && (kind === 'voice' || (kind === 'video' && circular)) ? contentReadAtOf(f) : {}),
     ...(kind === 'sticker' && !encrypted ? stickerReference(f) : {}),
     ...(!encrypted && !system ? messageForward(f, voice) : {}),
     // B452: what the server counts as unread is what is read — its systemLineCounts (talky-server morse-read-marker.js:53-54:
@@ -475,6 +487,12 @@ function messagePoll(f: Record<string, WireObject>): MessagePoll | undefined {
     readEligible: !encrypted && stringField(f, 'status', 32) !== 'failed' &&
       (system ? kind === 'channelPost' || member !== null || stringField(f, 'systemKind', 64) === 'autoDeletePolicy' || text.startsWith(autoDeleteWirePrefix) : Boolean(senderId)) &&
       (!declaredChat || roomNames(dialog).includes(declaredChat)) }
+}
+// #179: contentReadAt is a server Timestamp; anything else is none.
+function contentReadAtOf(f: Record<string, WireObject>): { contentReadAt?: number } {
+  const raw = (f.contentReadAt as { timestampValue?: unknown } | undefined)?.timestampValue
+  const ms = typeof raw === 'string' ? Date.parse(raw) : NaN
+  return Number.isFinite(ms) && ms > 0 ? { contentReadAt: ms } : {}
 }
 // B263: the «Forwarded from» header the server wrote (forwardInfo map; its date a Timestamp), as a ChatMessage carries it.
 // #572: `voice` — who wrote this message as a channel, if someone did. What they forwarded of their own has no header, as the server writes none
@@ -523,6 +541,18 @@ export function autoDeleteLineText(f: Record<string, WireObject>, voice: { uid: 
   const spoken = voice && ['', voice.uid].includes(stringField(event, 'actorUid', 160))
   const notice = { actorName: spoken ? voice.name : stringField(event, 'actorName', 512).trim(), seconds: Math.trunc(numberField(event, 'seconds')), myOnly: boolField(event, 'myOnly') }
   return autoDeleteNoticeText(notice, '') || tr('자동 삭제 설정이 바뀌었어요.')
+}
+// #420: the row whose newest line is a call's — lastMessage '', lastMessageType 'call', the outcome and the time in lastSystemEvent.call, the caller in
+// lastSenderId. A value that is none is read as none; the row is then «통화» and the list goes on.
+function callLineOfRow(f: Record<string, WireObject>, uid: string): string | null {
+  if (stringField(f, 'lastMessageType', 64) !== 'call') return null
+  const call = mapField(mapField(f, 'lastSystemEvent'), 'call')
+  return callLineText(callLine(displayField(call, 'outcome', 64), wholeNumber(call, 'seconds'), displayField(f, 'lastSenderId', 160) === uid))
+}
+// A count as the server wrote it, or 0 for what is no count (numberField refuses the document over it).
+function wholeNumber(fields: Record<string, WireObject>, key: string): number {
+  const value = field(fields, key), number = Number(value.integerValue ?? value.doubleValue ?? 0)
+  return Number.isSafeInteger(number) ? number : 0
 }
 // B440a (server contract §2-1·§2-2): a member service line's people — from the message (systemKind, systemActorUid,
 // systemTargetUids, systemNames) or from the chat's copy of its newest one (lastSystemEvent {kind, actorUid, targetUids,

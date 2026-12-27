@@ -289,6 +289,7 @@
 .channel-home-strip-item > button:last-child { width: 56px; text-align: center; color: inherit; font-size: inherit }
 .channel-home-strip-item:hover .avatar { filter: brightness(.94) }
 /* ChannelFeedTimelinePostCard + ChannelPostEngagementBar */
+.channel-home-more { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 16px; color: var(--text-weak); font: var(--t-caption) }
 .channel-home-post { display: grid; border-top: .5px solid var(--divider) }
 .channel-home-post-top { display: flex; align-items: center; min-width: 0; padding-right: 8px }
 .channel-home-post-header { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 12px 16px 10px; text-align: left; color: var(--text) }
@@ -379,6 +380,10 @@
 .post-video-mark { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
   background: rgb(0 0 0 / .45); color: #fff; pointer-events: none; }
 .post-video-mark.large { width: 56px; height: 56px; }
+/* #985: a made video plays over its own picture, the size of it; the whole page is what is pressed, the ✕ over it. */
+.post-video-film { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.post-video-press { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.post-video-press:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* S4: the minute of a long video, chosen under its page. */
 .post-video-window { display: grid; gap: 8px; padding: 0 24px 4px; color: #fff; }
 .post-video-window-track { position: relative; height: 28px; border-radius: 6px; background: rgb(255 255 255 / .14); }
@@ -388,3 +393,6 @@
 .post-video-window-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--t-caption, 13px); }
 .post-video-window-row b { font-variant-numeric: tabular-nums; }
 .post-video-window-use { flex: none; padding: 6px 14px; border: 0; border-radius: 16px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+/* P2 gaps-9 ★1: the day over the first post of each day (HistoryView date bar). */
+.channel-date-band { display: flex; justify-content: center; padding: 10px 0 2px }
+.channel-date-band span { padding: 3px 10px; border-radius: 12px; background: var(--card-pressed); color: var(--text-medium); font-size: var(--t-caption); font-weight: 600 }

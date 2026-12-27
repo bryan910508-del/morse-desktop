@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3-multiple-ciphers'
-import { historyClearRequest, type HistoryClearRequest } from '../../shared/history-clears'
+import { historyClearRequest, ofInquiry, type HistoryClearRequest } from '../../shared/history-clears'
 
 // Histories cleared for everyone that the server has not confirmed yet (accounts/history-clears.ts), kept through a
 // restart as the channel operation queue is. `held`: its answer was lost while the server was not yet known to take a
@@ -16,7 +16,7 @@ export type HistoryClearCommand =
   | { kind: 'history-clear-server-applies' }
 
 export const maxHistoryClears = 200
-const target = (request: HistoryClearRequest): string => `${request.kind === 'inquiry-clear' ? 'inquiry' : 'chat'}:${request.targetId}`
+const target = (request: HistoryClearRequest): string => `${ofInquiry(request.kind) ? 'inquiry' : 'chat'}:${request.targetId}`
 
 export function executeHistoryClear(db: Database.Database, command: HistoryClearCommand): unknown {
   switch (command.kind) {

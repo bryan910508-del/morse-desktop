@@ -52,7 +52,7 @@ test('⑥ the preview off keeps the name', () => {
 async function owner(fields: Record<string, unknown>) {
   const module = await import('../../src/main/accounts/presence') as unknown as { AccountPresence: { prototype: object } }
   return Object.assign(Object.create(module.AccountPresence.prototype), {
-    uid: 'me', closed: false, watching: true, groupCounted: false, changed: () => {}, surfaces: new Map(), watched: new Map(), values: new Map(),
+    uid: 'me', closed: false, watching: true, groupCounted: false, groupCount: { setFront: () => {}, close: () => {} }, changed: () => {}, surfaces: new Map(), watched: new Map(), values: new Map(),
     ordered: new Set(), resolving: new Set(), held: { forget: () => {}, start: () => {} }, stopOrder: null,
     db: () => { throw new Error('asked the database') }, ...fields
   }) as { setWatching(on: boolean): void; watchOrder(on: boolean): void; setPeers(surface: string, uids: string[]): void; values: Map<string, unknown>; stopOrder: unknown }

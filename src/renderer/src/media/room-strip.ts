@@ -64,5 +64,5 @@ export function useRoomStrip(accountUid: string, chatId: string, feed: MediaStri
     if (slot) { wanted.current = null; setWaiting(null); show(slot); return }
     if (position >= 0 && more[side]) { wanted.current = side; setWaiting(side); void ask() }
   }
-  return { entries, slots, position, inWindow, whole: stripWhole(held, feed.ends, read), more, waiting, go }
+  return { entries, slots, position, inWindow, whole: !feed.partial && stripWhole(held, feed.ends, read), more, waiting, go }
 }

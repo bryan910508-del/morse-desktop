@@ -75,6 +75,8 @@ export function stripJoin(held: readonly StripEntry[], read: readonly StripEntry
 // stops short of the room's own ends (null: it does not), for the viewer to read on from.
 export class MediaStripFeed {
   ends: RoomMediaEnds = { older: null, newer: null }
+  // #990: it stops short of them and nothing reads on from there (a channel's inquiry room): how many there are is not known.
+  partial = false
   private entries: readonly StripEntry[] = []
   private readonly listeners = new Set<() => void>()
   get = (): readonly StripEntry[] => this.entries

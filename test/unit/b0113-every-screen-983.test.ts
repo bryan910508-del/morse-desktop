@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { menuPlace } from '../../src/renderer/src/ui/popup-menu'
+
+// #983 (the user, 12-26: «메인화면 등 화면 전부 확인해라»): every screen opened at 380 × 480, just under 640 and wide, light and
+// dark (test/harness/every-screen.ts) — what stood under the window's own buttons, was cut, or lay outside the window.
+const read = (name: string): string => readFileSync(`src/renderer/src/${name}`, 'utf8')
+
+test('a menu opens at its point, and above it where there is no room below, as before', () => {
+  const window = { width: 1200, height: 800 }
+  assert.deepEqual(menuPlace({ x: 300, y: 100 }, { width: 220, height: 300 }, window, true), { left: 300, top: 100 })
+  assert.deepEqual(menuPlace({ x: 300, y: 700 }, { width: 220, height: 300 }, window, true), { left: 300, top: 400 })
+  assert.deepEqual(menuPlace({ x: 1190, y: 100 }, { width: 220, height: 300 }, window, true), { left: 972, top: 100 })
+  assert.deepEqual(menuPlace({ x: 500, y: 100, button: true }, { width: 220, height: 300 }, window, true), { left: 280, top: 100 })
+})
+test('a menu pushed to the top of the window stops under the window\'s own buttons on mac, and only there', () => {
+  const window = { width: 380, height: 480 }, size = { width: 220, height: 420 }
+  assert.deepEqual(menuPlace({ x: 20, y: 300 }, size, window, true), { left: 20, top: 30 })
+  assert.deepEqual(menuPlace({ x: 20, y: 300 }, size, window, false), { left: 20, top: 8 }, 'on Windows and in full screen there are none')
+  assert.deepEqual(menuPlace({ x: 120, y: 300 }, size, window, true), { left: 120, top: 8 }, 'beside them it may go up')
+})
+test('a menu higher than the window ends at its edge and rolls: every choice can be reached', () => {
+  const window = { width: 380, height: 480 }, size = { width: 220, height: 620 }
+  assert.deepEqual(menuPlace({ x: 120, y: 200 }, size, window, true), { left: 120, top: 8, maxHeight: 464 })
+  assert.deepEqual(menuPlace({ x: 20, y: 200 }, size, window, true), { left: 20, top: 30, maxHeight: 442 })
+  assert.match(read('ui/popup-menu.tsx'), /overflowY: 'auto'/)
+})
+test('the main menu\'s own picture stands below the window\'s buttons', () => {
+  assert.match(read('styles/window.css'), /:root\[data-platform="macOS"\]:not\(\[data-full-screen="true"\]\) \.main-menu-cover \{ height: calc\(var\(--main-menu-cover\) \+ 12px\) \}/)
+})
+test('the viewer\'s time is cut with dots, not in the middle of a letter', () => {
+  assert.match(read('styles/info.css'), /\.media-viewer-meta span \{ [^}]*overflow: hidden; text-overflow: ellipsis; white-space: nowrap/)
+})
+test('the emoji of a box («빠른 반응») are no wider than the box in a narrow window; in a menu they keep their width', () => {
+  assert.match(read('styles/history.css'), /\.box \.reaction-panel \{ max-width: 100% \}/)
+  assert.match(read('styles/history.css'), /\.reaction-panel \{ width: 304px;/)
+})
+
+// The review, 12-26 02:35 «예»: the empty ring of a picked person stood 1.1 : 1 on a dark box (1.4 on light and black) — not to be seen before it was chosen.
+test('an empty ring to choose by can be seen on a box, in the light, the dark and the black look', () => {
+  const read = (file: string): string => readFileSync(`src/renderer/src/styles/${file}`, 'utf8'), ring = /\n\.round-check \{[^}]*border: 2px solid var\((--[a-z-]+)\)/.exec(read('base.css'))
+  assert.ok(ring, 'a ring'); assert.match(read('base.css'), /\.round-check\.checked \{ background: var\(--accent\); border-color: var\(--accent\) \}/, 'chosen: blue as before')
+  const values = (name: string): string[] => [...read('tokens.css').matchAll(new RegExp(`\\n\\s*${name}: (#[0-9A-Fa-f]{6});`, 'g'))].map(match => match[1]!)
+  const light = (hex: string): number => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+    .reduce((sum, value, at) => sum + value * [.2126, .7152, .0722][at]!, 0)
+  const rings = values(ring![1]!), cards = values('--card'); assert.equal(cards.length, 3); assert.equal(rings.length, 3)
+  rings.forEach((color, at) => { const pair = [light(color), light(cards[at]!)].sort((one, two) => two - one); const ratio = (pair[0]! + .05) / (pair[1]! + .05); assert.ok(ratio >= 3, `${color} on ${cards[at]}: ${ratio.toFixed(2)}`) })
+})
+
+// «전달 1 · 삭제 1» stood black on the app's blue in a room with a picture theme: the bar is in the title row, whose fills stay the app's
+// (chat-themes.css: the theme's variables stop at both bars), but its words took the ink of the theme's own bright accent.
+test('what stands in the title row takes no ink of the room\'s theme', () => {
+  const themes = readFileSync('src/renderer/src/styles/chat-themes.css', 'utf8'), css = readFileSync('src/renderer/src/styles/history.css', 'utf8')
+  assert.match(themes, /\.history-widget\[data-chat-picture\] > :not\(\.top-bar, \.compose\) \{\s*--accent: var\(--theme-accent\)/)
+  assert.doesNotMatch(themes, /\.selection-bar/); assert.match(css, /\.selection-bar-button \{[^}]*background: var\(--accent\); color: #fff/)
+})
+
+// In the smallest window a story is 236 wide and its six reactions were 278: the last one and the reply's «보내기» were pushed out of it.
+test('a story\'s reactions draw together and leave the reply its button in the smallest window', () => {
+  const css = readFileSync('src/renderer/src/styles/stories.css', 'utf8')
+  assert.match(css, /\n\.story-reactions button \{ flex: 0 1 38px; min-width: 0; height: 38px;/)
+  assert.match(css, /\n\.story-bottom \{[^}]*grid-template-columns: minmax\(0, 1fr\)/)
+})

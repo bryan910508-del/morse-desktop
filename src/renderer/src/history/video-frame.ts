@@ -1,8 +1,17 @@
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { maxVideoFrameBytes, type MediaRequest, videoFrameEdge } from '../../../shared/media'
+import { bubbleSlack, coverEdge } from '../../../shared/photo-sizes'
 import { useDesktopEvent } from '../app/store'
 import { useVideoShown } from './video-shown'
 
+// Whether the picture that came with a video (`thumb`, its size) would be drawn larger than it is where it stands, by the measure a photo's copy is
+// chosen with (photo-sizes.ts), while the video (`own`, where the message says it) has more to give. A phone sends 160 px and Desktop 320; a bubble takes 840 on a 2x screen (12-24:
+// a video sent from Desktop was drawn at half of its place's pixels, sharp by the 240 px rule and so never replaced).
+export function thumbFallsShort(place: { width: number; height: number }, thumb: { width: number; height: number }, own: { width?: number; height?: number } | undefined, scale: number): boolean {
+  const have = Math.max(thumb.width, thumb.height); if (!(have > 0)) return false
+  const film = Math.max(own?.width ?? 0, own?.height ?? 0)
+  return coverEdge(place.width, place.height, thumb.width / thumb.height, scale) > have * bubbleSlack && !(film > 0 && film <= have * bubbleSlack)
+}
 // #613: the first frame of a video whose own small picture is too small to draw sharp (video-frames.ts). `read` false: only one
 // kept before. One video at a time, so a chat of them does not hold up what is pressed.
 let line: Promise<unknown> = Promise.resolve()

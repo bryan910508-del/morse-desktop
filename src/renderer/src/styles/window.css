@@ -15,11 +15,14 @@
 .column-resizer { position: relative; z-index: 5; flex: none; width: 1px; background: var(--divider-strong); cursor: col-resize }
 .column-resizer::before { content: ''; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px }
 .column-main { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden }
-/* Review 21:2x ⑦ (mac): the title bar is folded into the window (hiddenInset) — the traffic lights sit over the leftmost
-   top bar. Under glass the window's sidebar material shows through the chat list; the chat itself stays opaque. */
-/* Self-review 3 · 4: every bar that can sit under the lights keeps their room — the inquiry room alone in one column and
-   the media viewer's top too — and none does in full screen, where the lights are hidden (data-full-screen, main.tsx). */
-:root[data-platform="macOS"]:not([data-full-screen="true"]) :is(.column-left .top-bar, .top-bar.leftmost, .window.one-column .column-main .inquiry-panel > .top-bar, .media-viewer-top) { padding-left: 80px }
+/* Review 21:2x ⑦ (mac): the title bar is folded into the window (hiddenInset) — the window's buttons lie over its top left. Under glass the
+   window's sidebar material shows through the chat list; the chat itself stays opaque. */
+/* #1153 (the user, 12-28; #981 before it for a narrow window): the buttons stand in a line of their own at the top at every width, not beside
+   what a bar holds. Every bar of the window — the list, a room, a channel, a note, an inquiry room, the panel at the side or over the room — grows
+   by that line, so the lines under them meet; its colour, its line below and its drag go with it. Not in full screen, where there are no buttons
+   (data-full-screen, main.tsx). The viewer has no bar to grow: its top keeps their room at its left. */
+:root[data-platform="macOS"]:not([data-full-screen="true"]) :is(.window, .third-layer) .top-bar { height: calc(var(--top-bar) + 28px); padding-top: 28px }
+:root[data-platform="macOS"]:not([data-full-screen="true"]) .media-viewer-top { padding-left: 80px }
 /* Self-review 2: a screen that fills the window with no top bar (the passcode lock, the «업데이트 필요» gate, the loading
    and failure screens) still moves the window, with the title bar folded in. */
 :root[data-platform="macOS"] :is(.lock-screen, .boot) { -webkit-app-region: drag }
@@ -28,7 +31,8 @@
 /* Self-review 1: the update bar keeps its accent colour. */
 :root[data-glass="true"] :is(body, .window, .column-left, .column-left > :not(.dialogs-update), .column-left .top-bar, .column-left .notes-widget) { background: transparent }
 :root[data-glass="true"] .column-main { background: var(--window-bg) }
-.column-third { flex: none; min-width: 0; height: 100%; display: flex; flex-direction: column; border-left: 1px solid var(--divider-strong); background: var(--card) }
+/* P2 gaps-14 #7: its left line is the resizer's (main-window.tsx ColumnResizer). */
+.column-third { flex: none; min-width: 0; height: 100%; display: flex; flex-direction: column; background: var(--card) }
 .third-layer { position: fixed; inset: 0; z-index: 60; background: var(--layer-bg); animation: morse-fade-in .15s ease-out }
 .third-layer-panel {
   position: absolute; top: 0; right: 0; bottom: 0; width: min(392px, 100vw); display: flex; flex-direction: column;
@@ -45,6 +49,7 @@
 .top-bar-title strong { font-size: var(--t-body); font-weight: 600; color: var(--text) }
 .top-bar-title span { font-size: var(--t-caption); color: var(--text-weak) }
 .top-bar-title span.online { color: var(--accent) }
+.top-bar-title span.connecting { display: inline-flex; align-items: center; gap: 6px }
 /* iOS ChatRoomChatHeader: «입력 중...» in the accent colour after a small dot. */
 .top-bar-title span.typing { display: inline-flex; align-items: center; gap: 4px; color: var(--accent) }
 .top-bar-title span.typing::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
@@ -58,6 +63,8 @@
   position: relative; flex: none; height: var(--main-menu-cover); display: flex; flex-direction: column; justify-content: flex-end; gap: 10px;
   padding: 18px 20px 16px; color: #fff; background: linear-gradient(160deg, var(--wave-mid), var(--wave-deep))
 }
+/* #983: the menu's head lies at the window's top left at every width: the person's own picture stands below the window's buttons. */
+:root[data-platform="macOS"]:not([data-full-screen="true"]) .main-menu-cover { height: calc(var(--main-menu-cover) + 12px) }
 .main-menu-cover .avatar { box-shadow: 0 0 0 2px rgb(255 255 255 / .35) }
 .main-menu-account { display: grid; gap: 2px; min-width: 0; padding-right: 72px }
 .main-menu-account strong { font-size: var(--t-body); font-weight: 600 }
@@ -84,6 +91,10 @@
 .accounts-row-badge { flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center }
 /* B353: grey when everything counted is muted, as tdesktop's Badge::UnreadBadge muted (settings_information.cpp:145-148). */
 .accounts-row-badge.muted { background: var(--swipe-mute) }
+/* P2 gaps-16 ★4: the one-column back button's unread badge (top_bar_widget.cpp:1800-1841). */
+.back-button { position: relative }
+.back-badge { position: absolute; top: 2px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; pointer-events: none }
+.back-badge.muted { background: var(--swipe-mute) }
 .accounts-row-help { align-self: flex-start; margin: -4px 0 6px 64px; padding: 2px 0; font-size: 13px; color: var(--accent) }
 .accounts-row-help:hover { text-decoration: underline }
 .accounts-row-add { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: var(--accent) }
@@ -119,3 +130,6 @@
 .installing-update { position: fixed; inset: 0; z-index: 2000; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; background: var(--window-bg); color: var(--text); text-align: center }
 .installing-update h1 { font-size: 20px; font-weight: 700 }
 .installing-update p { max-width: 360px; color: var(--text-medium); line-height: 1.5 }
+/* P2 gaps-8 #16: the version line is a link to the app's information. */
+.main-menu-version { color: inherit; font: inherit; padding: 0; background: none; border: 0; cursor: pointer }
+.main-menu-version:hover { text-decoration: underline }

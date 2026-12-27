@@ -38,6 +38,12 @@ interface Meta { total: number; version: string; parts: number[] }
 export class RangedVideoFailure extends Error {}
 
 // A slice as it is kept: one byte telling which of its parts are present, then those parts in order.
+// Review 12-03 18:1x ⓑ (0.241.55 delta3 P3): parts let go are zeroed once the turn that let them go is over — a response
+// copies a part right after `await this.part()` (new Uint8Array(part.subarray(…)) is a copy), in the microtasks before it.
+function wipeLater(parts: readonly (Buffer | null)[]): void {
+  const held = parts.filter((part): part is Buffer => Boolean(part))
+  if (held.length) setImmediate(() => { for (const part of held) part.fill(0) })
+}
 export function packSlice(parts: (Buffer | null)[]): Buffer {
   let mask = 0
   parts.forEach((part, index) => { if (part) mask |= 1 << index })
@@ -107,7 +113,7 @@ export class RangedVideo {
   // a video the caller then reads whole (or refuses) leaves nothing in the cache (release review 11-30 D4).
   async start(fits: (total: number) => boolean = () => true): Promise<'stream' | 'whole'> {
     const first = await this.fetchRange(0, partBytes - 1, this.abort.signal)
-    this.current()
+    try { this.current() } catch (error) { first.bytes.fill(0); throw error }
     if (first.status !== 206 || !first.total || first.bytes.toString('latin1', 4, 8) !== 'ftyp') { first.bytes.fill(0); return 'whole' }
     this.total = first.total; this.version = first.version; this.digest = first.digest ?? ''
     if (first.bytes.toString('latin1', 8, 12) === 'qt  ') this.mime = 'video/quicktime'
@@ -133,7 +139,13 @@ export class RangedVideo {
     const kept = [...Array(sizes.length).keys()].some(part => this.have.has(index * partsInSlice + part))
       ? await this.store?.read(this.slicePath(index)) ?? null : null
     const parts = kept ? unpackSlice(kept, sizes) : null
-    slice = this.slices.get(index) ?? { parts: parts ?? sizes.map(() => null), dirty: false }
+    // Review 12-01 11:0x ①: the read copy is plain; its parts are copies (unpackSlice), so it goes now. A read that comes
+    // back after close, or after another read of the same slice was held, is not kept either.
+    kept?.fill(0)
+    const loaded = this.slices.get(index)
+    if (this.closed || (loaded && parts)) parts?.forEach(part => part?.fill(0))
+    if (this.closed) throw new RangedVideoFailure('closed')
+    slice = loaded ?? { parts: parts ?? sizes.map(() => null), dirty: false }
     if (!parts) for (let part = 0; part < sizes.length; part++) if (!slice.parts[part]) this.have.delete(index * partsInSlice + part)
     this.slices.set(index, slice)
     this.unload()
@@ -144,8 +156,9 @@ export class RangedVideo {
     while (this.slices.size > slicesInMemory) {
       const [index, slice] = this.slices.entries().next().value as [number, Slice]
       this.slices.delete(index)
-      // Not zeroed here: a response may still be copying from one of its parts.
+      // Not zeroed at once: a response may still be copying from one of its parts — after this turn (wipeLater).
       if (slice.dirty) this.keep(index, slice)
+      wipeLater(slice.parts)
     }
   }
   private keep(index: number, slice: Slice): void {
@@ -154,8 +167,12 @@ export class RangedVideo {
     slice.dirty = false
     this.store.write(this.metaPath(), Buffer.from(JSON.stringify({ total: this.total, version: this.version, parts: [...this.have].sort((a, b) => a - b) } satisfies Meta)))
   }
+  // Review 12-01 11:0x ①: a part that arrives as the viewer closes is zeroed, not put in a slice made after close()
+  // (tdesktop takes a loaded part only while the reader streams, media_streaming_reader.cpp:871-873 · :929-930).
   private async put(index: number, bytes: Buffer): Promise<void> {
-    const slice = await this.slice(Math.floor(index / partsInSlice)), at = index % partsInSlice
+    let slice: Slice
+    try { slice = await this.slice(Math.floor(index / partsInSlice)) } catch (error) { bytes.fill(0); throw error }
+    const at = index % partsInSlice
     if (!slice.parts[at]) { slice.parts[at] = bytes; slice.dirty = true; this.have.add(index) } else bytes.fill(0)
     if (slice.parts.every(Boolean)) this.keep(Math.floor(index / partsInSlice), slice)
     if (this.have.size === this.parts && !this.filling) void this.finish().catch(() => {})
@@ -203,7 +220,7 @@ export class RangedVideo {
           }
           return answer.bytes
         })
-      this.current()
+      try { this.current() } catch (error) { bytes.fill(0); throw error }
       await this.put(index, bytes)
       return (await this.slice(Math.floor(index / partsInSlice))).parts[index % partsInSlice] ?? bytes
     } finally {
@@ -228,10 +245,20 @@ export class RangedVideo {
   finish(): Promise<Buffer> {
     if (this.whole) return Promise.resolve(this.whole)
     this.finishing ??= (async () => {
-      const parts: Buffer[] = []
-      for (let index = 0; index < this.parts; index++) parts.push(await this.part(index, false))
-      const whole = Buffer.concat(parts, this.total)
-      const broken = whole.length !== this.total || (this.digest && createHash('md5').update(whole).digest('base64') !== this.digest)
+      // Each part is copied into the whole as it comes, in the turn its await ends — the rule a response follows: a part
+      // is a slice's own buffer, and one gathered earlier may be let go and zeroed while later ones load (unload ·
+      // wipeLater, review 12-04 09:1x P1). Nothing held across an await.
+      const whole = Buffer.alloc(this.total)
+      let length = 0
+      // Security pass 12-04 (SB-2): a part that fails half-way leaves nothing of the plain copy behind.
+      try {
+        for (let index = 0; index < this.parts; index++) {
+          const part = await this.part(index, false)
+          if (length + part.length <= this.total) part.copy(whole, length)
+          length += part.length
+        }
+      } catch (error) { whole.fill(0); throw error }
+      const broken = length !== this.total || (this.digest && createHash('md5').update(whole).digest('base64') !== this.digest)
       if (broken) {
         // What was kept is not this object: none of it is used again.
         whole.fill(0)
@@ -240,10 +267,11 @@ export class RangedVideo {
       }
       this.current()
       this.whole = whole
-      this.store?.write(this.path, whole)
+      this.store?.write(this.path, whole, 'video')
       this.store?.delete([this.metaPath(), ...Array.from({ length: Math.ceil(this.total / sliceBytes) }, (_, slice) => this.slicePath(slice))])
-      // Not zeroed here (as in unload): the part that came last is the buffer fetchPart() hands back, and a response may
-      // copy it only after this has run (review 11-30 01:0x). The plain bytes held are zeroed when the viewer closes.
+      // Not zeroed at once (as in unload): the part that came last is the buffer fetchPart() hands back, and a response may
+      // copy it only after this has run (review 11-30 01:0x) — zeroed after this turn (review 12-03 18:1x ⓑ, wipeLater).
+      for (const slice of this.slices.values()) wipeLater(slice.parts)
       this.slices.clear()
       return whole
     })()

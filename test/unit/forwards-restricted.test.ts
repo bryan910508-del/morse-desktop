@@ -12,9 +12,9 @@ import { definiteRejections, deliveryReason, retryableRejections } from '../../s
 test('FORWARDS_RESTRICTED ends the send it answers, told why, and is not tried again by itself', () => {
   assert.ok(definiteRejections.has('FORWARDS_RESTRICTED'))
   assert.ok(!retryableRejections.has('FORWARDS_RESTRICTED'), 'a press does not make it go')
-  assert.equal(deliveryReason('FORWARDS_RESTRICTED'), '비공개 채널의 게시물은 전달할 수 없습니다.')
+  assert.equal(deliveryReason('FORWARDS_RESTRICTED'), '비공개 채널의 게시물은 전달할 수 없어요.')
   for (const [file, words] of [['src/shared/i18n/en.json', "Posts from a private channel can't be forwarded."], ['src/shared/i18n/ru.json', 'Посты из закрытого канала нельзя пересылать.']] as const)
-    assert.equal((JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>)['비공개 채널의 게시물은 전달할 수 없습니다.'], words, file)
+    assert.equal((JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>)['비공개 채널의 게시물은 전달할 수 없어요.'], words, file)
 })
 
 test('the socket\'s and the callable\'s answer reaches the outbox as that refusal', () => {

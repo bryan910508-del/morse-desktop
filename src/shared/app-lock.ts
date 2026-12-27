@@ -15,6 +15,8 @@ export interface AppLockBridge {
   systemUnlock(): Promise<boolean>
   lock(): Promise<void>
   check(passcode: string): Promise<PasscodeResult>
+  // #865: how long no passcode is taken yet, ms; 0 for none.
+  wait(): Promise<number>
   create(passcode: string): Promise<void>
   change(passcode: string): Promise<'saved' | 'same'>
   remove(): Promise<void>

@@ -261,7 +261,7 @@ export class PhotoPreviews {
       bytes.fill(0); return null
     }
     // Kept on the disk for the next time (MediaCache.write copies; a blind resource never reaches here).
-    writeOnce(this.cache, resource.path, bytes)
+    writeOnce(this.cache, resource.path, bytes, 'photo')
     return { bytes, size: null }
   }
 
@@ -276,7 +276,7 @@ export class PhotoPreviews {
     try {
       const got = await downloadMedia(this.credentials, { ...resource, path, summary: { ...resource.summary, size: undefined } }, signal,
         () => { if (!this.shows(chatId, request, resource.path!)) throw new Error('Preview target changed') }, () => {}, Math.min(most, maxPreviewBytes))
-      if (!this.closed && previewMime(got, false)) { recordPhotoStep('preview-size', `${size} bytes-${got.length}`); writeOnce(this.cache, path, got); return { bytes: got, size } }
+      if (!this.closed && previewMime(got, false)) { recordPhotoStep('preview-size', `${size} bytes-${got.length}`); writeOnce(this.cache, path, got, 'photo'); return { bytes: got, size } }
       got.fill(0)
       return 'none'
     } catch (error) {
@@ -319,6 +319,14 @@ export class PhotoPreviews {
   cancel(chatId: string, request: MediaRequest): void {
     const key = PhotoPreviews.key(chatId, request)
     for (const size of photoSizesFrom('m')) this.stops.get(PhotoPreviews.sized(key, size))?.abort(new Error('Preview cancelled'))
+  }
+  // Review 12-02 15:3x ① (PhotoData::clearLocalCache, data_photo.cpp:208-222 — its loads cancelled too): a message gone from
+  // the room lets go of every picture held for it here, and the loads still on their way stop.
+  forgetMessage(chatId: string, messageId: string): void {
+    const prefix = JSON.stringify([chatId, messageId]).slice(0, -1) + ','
+    for (const key of [...this.ready.keys()]) if (key.startsWith(prefix)) this.forget(key)
+    for (const key of [...this.thumbs.keys()]) if (key.startsWith(prefix)) this.thumbs.delete(key)
+    for (const [key, stop] of [...this.stops]) if (key.startsWith(prefix)) stop.abort(new Error('Preview cancelled'))
   }
   clear(): void { for (const key of [...this.ready.keys()]) this.forget(key); this.thumbs.clear() }
   close(): void { this.closed = true; this.clear(); this.loading.clear() }

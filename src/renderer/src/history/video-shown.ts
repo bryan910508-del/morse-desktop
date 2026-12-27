@@ -7,7 +7,7 @@ import { useDesktop } from '../app/store'
 export const shownAfterMs = 400
 export function useVideoShown(place: RefObject<Element | null>, video: boolean, tell: (shown: boolean) => void, about: string): void {
   const lineReady = useDesktop(snapshot => snapshot?.link === 'ready')
-  const limits = useDesktop(snapshot => { const each = snapshot?.preferences; return each ? [each.autoDownloadVideos, each.autoDownloadPhotos].map(value => `${value.user}/${value.group}/${value.channel}`).join(' ') : '' })
+  const limits = useDesktop(snapshot => { const each = snapshot?.preferences.autoDownload; return each ? [each.video, each.photo].map(value => `${value.on}/${value.sources.user}/${value.sources.group}/${value.sources.channel}/${value.limit}`).join(' ') : '' })
   useEffect(() => {
     const element = place.current
     if (!video || !lineReady || !element || typeof IntersectionObserver === 'undefined') return

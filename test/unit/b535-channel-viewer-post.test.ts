@@ -48,7 +48,7 @@ test('#535 the chat\'s photo viewer is not touched', () => {
 // stand over its lower part on the foot's shade — iOS ChannelPostViewerLayout.footerShade: nothing 88 above the name row,
 // 0.6 black from 28 into it, one smooth curve. The block is as wide as the reel, so the words lie on it.
 test('#535 a reel: the channel and the words over its lower part, on iOS\'s shade; the block as wide as the reel', () => {
-  assert.match(viewer, /<div className="media-viewer-post-over">[\s\S]*?media-viewer-post-author[\s\S]*?media-viewer-post-text[\s\S]*?<\/div>\s*\{surface !== 'public-preview' && <div className="media-viewer-post-actions">/)
+  assert.match(viewer, /<div className="media-viewer-post-over" ref=\{over\}>[\s\S]*?media-viewer-post-author[\s\S]*?media-viewer-post-text[\s\S]*?<\/div>\s*\{surface !== 'public-preview' && <div className="media-viewer-post-actions">/)
   assert.match(viewer, /const reelWidth = tall && stageSize && item\?\.width && item\.height \? Math\.min\(stageSize\[0\], stageSize\[1\] \* item\.width \/ item\.height\) : null/)
   assert.match(viewer, /style=\{reelWidth \? \{ width: reelWidth \} : undefined\}/)
   assert.match(css, /\.media-viewer\[data-tall\] \.media-viewer-post-over \{[^}]*position: absolute;[^}]*bottom: 100%/)

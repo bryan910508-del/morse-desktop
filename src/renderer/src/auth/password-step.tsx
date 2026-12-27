@@ -29,7 +29,7 @@ export function PasswordStepPanel({ step }: { step: PasswordStep }) {
   async function forgot(): Promise<void> {
     if (step.busy) return
     if (!due && !await confirmBox({ title: tr('비밀번호를 잊으셨나요?'), confirm: tr('재설정 요청'), danger: true,
-      text: tr('이메일 복구가 없어 7일 뒤에 비밀번호가 꺼져요. 그동안 비밀번호를 알면 재설정을 취소할 수 있어요. 요청할까요?') })) return
+      text: tr('이메일 복구가 없어 7일을 기다려야 해요. 7일이 지나면 이 화면에서 비밀번호를 끌 수 있어요. 그 전에는 로그인된 기기에서 언제든 취소할 수 있어요. 요청할까요?') })) return
     void window.morse.authentication.requestPasswordReset().catch(() => {})
   }
   return <form className="intro-step" onSubmit={event => { event.preventDefault(); submit() }}>
@@ -44,7 +44,7 @@ export function PasswordStepPanel({ step }: { step: PasswordStep }) {
     {step.hint && <p className="intro-note">{tr('힌트: {0}', [step.hint])}</p>}
     <button className="button primary block" type="submit" disabled={step.busy || !password}>{step.busy ? <><Spinner size={16} />{tr('확인 중…')}</> : tr('다음')}</button>
     {step.resetAt && !due
-      ? <p className="intro-note" role="status">{tr('{0}에 비밀번호가 꺼져요.', [resetDateText(step.resetAt)])}</p>
+      ? <p className="intro-note" role="status">{tr('{0}부터 비밀번호를 끌 수 있어요.', [resetDateText(step.resetAt)])}</p>
       : <button className="intro-link" type="button" disabled={step.busy} onClick={() => { void forgot() }}>{due ? tr('이제 비밀번호를 재설정할 수 있어요.') : tr('비밀번호를 잊으셨나요?')}</button>}
     <button className="button flat block" type="button" disabled={step.busy} onClick={() => { void window.morse.authentication.cancelSignIn().catch(() => {}) }}>{tr('연결 취소')}</button>
     {step.error && <p className="intro-status error" role="alert">{step.error}</p>}

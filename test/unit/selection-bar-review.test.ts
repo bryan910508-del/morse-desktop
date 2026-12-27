@@ -22,6 +22,6 @@ test('B3: the back button and the peer bar follow the bar; both rooms use the sa
     assert.match(source, /const barShown = selectionBarShown\(selection !== null, selected\.length, barButtons\)/, name)
     assert.match(source, /\{barShown \? <SelectionBar buttons=\{barButtons\}/, name)
   }
-  assert.match(chat, /\{oneColumn && !barShown && <button className="icon-button" aria-label=\{tr\('대화 목록으로'\)\}/)
+  assert.match(chat, /\{oneColumn && !barShown && <button className="icon-button(?: back-button)?" aria-label=\{tr\('대화 목록으로'\)\}/)
   assert.match(chat, /dialog\.kind === 'direct' && !service && !barShown && <PeerBar/)
 })

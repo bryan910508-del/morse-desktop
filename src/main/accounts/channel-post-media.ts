@@ -128,7 +128,7 @@ export class ChannelPostMediaSession {
     try {
       signal.throwIfAborted(); this.validate(media)
       this.accept(media, downloaded, video)
-      writeOnce(cache, media.path, downloaded)
+      writeOnce(cache, media.path, downloaded, 'channel')
     } catch (error) { downloaded.fill(0); throw error }
   }
   // The same format and size checks whether the bytes were downloaded or read from the cache file.

@@ -14,6 +14,7 @@ export const cloudDraftDelay = 1000
 // chat is not taken; a deletion carries no time of its own, so this is how an earlier one is told from a new one.
 const skipAfterWrite = 2000
 
+const commitMs = (at: CommitTime): number => Number(at / 1_000_000n)
 export function cloudDraftTarget(uid: string): WireObject {
   return { query: { parent: `${documents}/users/${uid}`, structuredQuery: { from: [{ collectionId: 'composerDrafts' }] } } }
 }
@@ -70,6 +71,12 @@ export interface CloudDraftHost {
   show(chatId: string, text: string, previous: string | null): void
   // A secret chat has no cloud copy (Telegram's secret chats neither).
   eligible(chatId: string): boolean
+  // The time of the last «모든 초안 지우기» on this device (null: never) — kept in its store (rehearsal -3 security pass).
+  clearedAt?(): Promise<number | null>
+  // Review 12-03 16:2x: the clear's mark found later (a clear before the first listing), kept in the store.
+  markCleared?(at: number): Promise<void>
+  // Review 12-04 09:1x ⓑ: the kept mark is not found yet (a clear before the first listing, then a restart).
+  clearPending?(): Promise<boolean>
 }
 
 export class CloudDrafts {
@@ -89,6 +96,19 @@ export class CloudDrafts {
   private present = new Set<string>()
   // The listener has just started: its first snapshot is every copy there is (getAllDrafts).
   private fresh = false
+  // Rehearsal -3 security pass: the last clear's time (undefined until read) and its generation — a settling begun before
+  // a clear is dropped (P3), and a copy from before it is written blank rather than taken (P2).
+  private cleared: Promise<number | null> | null = null
+  private generation = 0
+  // Review 12-03 16:2x ((가), rehearsal -6 security P3): the newest server write time (ms) of the copies seen, whether a
+  // listing has answered yet, and a clear made before it — its mark is the first listing's newest. Never this device's clock.
+  private newest: number | null = null
+  private answered = false
+  private markPending = false
+  // Review 12-04 09:1x ⓑ ((나)): a clear before the first listing is marked by the earliest server commit time of its own
+  // blank writes (Telegram's messages.clearAllDrafts clears at the server's time) — the first listing's newest only when
+  // none of them went. While its writes are out, the mark waits for them (settle waits on `cleared`).
+  private clearOwn: { earliest: number | null; running: boolean; found: (mark: number) => void } | null = null
 
   constructor(private readonly uid: string, private readonly open: () => CloudDraftSource, private readonly allowed: () => void,
     private readonly host: CloudDraftHost, private readonly now = Date.now, private readonly delay = cloudDraftDelay) {}
@@ -157,6 +177,42 @@ export class CloudDrafts {
     for (const chatId of [...this.timers.keys()]) void this.go(chatId)
     await Promise.all([...this.writing.values()])
   }
+  // #166 G16 «모든 초안 지우기» (Telegram messages.clearAllDrafts): every copy the account holds and every chat cleared on
+  // this device goes blank — the way one blank draft goes (a blank copy deletes the document), eight at a time. One that
+  // cannot go now stays unsent and goes when the account listens again (retryNow); `left` counts those.
+  // The clear's mark (review 12-03 16:2x): the newest copy seen — a copy the server wrote no later is from before the
+  // clear and goes blank; anything written after it is newer whatever a clock says. Before any listing the store keeps
+  // its own time for now (a restart in between), and the first listing's newest replaces it.
+  async clearAll(clearLocal: (mark: number | null) => Promise<{ chats: string[]; clearedAt: number }>): Promise<{ cleared: number; left: number }> {
+    if (this.closed) return { cleared: 0, left: 0 }
+    this.generation++
+    const mark = this.answered ? this.newest ?? 0 : null
+    this.markPending = mark === null
+    let found: (mark: number) => void = () => {}
+    // A clear before still waiting: what waits on it lets go (its settles are of an older generation and stop).
+    this.clearOwn?.found(this.newest ?? 0)
+    if (mark === null) {
+      this.cleared = new Promise<number | null>(resolve => { found = resolve })
+      this.clearOwn = { earliest: null, running: true, found }
+    } else this.clearOwn = null
+    const { chats: local, clearedAt } = await clearLocal(mark)
+    if (mark !== null) this.cleared = Promise.resolve(clearedAt)
+    if (this.closed) return { cleared: local.length, left: 0 }
+    const held = [...this.server].filter(([, text]) => text !== '').map(([chatId]) => chatId)
+    const ids = [...new Set([...this.present, ...held, ...this.unsent, ...this.wanted.keys(), ...local])].filter(chatId => this.host.eligible(chatId))
+    for (const chatId of ids) { this.cancel(chatId); this.wanted.set(chatId, '') }
+    let next = 0
+    const lane = async (): Promise<void> => { while (next < ids.length && !this.closed) { const chatId = ids[next++]!; await this.go(chatId).catch(() => {}) } }
+    await Promise.all(Array.from({ length: Math.min(8, ids.length) }, lane))
+    // None of its own writes went: the first listing's newest marks it — now if one has answered meanwhile, else then.
+    const own = this.clearOwn
+    if (own && own.found === found) {
+      own.running = false
+      if (own.earliest === null && this.markPending && this.answered) this.setMark(this.newest ?? 0)
+    }
+    const left = ids.filter(chatId => this.unsent.has(chatId)).length
+    return { cleared: ids.length - left, left }
+  }
   // The network is back (reachability.ts), or the account listens again.
   retryNow(): void { for (const chatId of [...this.unsent]) void this.go(chatId) }
 
@@ -178,6 +234,7 @@ export class CloudDrafts {
         this.wanted.delete(chatId)
         try {
           const at = await source.write(chatId, value)
+          if (value === '' && this.clearOwn?.running) this.ownBlank(commitMs(at))
           this.server.set(chatId, value); this.unsent.delete(chatId)
           this.written.set(chatId, { at, when: this.now() })
           void this.host.markSynced(chatId, value).catch(() => {})
@@ -194,9 +251,36 @@ export class CloudDrafts {
     return run
   }
 
+  // One of the pending clear's own blank writes landed: the earliest such server time is its mark.
+  private ownBlank(ms: number): void {
+    const own = this.clearOwn!
+    if (own.earliest !== null && own.earliest <= ms) return
+    own.earliest = ms
+    this.setMark(ms)
+  }
+  private setMark(mark: number): void {
+    this.markPending = false
+    this.clearOwn?.found(mark)
+    this.cleared = Promise.resolve(mark)
+    void this.host.markCleared?.(mark).catch(() => {})
+  }
+  // The kept mark when none is known this run: one «not found yet» (a restart after a clear made before any listing) is
+  // the listing's newest — settle runs only after a listing has answered — never the clock it was kept with.
+  private async keptMark(): Promise<number | null> {
+    const [at, pending] = await Promise.all([this.host.clearedAt?.() ?? Promise.resolve(null), this.host.clearPending?.() ?? Promise.resolve(false)])
+    if (at === null || !pending || !this.answered) return at
+    const mark = this.newest ?? 0
+    void this.host.markCleared?.(mark).catch(() => {})
+    return mark
+  }
+
   private receive(rows: Iterable<FirestoreDocument>): void {
     const next = cloudDraftRows(this.uid, rows), seen = this.present, fresh = this.fresh
     this.present = new Set(next.keys()); this.fresh = false
+    for (const row of next.values()) if (row.at !== null) this.newest = Math.max(this.newest ?? 0, commitMs(row.at))
+    this.answered = true
+    // A clear before this listing whose own writes are still out waits for them (clearAll); else the listing marks it.
+    if (this.markPending && !this.clearOwn?.running) this.setMark(this.newest ?? 0)
     for (const [chatId, row] of next) if (row.text !== null) this.arrived(chatId, row.text, row.at, row.updatedAt)
     for (const chatId of seen) if (!next.has(chatId)) this.arrived(chatId, '', null, null)
     if (fresh) void this.catchUp(new Set(next.keys())).catch(() => {})
@@ -210,7 +294,7 @@ export class CloudDrafts {
     if (last && (at === null ? this.now() - last.when < skipAfterWrite : at <= last.at)) return
     if (this.server.get(chatId) === text) return
     this.server.set(chatId, text)
-    if (this.host.eligible(chatId)) void this.settle(chatId, text, updatedAt).catch(() => {})
+    if (this.host.eligible(chatId)) void this.settle(chatId, text, updatedAt, at).catch(() => {})
   }
   // A draft on this device that the first snapshot does not name has no copy on the server: deleted on another device
   // while this one was away if it is still as last synced, else typed here and not yet up (contract §11 ⑥).
@@ -228,11 +312,19 @@ export class CloudDrafts {
   // edited later wins: the server's copy if this device's draft is no newer than its updatedAt (a draft from before B530
   // has no time and counts as older), else this device's draft stays and goes up again. A deletion carries no time, so
   // it clears only a draft still as it last matched (§11 ②).
-  private async settle(chatId: string, text: string, updatedAt: number | null): Promise<void> {
-    const local = await this.host.state(chatId)
-    if (this.closed || this.server.get(chatId) !== text || this.timers.has(chatId) || this.writing.has(chatId)) return
+  private async settle(chatId: string, text: string, updatedAt: number | null, at: CommitTime | null = null): Promise<void> {
+    const generation = this.generation
+    this.cleared ??= this.keptMark().catch(() => null)
+    const [local, clearedAt] = await Promise.all([this.host.state(chatId), this.cleared])
+    if (this.closed || generation !== this.generation || this.server.get(chatId) !== text || this.timers.has(chatId) || this.writing.has(chatId)) return
     const mine = cloudDraftValue(local.text)
     if (mine === text) { await this.host.markSynced(chatId, text); return }
+    // A copy from before «모든 초안 지우기» on this device (the server wrote it no later than the clear's mark, or when is not
+    // known) goes blank — the clear is the newer word for it, even when its own blank write could not go before a restart.
+    // Its server write time, not the writer's updatedAt: no device's clock decides (review 12-03 16:2x).
+    if (text !== '' && mine === '' && clearedAt !== null && (at === null || commitMs(at) <= clearedAt)) {
+      this.wanted.set(chatId, ''); void this.go(chatId); return
+    }
     if (this.host.open(chatId)) {
       // Contract §11 ⑧: a draft empty or still as it last matched is not this device's text — it follows the copy (a
       // deletion too) and the field shows it (compose.tsx). Text changed here keeps the field (⑦): the copy it refused is

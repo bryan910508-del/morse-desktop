@@ -6,10 +6,11 @@ import { maxRoundVideoBytes, maxRoundVideoSeconds, roundVideoSide, type RoundVid
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
-import { atLongest, recordTips, takeHold, type HeldRef } from './record-button'
+import { longestVideo, recordTips, takeHold, useRecordEscape, type HeldRef } from './record-button'
 import { tr } from '../../../shared/i18n'
 import { captureMessage } from '../app/capture-message'
 import { startVoiceRecorder, voiceAudioConstraints } from './voice-capture-format'
+import { endResting, lockTakesBars, restRecording, type RestingVideo } from './resting-recording'
 
 // Telegram Desktop's video message recorder (ui/controls/round_video_recorder.cpp): the camera's centre in a
 // square of kSide 400, at most kMaxDuration 60 seconds, shown as a circle while it records, with the
@@ -19,6 +20,8 @@ import { startVoiceRecorder, voiceAudioConstraints } from './voice-capture-forma
 // voice recording's microphone is: reserved for the open room, active while recording, gone when it ends.
 export interface RoundVideoTarget {
   surface: 'chat' | 'inquiry'
+  // The room it is recorded in, where it waits when the app's lock takes the bar away (resting-recording.ts).
+  place: string
   begin(captureId: string): Promise<unknown>
   activate(captureId: string): Promise<unknown>
   // #754: the recording is over and not sent yet; its camera and microphone end, and it may still be sent.
@@ -27,19 +30,23 @@ export interface RoundVideoTarget {
 }
 const videoTypes = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4']
 
-export function RoundVideoRecorder({ target, held, onClose }: { target: RoundVideoTarget; held?: HeldRef; onClose(): void }) {
-  const [phase, setPhase] = useState<'starting' | 'recording' | 'sending' | 'kept'>('starting')
+// resume: the video message the app's lock took this room's bar away from (resting-recording.ts).
+export function RoundVideoRecorder({ target, resume, held, onClose }: { target: RoundVideoTarget; resume?: RestingVideo; held?: HeldRef; onClose(): void }) {
+  const [phase, setPhase] = useState<'starting' | 'recording' | 'sending' | 'kept'>(resume ? 'kept' : 'starting')
   const phaseRef = useRef(phase); phaseRef.current = phase
-  const [elapsed, setElapsed] = useState(0), [locked, setLocked] = useState(!held)
+  const [elapsed, setElapsed] = useState(resume?.seconds ?? 0), [locked, setLocked] = useState(!held)
   const preview = useRef<HTMLVideoElement | null>(null)
-  const captureId = useRef(crypto.randomUUID())
+  const captureId = useRef<string>(resume?.id ?? crypto.randomUUID())
   const recorder = useRef<MediaRecorder | null>(null), stream = useRef<MediaStream | null>(null), chunks = useRef<Blob[]>([]), size = useRef(0)
-  const started = useRef(0), thumb = useRef(''), finished = useRef(false), alive = useRef(true)
+  const started = useRef(0), thumb = useRef(resume?.thumb ?? ''), finished = useRef(Boolean(resume)), alive = useRef(true)
   const ticking = useRef<ReturnType<typeof setInterval> | null>(null)
   // #587: the video whose send was refused, as the voice bar's preview keeps a refused voice message: sent again or thrown away.
-  const kept = useRef<{ bytes: Uint8Array; seconds: number } | null>(null)
-  // #754: kept because it reached its longest length with the window left, not because a send was refused.
-  const [rested, setRested] = useState(false)
+  const kept = useRef<{ bytes: Uint8Array; seconds: number } | null>(resume ? { bytes: resume.bytes, seconds: resume.seconds } : null)
+  // #754: kept because it reached its longest length, not because a send was refused.
+  const [rested, setRested] = useState(resume?.rested ?? false)
+  // #869: it waits here, stopped by itself (true) or refused (false), null while it is anything else; and whether the app's lock took this bar off the screen:
+  // then it goes to rest instead of ending.
+  const idle = useRef<boolean | null>(resume ? resume.rested : null), away = useRef(false), place = useRef(target.place)
   const closeRef = useRef(onClose); closeRef.current = onClose
   const targetRef = useRef(target); targetRef.current = target
 
@@ -57,17 +64,24 @@ export function RoundVideoRecorder({ target, held, onClose }: { target: RoundVid
     if (message) controller.toast(message, 'error')
     if (alive.current) closeRef.current()
   }
-  const done = (): void => { kept.current?.bytes.fill(0); kept.current = null; if (alive.current) closeRef.current() }
+  const wait = (stopped: boolean): void => {
+    idle.current = stopped
+    if (alive.current) { setRested(stopped); setPhase('kept') } else if (away.current) rest(); else discard()
+  }
+  const rest = (): void => {
+    if (kept.current) restRecording(place.current, { kind: 'video', id: captureId.current, bytes: kept.current.bytes, seconds: kept.current.seconds, thumb: thumb.current, rested: idle.current === true })
+  }
+  const done = (): void => { endResting(captureId.current); idle.current = null; kept.current?.bytes.fill(0); kept.current = null; if (alive.current) closeRef.current() }
   const discard = (): void => { void window.morse.releaseVoiceCapture(captureId.current).catch(() => {}); done() }
   const deliver = async (): Promise<void> => {
     const video = kept.current
     if (!video) return
-    setPhase('sending'); setRested(false)
+    setPhase('sending'); setRested(false); idle.current = null
     try { await targetRef.current.send(captureId.current, video.bytes, { duration: video.seconds, thumb: thumb.current }); report('sent'); done() }
     catch (reason) {
       report('send-failed', reason)
-      controller.toast(errorText(reason, tr('영상 메시지를 보내지 못했습니다.')), 'error')
-      if (alive.current) setPhase('kept'); else discard()
+      if (!away.current) controller.toast(errorText(reason, tr('영상 메시지를 보내지 못했습니다.')), 'error')
+      wait(false)
     }
   }
   const send = (): void => { if (phaseRef.current === 'kept') void deliver(); else end('send') }
@@ -75,7 +89,7 @@ export function RoundVideoRecorder({ target, held, onClose }: { target: RoundVid
     const current = recorder.current
     if (!current || finished.current) return
     const seconds = Math.min(maxRoundVideoSeconds, (performance.now() - started.current) / 1000)
-    if (seconds < .5) { cancel(); controller.toast(recordTips.hold); return }
+    if (seconds < .5) { cancel(); if (!away.current) controller.toast(recordTips.holdVideo); return }
     finished.current = true; setPhase('sending')
     // The clock stops where the recording does, while it is uploaded and sent.
     if (ticking.current) { clearInterval(ticking.current); ticking.current = null }
@@ -88,19 +102,22 @@ export function RoundVideoRecorder({ target, held, onClose }: { target: RoundVid
         if (mode === 'send') { await deliver(); return }
         try { await targetRef.current.rest(captureId.current) }
         catch (reason) { report('rest-failed', reason); controller.toast(tr('녹화를 더 이상 사용할 수 없어 닫았습니다.'), 'error'); discard(); return }
-        report('rested'); if (alive.current) { setRested(true); setPhase('kept') } else discard()
+        report('rested'); wait(true)
       })()
     }
     current.stop()
   }
-  const actions = useRef({ send, end, cancel, discard }); actions.current = { send, end, cancel, discard }
+  const actions = useRef({ send, end, cancel, discard, rest }); actions.current = { send, end, cancel, discard, rest }
+  useRecordEscape(phase === 'kept', false, tr('찍은 영상 메시지를 버릴까요?'), () => { if (phaseRef.current === 'kept') discard(); else cancel() })
 
   useEffect(() => {
     if (!held) return
     return takeHold(held, {
       release: go => {
+        // Let go after it had stopped at its longest length: it waits to be sent by hand (voice-record.tsx).
+        if (finished.current) return
         if (!go) { actions.current.cancel(); return }
-        if (!recorder.current) { actions.current.cancel(); controller.toast(recordTips.hold); return }
+        if (!recorder.current) { actions.current.cancel(); controller.toast(recordTips.holdVideo); return }
         actions.current.send()
       },
       lock: () => setLocked(true)
@@ -110,14 +127,16 @@ export function RoundVideoRecorder({ target, held, onClose }: { target: RoundVid
   useEffect(() => {
     alive.current = true
     let stopDrawing = (): void => {}, tick: ReturnType<typeof setInterval> | undefined, limit: ReturnType<typeof setTimeout> | undefined
-    const escape = (event: KeyboardEvent): void => { if (event.key === 'Escape') { event.preventDefault(); if (phaseRef.current === 'kept') actions.current.discard(); else actions.current.cancel() } }
-    window.addEventListener('keydown', escape)
     // #754: a left, covered or hidden window ends nothing, as the voice's bar (voice-record.tsx). The camera is still drawn there: the
     // main process keeps this page drawing while a video message records (voice-captures.ts drawing).
     const unsubscribe = window.morse.onEvent(event => {
+      // #854: the computer's lock stops it, and it waits in its bar to be sent by hand.
+      if (event.type === 'voice-capture-locked' && event.id === captureId.current && !finished.current) {
+        report('locked'); if (recorder.current) actions.current.end('review'); else actions.current.cancel(tr('녹화를 더 이상 사용할 수 없어 닫았습니다.')); return
+      }
       if (event.type === 'voice-capture-revoked' && event.id === captureId.current && !finished.current) { report('grant-revoked'); actions.current.cancel(tr('녹화를 더 이상 사용할 수 없어 닫았습니다.')) }
     })
-    void (async () => {
+    if (!resume) void (async () => {
       try {
         const mimeType = typeof MediaRecorder === 'undefined' ? undefined : videoTypes.find(type => MediaRecorder.isTypeSupported(type))
         if (!mimeType) { report('recorder-unsupported'); throw new Error(tr('이 환경에서는 영상 메시지(MP4)를 녹화할 수 없습니다.')) }
@@ -184,15 +203,18 @@ export function RoundVideoRecorder({ target, held, onClose }: { target: RoundVid
         }, 400)
         tick = setInterval(() => setElapsed((performance.now() - started.current) / 1000), 100)
         ticking.current = tick
-        limit = setTimeout(() => actions.current.end(atLongest()), maxRoundVideoSeconds * 1000)
+        limit = setTimeout(() => { if (phaseRef.current !== 'recording') return; actions.current.end('review'); controller.toast(longestVideo()) }, maxRoundVideoSeconds * 1000)
       } catch (reason) { actions.current.cancel(captureMessage(reason, 'video', tr('녹화를 시작하지 못했습니다.'))) }
     })()
     return () => {
       alive.current = false
-      window.removeEventListener('keydown', escape)
       unsubscribe()
       stopDrawing(); clearInterval(tick); clearTimeout(limit)
-      if (phaseRef.current === 'kept') actions.current.discard(); else actions.current.cancel()
+      away.current = lockTakesBars()
+      if (idle.current !== null) { if (away.current) actions.current.rest(); else actions.current.discard() }
+      // One still being finished or sent goes to rest at its own end.
+      else if (away.current && recorder.current) actions.current.end('review')
+      else actions.current.cancel()
     }
   }, [])
 

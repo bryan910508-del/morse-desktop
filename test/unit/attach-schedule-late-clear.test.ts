@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import * as deferred from '../../src/shared/deferred-send'
 import type { DeferredItem } from '../../src/shared/deferred-send'
 
-// Night queue 11-26 Desktop 1 (post-launch-list 11-25 18:37, iOS lateMessageIds): «예약 시각이 지나 바로 보냈어요» is a
+// Night queue 11-26 Desktop 1 (post-launch-list 11-25 18:37, iOS lateMessageIds): «예약 시각이 지나 바로 보내요» is a
 // note on a row the server's queue still holds as waiting. It must not outlive the row's own state: (a) a refusal the
 // server records (the queue document's status failed) shows as failed, (b) a cancel — also while the queue write is in
 // flight — and (c) dropping a failed row take the id away.
@@ -15,7 +15,7 @@ const withLate = (items: DeferredItem[], late: ReadonlySet<string>): DeferredIte
   (deferred as unknown as { withLate: (items: DeferredItem[], late: ReadonlySet<string>) => DeferredItem[] }).withLate(items, late)
 const row = (id: string, status: DeferredItem['status']): DeferredItem => ({ id, kind: 'scheduled', text: '', scheduledAt: 1, status, retry: false })
 
-test('a waiting row this device wrote late reads «바로 보냈어요»; one not written late is unchanged', () => {
+test('a waiting row this device wrote late reads «바로 보내요»; one not written late is unchanged', () => {
   const items = withLate([row('a', 'waiting'), row('b', 'waiting')], new Set(['a']))
   assert.deepEqual(items.map(item => item.status), ['late', 'waiting'])
 })

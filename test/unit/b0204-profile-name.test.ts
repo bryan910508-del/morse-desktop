@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { profileNameEdit, profileNameMessage, profileNameProblem } from '../../src/shared/profile-name'
-import { signupName, signupNameProblem } from '../../src/shared/signup-name'
+import { renameProblem, signupName, signupNameProblem } from '../../src/shared/signup-name'
 
 // Review 12-02 16:2x (backlog #66 ③, 11-27 «빈 이름 막기»; three apps, 2-04): the profile's own rename keeps the sign-up's
 // rule — the name trimmed, then 1-50 characters, no line breaks, and not empty nor made only of characters nothing shows
@@ -41,10 +41,22 @@ test('N-3 sign-up is the same rule with the reserved names on top', () => {
 
 test('N-4 the settings rename box says it before it saves, and sends the name trimmed', () => {
   const settings = readFileSync('src/renderer/src/settings/settings-box.tsx', 'utf8')
-  assert.match(settings, /problem: name => \{ const problem = profileNameProblem\(name\); return problem && problem !== 'empty' \? profileNameMessage\(problem\) : null \}/)
+  assert.match(settings, /problem: name => \{ const problem = renameProblem\(name, \{ name: self\.displayName, official \}\); return problem && problem !== 'empty' \? signupNameMessage\(problem\) : null \}/)
   assert.match(settings, /window\.morse\.saveProfileName\(accountUid, \{ version: self\.version, displayName: displayName\.trim\(\) \}\)/)
   for (const lang of ['en', 'ru']) {
     const words = JSON.parse(readFileSync(`src/shared/i18n/${lang}.json`, 'utf8')) as Record<string, string>
     assert.ok(words['보이는 글자로 이름을 입력해 주세요.'], lang)
   }
+})
+
+// #864 (marketing 12-24, screen texts 15): the official account's name went to the server and came back as «reload the latest».
+test('N-5 a rename to the official account\'s name is refused by its reason, but for an account the server marked official', () => {
+  const now = { name: '민수', official: false }
+  for (const name of ['Morse', ' 모스 고객센터 ', 'm0rse.support', 'Моrse']) assert.equal(renameProblem(name, now), 'reserved', name)
+  for (const name of ['민수', '모스크바', 'Morse Kim']) assert.equal(renameProblem(name, now), null, name)
+  assert.equal(renameProblem('Morse', { ...now, official: true }), null); assert.equal(renameProblem('  Morse ', { name: 'Morse', official: false }), null, 'it stays as it is')
+  assert.equal(renameProblem(filler, { ...now, official: true }), 'invisible'); assert.equal(renameProblem('', now), 'empty')
+  // main asks once more before anything is sent.
+  const main = readFileSync('src/main/index.ts', 'utf8'), at = main.indexOf("handle('save-profile-name'"), handler = main.slice(at, main.indexOf("handle('clear-profile-photo'"))
+  assert.match(handler, /renameProblem\(next\.displayName, \{ name: account\.profile\.displayName, official: Boolean\(account\.contacts\.personOfficial\(account\.profile\.uid\)\) \}\)/); assert.ok(handler.indexOf('renameProblem') < handler.indexOf('saveName'))
 })

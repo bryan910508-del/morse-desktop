@@ -2,8 +2,9 @@ import { ownText } from '../../shared/own-words'
 import { createHash, randomUUID } from 'node:crypto'
 import { maxProfilePhotoHistory, profilePhotoBytes, type ProfilePhotoHistoryAction, type ProfilePhotoUploadAction, type ProfilePhotoUploadSnapshot } from '../../shared/profile-photo-upload'
 import { backgroundPhotoId } from '../../shared/chat-background'
-import { profileUploadSession, profileUploadURL, type ProfileHistoryRecord, type ProfileUploadCommand, type ProfileUploadRecord, type ProfileUploadState } from '../storage/profile-photo-upload-table'
+import { profileUploadPath, profileUploadSession, profileUploadURL, type ProfileHistoryRecord, type ProfileUploadCommand, type ProfileUploadRecord, type ProfileUploadState } from '../storage/profile-photo-upload-table'
 import { uploadProfilePhoto } from '../network/profile-photo-upload-api'
+import { photoFileThere } from '../network/photo-file'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { ProfileDisplayWriteFailure } from '../network/profile-display-write'
 import { tr } from '../../shared/i18n'
@@ -29,16 +30,28 @@ export class ProfilePhotoUpload {
   private token: string = randomUUID()
   private message = ''
   private progress = 0
+  // #861: when the apply under way was sent, and whether this run sent it (one found at the start was an earlier run's).
+  private sent = { at: 0, here: false }
   constructor(private readonly uid: string, private readonly auth: ReadCredentials,
     private readonly store: (command: ProfileUploadCommand, validate?: () => void) => Promise<ProfileUploadState>, private readonly owner: Owner) {}
   get blocked(): boolean { return !this.loaded || this.failed || Boolean(this.record || this.job) }
   get busy(): boolean { return Boolean(this.job) }
+  // #861: an apply whose answer never came. Its record says «being put on» until the server's profile tells (self-profile.ts settle): before, nothing
+  // asked, and the record shut out every save of the profile, also after the app was opened again.
+  get unanswered(): { url: string; sentAt: number; here: boolean } | null {
+    return !this.job && !this.failed && !this.closed && this.record?.stage === 'committing' && this.record.url ? { url: this.record.url, sentAt: this.sent.at, here: this.sent.here } : null
+  }
+  async answered(applied: boolean): Promise<void> {
+    if (!this.unanswered) return
+    const id = this.record!.id
+    await this.run(() => this.change({ kind: applied ? 'profile-upload-finalize' : 'profile-upload-discard', id }))
+  }
   get snapshot(): ProfilePhotoUploadSnapshot {
     let available = false
     try { this.owner.validate(); available = true } catch { /* Hide scoped preview while unavailable. */ }
     return { status: this.failed ? 'error' : !this.loaded ? 'loading' : this.record?.stage ?? 'none', id: this.record?.id ?? null,
       preview: available && this.record ? `morse://app/__profile-upload/${this.token}` : null,
-      busy: this.busy, progress: this.progress, message: this.message || (this.record?.stage === 'committing' ? tr('이전 사진 적용 결과를 확인해야 합니다. 자동으로 다시 적용하지 않습니다. 서버 프로필을 새로고침해 주세요.') : ''),
+      busy: this.busy, progress: this.progress, message: this.message || (this.record?.stage === 'committing' ? tr('결과를 확인하고 있습니다.') : ''),
       history: available && this.loaded && !this.failed ? this.history.map(photo => ({ id: photo.id, appliedAt: photo.appliedAt, preview: `morse://app/__profile-history/${this.token}/${photo.id}` })) : [] }
   }
   private validatePhoto(photo: Pick<ProfileUploadRecord, 'id' | 'bytes' | 'sha256' | 'md5'>): void {
@@ -62,6 +75,7 @@ export class ProfilePhotoUpload {
         }
       }
     } catch (error) { next.pending?.bytes.fill(0); next.history?.forEach(photo => photo.bytes.fill(0)); throw error }
+    if (next.pending?.stage === 'committing' && this.record?.stage !== 'committing') this.sent = { at: Date.now(), here: this.record !== null }
     this.record?.bytes.fill(0); this.record = next.pending
     if (next.history) { this.history.forEach(photo => photo.bytes.fill(0)); this.history = next.history }
     this.token = randomUUID(); this.owner.changed()
@@ -73,9 +87,35 @@ export class ProfilePhotoUpload {
       } catch { this.failed = true; throw new Error(tr('사진 준비 기록을 읽지 못했습니다. 원본 기록은 보존됩니다. 앱을 다시 열어 주세요.')) }
     })
   }
+  // #856: the old photos are kept on this device, their files on the server, and another device of the account may have deleted one. Before one is chosen the
+  // server is asked whether the file is there; a row without it goes, without a word.
+  private lookedAt = 0
+  async checkHistory(): Promise<void> {
+    if (this.blocked || this.closed || Date.now() - this.lookedAt < 60000) return
+    this.owner.validate(); this.lookedAt = Date.now()
+    const ids = this.history.map(photo => photo.id), gone: string[] = []
+    for (let at = 0; at < ids.length && !this.closed; at += 5) {
+      const some = ids.slice(at, at + 5), there = await Promise.all(some.map(id => this.fileThere(id)))
+      gone.push(...some.filter((_, index) => there[index] === false))
+    }
+    await this.dropGone(gone)
+  }
+  private fileThere(id: string): Promise<boolean | null> { return photoFileThere(this.auth, profileUploadPath(this.uid, id)) }
+  private async dropGone(ids: string[]): Promise<void> {
+    const rows = ids.filter(id => this.history.some(photo => photo.id === id))
+    // Something of the photo is under way: the row is asked about again the next time.
+    if (!rows.length || this.blocked || this.closed) return
+    await this.run(async () => { for (const id of rows) await this.change({ kind: 'profile-history-forget', id }, () => { this.auth.signal.throwIfAborted(); this.owner.validate() }) })
+  }
   async historyAction(request: ProfilePhotoHistoryAction): Promise<void> {
-    if (this.blocked || !this.history.some(photo => photo.id === request.id)) throw new Error(tr('사진 대기 작업을 마친 뒤 기록을 다시 확인해 주세요.'))
-    this.owner.validate(request.version)
+    const ready = (): void => {
+      if (this.blocked || !this.history.some(photo => photo.id === request.id)) throw new Error(tr('사진 대기 작업을 마친 뒤 기록을 다시 확인해 주세요.'))
+      this.owner.validate(request.version)
+    }
+    ready()
+    // Pressed before the look above was over, or the file went after it.
+    if (request.action === 'restore' && await this.fileThere(request.id) === false) { await this.dropGone([request.id]); throw new Error(tr('이 사진은 더 이상 볼 수 없습니다.')) }
+    ready()
     const scope = this.token
     await this.run(async () => {
       await this.change({ kind: request.action === 'restore' ? 'profile-history-restore' : 'profile-history-forget', id: request.id }, () => {
@@ -94,7 +134,9 @@ export class ProfilePhotoUpload {
       this.message = tr('이 기기에 사진을 준비했습니다. 업로드 후 최신 프로필을 확인하고 적용해 주세요.')
     })
   }
-  async action(request: ProfilePhotoUploadAction): Promise<void> {
+  // 'checking': it was sent and no answer came; what became of it is read from the server and said then (self-profile.ts settle).
+  async action(request: ProfilePhotoUploadAction): Promise<'done' | 'checking'> {
+    let outcome: 'done' | 'checking' = 'done'
     this.owner.validate()
     if (!this.loaded || this.failed || !this.record || this.record.id !== request.id) throw new Error(tr('사진 대기 작업을 다시 확인해 주세요.'))
     await this.run(async () => {
@@ -127,6 +169,7 @@ export class ProfilePhotoUpload {
             if (error instanceof ProfileDisplayWriteFailure && !error.uncertain && !this.failed && this.record?.stage === 'committing') {
               await this.change({ kind: 'profile-upload-state', id: photo.id, from: 'committing', stage: 'ready' })
             }
+            if (!this.failed && this.record?.stage === 'committing') { outcome = 'checking'; return }
             throw error
           }
           // Preserve committing until history retention and pending cleanup commit together.
@@ -138,6 +181,7 @@ export class ProfilePhotoUpload {
         }
       } finally { photo.bytes.fill(0); if (this.abort === controller) this.abort = null }
     }, request.action === 'upload')
+    return outcome
   }
   private async change(command: ProfileUploadCommand, validate?: () => void): Promise<void> {
     let validationRejected = false

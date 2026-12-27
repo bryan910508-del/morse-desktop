@@ -147,7 +147,9 @@ test('the copy wire is the one the forward queue writes for a shared copy, or no
   assert.equal(wire?.isSilent, true)
   assert.equal(forwardCopyWire('me', request, { ...sharedPhoto(false), shared: undefined, parts: [] } as unknown as PreparedForwardMedia, request.targets[0]!), null)
   const table = readFileSync('src/main/storage/forward-media-table.ts', 'utf8')
-  assert.equal((table.match(/forwardCopyWire\(uid, /g) ?? []).length, 2, 'the queue\'s sticker reference and shared copy use it')
+  // #53 step 4-b: one chat's copy (forwardMediaCopy) uses it — a sticker reference and a shared copy, for the queue and a job alike.
+  assert.equal((table.match(/forwardCopyWire\(uid, /g) ?? []).length, 1, 'the queue\'s sticker reference and shared copy use it')
+  assert.match(readFileSync('src/main/storage/forward-job-table.ts', 'utf8'), /forwardMediaCopy\(uid, /)
 })
 
 test('queue values: strings, booleans, integers, doubles, arrays and maps; undefined left out', () => {

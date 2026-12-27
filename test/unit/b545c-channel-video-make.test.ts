@@ -63,5 +63,5 @@ test('#545 the composer: one pick, videos made one at a time in order, «게시�
   assert.match(section, /if \(item\.kind === 'video' && !next\.some\(each => each\.id === item\.id\)\) \{\n\s+item\.stop\.abort\(\)/, 'taken out: stops being made')
   assert.match(section, /updateVideo\(id, each => \(\{ \.\.\.each, url: done\.posterURL, progress: 1, made: done \}\)\)\n\s+void window\.morse\.releaseChannelPostVideo\(accountUid, item\.source\)/, 'the picked file is let go once made')
   const step = readFileSync('src/renderer/src/channels/channel-post-media-step.tsx', 'utf8')
-  assert.match(step, /\{item\.video && <PostVideoMark progress=\{item\.video\.progress\} large cut=\{!!item\.video\.window && !item\.video\.window\.chosen\} \/>\}/)
+  assert.match(step, /: item\.video && <PostVideoMark progress=\{item\.video\.progress\} large cut=\{!!item\.video\.window && !item\.video\.window\.chosen\} \/>\}/)
 })

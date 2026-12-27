@@ -53,5 +53,5 @@ test('#778 each alone is as before, a reason said twice counts once, and one win
 test('#778 the value is set in one place, and the two that need it go there', () => {
   const root = join(process.cwd(), 'src'), sets = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(name => /\.tsx?$/.test(name) && readFileSync(join(root, name), 'utf8').includes('setBackgroundThrottling'))
   assert.deepEqual(sets.map(name => name.replaceAll('\\', '/')), ['main/platform/keep-drawing.ts'])
-  assert.match(readFileSync(join(root, 'main/index.ts'), 'utf8'), /voiceErrorCode\(error\)\),\n[^\n]*\n  on=>\{if\(mainWindow\)keepDrawing\(mainWindow,'record',on\)\}\)/)
+  assert.match(readFileSync(join(root, 'main/index.ts'), 'utf8'), /voiceErrorCode\(error\)\),\n[^\n]*\n  on=>\{if\(mainWindow\)keepDrawing\(mainWindow,'record',on\)\}[,)]/)
 })

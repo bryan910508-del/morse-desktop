@@ -31,6 +31,7 @@ async function pollCommand(auth: ReadCredentials, name: string, payload: Record<
 function refusalText(raw: unknown): string {
   return ({
     POLL_CLOSED: tr('종료된 투표입니다.'),
+    NOT_POLL_AUTHOR: tr('투표를 만든 사람만 종료할 수 있어요.'),
     POLL_REVOTE_FORBIDDEN: tr('이 투표는 표를 바꿀 수 없습니다.'),
     POLL_ANONYMOUS: tr('익명 투표는 누가 골랐는지 볼 수 없습니다.'),
     POLL_ROOM_UNSUPPORTED: tr('이 대화에서는 투표를 쓸 수 없습니다.'),

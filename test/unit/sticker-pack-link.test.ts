@@ -116,11 +116,11 @@ test('the sheet: every pack\'s more menu shares and copies its link (as the chan
 // Telegram's set box sends into the chat it was opened from and a 1:1 inquiry room takes stickers (B246). The room's
 // place (StickerSheetPlace, channel-inquiry-panel.tsx) goes with the link; a chat's link keeps the chat on screen.
 test('a pack link pressed in an inquiry room sends into that room; in a chat, into the chat', () => {
-  assert.match(links, /export async function openLink\(accountUid: string, url: string, place: StickerSheetTarget \| null = null\): Promise<void>/)
+  assert.match(links, /export async function openLink\(accountUid: string, url: string, place: StickerSheetTarget \| null = null, skipConfirmation = false\): Promise<void>/)
   assert.match(links, /if \(target\.kind === 'stickerSet'\) return showStickerPackSheetById\(accountUid, target\.setId, place \?\? \(ui\(\)\.chatId \? \{ kind: 'chat', chatId: ui\(\)\.chatId! \} : null\)\)/)
   const text = readFileSync('src/renderer/src/history/linked-text.tsx', 'utf8')
   assert.equal(text.match(/const place = useContext\(StickerSheetPlace\)/g)?.length, 2, 'the text\'s links and its link card')
-  assert.match(text, /void openLink\(accountUid, target, place\)/)
+  assert.match(text, /void openLink\(accountUid, target, place, event\.metaKey \|\| event\.ctrlKey\)/)
   assert.match(text, /void openLink\(accountUid, url, place\)/)
   const panel = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')
   assert.match(panel, /<StickerSheetPlace\.Provider value=\{sheetPlace\}>/, 'the room provides its place to what it draws')

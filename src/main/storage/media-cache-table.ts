@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { chmodSync, existsSync, rmSync } from 'node:fs'
 import { openEncryptedDatabase } from './encrypted-database'
 import { maxReceivedMediaBytes } from '../../shared/media-limits'
+import { isMediaCacheType, type MediaCacheType } from '../../shared/cache-types'
 
 // The account's file cache (tdesktop Main::Account::cachePath / cacheSettings, Storage::Cache::Database). A picture,
 // video or file already fetched is kept here, sealed with the same local key, so opening it again draws it without
@@ -13,11 +14,16 @@ import { maxReceivedMediaBytes } from '../../shared/media-limits'
 export type MediaCacheCommand =
   | { kind: 'media-cache-read'; key: string }
   | { kind: 'media-cache-has'; key: string }
-  | { kind: 'media-cache-write'; key: string; data: Uint8Array }
+  | { kind: 'media-cache-write'; key: string; data: Uint8Array; type?: MediaCacheType }
   | { kind: 'media-cache-usage' }
   | { kind: 'media-cache-clear' }
   // B371: a streamed video's kept slices, once they are stale or the whole file is kept.
   | { kind: 'media-cache-delete'; keys: string[] }
+  // #161: the person's size and time (contracts/cache-limits.md), applied at once as tdesktop's applyLimits.
+  | { kind: 'media-cache-limits'; bytes: number; age: number }
+  // #161 stage 2: the bytes kept of each type, and one type cleared alone (tdesktop settings_local_storage.cpp:1911-1918).
+  | { kind: 'media-cache-usage-types' }
+  | { kind: 'media-cache-clear-type'; type: MediaCacheType }
 
 export const maxMediaCacheBytes = 1024 * 1024 * 1024
 export const maxMediaCacheEntries = 20000
@@ -33,7 +39,7 @@ const validKey = (key: unknown): string => {
 export class MediaCacheStore {
   private db: Database.Database | null = null
   constructor(private readonly file: string, private readonly key: string, private readonly now: () => number = Date.now,
-    private readonly limits = { bytes: maxMediaCacheBytes, entries: maxMediaCacheEntries, age: maxMediaCacheAge }) {}
+    private limits = { bytes: maxMediaCacheBytes, entries: maxMediaCacheEntries, age: maxMediaCacheAge }) {}
 
   private open(): Database.Database {
     if (this.db) return this.db
@@ -54,6 +60,8 @@ export class MediaCacheStore {
       db.pragma('journal_mode = WAL'); db.pragma('synchronous = NORMAL'); db.pragma('busy_timeout = 5000')
       db.exec(`CREATE TABLE IF NOT EXISTS media_files (key TEXT PRIMARY KEY, data BLOB NOT NULL, size INTEGER NOT NULL, used_at INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS media_files_used ON media_files(used_at);`)
+      // #161 stage 2: each object's type; rows from before it are «other».
+      if (!(db.pragma('table_info(media_files)') as { name: string }[]).some(column => column.name === 'type')) db.exec("ALTER TABLE media_files ADD COLUMN type TEXT NOT NULL DEFAULT 'other'")
       return db
     } catch (error) { db.close(); throw error }
   }
@@ -79,7 +87,7 @@ export class MediaCacheStore {
         const key = validKey(command.key), data = Buffer.from(command.data)
         if (!data.length || data.length > maxMediaEntryBytes) throw new Error('Invalid media cache entry')
         db.transaction(() => {
-          db.prepare('INSERT OR REPLACE INTO media_files(key,data,size,used_at) VALUES(?,?,?,?)').run(key, data, data.length, this.now())
+          db.prepare('INSERT OR REPLACE INTO media_files(key,data,size,used_at,type) VALUES(?,?,?,?,?)').run(key, data, data.length, this.now(), isMediaCacheType(command.type) ? command.type : 'other')
           this.evict(db)
         })()
         return null
@@ -88,6 +96,19 @@ export class MediaCacheStore {
         return (db.prepare('SELECT COALESCE(SUM(size),0) AS bytes FROM media_files').get() as { bytes: number }).bytes
       case 'media-cache-clear':
         this.clear(); return null
+      case 'media-cache-usage-types':
+        return Object.fromEntries((db.prepare('SELECT type, SUM(size) AS bytes FROM media_files GROUP BY type').all() as { type: string; bytes: number }[]).filter(row => row.bytes > 0).map(row => [row.type, row.bytes]))
+      case 'media-cache-clear-type':
+        if (!isMediaCacheType(command.type)) throw new Error('Invalid media cache type')
+        db.prepare('DELETE FROM media_files WHERE type=?').run(command.type); return null
+      case 'media-cache-limits': {
+        // #161 (settings_local_storage.cpp applyLimits :2093-): smaller or shorter takes effect now — what no longer fits or
+        // has gone unused too long leaves at once, not at the next write.
+        if (!Number.isSafeInteger(command.bytes) || command.bytes <= 0 || !Number.isSafeInteger(command.age) || command.age <= 0) throw new Error('Invalid media cache limits')
+        this.limits = { ...this.limits, bytes: command.bytes, age: command.age }
+        db.transaction(() => this.evict(db))()
+        return null
+      }
       case 'media-cache-delete': {
         if (!Array.isArray(command.keys) || command.keys.length > 256) throw new Error('Invalid media cache keys')
         const remove = db.prepare('DELETE FROM media_files WHERE key=?')

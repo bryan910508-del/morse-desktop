@@ -16,6 +16,8 @@ export type UserpicCommand =
   | { kind: 'userpic-owner'; owner: string; raw: string | null }
   | { kind: 'userpic-usage' }
   | { kind: 'userpic-clear' }
+  // Bundle 0315 security pass P2: one picture taken out (a person the server's rule now hides).
+  | { kind: 'userpic-forget'; key: string }
 
 export const maxUserpicCacheBytes = 256 * 1024 * 1024
 export const maxUserpicCacheEntries = 4000
@@ -102,6 +104,8 @@ export class UserpicStore {
         return (db.prepare('SELECT COALESCE(SUM(size),0) AS bytes FROM userpics').get() as { bytes: number }).bytes
       case 'userpic-clear':
         this.clear(); return null
+      case 'userpic-forget':
+        db.prepare('DELETE FROM userpics WHERE key=?').run(validKey(command.key)); return null
     }
   }
   private evict(db: Database.Database): void {

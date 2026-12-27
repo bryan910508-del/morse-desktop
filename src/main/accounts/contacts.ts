@@ -10,7 +10,7 @@ import { boolField, childId, documents, documentVersion, stringField, type Fires
 import { ProfilePhoto } from './profile-photo'
 import { ContactAvatars } from './contact-avatars'
 import { ContactPhotos } from './contact-photos'
-import { contactNames, idShown, officialKind, PeerProfiles, photoPrivacyOf, publicProfilePath, registerPeerProfiles } from './peer-profiles'
+import { contactNames, identityOf, idShown, officialKind, PeerProfiles, photoPrivacyOf, publicProfilePath, registerPeerProfiles } from './peer-profiles'
 import { photoVisible } from '../../shared/profile-photo'
 import { ContactNamesSync } from './contact-names-sync'
 import { userpicCacheFor } from './userpic-cache'
@@ -97,7 +97,8 @@ export class ContactsSession {
     seen: (uid: string, raw: string) => void = () => {},
     // The reads, over Firestore; a test gives its own.
     private readonly openReader: () => FirestoreReader = () => new FirestoreReader(auth)) {
-    this.profileNames = new PeerProfiles(uid, auth, auth.signal, () => { if (!this.closed) { this.order(); this.publish() } }, seen, 'contacts', person => this.has(person))
+    this.profileNames = new PeerProfiles(uid, auth, auth.signal, () => { if (!this.closed) { this.order(); this.publish() } }, seen, 'contacts', person => this.has(person),
+      person => { if (this.peer?.selection.uid === person && this.peer.read) { this.drawPeer(this.peer); this.publish() } })
     this.nameSync = new ContactNamesSync(uid, command => store(command), () => this.namesMerged())
     registerPeerProfiles(auth, this.profileNames)
     this.personalPhotos = new ContactPhotos(store, uid => this.connected && !this.auth.signal.aborted && this.has(uid) && !this.unavailablePhotos.has(uid), () => this.publish())
@@ -137,8 +138,13 @@ export class ContactsSession {
   // #595 · #598: «서로 연락처인 친구에게만» — whether this device shows a person's Morse ID, as their profile does (visibility
   // «visible», official accounts never); everywhere else it is «••••••».
   showsId(uid: string): boolean { return this.has(uid) && idShown(this.profileNames.profile(uid)) }
+  // #596: the ID itself, for a list whose own copy of it the server has emptied.
+  shownId(uid: string): string { return this.showsId(uid) ? this.profileNames.userId(uid) : '' }
   has(uid: string): boolean { return !this.closed && !this.locked && this.status === 'ready' && this.items.has(uid) }
   uids(): ReadonlySet<string> { return new Set(this.items.keys()) }
+  // #173 preview lock (review 12-03 14:5x): a mutual contact for sure — on this account's list and their own read answered
+  // that they keep this account (the server's rule asks the latter). Anything less is not sure.
+  mutual(uid: string): boolean { return this.has(uid) && this.profileNames.mutual(uid) }
   // The people this account blocked, null until the server's list is first read.
   get blocked(): readonly string[] | null { return this.blockedUids }
   get ready(): boolean { return !this.closed && !this.locked && this.status === 'ready' }
@@ -418,7 +424,12 @@ export class ContactsSession {
         if (!current()) return
         peer.read = [...rows.keys()].some(name => name !== root && name !== reciprocal) ? { failed: true } : { rows }
         this.drawPeer(peer); this.publish()
+        // #596: read anew each time a profile opens, for an ID or introduction changed since.
+        const open = rows.get(root)
+        if (peer.value.visibility === 'visible' && open && !identityOf(open).userId && !officialKind(stringField(open.fields, 'official', 32))) this.profileNames.identify(selection.uid)
       },
+      // #1149: a profile already read stays while the line comes back, and so does a contact's deletion that is waiting out its undo.
+      reconnecting: () => {},
       state: (state, error) => {
         if (!current()) return
         // Opening a story waits for this profile; the step and the try it happened on say whether the wait timed out.
@@ -482,8 +493,10 @@ export class ContactsSession {
         this.unavailablePhotos.delete(selection.uid)
         const visible = contact && read.rows.has(`${documents}/users/${selection.uid}/contacts/${this.uid}`), official = officialKind(stringField(doc.fields, 'official', 32)) !== null
         const photoShown = photoVisible({ deleted: false, privacy: photoPrivacyOf(doc.fields), mutual: visible })
+        // #596: an empty public ID means both words are kept elsewhere — from there, or as they stood last.
+        const said = identityOf(doc), own = said.userId || official ? said : this.profileNames.identity(selection.uid) ?? said
         peer.value = { ...emptyProfile(selection, 'ready'), contact, displayName, visibility: visible ? 'visible' : 'hidden', photoShown,
-          userId: visible && !official ? stringField(doc.fields, 'userId', 160) : '', bio: visible ? stringField(doc.fields, 'bio', 500) : '',
+          userId: visible && !official ? own.userId : '', bio: visible ? own.bio : '',
           personalChannelId: visible ? personalChannelIdField(doc.fields) : '' }
         const raw = photoShown ? stringField(doc.fields, 'photoURL', 10000) : ''
         cache?.confirm(`user:${selection.uid}`, raw || null)
@@ -554,7 +567,7 @@ export class ContactsSession {
       } catch (error) {
         const definite = error instanceof DeliveryCommandFailure && !uncertainDeliveryCodes.has(error.code)
         result.outcome = definite ? 'rejected' : 'uncertain'
-        result.message = error instanceof DeliveryCommandFailure && error.code === 'capacity' ? tr('개인 사진 저장 한도에 도달했습니다. 설정의 저장공간 → 연락처 개인 사진에서 보관 사진을 정리한 뒤 다시 선택해 주세요.') : tr('사진 저장 결과를 확인하지 못했습니다. 편집을 닫고 연락처를 새로고침해 확인해 주세요.')
+        result.message = error instanceof DeliveryCommandFailure && error.code === 'capacity' ? tr('개인 사진 저장 한도에 도달했습니다. 설정 → 데이터 및 저장공간 → 이 기기에 보관한 파일 → 연락처 개인 사진에서 보관 사진을 정리한 뒤 다시 선택해 주세요.') : tr('사진 저장 결과를 확인하지 못했습니다. 편집을 닫고 연락처를 새로고침해 확인해 주세요.')
         throw error
       }
     })

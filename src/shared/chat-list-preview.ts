@@ -1,5 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
+import { callLineText } from './call-line'
 import { messageKindLabel } from './message-kinds'
 import { tr } from './i18n'
 import type { ChatMessage, DialogSummary } from './model'
@@ -73,8 +74,9 @@ export function chatListPreviewText(raw: string, kind = ''): string {
 export function rowSender(message: Pick<ChatMessage, 'kind' | 'encrypted' | 'system' | 'senderId'>): string | undefined {
   return message.system || message.encrypted || message.kind === 'channelPost' ? undefined : message.senderId || undefined
 }
-export function messageListPreview(message: Pick<ChatMessage, 'kind' | 'text' | 'encrypted' | 'system' | 'poll' | 'attachments' | 'circular'>): string {
+export function messageListPreview(message: Pick<ChatMessage, 'kind' | 'text' | 'encrypted' | 'system' | 'poll' | 'attachments' | 'circular' | 'call'>): string {
   if (message.encrypted) return tr('비밀 메시지')
+  if (message.kind === 'call') return callLineText(message.call)
   if (message.system || message.kind === 'text' || message.kind === 'channelPost') return message.text
   if (message.kind === 'poll') return message.poll?.question ?? message.text
   if (message.kind === 'file') return chatListPreviewText(message.attachments?.[0]?.name ?? '', 'file')

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { MediaCacheCommand } from '../storage/media-cache-table'
 import { maxMediaEntryBytes } from '../storage/media-cache-table'
+import { cacheAgeMs, type CacheLimits } from '../../shared/cache-limits'
+import type { MediaCacheType } from '../../shared/cache-types'
 
 type Store = <T>(command: MediaCacheCommand) => Promise<T>
 
@@ -10,7 +12,10 @@ type Store = <T>(command: MediaCacheCommand) => Promise<T>
 // media again — after scrolling, after reopening the window, after a restart — draws it at once.
 export class MediaCache {
   private closed = false
-  constructor(private readonly store: Store) {}
+  // P1 (Phase1 12-05): the store is the account's delivery pump, which a session builds after its loaders; a call made before
+  // it exists is a refused promise here, never a throw at the caller (every caller only .catch()es).
+  private readonly store: Store
+  constructor(store: Store) { this.store = <T>(command: MediaCacheCommand): Promise<T> => Promise.resolve().then(() => store<T>(command)) }
 
   static key(path: string): string { return createHash('sha256').update(path).digest('hex') }
 
@@ -26,16 +31,27 @@ export class MediaCache {
     if (this.closed || !path) return false
     return this.store<boolean>({ kind: 'media-cache-has', key: MediaCache.key(path) }).catch(() => false)
   }
-  write(path: string, bytes: Buffer): void {
+  // #161 stage 2: with the object's type (rows without one are «other»).
+  write(path: string, bytes: Buffer, type: MediaCacheType = 'other'): void {
     if (this.closed || !path || !bytes.length || bytes.length > maxMediaEntryBytes) return
-    void this.store({ kind: 'media-cache-write', key: MediaCache.key(path), data: new Uint8Array(bytes) }).catch(() => {})
+    void this.store({ kind: 'media-cache-write', key: MediaCache.key(path), data: new Uint8Array(bytes), type }).catch(() => {})
   }
   // B371: remove these entries (a streamed video's slices); nothing else.
   delete(paths: string[]): void {
     if (this.closed || !paths.length) return
     void this.store({ kind: 'media-cache-delete', keys: paths.slice(0, 256).map(path => MediaCache.key(path)) }).catch(() => {})
   }
+  // #161: the person's size and time for this cache (contracts/cache-limits.md), applied at once.
+  limits(limits: CacheLimits): void {
+    if (this.closed) return
+    void this.store({ kind: 'media-cache-limits', bytes: limits.bytes, age: cacheAgeMs(limits) }).catch(() => {})
+  }
   usage(): Promise<number> { return this.closed ? Promise.resolve(0) : this.store<number>({ kind: 'media-cache-usage' }).catch(() => 0) }
+  usageByType(): Promise<Partial<Record<MediaCacheType, number>>> { return this.closed ? Promise.resolve({}) : this.store<Partial<Record<MediaCacheType, number>>>({ kind: 'media-cache-usage-types' }).catch(() => ({})) }
+  async clearType(type: MediaCacheType): Promise<void> {
+    if (this.closed) return
+    await this.store({ kind: 'media-cache-clear-type', type }).catch(() => {})
+  }
   async clear(): Promise<void> {
     if (this.closed) return
     await this.store({ kind: 'media-cache-clear' }).catch(() => {})

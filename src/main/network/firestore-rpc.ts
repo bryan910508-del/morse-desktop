@@ -99,6 +99,8 @@ import { GroupPhotoApplyFailure, applyGroupPhoto } from './group-photo-apply'
 import { GroupPhotoWriteFailure, clearGroupPhoto } from './group-photo-write'
 import type { GroupAnnouncementEdit } from '../../shared/group-announcement'
 import { GroupAnnouncementWriteFailure, writeGroupAnnouncement } from './group-announcement-write'
+import type { MemberRightsEdit } from '../../shared/group-member-rights'
+import { MemberRightsWriteFailure, writeMemberRights } from './member-rights-write'
 import { ProfileDisplayWriteFailure, writeProfileDisplay, type ProfileDisplayEdit } from './profile-display-write'
 import { tr } from '../../shared/i18n'
 import { ListenTargets, type ListenOptions } from './firestore-listen'
@@ -115,7 +117,7 @@ export class ContactWriteFailure extends Error {
   constructor(readonly uncertain: boolean) { super(uncertain ? tr('연락처 저장 결과를 확인하지 못했습니다. 목록을 다시 확인해 주세요.') : tr('연락처를 저장하지 못했습니다. 연결과 권한을 확인해 주세요.')) }
 }
 export class ProfileWriteFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('소개 저장 결과를 확인하지 못했습니다. 서버 정보를 다시 불러와 확인해 주세요.') : tr('프로필이 변경되었거나 저장 권한이 없습니다. 최신 정보를 확인해 주세요.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? tr('저장 결과를 확인하고 있습니다.') : tr('프로필이 변경되었거나 저장 권한이 없습니다. 최신 정보를 확인해 주세요.')) }
 }
 
 export interface ReadAuthorization { idToken: string; appCheckToken: string; expiresAt: number }
@@ -209,6 +211,11 @@ export function writeDetail(error: { details?: string; message?: string }): stri
 }
 // `code` is the gRPC status of a refused write (0 when the call never reached the server) and
 // `detail` its masked wording, kept so a caller can write them to its diagnostics log.
+// A report's document id, in the form of Firestore's own; the caller keeps it for a report it may have to send again (#845).
+export function newReportId(): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+  return [...randomBytes(20)].map(byte => alphabet[byte % alphabet.length]).join('')
+}
 export class DocumentWriteFailure extends Error { constructor(readonly uncertain: boolean, readonly code = 0, readonly detail = '') { super(uncertain ? tr('저장 결과를 확인하지 못했습니다.') : tr('저장하지 못했습니다.')) } }
 
 // The Firestore service as the protocol file describes it, loaded once for every reader.
@@ -811,6 +818,17 @@ export class FirestoreReader {
     try { await writeGroupAnnouncement(this.client, metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof GroupAnnouncementWriteFailure ? error : new GroupAnnouncementWriteFailure(true) }
   }
+  async setMemberRights(request: MemberRightsEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
+    const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
+    let authorization: ReadAuthorization, doc: FirestoreDocument
+    try {
+      bounded.throwIfAborted(); source()
+      authorization = await this.auth.authorize(bounded, false)
+      bounded.throwIfAborted(); doc = source()
+    } catch { throw new MemberRightsWriteFailure(false) }
+    try { await writeMemberRights(this.client, metadata(authorization), request, doc, bounded) }
+    catch (error) { throw error instanceof MemberRightsWriteFailure ? error : new MemberRightsWriteFailure(true) }
+  }
   async setGroupName(request: GroupNameEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
     let authorization: ReadAuthorization, doc: FirestoreDocument
@@ -912,9 +930,7 @@ export class FirestoreReader {
     await this.commitWrites([{ delete: `${documents}/users/${uid}/blocked/${peerUid}` }], signal)
   }
   // reports/{auto-id} with addDocument's 20-character id.
-  async createReport(fields: Record<string, WireObject>, signal: AbortSignal): Promise<void> {
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', bytes = randomBytes(20)
-    const id = [...bytes].map(byte => alphabet[byte % alphabet.length]).join('')
+  async createReport(id: string, fields: Record<string, WireObject>, signal: AbortSignal): Promise<void> {
     await this.commitWrites([{ update: { name: `${documents}/reports/${id}`, fields }, currentDocument: { exists: false } }], signal)
   }
   // users/{uid}/private/chatSettings: settings only the account itself may read or write (firestore.rules,
@@ -927,6 +943,12 @@ export class FirestoreReader {
   }
   // #451: one hidden channel post in that same document, its own path only (hidden-post-write.ts).
   async changeHiddenPost(uid: string, change: HiddenPostChange, signal: AbortSignal): Promise<void> { await this.commitWrites([hidePostWrite(uid, change)], signal) }
+  // D12 (contracts/quick-reaction.md): the account's quick reaction, the one field.
+  async setAccountQuickReaction(uid: string, emoji: string, signal: AbortSignal): Promise<void> {
+    await this.commitWrites([{ update: { name: `${documents}/users/${uid}/private/chatSettings`,
+      fields: { quickReaction: { stringValue: emoji } } },
+      updateMask: { fieldPaths: ['quickReaction'] } }], signal)
+  }
   // updateData on the account's own user document (the named fields only).
   async updateUserFields(uid: string, fields: Record<string, WireObject>, mask: string[], signal: AbortSignal): Promise<void> {
     await this.commitWrites([{ update: { name: `${documents}/users/${uid}`, fields }, updateMask: { fieldPaths: mask }, currentDocument: { exists: true } }], signal)
@@ -1041,9 +1063,9 @@ export class FirestoreReader {
       updateMask: { fieldPaths: ['text', 'isEdited'] }, currentDocument: { exists: true } }], signal)
   }
   // The room itself. Both sides may remove it (firestore.rules channelInquiries delete), and it is one
-  // document, so it goes for the other person too.
-  async deleteInquiryRoom(inquiryId: string, signal: AbortSignal): Promise<void> {
-    await this.commitWrites([{ delete: `${documents}/channelInquiries/${inquiryId}`, currentDocument: { exists: true } }], signal)
+  // document, so it goes for the other person too. #867: only as it was read; a message sent since has changed it.
+  async deleteInquiryRoom(inquiryId: string, updateTime: WireObject, signal: AbortSignal): Promise<void> {
+    await this.commitWrites([{ delete: `${documents}/channelInquiries/${inquiryId}`, currentDocument: { updateTime } }], signal)
   }
   async deleteInquiryMessage(inquiryId: string, messageId: string, signal: AbortSignal): Promise<void> {
     await this.commitWrites([{ delete: `${documents}/channelInquiries/${inquiryId}/messages/${messageId}`, currentDocument: { exists: true } }], signal)
@@ -1074,7 +1096,7 @@ export class FirestoreReader {
       bounded.addEventListener('abort', cancel, { once: true }); if (bounded.aborted) cancel()
     })
   }
-  async saveBio(uid: string, doc: FirestoreDocument, bio: string, signal: AbortSignal): Promise<void> {
+  async saveBio(uid: string, doc: FirestoreDocument, bio: string, signal: AbortSignal, sending: () => void = () => {}): Promise<void> {
     if (!doc.updateTime || doc.name !== `${documents}/users/${uid}`) throw new ProfileWriteFailure(false)
     const bounded = this.bounded(signal)
     let authorization: ReadAuthorization
@@ -1088,6 +1110,7 @@ export class FirestoreReader {
         if (error) reject(error); else resolve()
       }
       const cancel = (): void => { call.cancel(); finish(new ProfileWriteFailure(true)) }
+      sending()
       const call = this.client.commit({ database, writes: [{
         update: { name: doc.name, fields: { bio: { stringValue: bio } } },
         updateMask: { fieldPaths: ['bio'] }, currentDocument: { updateTime: doc.updateTime }
@@ -1290,11 +1313,12 @@ export class FirestoreReader {
     // Resting (pause): no stream, no retry, nothing told to the watcher until the reader resumes.
     let resting = false
     const control = {
-      hold: (): void => { resting = true; clearTimeout(retry); if (waker) { this.waiting.delete(waker); waker = undefined }; stopCycle() },
+      // Review 12-03 18:1x ⓔ: a held or cancelled listen lets its last snapshot go (it starts from nothing again anyway).
+      hold: (): void => { resting = true; lastConsistent = undefined; clearTimeout(retry); if (waker) { this.waiting.delete(waker); waker = undefined }; stopCycle() },
       release: (): void => { if (!resting) return; resting = false; attempt = 0; outage = 0; void run() }
     }
     this.watches.add(control)
-    const cancel = (): void => { clearTimeout(retry); if (waker) this.waiting.delete(waker); this.watches.delete(control); stopCycle() }
+    const cancel = (): void => { lastConsistent = undefined; clearTimeout(retry); if (waker) this.waiting.delete(waker); this.watches.delete(control); stopCycle() }
     bounded.addEventListener('abort', cancel, { once: true })
     // planned: the renewal before the sign-in runs out. Telegram shows «Connecting» only while its main connection is
     // really down (tdesktop window_connecting_widget.cpp:307-345), not when it changes it on its own; so a planned renewal

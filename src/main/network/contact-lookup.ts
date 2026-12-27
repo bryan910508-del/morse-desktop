@@ -34,6 +34,9 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 }
 const ways: LookupWays = { call: callMorseFunction, pause, record: recordContactStep, now: () => Date.now() }
 
+// #845: refused for too many searches — not the connection.
+export class SearchedTooOften extends Error { constructor() { super(tr('검색을 너무 많이 했어요. 잠시 후 다시 검색해 주세요.')) } }
+
 // What a failure was, for contact-check.log: the codes only.
 export function lookupFailureCode(error: unknown): string {
   return error instanceof MorseCallableFailure ? `${error.delivery}:${error.status}:${error.transport}` : error instanceof Error ? error.name : 'unknown'
@@ -67,6 +70,7 @@ export async function lookupContact(auth: ReadCredentials, publicId: string, own
       const wait = owner.aborted ? null : lookupRetryWait(error, attempt, deadline - how.now(), exhausted)
       if (wait === null) {
         if (attempt > 0) how.record('lookup-retried', `failed #${attempt + 1} ${code}`)
+        if (error instanceof MorseCallableFailure && error.status === 'RESOURCE_EXHAUSTED') throw new SearchedTooOften()
         throw new Error(tr('ID 검색을 완료하지 못했습니다. 잠시 후 다시 검색해 주세요.'))
       }
       if (error instanceof MorseCallableFailure && error.status === 'RESOURCE_EXHAUSTED') exhausted = true

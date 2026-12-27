@@ -2,6 +2,7 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useEffect, useRef } from 'react'
 import { useDesktop } from '../app/store'
+import { updateWords } from './update-bar'
 import { tr } from '../../../shared/i18n'
 
 // app_config/desktop below its minimum (main/platform/app-version-gate.ts): the whole window says this version may not
@@ -17,16 +18,15 @@ export function UpdateRequiredScreen() {
     asked.current = true
     void window.morse.checkAppUpdate().catch(() => {})
   }, [update?.available, update?.status])
-  const status = !update?.available ? null : update.status === 'checking' ? tr('업데이트 확인 중…')
-    : update.status === 'downloading' ? tr('업데이트 내려받는 중… {0}%', [Math.round(update.progress * 100)])
-    : update.status === 'ready' ? tr('새 버전 {0} 준비됨', [update.version ?? '']) : update.status === 'error' ? tr('업데이트 확인에 실패했습니다') : null
+  // «The latest» is not said to a version just told it is too old; the page is offered then.
+  const status = update?.status === 'latest' ? '' : updateWords(update)
   const page = !update?.available || update.status === 'error' || update.status === 'latest'
   return <div className="lock-screen" role="dialog" aria-modal="true" aria-label={tr('업데이트 필요')}>
     <div className="lock-screen-form">
       {/* The sign-in screens' logo (auth.css .intro-logo), as on the lock screen, not a square one. */}
       <img src="/morse.png" alt="" className="intro-logo" />
       <h1>{tr('업데이트가 필요해요')}</h1>
-      <p className="lock-screen-note">{gate?.message || tr('최신 버전의 Morse로 업데이트해야 연결할 수 있습니다. 보내지 않은 메시지와 초안은 그대로 있습니다.')}</p>
+      <p className="lock-screen-note">{gate?.message || tr('계속 쓰려면 최신 버전으로 업데이트해 주세요. 보내지 않은 메시지와 초안은 그대로 있습니다.')}</p>
       {status && <p className="lock-screen-note" role="status">{status}</p>}
       {update?.status === 'ready' && <button type="button" className="button primary lock-screen-submit" onClick={() => { void window.morse.installAppUpdate().catch(() => {}) }}>{tr('재시작해 업데이트')}</button>}
       {update?.available && page && <button type="button" className="button secondary lock-screen-submit" onClick={() => { void window.morse.checkAppUpdate().catch(() => {}) }}>{tr('업데이트 확인')}</button>}

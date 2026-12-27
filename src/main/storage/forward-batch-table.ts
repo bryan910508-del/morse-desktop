@@ -1,16 +1,14 @@
 import { createHash } from 'node:crypto'
 import type Database from 'better-sqlite3-multiple-ciphers'
 import { forwardBatchRequest } from '../../shared/forward-batch'
-import { maxForwardCopies } from '../../shared/forward-batch'
-import { copiesQueued } from './queued-counts'
 import { outgoingText } from '../../shared/validation'
 import type { TextSendWire } from '../../shared/model'
 import type { ForwardRequest } from '../../shared/forward'
 import type { ForwardBatchCommand } from './forward-batch-protocol'
 import { clearForwardBatch } from './forward-batch-protocol'
-import { forwardedFields, forwardMediaDigest, insertForwardMedia } from './forward-media-table'
-import { textDigest } from '../messaging/text-identity'
-import { storageNow } from './storage-clock'
+import { forwardedFields, forwardMediaDigest, forwardMediaMeta, forwardMediaUploads } from './forward-media-table'
+import { forwardOriginalsFit, insertForwardJob } from './forward-job-table'
+import type { ForwardJobItem } from './forward-job-protocol'
 
 const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const conflict = (): Error => Object.assign(new Error('Forward batch identity conflict'), { deliveryCode: 'conflict' })
@@ -33,23 +31,18 @@ export function executeForwardBatch(db: Database.Database, uid: string, command:
         return item
       }))
       if (old) { if (old.content_digest !== contentDigest) throw conflict(); return }
-      const originals = db.prepare('SELECT COALESCE(SUM(length(source)),0) AS size FROM upload_parts').get() as { size: number }
-      const added = command.content.reduce((sum, item) => sum + (item.kind === 'media' ? item.media.parts.reduce((size, part) => size + part.bytes.length, 0) : 0), 0) * request.targets.length
-      if (copiesQueued(db) + request.sources.length * request.targets.length > maxForwardCopies || originals.size + added > 250 * 1024 * 1024) throw Object.assign(new Error('Forward batch capacity'), { deliveryCode: 'capacity' })
+      // Backlog #53 step 4-b: the batch goes as one forward job — every chat its copies in the sources' order, chat by chat
+      // as the queue has room; a medium's bytes kept once for the job when some chat's copy uploads them.
+      const chatIds = request.targets.map(target => target.chatId)
+      const parts = command.content.flatMap((item, index) => item.kind === 'media' && forwardMediaUploads(item.media, chatIds) ? [{ item: index, bytes: item.media.parts.map(part => part.bytes) }] : [])
+      if (parts.some(own => !own.bytes.length)) throw new Error('Forward media bytes missing')
+      forwardOriginalsFit(db, parts.reduce((sum, own) => sum + own.bytes.reduce((size, bytes) => size + bytes.length, 0), 0))
       for (const target of request.targets) for (const id of target.messageIds) if (db.prepare('SELECT 1 FROM intents WHERE id=?').get(id)) throw conflict()
-      const insert = db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,forward_operation_id) VALUES(?,?,?,?,?,'queued',?)")
-      for (const [index, item] of command.content.entries()) {
-        const targets = request.targets.map(target => ({ chatId: target.chatId, messageId: target.messageIds[index]! }))
-        if (item.kind === 'media') {
-          insertForwardMedia(db, uid, { id: request.id, source: request.sources[index]!, targets, ...(request.drop ? { drop: request.drop } : {}) }, item.media)
-        } else for (const target of targets) {
-          const wire = forwardTextWire(uid, { source: request.sources[index]!, drop: request.drop }, target, item.text, item.isSilent)
-          insert.run(wire.id, wire.chatId, JSON.stringify(wire), textDigest(wire), storageNow(), request.id)
-        }
-      }
+      const items = command.content.map((item, index): ForwardJobItem => ({ ...(item.kind === 'media' ? { kind: 'media' as const, media: forwardMediaMeta(item.media) } : { kind: 'text' as const, text: item.text, isSilent: item.isSilent }),
+        source: request.sources[index]!, ...(request.drop ? { drop: request.drop } : {}) }))
       db.prepare('INSERT INTO forward_receipts(operation_id,request_digest,content_digest) VALUES(?,?,?)').run(request.id, requestDigest, contentDigest)
-      // Each target receives the source sequence, including upload intents.
-      // All originals, text intents and the receipt commit together.
+      insertForwardJob(db, uid, request.id, { kind: 'media', items }, request.targets.map(target => ({ chatId: target.chatId, messageIds: target.messageIds })), parts)
+      // The job, its kept originals and the receipt commit together.
     })()
   } finally { if (command.kind === 'enqueue-forward-batch') clearForwardBatch(command.content) }
 }

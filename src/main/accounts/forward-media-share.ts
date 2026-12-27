@@ -12,30 +12,54 @@ import { locate, placeAddress, placeOf, sharedObjectForm } from '../media/storag
 // What it refused, a call that fails or takes longer than ten seconds (as Android), or the switch off: the bytes go up
 // again, as before. The share comes before the message, never after.
 export const shareLimitMs = 10_000
-export type SharedObjects = ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>
+// #151 (contracts/B585-forward-media-copy.md, server 3월 e3584810): the server shares a chat's object by copying it for the
+// target room under the root folder (chat_*/fwd_<22>/<22>[.ext] — no room in the path) and answers each copy beside its
+// original (resourceURLs[j] ↔ sourceURLs[j]).
+// An answer without the pairs (an older server) names the originals themselves.
+export interface SharedMessage { urls: readonly string[]; sources?: readonly string[] }
+export type SharedObjects = ReadonlyMap<string, ReadonlyMap<string, SharedMessage | readonly string[]>>
 export interface ShareStep { targets: readonly string[]; objects(messageIds: readonly string[], signal: AbortSignal): Promise<SharedObjects> }
 type Call = (auth: ReadCredentials, name: string, data: Record<string, unknown>, signal: AbortSignal, options?: { timeout?: number; limit?: number }) => Promise<Record<string, unknown>>
 
 export const sharedObjectAddress = (raw: unknown): raw is string => sharedObjectForm(raw, ['chat_media', 'chat_videos', 'chat_files'])
 // The answer's shared messages and their objects; anything that is not this bucket's chat object is left out (a token
 // address is never carried to another room — contract «검토 정함 4»).
-export function shareAnswer(raw: Record<string, unknown>): Map<string, string[]> {
-  const found = new Map<string, string[]>()
+export function shareAnswer(raw: Record<string, unknown>): Map<string, SharedMessage> {
+  const found = new Map<string, SharedMessage>()
   if (raw.ok !== true || !Array.isArray(raw.shared)) return found
   for (const item of raw.shared.slice(0, 100) as unknown[]) {
-    const value = item as { messageId?: unknown; resourceURLs?: unknown }
+    const value = item as { messageId?: unknown; resourceURLs?: unknown; sourceURLs?: unknown }
     if (typeof value?.messageId !== 'string' || !Array.isArray(value.resourceURLs)) continue
+    // #151: a pair is kept only whole and in its place (copy j ↔ original j); a pair either side of which is not this
+    // bucket's chat object is dropped, so nothing is ever put beside the wrong original.
+    if (Array.isArray(value.sourceURLs)) {
+      if (value.sourceURLs.length !== value.resourceURLs.length) continue
+      const pairs = value.resourceURLs.map((url, j) => [url, (value.sourceURLs as unknown[])[j]] as const)
+        .filter((pair): pair is readonly [string, string] => sharedObjectAddress(pair[0]) && sharedObjectAddress(pair[1]) && !/\/fwd_[^/]+\/[^/]+$/.test(pair[1]))
+      if (pairs.length) found.set(value.messageId, { urls: pairs.map(pair => pair[0]), sources: pairs.map(pair => pair[1]) })
+      continue
+    }
     const urls = value.resourceURLs.filter(sharedObjectAddress)
-    if (urls.length) found.set(value.messageId, urls)
+    if (urls.length) found.set(value.messageId, { urls })
   }
   return found
 }
+// What a target's copy names, in the original's order: each object's copy there (#151, found beside its original), or the
+// original itself (an older answer that shared it so); null unless every object was shared there.
+export function sharedCopyUrls(resources: readonly { path: string | null }[], messageId: string, objects: SharedObjects, target: string): string[] | null {
+  const raw = objects.get(target)?.get(messageId)
+  if (!raw || !resources.length || resources.some(resource => !resource.path)) return null
+  const shared: SharedMessage = Array.isArray(raw) ? { urls: raw as readonly string[] } : raw as SharedMessage
+  const originals = resources.map(resource => placeAddress(resource.path!))
+  if (shared.sources) {
+    const copies = originals.map(original => { const j = shared.sources!.indexOf(original); return j >= 0 ? shared.urls[j] ?? null : null })
+    return copies.every((copy): copy is string => typeof copy === 'string') ? copies : null
+  }
+  return originals.every(original => shared.urls.includes(original)) ? originals : null
+}
 // The targets a message goes to shared: every object it names was shared there.
 export function sharedTargets(resources: readonly { path: string | null }[], messageId: string, objects: SharedObjects, targets: readonly string[]): string[] {
-  return targets.filter(target => {
-    const urls = objects.get(target)?.get(messageId)
-    return Boolean(urls && resources.length && resources.every(resource => resource.path && urls.includes(placeAddress(resource.path))))
-  })
+  return targets.filter(target => sharedCopyUrls(resources, messageId, objects, target) !== null)
 }
 
 export class ForwardMediaShare {
@@ -43,16 +67,16 @@ export class ForwardMediaShare {
     private readonly limitMs = shareLimitMs) {}
   plan(sourceChatId: string, targets: readonly string[]): ShareStep {
     return { targets, objects: async (messageIds, signal) => {
-      const found = new Map<string, Map<string, string[]>>()
+      const found = new Map<string, Map<string, SharedMessage>>()
       if (!messageIds.length || !await this.switchOn().catch(() => false)) return found
       await Promise.all(targets.map(async target => {
-        const shared = new Map<string, string[]>()
+        const shared = new Map<string, SharedMessage>()
         try {
           for (let start = 0; start < messageIds.length; start += 100) {
             const chunk = messageIds.slice(start, start + 100)
             const answer = await this.limited(this.call(this.auth, 'shareMorseForwardMedia', { sourceChatId, sourceMessageIds: chunk, targetChatId: target },
               signal, { timeout: this.limitMs, limit: 256 * 1024 }))
-            for (const [id, urls] of shareAnswer(answer)) if (chunk.includes(id)) shared.set(id, urls)
+            for (const [id, message] of shareAnswer(answer)) if (chunk.includes(id)) shared.set(id, message)
           }
         } catch { /* That target uploads, as before. */ }
         found.set(target, shared)
@@ -249,3 +273,21 @@ export function gsCopiesSwitch(forward: () => Promise<boolean>, gs: () => Promis
 // Backlog #37 ①-가 (contract B585 §4 덧): app_config/channel_forward_media.enabled or the account's
 // featureAccess.channelForwardMedia — read, as the share switch is, at most once a minute.
 export function channelForwardMediaSwitch(auth: ReadCredentials, uid: string): () => Promise<boolean> { return switchReader(auth, uid, 'channel_forward_media') }
+// #171: app_config/group_add_privacy.enabled or the account's featureAccess.groupAddPrivacy — the «그룹 초대» settings row.
+export function groupAddPrivacySwitch(auth: ReadCredentials, uid: string): () => Promise<boolean> { return switchReader(auth, uid, 'group_add_privacy') }
+// #903: app_config/group_invite_links.enabled or the account's featureAccess.groupInviteLinks — where a group's owner makes and sends its links.
+export function groupInviteLinksSwitch(auth: ReadCredentials, uid: string): () => Promise<boolean> { return switchReader(auth, uid, 'group_invite_links') }
+// #170: app_config/profile_photo_privacy.enabled or the account's featureAccess.profilePhotoPrivacy — read at most once a minute.
+// Bundle 0315 security pass P2: one read of a switch that says when it could not be read — app_config not readable throws
+// (the account's own featureAccess may be refused by the rules and counts as none, as above). No caching here: the caller
+// keeps it (photo-addresses sharedSwitch), so «could not read» is never taken for «off».
+export function switchRead(auth: ReadCredentials, uid: string, name: FeatureSwitchName): () => Promise<boolean> {
+  return async () => {
+    const reader = new FirestoreReader(auth), signal = AbortSignal.any([auth.signal, AbortSignal.timeout(15000)])
+    try {
+      const [config, access] = await Promise.all([reader.getDocument(`${documents}/app_config/${name}`, signal),
+        reader.getDocument(`${documents}/${featureAccessPath(uid)}`, signal).catch(() => null)])
+      return featureOn(name, config, access)
+    } finally { reader.close() }
+  }
+}

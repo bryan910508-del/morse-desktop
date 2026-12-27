@@ -66,13 +66,15 @@ export class ChannelMembershipReader {
         } catch { this.value.info = null; this.value.status = 'error'; this.value.message = tr('채널 또는 본인의 가입 기록을 확인하지 못했습니다. 다시 조회해 주세요.') }
         this.changed()
       },
+      // What was read stays while the stream is started again (it is every channel's: channels.ts), as the comments do.
+      reconnecting: () => {},
       state: state => {
         if (!current() || !this.value || state === 'ready') return
         this.value.info = null; this.value.status = state
         this.value.message = state === 'loading' ? tr('가입 상태 연결을 확인하고 있습니다.') : tr('가입 상태를 읽지 못했습니다. 연결과 권한을 확인한 뒤 다시 조회해 주세요.')
         this.changed()
       }
-    }, 5, 1024 * 1024)
+    }, 5, 1024 * 1024, undefined, { shared: true })
     this.changed()
   }
   prune(): void {

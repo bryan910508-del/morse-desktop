@@ -2,16 +2,8 @@ import { chatTarget, forwardDrop, forwardSource, maxForwardTargets, type Forward
 import { identifier, object } from './validation'
 import { tr } from './i18n'
 
-export const maxForwardMessages = 10
-// What forwards may have waiting in the device queue: all that one of them can choose (it was the written messages' hundred, which ten messages into
-// eleven chats went over with nothing waiting). Written messages are counted on their own (delivery.ts maxQueuedMessages).
-export const maxForwardCopies = maxForwardMessages * maxForwardTargets
-// Review 11-27 11:5x ③: one forward that alone is more than the queue holds (messages × chats, or a post's copies in every
-// chat) is told why — more than can go at once — before anything is prepared; «대기 목록을 정리…» was about a list that
-// may be empty. The queue's own check (delivery tables) still guards what is already waiting.
-export function fitsAtOnce(rows: number): void {
-  if (rows > maxForwardCopies) throw new Error(tr('한 번에 보낼 수 있는 양을 넘었어요. 메시지나 대화를 줄여 모두 {0}개 이내로 골라 주세요.', [maxForwardCopies]))
-}
+// #53 ⑤: a hundred messages at once (Android d80f9d73), the job feeding them copy by copy. Was ten.
+export const maxForwardMessages = 100
 export interface ForwardBatchRequest {
   id: string
   sources: ForwardSource[]
@@ -25,7 +17,6 @@ export function forwardBatchRequest(raw: unknown): ForwardBatchRequest {
   const value = object(raw)
   if (!Array.isArray(value.sources) || !value.sources.length || value.sources.length > maxForwardMessages ||
       !Array.isArray(value.targets) || !value.targets.length || value.targets.length > maxForwardTargets) throw new Error(tr('메시지는 {0}개, 전달 대상은 {1}개까지 선택해 주세요.', [maxForwardMessages, maxForwardTargets]))
-  fitsAtOnce(value.sources.length * value.targets.length)
   const sources = value.sources.map(forwardSource)
   if (new Set(sources.map(source => source.messageId)).size !== sources.length || sources.some(source => source.chatId !== sources[0]!.chatId)) throw new Error(tr('같은 대화의 서로 다른 메시지를 선택해 주세요.'))
   const targets = value.targets.map(raw => {

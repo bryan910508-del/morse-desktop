@@ -1,6 +1,6 @@
 import type { ContactSearchSnapshot } from '../../shared/contacts'
 import { ContactWriteFailure, FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
-import { lookupContact, type PublicContact } from '../network/contact-lookup'
+import { lookupContact, SearchedTooOften, type PublicContact } from '../network/contact-lookup'
 import { tr } from '../../shared/i18n'
 
 interface Search { id: string; publicId: string; abort: AbortController; result: PublicContact | null }
@@ -31,9 +31,9 @@ export class ContactDiscovery {
       if (this.owner !== owner || !this.allowed()) return
       if (!result || result.uid === this.uid) { this.value.status = 'empty'; this.value.message = result ? tr('본인은 연락처에 추가할 수 없습니다.') : tr('검색 가능한 사용자를 찾지 못했습니다.') }
       else { owner.result = result; this.value.status = 'ready'; this.value.result = { uid: result.uid, displayName: result.displayName } }
-    } catch {
+    } catch (error) {
       if (this.owner !== owner) return
-      this.value.status = 'error'; this.value.message = tr('ID 검색을 완료하지 못했습니다. 연결을 확인하고 잠시 후 다시 검색해 주세요.')
+      this.value.status = 'error'; this.value.message = error instanceof SearchedTooOften ? error.message : tr('ID 검색을 완료하지 못했습니다. 연결을 확인하고 잠시 후 다시 검색해 주세요.')
     }
     this.publish()
   }

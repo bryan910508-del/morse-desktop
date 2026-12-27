@@ -20,6 +20,6 @@ test('OP-1 no screen promises a paid tier: the help answer, the feature guide an
 })
 
 test('OP-2 the new words are in English and Russian', () => {
-  for (const key of ['한 기기에 계정 두 개까지', '설정 → 계정 → 계정 추가에서 다른 계정을 연결할 수 있어요. 한 기기에 계정은 두 개까지예요. 설정 화면을 두 번 탭하면 빠르게 전환할 수 있어요.'])
+  for (const key of ['한 기기에 계정 두 개까지', '설정 → 계정 → 계정 추가에서 다른 계정을 연결할 수 있어요. 한 기기에 계정은 두 개까지예요.'])
     assert.ok(en[key] && ru[key], key)
 })

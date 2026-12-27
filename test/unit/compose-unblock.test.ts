@@ -47,7 +47,7 @@ test('drop and paste: a blocked 1:1 takes no attachment', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   // P1 (11-29, hook-order.test.ts): the list is asked on every render, then the chain uses it.
   assert.match(widget, /const blockedUids = useBlockedUids\(accountUid\)\n\s+const canAttach = [^\n]*&& !blockedPeerOf\(dialog, accountUid, blockedUids, pending\?\.peerUid \?\? null\)/)
-  assert.match(compose, /const canAttach = [^\n]*&& !blockedPeer\n/)
-  assert.match(compose, /const canAttachFiles = [^\n]*&& !blockedPeer\n/)
+  assert.match(compose, /const canAttach = [^\n]*&& !blockedPeer( && !startRefused)?\n/)
+  assert.match(compose, /const canAttachFiles = [^\n]*&& !blockedPeer( && !startRefused)?\n/)
   assert.match(compose, /if \(!files\.length \|\| !canAttachFiles \|\| editing\) return/)
 })

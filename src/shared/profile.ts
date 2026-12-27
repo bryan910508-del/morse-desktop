@@ -31,3 +31,6 @@ export function bioEdit(raw: unknown): BioEdit {
       typeof value.bio !== 'string' || value.bio.length > 500) throw new Error(tr('소개는 500자까지 입력할 수 있습니다. 최신 프로필을 확인해 주세요.'))
   return { version: value.version, bio: value.bio.trim() }
 }
+// One step in the album of a person's pictures this device has seen: the picture, where it is among how many. No url: nothing further that way (the ones there
+// were are gone from the server, #856), or `why` it could not be shown.
+export interface AlbumPhoto { url: string | null; index: number; count: number; why?: 'hidden' | 'failed' }

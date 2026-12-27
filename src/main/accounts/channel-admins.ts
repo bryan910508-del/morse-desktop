@@ -64,13 +64,15 @@ export class ChannelAdminsReader {
         } catch { this.value.status = 'error'; this.value.rows = []; this.value.message = tr('관리자 기록이나 소유자 권한을 확인하지 못했습니다. 다시 조회해 주세요.') }
         this.changed()
       },
+      // What was read stays while the stream is started again (it is every channel's: channels.ts), as the comments do.
+      reconnecting: () => {},
       state: (state, error) => {
         if (!current() || !this.value || state === 'ready') return
         this.value.status = state; this.value.rows = []
         this.value.message = state === 'loading' ? tr('관리자 목록 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('관리자 조회에 필요한 서버 인덱스를 확인해야 합니다.') : tr('관리자를 읽지 못했습니다. 연결·소유자 권한을 확인한 뒤 다시 조회해 주세요.')
         this.changed()
       }
-    }, 101, 1024 * 1024)
+    }, 101, 1024 * 1024, undefined, { shared: true })
     this.changed()
   }
   prune(): void {

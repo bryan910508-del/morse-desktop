@@ -1,13 +1,13 @@
-import { language, tr, type Language } from './i18n'
+import { language, tr } from './i18n'
+import { translateTargetName } from './translate-target'
 // Chat translation (MorseMessenger iOS: message menu "번역" and "전체번역"), on this Mac only.
 export type TranslationResult =
   | { status: 'translated'; text: string }
-  | { status: 'same-language' | 'unsupported' | 'not-installed' | 'unavailable' | 'failed' | 'rate-limited' }
+  | { status: 'same-language' | 'unsupported' | 'not-installed' | 'unavailable' | 'failed' | 'rate-limited' | 'day-limit' | 'too-long' | 'refused' }
 
-// The interface language of Morse Desktop; translations are made into it, as iOS translates into currentLanguage — English
-// while the app is in Japanese (#105, review 12-04 22:13 덧): this line's translation helper takes ko · en · ru only
-// (native/morse-translate/main.swift), so a Japanese target would only wait out its time.
-export function translationTarget(): Language { return language() === 'ja' ? 'en' : language() }
+// The language a translation is made into: the one chosen for the room (#119, shared/translate-target.ts — checked by the
+// caller), else the interface language of Morse Desktop, as iOS translates into currentLanguage.
+export function translationTarget(target?: string | null): string { return target || language() }
 export const maxTranslationText = 10000
 
 // B51: what this device's own helpers can do. Translation uses the Translation framework's session API (macOS 26,
@@ -31,19 +31,29 @@ export function translationRoute(device: boolean, serverSwitch: boolean, forced?
   return device ? 'device' : serverSwitch ? 'server' : 'none'
 }
 export const translationAvailable = (route: TranslationRoute | undefined): boolean => route === 'device' || route === 'server'
+// #817: what «전체번역» does, said before it is turned on — on the server's route the words of what comes on screen leave this computer
+// without a press for each.
+export const translateAllNote = (route: TranslationRoute | undefined): string => route === 'server'
+  ? tr('이 컴퓨터의 모든 대화에서 받은 메시지를 번역해요. 번역할 글은 Morse 서버를 거쳐 Anthropic에서 처리돼요.')
+  : tr('이 컴퓨터의 모든 대화에서 받은 메시지를 번역해요.')
 // translateMorseMessages takes at most this many ids in one request (tdesktop sends the visible messages together:
 // history_view_translate_tracker.cpp:273-306, translate_mtproto_provider.cpp:46-104).
 export const serverTranslationBatch = 20
 export const translationUnavailableNote = (): string => tr('번역은 macOS 26 이상의 Mac에서 쓸 수 있어요.')
 
-export function translationMessage(result: TranslationResult): string {
+export function translationMessage(result: TranslationResult, target?: string | null): string {
   switch (result.status) {
     case 'translated': return ''
-    case 'same-language': return tr('이미 한국어로 된 메시지예요.')
+    // #119: a room translated into another language says that one.
+    case 'same-language': return target && target !== language() ? tr('이미 {0}(으)로 된 메시지예요.', [translateTargetName(target, language())]) : tr('이미 한국어로 된 메시지예요.')
     case 'unsupported': return tr('이 언어는 이 Mac에서 번역할 수 없어요.')
     case 'not-installed': return tr('번역 언어를 내려받아야 해요. 시스템 설정의 번역 언어에서 내려받아 주세요.')
     case 'unavailable': return translationUnavailableNote()
     case 'rate-limited': return tr('번역을 너무 많이 했어요. 잠시 후 다시 시도해 주세요.')
+    // #845 다-11: the day's count is used up, and a text the model will not translate — named by the server from 2-02.
+    case 'day-limit': return tr('오늘 번역할 수 있는 만큼 모두 썼어요. 내일 다시 번역할 수 있어요.')
+    case 'refused': return tr('이 메시지는 번역할 수 없어요.')
+    case 'too-long': return tr('메시지가 너무 길어 번역할 수 없어요.')
     default: return tr('번역할 수 없습니다. 잠시 후 다시 시도해 주세요.')
   }
 }

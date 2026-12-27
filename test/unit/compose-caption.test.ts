@@ -54,6 +54,8 @@ test('the wiring: the field registers itself; the box starts from the words and 
   const box = readFileSync('src/renderer/src/boxes/send-files-box.tsx', 'utf8')
   assert.match(box, /const \[caption, setCaption\] = useState\(retry\?\.caption \?\? sender\.caption \?\? ''\)/)
   assert.match(box, /onClose: \(\) => \{ heldWords\.delete\(leave\); if \(!delivered\) \{ sender\.discard\(\); if \(!given\) void giveBack\(\)\.catch\(\(\) => \{\}\) \} \}/)
-  assert.match(box, /export function showSendFilesBox\(accountUid: string, chatId: string, draft: AttachmentDraft, reply: \(\) => ReplyBinding \| null\): void \{\n\s+const taken = takeComposerText\(accountUid, chatId, draft\.kind\)/)
-  assert.match(box, /\.\.\.\(taken \? \{ caption: taken\.text, giveBack: \(back\?: string\) => taken\.giveBack\(back\) \}\n\s+: draft\.kind !== 'file' \? \{ giveBack: async /)
+  // P2 gaps-6 #5 (12-05): a long paste's file passes the field's words to give back (restore); every other way takes them as before.
+  assert.match(box, /export function showSendFilesBox\(accountUid: string, chatId: string, draft: AttachmentDraft, reply: \(\) => ReplyBinding \| null, restore\?: TakenText \| null\): void \{\n\s+const taken = restore === undefined \? takeComposerText\(accountUid, chatId, draft\.kind\) : null/)
+  assert.match(box, /\.\.\.\(taken \? \{ caption: taken\.text, giveBack: \(back\?: string\) => taken\.giveBack\(back\) \}\n/)
+  assert.match(box, /\n\s+: restore \? \{ giveBack: \(\) => restore\.giveBack\(\) \}\n\s+: draft\.kind !== 'file' \? \{ giveBack: async /)
 })

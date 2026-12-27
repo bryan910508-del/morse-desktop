@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useSyncExternalStore } from 'react'
-import type { ChatMessage, MessagePoll } from '../../../shared/model'
+import { comparePosition, type ChatMessage, type MessagePoll, type MessagePosition } from '../../../shared/model'
 import type { MessageActionsSnapshot, ReactionSummary } from '../../../shared/message-actions'
 import { messageContent } from '../../../shared/message-content'
 import { controller } from '../app/ui'
@@ -11,7 +11,7 @@ import { tr } from '../../../shared/i18n'
 // HistoryItem local state: an edit, delete or reaction is shown immediately.
 // The durable action queue in main applies it; a failed edit, reaction, vote or delete restores the item (a delete since
 // review 11-30 15:3x, below).
-type Change = { id: string; kind: 'edit'; text: string; version: string; seen: string } | { id: string; kind: 'delete'; version: string } | { id: string; kind: 'reaction'; reactions: ReactionSummary[]; version: string }
+type Change = { id: string; kind: 'edit'; text: string; version: string; seen: string } | { id: string; kind: 'delete'; version: string; position: MessagePosition } | { id: string; kind: 'reaction'; reactions: ReactionSummary[]; version: string }
   | { id: string; kind: 'poll-vote'; poll: MessagePoll; version: string }
 const changes = new Map<string, Change>()
 let revision = 0
@@ -39,7 +39,10 @@ export function overlayMessage(message: ChatMessage): ChatMessage | null {
   return { ...message, reactions: change.reactions }
 }
 
-export function reconcileMessages(chatId: string, messages: readonly ChatMessage[]): void {
+// #804: a message deleted from the room's «미디어» may be older than what the chat has loaded; its not being there says nothing of the delete.
+const outside = (position: MessagePosition, messages: readonly ChatMessage[], newerAvailable: boolean): boolean => messages.length > 0 &&
+  (comparePosition(position, messages[0]!.position) < 0 || (newerAvailable && comparePosition(position, messages[messages.length - 1]!.position) > 0))
+export function reconcileMessages(chatId: string, messages: readonly ChatMessage[], newerAvailable = false): void {
   let changed = false
   const current = new Map(messages.map(message => [message.id, message]))
   for (const [id, change] of changes) {
@@ -47,7 +50,7 @@ export function reconcileMessages(chatId: string, messages: readonly ChatMessage
     const message = current.get(id.slice(chatId.length + 1)), version = message?.version
     // The server copy moved to a new version: it is now authoritative — except for a delete, which ends only when the
     // copy is gone (B101).
-    if (change.kind === 'delete' ? version === undefined : message !== undefined && version !== change.version && !(change.kind === 'edit' && messageContent(message) === change.seen)) { changes.delete(id); changed = true }
+    if (change.kind === 'delete' ? version === undefined && !outside(change.position, messages, newerAvailable) : message !== undefined && version !== change.version && !(change.kind === 'edit' && messageContent(message) === change.seen)) { changes.delete(id); changed = true }
   }
   if (changed) touch()
 }
@@ -94,7 +97,7 @@ export function editMessage(accountUid: string, message: ChatMessage, text: stri
   return mutate(accountUid, message, change, { kind: 'edit', text })
 }
 export function deleteMessage(accountUid: string, message: ChatMessage, quiet = false): Promise<boolean> {
-  return mutate(accountUid, message, { id: crypto.randomUUID(), kind: 'delete', version: message.version }, { kind: 'delete' }, quiet)
+  return mutate(accountUid, message, { id: crypto.randomUUID(), kind: 'delete', version: message.version, position: message.position }, { kind: 'delete' }, quiet)
 }
 // A vote shows at once, with this account's own choice and its own tally moved, and gives way to the
 // room's copy when that copy changes. Telegram does the same (TelegramMediaPoll is replaced when the

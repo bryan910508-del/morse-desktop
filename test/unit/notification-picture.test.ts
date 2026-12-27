@@ -79,7 +79,8 @@ test('the wiring: the session finds the picture held for the chat; the platform 
   assert.match(avatars, /noticeRaw\(chatId: string\): string \{/)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.match(session, /picture: \(chatId: string\) => this\.noticePicture\(chatId\)/)
-  assert.match(session, /rememberedImage\(raw, avatarDisplayLimits\) \?\? await this\.userpics\.read\(raw, avatarDisplayLimits\.maxBytes\)/)
+  // Bundle 0315 security pass P2 (b0315-photo-rule-closed): the key is the picture the server's rule allows (signed), or raw while the rule is not in force.
+  assert.match(session, /rememberedImage\(key, avatarDisplayLimits\) \?\? await this\.userpics\.read\(key, avatarDisplayLimits\.maxBytes\)/)
   const platform = readFileSync('src/main/platform/notifications.ts', 'utf8')
   assert.match(platform, /const icon = content\.picture \? nativeImage\.createFromBuffer\(content\.picture\.bytes\) : null/)
   assert.match(platform, /\.\.\.\(icon && !icon\.isEmpty\(\) \? \{ icon \} : \{\}\)/)

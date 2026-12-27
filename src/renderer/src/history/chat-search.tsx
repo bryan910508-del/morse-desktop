@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
+import { CalendarDays, ChevronDown, ChevronUp, Search, X } from 'lucide-react'
 import type { SearchSnapshot } from '../../../shared/search'
 import { positionMilliseconds } from '../../../shared/model'
 import { searchQuery } from '../../../shared/search'
 import { controller } from '../app/ui'
-import { useDesktop, useDesktopEvent } from '../app/store'
+import { dialogById, useDesktop, useDesktopEvent } from '../app/store'
+import { UserAvatar } from '../ui/user-avatar'
 import { dialogTime, errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
 import { tr } from '../../../shared/i18n'
 import { messageKindLabel } from '../../../shared/message-kinds'
 import { autoSearchDelay, searchCounter, searchStep, searchStepKey } from './search-steps'
+import { showDateJumpBox } from './date-jump-box'
+import { highlightParts } from '../../../shared/search-highlight'
 
 
 // Where a room's search goes: a chat's, or an open inquiry room's (review 14:4x — the same panel and the same search,
@@ -24,11 +27,13 @@ interface SearchSource {
 // Search in chat: results listed beside the history; selecting jumps there.
 export function ChatSearchPanel({ accountUid, chatId }: { accountUid: string; chatId: string }) {
   const [pushed, setPushed] = useState<SearchSnapshot | null>(null)
+  // P2 gaps-11 #13: the results' pictures follow the history's rule — a discussion room shows only what the room carries.
+  const roomOnly = useDesktop(state => Boolean(dialogById(state, chatId)?.discussion))
   useDesktopEvent(event => { if (event.type === 'search-changed' && event.accountUid === accountUid && event.chatId === chatId) setPushed(event.search) })
   const source: SearchSource = {
     search: (id, text) => window.morse.searchMessages(accountUid, chatId, id, text), more: id => window.morse.moreSearch(accountUid, chatId, id),
     jump: (id, messageId) => window.morse.jumpSearch(accountUid, chatId, id, messageId), close: id => window.morse.closeSearch(accountUid, chatId, id) }
-  return <SearchPanel room={`${accountUid}:${chatId}`} source={source} pushed={pushed} />
+  return <SearchPanel room={`${accountUid}:${chatId}`} source={source} pushed={pushed} faces={{ roomOnly }} dateJump={() => showDateJumpBox(accountUid, chatId, Date.now())} />
 }
 
 // Review 14:4x (the user's decision: results, not a filtered list; a result opens its message): the open inquiry room's
@@ -49,7 +54,9 @@ export function InquirySearchPanel({ accountUid, inquiryId }: { accountUid: stri
   return <SearchPanel room={`${accountUid}:${inquiryId}:${requestId ?? ''}`} source={source} pushed={pushed} />
 }
 
-function SearchPanel({ room, source, pushed }: { room: string; source: SearchSource; pushed: SearchSnapshot | null }) {
+// dateJump: the chat's calendar (P2 gaps-11 #12); an inquiry room has none.
+// faces: each result shows its sender's picture (P2 gaps-11 #13, a chat's search); an inquiry's search has none.
+function SearchPanel({ room, source, pushed, dateJump, faces }: { room: string; source: SearchSource; pushed: SearchSnapshot | null; dateJump?(): void; faces?: { roomOnly: boolean } }) {
   const [query, setQuery] = useState('')
   const [value, setValue] = useState<SearchSnapshot | null>(null)
   const [error, setError] = useState('')
@@ -134,6 +141,8 @@ function SearchPanel({ room, source, pushed }: { room: string; source: SearchSou
       {/* BottomBar _previous / _next (:776-779): a newer and an older result. */}
       <button className="icon-button small" aria-label={tr('이전 결과')} title={tr('이전 결과')} disabled={!value || current <= 1 || jumping !== null} onClick={() => step(-1)}><ChevronDown size={18} /></button>
       <button className="icon-button small" aria-label={tr('다음 결과')} title={tr('다음 결과')} disabled={!value || searchStep(current, 1, value.hits.length, value.status === 'ready' && value.hasMore && !value.limited).kind === 'none' || jumping !== null} onClick={() => step(1)}><ChevronUp size={18} /></button>
+      {/* P2 gaps-11 #12 (history_view_compose_search.cpp:701 · :1054-1061): the calendar — jump to a date. */}
+      {dateJump && <button className="icon-button small" aria-label={tr('날짜로 이동')} title={tr('날짜로 이동')} onClick={dateJump}><CalendarDays size={18} /></button>}
       <button className="icon-button" aria-label={tr('검색 닫기')} onClick={() => controller.setRight(null)}><X size={20} /></button>
     </header>
     <div className="side-panel-body">
@@ -141,9 +150,12 @@ function SearchPanel({ room, source, pushed }: { room: string; source: SearchSou
       {!value ? <div className="empty-state">{tr('검색어를 입력하세요.')}</div> : <>
         <p className="side-note" role="status">{counter ? `${counter}${value.status === 'loading' ? ` · ${tr('검색 중…')}` : ''}` : value.status === 'loading' ? tr('검색 중…') : tr('결과 {0}개', [value.hits.length])}{value.limited ? tr(' · 표시 한도에 도달했습니다') : ''}</p>
         {/* A result picked here becomes the current one (:1037-1044). */}
-        {value.hits.map((hit, index) => <button key={hit.id} type="button" className={`search-hit${index + 1 === current ? ' current' : ''}`} aria-current={index + 1 === current ? 'true' : undefined} disabled={jumping !== null} onClick={() => { setCurrent(index + 1); void jump(hit.id) }}>
-          <span className="search-hit-line"><strong className="ellipsis">{hit.sender}</strong><time>{dialogTime(positionMilliseconds(hit.position))}</time></span>
-          <span className="search-hit-text ellipsis">{messageKindLabel(hit.kind) ? `${messageKindLabel(hit.kind)} · ` : ''}{hit.snippet}</span>
+        {value.hits.map((hit, index) => <button key={hit.id} type="button" className={`search-hit${faces ? ' with-face' : ''}${index + 1 === current ? ' current' : ''}`} aria-current={index + 1 === current ? 'true' : undefined} disabled={jumping !== null} onClick={() => { setCurrent(index + 1); void jump(hit.id) }}>
+          {faces && <UserAvatar uid={hit.senderId} name={hit.sender} size={36} roomOnly={faces.roomOnly} />}
+          <span className="search-hit-body">
+            <span className="search-hit-line"><strong className="ellipsis">{hit.sender}</strong><time>{dialogTime(positionMilliseconds(hit.position))}</time></span>
+            <span className="search-hit-text ellipsis">{messageKindLabel(hit.kind) ? `${messageKindLabel(hit.kind)} · ` : ''}{highlightParts(hit.snippet, value.query).map((part, at) => part.match ? <mark key={at}>{part.text}</mark> : part.text)}</span>
+          </span>
         </button>)}
         {value.status === 'loading' && <div className="empty-state"><Spinner size={20} /></div>}
         {value.status === 'ready' && value.hasMore && !value.limited && <button className="button flat block" onClick={() => { void more() }}>{tr('이전 기록 더 검색')}</button>}

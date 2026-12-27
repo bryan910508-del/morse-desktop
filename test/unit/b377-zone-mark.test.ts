@@ -48,6 +48,8 @@ test('the stream is written by name beside the file; saving and opening mark aft
   const source = readFileSync('src/main/platform/zone-mark.ts', 'utf8')
   assert.match(source, /writeFile\(`\$\{path\}:Zone\.Identifier`, data\)/)
   const save = readFileSync('src/main/media/media-session.ts', 'utf8'), open = readFileSync('src/main/media/opened-files.ts', 'utf8')
-  assert.match(save, /await rename\(temporary, destination\)\n\s+temporary = null\n(?:\s*\/\/.*\n)?\s+await markDownloaded\(destination\)/)
+  // Review 12-04 09:1x P3: a straight save is placed without replacing (placeNew), one chosen in the dialog is renamed
+  // over — either way the mark comes once the file is in place.
+  assert.match(save, /if \(exclusive\) await placeNew\(temporary, destination\)\n\s+else \{ await rename\(temporary, destination\); temporary = null \}\n(?:\s*\/\/.*\n)?\s+await markDownloaded\(destination\)/)
   assert.match(open, /await rename\(temporary, file\)\n\s+temporary = null\n(?:\s*\/\/.*\n)?\s+await markDownloaded\(file\)/)
 })

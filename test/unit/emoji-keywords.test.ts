@@ -77,7 +77,7 @@ test('the build: words from the keywords and the spoken name, emoji in their ful
 })
 
 test('the shipped files: one per language, whole, their sha256 their words', () => {
-  for (const lang of ['ko', 'en', 'ru']) {
+  for (const lang of ['ko', 'en', 'ru', 'ja']) {
     const path = `resources/emoji-keywords/emoji-keywords-${lang}.json`
     assert.ok(existsSync(path), path)
     const file = JSON.parse(readFileSync(path, 'utf8')) as { format: number; lang: string; cldr: string; notice: string; sha256: string; keywords: unknown }
@@ -98,7 +98,7 @@ test('wired: the build script, the field\'s strip and its keys, the notice', () 
   assert.match(compose, /if \(emojiSuggest\.key\(event\.nativeEvent\)\) \{ event\.preventDefault\(\); return \}/)
   assert.match(compose, /<EmojiSuggestStrip suggest=\{emojiSuggest\} \/>/)
   const strip = readFileSync('src/renderer/src/history/emoji-suggest.tsx', 'utf8')
-  for (const path of ['emoji-keywords-ko.json', 'emoji-keywords-en.json', 'emoji-keywords-ru.json']) assert.ok(strip.includes(`resources/emoji-keywords/${path}`), path)
+  for (const path of ['emoji-keywords-ko.json', 'emoji-keywords-en.json', 'emoji-keywords-ru.json', 'emoji-keywords-ja.json']) assert.ok(strip.includes(`resources/emoji-keywords/${path}`), path)
   assert.match(strip, /emojiShowExactDelayMs/)
   assert.match(readFileSync('scripts/third-party-notices.cjs', 'utf8'), /resources\/emoji-keywords\/LICENSE-Unicode\.txt/)
 })

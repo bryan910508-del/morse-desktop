@@ -12,7 +12,8 @@ import { sendGroups } from '../../src/shared/uploads'
 // core/file_utilities.cpp:400-401; Windows ExistingFiles, platform/win/file_utilities_win.cpp:398-399), and a drop reads the
 // mime urls into the same list (history_widget.cpp:710-715 · :8133, storage_media_prepare.cpp:279). No cap on how many:
 // past an album the rest wait for the next (storage_media_prepare.cpp:404-410). Here each file goes as its own message, in
-// the order picked, the words and the reply with the first (Android · iOS alike).
+// the order picked, the words with the first and the reply with every one (backlog #219: tdesktop's one SendAction for every
+// group, history_widget.cpp:8061 · :8080-8084).
 async function files(names: string[]) {
   const dir = await mkdtemp(join(tmpdir(), 'morse-multi-'))
   const paths: string[] = []

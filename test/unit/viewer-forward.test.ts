@@ -9,5 +9,5 @@ import { test } from 'node:test'
 test('a forward button for a message that can be forwarded opens the share box with it', () => {
   const viewer = readFileSync('src/renderer/src/media/media-viewer.tsx', 'utf8')
   assert.match(viewer, /\{canForwardMessage\(message, copyProtected\) && <button className="media-viewer-button" aria-label=\{tr\('전달'\)\}/)
-  assert.match(viewer, /onClick=\{\(\) => \{ void forward\(\) \}\}/); assert.match(viewer, /\n    close\(\); showShareBox\(accountUid, \[message\]\)\n/)
+  assert.match(viewer, /onClick=\{\(\) => \{ void forward\(\) \}\}/); assert.match(viewer, /\n    close\(\); showShareBox\(accountUid, \[message\], room\?\.origin\)\n/)
 })

@@ -42,3 +42,16 @@ export function fileWarning(extension: string, platform: string = process.platfo
   if (revealing[system].has(name)) return 'address'
   return benign.has(name) ? null : 'unknown'
 }
+// #174 D24 (LauncherWouldWarn, data_document_resolver.cpp:185-198): a kind the person trusted is not asked about, nor a
+// file that may reveal the address once that warning is off; a setting never stored asks.
+export function launcherWouldWarn(warning: FileWarning, extension: string,
+  preferences: { noWarningExtensions?: readonly string[]; ipRevealWarning?: boolean }): boolean {
+  if (warning === 'address') return preferences.ipRevealWarning !== false
+  return !(preferences.noWarningExtensions ?? []).includes(extension.toLowerCase())
+}
+// Security pass 12-04 (SB-1): the kind a «다시 묻지 않기» keeps is the very extension the box asked about, one kind, as
+// tdesktop keeps it (data_document_resolver.cpp:114-118) — a name like «x.exe pdf» (extension «exe pdf») keeps nothing.
+export function rememberedKind(extension: string): string | null {
+  const kind = extension.toLowerCase()
+  return /^[a-z0-9][a-z0-9_+-]{0,31}$/.test(kind) ? kind : null
+}

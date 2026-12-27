@@ -31,7 +31,7 @@ function PhotoLayer({ value, scope }: { value: Extract<ChatBackground, { preset:
     }).catch(() => { if (alive) setFailed(true) })
     return () => { alive = false; if (current) release(current) }
   }, [scopeKey, value.photoId, available, attempt])
-  return url && !failed ? <img className="history-background-photo" src={url} alt="" aria-hidden="true" draggable={false} style={{ objectPosition: `${value.positionX}% ${value.positionY}%` }} onError={() => setFailed(true)} /> : null
+  return url && !failed ? <img className={`history-background-photo${value.blur ? ' blurred' : ''}`} src={url} alt="" aria-hidden="true" draggable={false} style={{ objectPosition: `${value.positionX}% ${value.positionY}%` }} onError={() => setFailed(true)} /> : null
 }
 
 export function BackgroundSurface({ value, scope }: { value: ChatBackground; scope: BackgroundPhotoScope }) {

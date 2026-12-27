@@ -20,7 +20,7 @@ export async function prepareForwardBatch(credentials: ReadCredentials, resolve:
       if (source.message.kind === 'text') content.push({ kind: 'text', text: source.message.text, isSilent: silent })
       else {
         const media = await prepareForwardMedia(credentials, () => resolve()[index]!, targetCount, signal,
-          value => progress({ ...value, current: completed + value.current, count }), bytes, stickerReference, step, silent)
+          value => progress({ ...value, current: completed + value.current, count }), bytes, stickerReference, step, silent, 1)
         content.push({ kind: 'media', media })
         bytes += media.parts.reduce((sum, part) => sum + part.bytes.length, 0)
         completed += media.parts.length

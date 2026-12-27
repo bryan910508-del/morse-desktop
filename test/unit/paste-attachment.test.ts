@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AttachmentStaging } from '../../src/main/media/attachment-staging'
-import { maxAlbumPhotos } from '../../src/shared/uploads'
+import { maxPhotoSelection } from '../../src/shared/uploads'
 
 // HistoryWidget::canSendFiles accepts a picture the clipboard itself holds (data->hasImage()) and sends it through the
 // same box a dropped file uses. Such a picture has no file on disk, so its bytes are staged instead of a path.
@@ -45,7 +45,8 @@ test('several pictures paste as one album, and anything else goes as a file', ()
   staging.clear()
   assert.throws(() => staging.receive('chat1', [{ name: 'big.png', bytes: png(3, 10 * 1024 * 1024) }], allowed), /10 MB/)
   assert.throws(() => staging.receive('chat1', [], allowed))
-  assert.throws(() => staging.receive('chat1', Array.from({ length: maxAlbumPhotos + 1 }, (_, index) => ({ name: `${index}.png`, bytes: png(index) })), allowed))
+  // P2 gaps-11 #18: past ten, albums of ten — the paste is bounded at a hundred.
+  assert.throws(() => staging.receive('chat1', Array.from({ length: maxPhotoSelection + 1 }, (_, index) => ({ name: `${index}.png`, bytes: png(index) })), allowed))
   assert.throws(() => staging.receive('chat1', [{ name: 'a.png', bytes: png(1) }], () => false), /대화/)
   const kept = staging.receive('chat1', [{ name: 'a.png', bytes: png(4) }], allowed)
   assert.throws(() => staging.receive('chat1', [{ name: 'b.png', bytes: png(5) }], allowed), /취소/)

@@ -10,11 +10,13 @@ import Translation
 let onDeviceRoots: Set<String> = [
     "ar", "zh", "nl", "en", "fr", "de", "hi", "id", "it", "ja", "ko",
     "pl", "pt", "ru", "es", "th", "tr", "uk", "vi",
-    "da", "nb", "sv", "fi", "cs", "el", "he", "hu", "ro", "sk", "ms", "yue"
+    "da", "no", "sv", "fi", "cs", "el", "he", "hu", "ro", "sk", "ms", "yue"
 ]
 
+// Norwegian Bokmål is written «no» by Morse (shared/translate-target.ts) and «nb» by Apple; one root for both.
 func languageRoot(_ identifier: String) -> String {
-    (identifier.split(separator: "-").first.map(String.init) ?? identifier).lowercased()
+    let root = (identifier.split(separator: "-").first.map(String.init) ?? identifier).lowercased()
+    return root == "nb" ? "no" : root
 }
 
 func scriptLetterCounts(_ sample: String) -> (hangul: Int, latin: Int, cyrillic: Int) {
@@ -139,12 +141,35 @@ actor Translator {
     }
 }
 
+// #119 (review 11-29 23:4x): what Apple translates on this Mac into each of the given languages — «ready» when the pair
+// from a language this Mac has is installed, «download» when Apple has the language but it is not downloaded, else
+// «unsupported» (contract §2-3: the table ∩ LanguageAvailability). From English, or into English from Korean.
+func availability(of codes: [String]) async -> [String: String] {
+    let checker = LanguageAvailability()
+    let supported = Set(await checker.supportedLanguages.map { languageRoot($0.minimalIdentifier) })
+    var answer: [String: String] = [:]
+    for code in codes.prefix(64) {
+        guard supported.contains(languageRoot(code)) else { answer[code] = "unsupported"; continue }
+        let source = Locale.Language(identifier: languageRoot(code) == "en" ? "ko" : "en")
+        switch await checker.status(from: source, to: Locale.Language(identifier: code)) {
+        case .installed: answer[code] = "ready"
+        case .supported: answer[code] = "download"
+        default: answer[code] = "unsupported"
+        }
+    }
+    return answer
+}
+
 actor Output {
     func send(_ value: [String: Any]) {
         guard var data = try? JSONSerialization.data(withJSONObject: value) else { return }
         data.append(0x0A)
         FileHandle.standardOutput.write(data)
     }
+}
+
+func isLanguageCode(_ value: String) -> Bool {
+    value.count >= 2 && value.count <= 8 && value.allSatisfy { ($0 >= "a" && $0 <= "z") || $0 == "-" }
 }
 
 @main
@@ -156,6 +181,11 @@ struct MorseTranslate {
                 guard let data = line.data(using: .utf8),
                       let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let id = request["id"] as? String, let op = request["op"] as? String else { continue }
+                if op == "availability" {
+                    let codes = (request["targets"] as? [String] ?? []).filter { isLanguageCode($0) }
+                    Task { await output.send(["id": id, "availability": await availability(of: codes)]) }
+                    continue
+                }
                 // backlog #228: the language of a voice message's sender's texts (its root, or none when it cannot tell).
                 if op == "language" {
                     let text = String((request["text"] as? String ?? "").prefix(4000))
@@ -163,8 +193,8 @@ struct MorseTranslate {
                     await output.send(["id": id, "language": code.map { $0 as Any } ?? NSNull()])
                     continue
                 }
-                guard let text = request["text"] as? String, let target = request["target"] as? String,
-                      ["ko", "en", "ru"].contains(target) else { continue }
+                // #119: the room's language — any of the table's (main checks it), not the interface's three only.
+                guard let text = request["text"] as? String, let target = request["target"] as? String, isLanguageCode(target) else { continue }
                 if op == "gate" {
                     await output.send(["id": id, "differs": differsFromInterface(text, ui: target)])
                 } else if op == "translate" {

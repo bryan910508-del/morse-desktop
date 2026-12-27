@@ -20,7 +20,7 @@ export function LinkedText({ accountUid, text, disabled }: { accountUid: string;
     if (link.start > at) parts.push(<Fragment key={`t${at}`}>{text.slice(at, link.start)}</Fragment>)
     const target = linkTarget(link)
     parts.push(<a key={`l${link.start}`} className="bubble-link" href={target} data-link={target} data-email={link.kind === 'email' ? '' : undefined}
-      onClick={event => { event.preventDefault(); if (disabled) return; event.stopPropagation(); void openLink(accountUid, target, place) }}>{link.text}</a>)
+      onClick={event => { event.preventDefault(); if (disabled) return; event.stopPropagation(); void openLink(accountUid, target, place, event.metaKey || event.ctrlKey) }}>{link.text}</a>)
     at = link.end
   }
   if (at < text.length) parts.push(<Fragment key={`t${at}`}>{text.slice(at)}</Fragment>)

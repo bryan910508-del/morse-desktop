@@ -15,9 +15,11 @@ import { PeerAvatar } from '../ui/avatar'
 import { Spinner } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
 import { storyAgo, storyPhotoDuration, StoryProblem, usePageHidden, useStoryProblem, useStoryProgress } from '../stories/story-viewer'
+import { StoryTaps } from '../stories/story-taps'
 import { readVideoFacts } from '../media/video-facts'
 import { locale, tr } from '../../../shared/i18n'
 import { viewerPlayKey } from '../media/viewer-keys'
+import { keepMuted, storedMuted } from '../media/viewer-volume'
 
 // iOS ChannelFeedView channel stories: a ring on the channel's picture (StoryRingView, a stronger ring while
 // something is unseen), a press on the picture opens StoryViewerView over the channel's stories, and the owner
@@ -93,14 +95,17 @@ function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid:
   const [index, setIndex] = useState(() => Math.max(0, list?.stories.findIndex(story => !story.viewed) ?? 0))
   const [duration, setDuration] = useState<number | null>(null)
   const [paused, setPaused] = useState(false)
-  const [muted, setMuted] = useState(false)
+  // backlog #191: held under the pointer (StoryTaps).
+  const [held, setHeld] = useState(false)
+  const [muted, setMuted] = useState(storedMuted)
   const [busy, setBusy] = useState(false)
   const hidden = usePageHidden()
   const story = list?.stories.find(item => item.id === ids[index]) ?? null
   const video = story?.mediaType === 'video'
   const next = (): void => { if (index + 1 < ids.length) { setIndex(index + 1); setDuration(null) } else close() }
   const previous = (): void => { if (index > 0) { setIndex(index - 1); setDuration(null) } }
-  const { progress, setProgress } = useStoryProgress(story?.id ?? null, duration, paused || hidden || busy, !video, next)
+  const stopped = paused || held || hidden || busy
+  const { progress, setProgress } = useStoryProgress(story?.id ?? null, duration, stopped, !video, next)
   useEffect(() => { if (!story && ids.length) close() }, [story, ids.length])
   useShortcut(130, command => {
     if (command === 'back') { close(); return true }
@@ -133,19 +138,18 @@ function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid:
         <PeerAvatar id={channel.id} name={channel.name || tr('채널')} image={channel.avatar} size={32} kind="channel" surface="channels" />
         <span><strong className="ellipsis">{channel.name}</strong>{story && <small>{storyAgo(story.createdAt)}</small>}</span>
         <button className="icon-button small" aria-label={paused ? tr('재생') : tr('일시 정지')} onClick={() => setPaused(value => !value)}>{paused ? <Play size={18} /> : <Pause size={18} />}</button>
-        {(video || story?.audio) && <button className="icon-button small" aria-label={muted ? tr('소리 켜기') : tr('소리 끄기')} onClick={() => setMuted(value => !value)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>}
+        {(video || story?.audio) && <button className="icon-button small" aria-label={muted ? tr('소리 켜기') : tr('소리 끄기')} onClick={() => setMuted(value => keepMuted(!value))}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>}
         {owned && story && <button className="icon-button small" aria-label={tr('스토리 삭제')} disabled={busy} onClick={() => { void remove() }}><Trash2 size={18} /></button>}
         {/* A10 §3-1 (Telegram stories.report): the story itself, owned by the channel. */}
         {!owned && story && <button className="icon-button small" aria-label={tr('스토리 신고')} onClick={() => { setPaused(true); showReportBox(accountUid, { type: 'story', targetId: story.id, ownerType: 'channel', ownerId: channel.id }, tr('스토리 신고')) }}><Flag size={18} /></button>}
       </header>
       <div className="story-stage">
-        {story ? <StoryMedia key={story.id} accountUid={accountUid} channelId={channel.id} story={story} paused={paused || hidden || busy} muted={muted}
+        {story ? <StoryMedia key={story.id} accountUid={accountUid} channelId={channel.id} story={story} paused={stopped} muted={muted}
           onDuration={setDuration} onTime={fraction => setProgress(fraction)} onEnded={next}
           onShown={() => { if (!story.viewed) void window.morse.markChannelStoryViewed(accountUid, channel.id, story.id).catch(() => {}) }} />
           : <div className="media-viewer-loading" role="status"><Spinner size={30} /></div>}
       </div>
-      <button type="button" className="story-tap previous" aria-label={tr('이전')} tabIndex={-1} onClick={previous} />
-      <button type="button" className="story-tap next" aria-label={tr('다음')} tabIndex={-1} onClick={next} />
+      <StoryTaps previous={previous} next={next} onHeld={setHeld} />
       {story?.caption && <p className="story-caption selectable">{story.caption}</p>}
       {story && (owned
         ? <div className="story-reactions channel-story-owner"><Eye size={16} /><span>{tr('조회 {0}', [(story.viewCount ?? 0).toLocaleString(locale())])}</span></div>
@@ -247,7 +251,7 @@ function ChannelStoryComposer({ accountUid, channel, close }: { accountUid: stri
     <div className="channel-story-preview">{preview}</div>
     {file && <button type="button" className="button flat" disabled={busy} onClick={() => input.current?.click()}>{tr('다른 파일 선택')}</button>}
     <label className="field"><span>{tr('설명')}</span><textarea rows={2} maxLength={maxChannelStoryCaption} value={caption} disabled={busy} placeholder={tr('설명 추가')} onChange={event => setCaption(event.target.value)} /></label>
-    <p className="settings-note">{tr('채널 스토리는 24시간 동안 모든 사람에게 보여요.')}</p>
+    <p className="settings-note">{tr('채널 스토리는 24시간 동안 이 채널을 볼 수 있는 사람에게 보여요.')}</p>
     {error && <p className="box-error" role="alert">{error}</p>}
   </Box>
 }

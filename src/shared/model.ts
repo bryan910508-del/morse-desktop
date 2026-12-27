@@ -12,11 +12,13 @@ import type { ShortcutCommand } from './shortcuts'
 import type { Language } from './i18n'
 import type { LeftPlace } from './left-place'
 import type { AuthenticationBridge, AuthenticationSnapshot } from './auth'
+import { cacheLimitsDefaults } from './cache-limits'
+import { autoDownloadSettingsDefaults } from './auto-download-defaults'
 import type { OutgoingSnapshot, PendingDirect } from './delivery'
 import type { PostReadMark, ReadCursor, ReadSyncState } from './read-receipts'
 import type { MessageActionRequest, MessageActionsSnapshot, ReactionSummary } from './message-actions'
 import type { AttachmentSummary, MediaReady, MediaRequest } from './media'
-import type { AttachmentDraft, AttachmentMode, AttachmentDropMode } from './uploads'
+import type { AttachmentDraft, AttachmentPickMode, AttachmentDropMode } from './uploads'
 import type { NotificationStatus } from './notifications'
 import type { SearchSnapshot } from './search'
 import type { BioEdit, BioSaveResult, ProfileSnapshot } from './profile'
@@ -58,7 +60,8 @@ export type LinkState = 'ready' | 'waiting-network' | 'connecting' | 'updating'
 export interface BackupCodeChange { backupCode: string; confirmed: boolean; needsProof?: boolean; expired?: boolean; previous?: string }
 // #579: a code whose box the person has not closed with its button: the change as it stands now, the account's Morse ID, and whether
 // that account is on this device (one just made may not have connected).
-export interface ShownBackupCode extends BackupCodeChange { userId: string; connected: boolean }
+// `unsure` (#830): the answer to making the account never came, so there may be none.
+export interface ShownBackupCode extends BackupCodeChange { userId: string; connected: boolean; unsure?: boolean }
 // B178 §2-5: the screens that show people on rows of their own, each with its own set of uids whose official marks are
 // read while they are shown — a profile over the search's results, or a channel's subscribers beside a group's members,
 // must not clear each other's.
@@ -69,6 +72,8 @@ export interface Preferences {
   chatTheme: ChatThemeId
   // Chat theme motion (contract chat-themes §9): «끔 · 은은하게 · 또렷하게» for the moving themes (shared/chat-motion.ts).
   chatMotion: MotionStrength
+  // P2 gaps-20 #2 (tdesktop readThemeAfterSwitch, window_theme.cpp:1257): the night theme the night switch turns back to.
+  nightTheme: 'dark' | 'black'
   messageFontSize: number
   chatBackground: ChatBackground
   enterToSend: boolean
@@ -80,15 +85,33 @@ export interface Preferences {
   closeToTrayChoice: boolean | null
   storyStealth: boolean
   showUnreadBadge: boolean
+  // tdesktop D17 (settings_advanced.cpp:361): the window title carries the unread count («Morse (n)») — on unless turned off.
+  titleUnreadCount: boolean
+  // #174 D24 (tdesktop noWarningExtensions · ipRevealWarning, data_document_resolver.cpp:185-198): the kinds of received
+  // file opened without asking, and whether a file that may reveal the address is asked about.
+  noWarningExtensions: string[]
+  // #174 D15 (tdesktop «Show Translate Button», language_box.cpp:1557-1575): whether the message menu offers «번역». On by
+  // default — different from tdesktop (core_settings.h:1186, off), approved 12-04: translation is Morse's main feature.
+  translateButton: boolean
+  ipRevealWarning: boolean
+  // D19 (tdesktop core_settings.h:1177 · settings_advanced.cpp:571-588): on macOS a ⌘Q on the keyboard asks first — on unless turned off.
+  macWarnBeforeQuit: boolean
+  // D12 (tdesktop DoubleClickQuickAction): what a double click on a message does on this device.
+  doubleClickAction: import('./reaction-settings').DoubleClickAction
   autoDeleteDefaultSeconds: number
   // MorseMessenger iOS chatAutoTranslateGemini: "전체번역" in every chat but memo.
   autoTranslateChats: boolean
-  // Telegram's automatic media download (Data::AutoDownload): a received photo shows in the bubble
-  // without being asked for, while it is under the limit kept for the kind of peer it came from.
-  // Morse keeps no small size for a photo, so this fetches the picture itself within that limit.
-  autoDownloadPhotos: import('./auto-download').AutoDownloadLimits
-  // #163: videos on screen fetched ahead, bytes for each kind of peer; 0 is off.
-  autoDownloadVideos: import('./auto-download').AutoDownloadLimits
+  // Telegram's automatic media download (Data::AutoDownload; contracts/auto-download.md, #163): for photos, videos and
+  // files, whether they come without being pressed, from which kinds of room, and videos and files up to what size. A
+  // photo shows in its bubble; a video or a file comes into the sealed cache, so it opens at once.
+  autoDownload: import('./auto-download-defaults').AutoDownloadSettings
+  // #161 (contracts/cache-limits.md): the account cache's size and how long it keeps what is not used (days, 0 = never) —
+  // tdesktop's «Manage local storage»; the same for every account on this device.
+  cacheLimits: import('./cache-limits').CacheLimits
+  // #174 (D20): the graphics card's help; read at start (boot.ts), so a change takes a restart.
+  hardwareAcceleration: boolean
+  // D16: whether a save asks where (null: not chosen — shared/download-path.ts askDownloadDefault decides).
+  askDownloadPath: boolean | null
   // Telegram's record button (Core::Settings::recordVideoMessages): a click switches between a voice and a
   // video message, and the choice is kept.
   recordVideoMessages: boolean
@@ -124,6 +147,10 @@ export interface Preferences {
   // tdesktop Core::Settings suggestStickersByEmoji (core_settings.h:494-498, on by default :1134): the stickers of the one
   // emoji in the field show over it (gaps-4 #11).
   suggestStickersByEmoji: boolean
+  // tdesktop Core::Settings suggestEmoji («Suggest emoji», settings_chat.cpp:1480-1490): the emoji strip over the field (#90).
+  suggestEmoji: boolean
+  // tdesktop Core::Settings loopAnimatedStickers (settings_chat.cpp:1525-1531): off, a chat's sticker plays once.
+  loopAnimatedStickers: boolean
   // P2 gaps-5: tdesktop Core::Settings largeEmoji (core_settings.h:452-456, on by default :1130): a message of emoji alone
   // is drawn large with no bubble.
   largeEmoji: boolean
@@ -138,17 +165,19 @@ export interface Preferences {
   powerSavingAlwaysOn: boolean
   compressMediaUploads: boolean
   reduceMessageAnimations: boolean
+  // Review 12-02 19:0x (D26): tdesktop power saving «Stickers in chats» (settings_power_saving.cpp:148) — a chat's sticker still.
+  pauseChatStickers: boolean
   // iOS LanguagePickerView (talky.appLanguage): null until chosen, when the system's language is used if Morse has it.
   language: Language | null
 }
 export const defaultPreferences: Preferences = {
-  theme: 'system', chatTheme: defaultChatTheme, chatMotion: 'subtle', messageFontSize: 14, chatBackground: defaultChatBackground, enterToSend: true, notifications: true, showNotificationPreview: false, showNotificationName: false,
-  storyStealth: false, closeToTrayChoice: null, showUnreadBadge: true, autoDeleteDefaultSeconds: 0, autoTranslateChats: false,
-  suggestStickersByEmoji: true,
+  theme: 'system', chatTheme: defaultChatTheme, chatMotion: 'subtle', nightTheme: 'dark', messageFontSize: 14, chatBackground: defaultChatBackground, enterToSend: true, notifications: true, showNotificationPreview: false, showNotificationName: false,
+  storyStealth: false, closeToTrayChoice: null, showUnreadBadge: true, titleUnreadCount: true, noWarningExtensions: [], ipRevealWarning: true, translateButton: true, macWarnBeforeQuit: true, doubleClickAction: 'reply', autoDeleteDefaultSeconds: 0, autoTranslateChats: false,
+  suggestStickersByEmoji: true, suggestEmoji: true, loopAnimatedStickers: true,
   largeEmoji: true,
-  autoDownloadPhotos: { user: 8 * 1024 * 1024, group: 8 * 1024 * 1024, channel: 8 * 1024 * 1024 }, autoDownloadVideos: { user: 8 * 1024 * 1024, group: 8 * 1024 * 1024, channel: 0 }, recordVideoMessages: false, sendTypingIndicator: true, disableTypingIndicators: false,
+  autoDownload: autoDownloadSettingsDefaults, cacheLimits: cacheLimitsDefaults, hardwareAcceleration: true, askDownloadPath: null, recordVideoMessages: false, sendTypingIndicator: true, disableTypingIndicators: false,
   notifyPersonal: true, notifyGroup: true, notifyChannel: true, notificationSound: true, inAppNotifications: true, notifyAllAccounts: true, flashOnNotification: true, autoStart: false, startMinimized: false, badgeMode: 'messages', badgeIncludeMuted: true, spellCheck: true,
-  photoSendQuality: 'auto', photoSendHd: null, videoSendQuality: 'auto', powerSavingAuto: true, powerSavingAlwaysOn: false, compressMediaUploads: false, reduceMessageAnimations: false, mainMenuAccountsShown: true, language: null
+  photoSendQuality: 'auto', photoSendHd: null, videoSendQuality: 'auto', powerSavingAuto: true, powerSavingAlwaysOn: false, pauseChatStickers: false, compressMediaUploads: false, reduceMessageAnimations: false, mainMenuAccountsShown: true, language: null
 }
 
 export interface AccountProfile {
@@ -214,6 +243,8 @@ export interface DialogSummary {
   // gaps-3 #10: the chat's own sound is off («소리 끄기», the dialog preference's sound "none").
   soundOff?: true
   archived: boolean
+  // #172: archived (and muted) by the server as a new chat from a stranger — its bar offers «보관 풀기» (shared/peer-bar.ts).
+  autoArchived?: true
   discussion?: boolean
   // A channel discussion room (A1 §3-6): whether this account — the channel's owner or a canDeleteMessages admin —
   // deletes others' messages there for everyone. Others delete only their own.
@@ -232,6 +263,8 @@ export interface DialogSummary {
   // #100: a discussion this account pins in (owner or canPinMessages admin) · a public group (chats.isPublic).
   pins?: boolean
   publicGroup?: boolean
+  // #100 ③: chats.memberRights of a plain private group, when the room has the field (none = open).
+  memberRights?: import('./group-member-rights').MemberRights
   // chats.unseenReactionByUid[me]: someone else's newest reaction to my message, until this account sees it.
   // B545: actorUid — who reacted, for the reaction notification (contracts/B545-reaction-push.md §9).
   unseenReaction?: { messageId: string; emoji: string; reactionVersion: number; actorUid?: string }
@@ -259,7 +292,7 @@ export interface DialogSummary {
 }
 
 export type MessageKind = 'text' | 'image' | 'video' | 'voice' | 'file' | 'sticker' | 'channelPost' | 'location' | 'event'
-  | 'poll' | 'unsupported'
+  | 'poll' | 'call' | 'unsupported'
 
 // 투표. 질문과 선택지는 만들 때 굳고 바뀌지 않는다. 집계(voteCounts, totalVoters, closed)는 서버만 쓰고,
 // 클라이언트가 보낸 값은 서버가 버린다 — 여기서도 문서가 말하는 것을 그대로 읽되 신뢰의 출처는 서버다.
@@ -291,6 +324,8 @@ export interface ChatMessage {
   text: string
   // B113: a notice of the official notice chat, drawn by its kind in this window's language (system-notices.ts).
   notice?: import('./system-notices').SystemNotice
+  // #420: the line a voice call left (kind 'call'), worded by call-line.ts.
+  call?: import('./call-line').CallLine
   position: MessagePosition
   serverConfirmed: boolean
   encrypted: boolean
@@ -309,6 +344,8 @@ export interface ChatMessage {
   storySource?: import('./message-story-source').MessageStorySource | null
   reply?: ReplyPreview
   edited: boolean
+  // #179: when someone other than its sender first played this voice or round video message (server time, ms).
+  contentReadAt?: number
   version: string
   system: boolean
   // B467: sent by the server at a time set before (a scheduled or «when online» message, server wasScheduled) — not its
@@ -430,6 +467,8 @@ export interface DesktopSnapshot {
   // B100: the active account's update path and the network, for «네트워크 대기 중» / «연결 중…» / «업데이트 중…» only;
   // `connection` is whether the account is usable.
   link: LinkState
+  // P2 gaps-20 #12: when a stopped chat list listens again (ms, this machine's clock), or null.
+  linkRetryAt?: number | null
   dialogs: DialogSummary[]
   // Dialogs that are open without being rows of the list (deleted here, or nothing left after a delete for everyone):
   // Telegram keeps a History per peer whether or not it is in the chat list. Look a chat up with dialogById().
@@ -449,6 +488,10 @@ export interface DesktopSnapshot {
   presence: Record<string, import('./presence').PeerPresence>
   // 1-21 release review ⑦: the open group's other members are all watched, so its header may count who is online.
   groupOnlineCounted?: boolean
+  // #74 ②4-2: the server's count of the open group's others online, when it has more than the watch bound.
+  groupServerOnline?: import('./presence').GroupServerOnline | null
+  // #179: the «played» dot's switch, its `since`, the open group's own list and what this device played (shared/voice-listened.ts).
+  voiceListened?: import('./voice-listened').VoiceListenedSnapshot | null
   pinnedMessages: import('./pinned-messages').PinnedMessagesSnapshot | null
   // names: who is typing in a group (P2 gaps 11-27 #10).
   typing: { chatId: string; until: number; names?: string[] } | null
@@ -538,6 +581,9 @@ export interface DataBatch {
 export type DesktopEvent =
   | { type: 'data'; batch: DataBatch }
   | {type:'voice-capture-revoked';id:string}
+  // #854: a lock came upon a recording, and it is over: what waits in its bar may wait this long again.
+  | {type:'voice-capture-locked';id:string}
+  | {type:'voice-capture-back';id:string;expiresAt:number}
   | { type: 'background-photo-availability'; available: boolean }
   // #293: a two-finger scroll began, was let go or started to coast (main/platform/scroll-phases.ts); at: Date.now() milliseconds.
   | { type: 'scroll-phase'; phase: 'began' | 'ended' | 'momentum'; at: number }
@@ -565,12 +611,16 @@ export type DesktopEvent =
   | { type: 'media-progress'; accountUid: string; requestId: string; loaded: number; total: number | null }
   | { type: 'file-state'; accountUid: string; chatId: string; messageId: string; index: number; state: import('./media').FileState }
   | { type: 'shortcut'; command: ShortcutCommand }
+  // P2 gaps-17 #10: the app menu's «Morse 정보».
+  | { type: 'show-about' }
   | { type: 'open-notification-chat'; accountUid: string; chatId: string; messageId?: string }
   | { type: 'open-notification-inquiry'; accountUid: string; channelId: string; inquiryId: string }
   | { type: 'open-notification-channel'; accountUid: string; channelId: string }
   | { type: 'search-changed'; accountUid: string; chatId: string; search: SearchSnapshot }
   | { type: 'room-media-changed'; accountUid: string; chatId: string; media: import('./media-strip').RoomMediaSnapshot }
   | { type: 'error'; message: string }
+  // #861: what became of a profile save whose answer never came, read from the server.
+  | { type: 'profile-answered'; accountUid: string; saved: boolean; message: string }
   // A picked video is being compressed before the send box opens.
   | { type: 'attachment-preparing'; active: boolean }
   // A morse:// or talky:// link is waiting for the window (takeOpenLink).
@@ -604,13 +654,16 @@ export interface DesktopBridge {
   takeForgottenAccounts(): Promise<string[]>
   // 0.241.36: whether the last run ended without quitting (crash-diagnostics.ts), told once; and the logs folder.
   takeCrashNotice(): Promise<boolean>
+  // #865: the last run closed to install an update, and this is still the version it was; told once.
+  takeUpdateNotInstalled(): Promise<boolean>
   // F-ST-004 B (contract §7): the «문제 보고» file as it will be sent, under a token the send takes.
   problemReportPreview(accountUid: string, includeAccount: boolean): Promise<ProblemReportPreview>
   sendProblemReport(accountUid: string, chatId: string, token: string): Promise<boolean>
   openLogsFolder(): Promise<void>
-  // Review 11-30 19:3x ③: missing — the people the server left out (blocked either way with this account).
-  createGroup(accountUid: string, request: GroupCreateRequest): Promise<{ result: 'listed' | 'done' | 'unconfirmed'; missing: string[] }>
-  addGroupMembers(accountUid: string, request: GroupMembersRequest): Promise<{ result: 'done' | 'unconfirmed'; missing: string[] }>
+  // Review 11-30 19:3x ③: missing — the people the server left out (blocked either way with this account); #171 privacy —
+  // of those, the ones left out by their own rule, who may be sent the group's link (sendGroupInviteLinks).
+  createGroup(accountUid: string, request: GroupCreateRequest): Promise<{ result: 'listed' | 'done' | 'unconfirmed'; missing: string[]; privacy: string[] }>
+  addGroupMembers(accountUid: string, request: GroupMembersRequest): Promise<{ result: 'done' | 'unconfirmed'; missing: string[]; privacy: string[] }>
   leaveGroup(accountUid: string, request: GroupLeaveRequest): Promise<'done' | 'unconfirmed'>
   removeGroupMember(accountUid: string, request: GroupRemovalRequest): Promise<'done' | 'unconfirmed'>
   closeFriendList(accountUid: string): Promise<string[]>
@@ -620,7 +673,9 @@ export interface DesktopBridge {
   joinChannel(accountUid: string, channelId: string, invite?: string): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'unconfirmed'>
   // #519: whether an invitation link asks the channel's owner first.
   channelInviteAsks(accountUid: string, channelId: string, invite: string): Promise<boolean>
-  leaveChannel(accountUid: string, channelId: string): Promise<'done' | 'unconfirmed'>
+  leaveChannel(accountUid: string, channelId: string): Promise<'done' | 'gone' | 'unconfirmed'>
+  // #840: where this account stands with a channel now; null when it cannot be read.
+  channelStanding(accountUid: string, channelId: string): Promise<import('./channel-membership-info').ChannelStanding | null>
   deleteChannel(accountUid: string, channelId: string): Promise<'done' | 'unconfirmed'>
   storyBar(accountUid: string, peers: string[], force: boolean): Promise<import('./story-bar').StoryBarResult>
   // B482: a person's stories go to the archive's row (hidden) or back to the chat list's.
@@ -647,6 +702,9 @@ export interface DesktopBridge {
   prepareMemoChat(accountUid: string): Promise<string>
   blockedUsers(accountUid: string): Promise<import('./account-tools').BlockedUser[]>
   setBlockedUser(accountUid: string, target: import('./account-tools').BlockTarget, blocked: boolean): Promise<void>
+  // backlog #192: the person of a 1:1, from the chat list's row (their Morse ID read by main).
+  blockChatPeer(accountUid: string, chatId: string, blocked: boolean): Promise<void>
+  closePoll(accountUid: string, chatId: string, messageId: string, version: string): Promise<void>
   signInSessions(accountUid: string): Promise<import('./account-tools').SignInSessions>
   showPeople(accountUid: string, surface: PeopleSurface, uids: string[]): Promise<void>
   revokeSignInSessions(accountUid: string, sessionId: string | null): Promise<{ gone: boolean }>
@@ -670,10 +728,25 @@ export interface DesktopBridge {
   // #832: these two and setAccountAutoDeleteDefault answer with what stands on the server afterwards; 'unconfirmed' when neither the write nor a read said.
   setPrivateMode(accountUid: string, value: boolean): Promise<boolean | 'unconfirmed'>
   setAutoDeleteMonths(accountUid: string, months: number): Promise<number | 'unconfirmed'>
-  // #113: users/{uid}.privacy.inviteAddBack through syncPrivacySettings; 'unsupported' from a server before 1-19.
+  // #113: users/{uid}.privacy.inviteAddBack through syncPrivacySettings; 'unsupported' from a server before 1-05.
   setInviteAddBack(accountUid: string, value: boolean): Promise<'done' | 'unsupported'>
-  // #87: users/{uid}.privacy.hideReadTime through syncPrivacySettings; 'unsupported' from a server before 2-16.
+  // #87: users/{uid}.privacy.hideReadTime through syncPrivacySettings; 'unsupported' from a server before 1-05.
   setHideReadTime(accountUid: string, value: boolean): Promise<'done' | 'unsupported'>
+  // #179: a received voice or round video message played here; false when it is not told (switch off, locked, no such room).
+  markContentRead(accountUid: string, chatId: string, messageId: string): Promise<boolean>
+  // #172: users/{uid}.privacy.archiveAndMuteNewNonContacts through syncPrivacySettings; 'unsupported' from an older server.
+  setArchiveUnknown(accountUid: string, value: boolean): Promise<'done' | 'unsupported'>
+  // #170 B: my picture rule and whether the server keeps it (its switch).
+  profilePhotoPrivacyOn(accountUid: string): Promise<boolean>
+  // #173: my messages rule and whether the server keeps it (its switch).
+  messagePrivacy(accountUid: string): Promise<import('./account-tools').MessagePrivacy>
+  setMessagePrivacy(accountUid: string, value: import('./account-tools').MessagePrivacy): Promise<void>
+  messagePrivacyOn(accountUid: string): Promise<boolean>
+  // D12: the account's quick reaction.
+  quickReaction(accountUid: string): Promise<string>
+  setQuickReaction(accountUid: string, emoji: string): Promise<void>
+  // #173 preview lock: may this account start the 1:1 not made yet in this room.
+  directStart(accountUid: string, chatId: string): Promise<import('./account-tools').DirectStart>
   requestDataExport(accountUid: string): Promise<import('./account-tools').DataExport>
   openDataExport(url: string): Promise<void>
   deleteAccount(accountUid: string, password?: string | null): Promise<import('./two-step').DeleteAccountOutcome>
@@ -682,6 +755,16 @@ export interface DesktopBridge {
   // contact from its answer.
   checkInviteLink(accountUid: string, link: string): Promise<import('./account-tools').InviteCreator>
   addInviteContact(accountUid: string, link: string): Promise<ParticipantAddResult>
+  // #118: a group's invite links (shared/group-invite.ts).
+  sendGroupInviteLinks(accountUid: string, request: import('./group-add-privacy').GroupInviteSendRequest): Promise<{ sent: number }>
+  groupAddPrivacyOn(accountUid: string): Promise<boolean>
+  // #903: whether a group's owner may make and send its invite links (group_invite_links).
+  groupInviteLinksOn(accountUid: string): Promise<boolean>
+  createGroupInvite(accountUid: string, request: import('./group-invite').GroupInviteRequest): Promise<Pick<import('./group-invite').GroupInviteLink, 'token' | 'url' | 'expiresAt' | 'usageLimit'>>
+  listGroupInvites(accountUid: string, chatId: string): Promise<import('./group-invite').GroupInviteLink[]>
+  revokeGroupInvite(accountUid: string, token: string): Promise<void>
+  checkGroupInvite(accountUid: string, token: string): Promise<import('./group-invite').GroupInvitePreview>
+  joinGroupInvite(accountUid: string, token: string): Promise<import('./group-invite').GroupInviteJoin>
   chatFolders(accountUid: string): Promise<import('./chat-folders').ChatFolder[]>
   saveChatFolder(accountUid: string, folder: import('./chat-folders').ChatFolder, create: boolean): Promise<'done' | 'unconfirmed'>
   deleteChatFolder(accountUid: string, folderId: string): Promise<'done' | 'unconfirmed'>
@@ -743,12 +826,12 @@ export interface DesktopBridge {
   forwardInquiryMedia(accountUid: string, request: ForwardRequest): Promise<void>
   forwardInquiryBatch(accountUid: string, request: import('./forward-batch').ForwardBatchRequest): Promise<void>
   inquiryForwardRooms(accountUid: string, source: ForwardSource): Promise<import('./channel-inquiries').InquiryForwardRoom[]>
-  forwardToInquiries(accountUid: string, request: import('./channel-inquiries').InquiryForwardRequest): Promise<void>
+  forwardToInquiries(accountUid: string, request: import('./channel-inquiries').InquiryForwardRequest): Promise<import('./channel-inquiries').InquiryForwardOutcome>
   hideInquiryMessages(accountUid: string, inquiryId: string, messageIds: string[]): Promise<'done' | 'too-many'>
   // A profile picture opened from a profile, and the earlier ones this device remembers of that person.
   openProfilePhotos(accountUid: string, peerUid: string): Promise<{ count: number }>
   openRecaptchaTerms(which: 'privacy' | 'terms'): Promise<void>
-  showProfilePhoto(accountUid: string, peerUid: string, index: number): Promise<{ url: string } | null>
+  showProfilePhoto(accountUid: string, peerUid: string, index: number): Promise<import('./profile').AlbumPhoto | null>
   closeProfilePhotos(accountUid: string): Promise<void>
   sendInquirySticker(accountUid: string, request: import('./channel-inquiries').InquiryTargetRequest, stickerId: string): Promise<'queued'>
   sendInquiryPackSticker(accountUid: string, request: import('./channel-inquiries').InquiryTargetRequest, setId: string, itemId: string): Promise<'queued'>
@@ -783,7 +866,7 @@ export interface DesktopBridge {
   // #113 ②: the phones' invite notice (users/{uid}/settings/notify.contactJoined.muted).
   contactJoinedMuted(accountUid: string): Promise<boolean>
   setContactJoinedMuted(accountUid: string, muted: boolean): Promise<boolean>
-  goneInquiries(accountUid: string, inquiryIds: string[]): Promise<{ answered: boolean; gone: string[] }>
+  goneInquiries(accountUid: string, inquiryIds: string[]): Promise<{ answered: boolean; gone: string[]; waiting?: string[]; stayed?: string[] }>
   saveGroupName(accountUid: string, request: GroupNameEdit): Promise<GroupNameResult>
   refreshChannelJoinDecisions(accountUid: string): Promise<void>
   prepareChannelJoinDecision(accountUid: string, request: ChannelJoinDecisionRequest): Promise<void>
@@ -862,6 +945,8 @@ export interface DesktopBridge {
   restoreVoiceDraft(accountUid:string,reference:import('./voice-draft').VoiceDraftReference):Promise<{record:import('./voice-draft').VoiceDraftRecord;preview:import('./voice-capture').VoiceCapturePreview}>
   openQueuedVoice(accountUid:string,request:import('./voice-queue-preview').VoiceQueueOpen):Promise<import('./voice-queue-preview').VoiceQueueView>
   releaseQueuedVoice(requestId:string):Promise<void>
+  // #854: under a lock too — what was recorded goes to the chat's kept voice; `bytes` when it had not been handed over yet.
+  keepVoiceCapture(accountUid:string,target:import('./voice-capture').VoiceCaptureTarget,request:import('./voice-capture').VoiceKeepRequest,bytes?:Uint8Array):Promise<import('./voice-draft').VoiceDraftRecord>
   releaseVoiceCapture(id:string):Promise<void>
   readStoryComposerAudio(accountUid:string,target:import('./story-composer-drafts').StoryComposerDraftTarget):Promise<import('./story-composer-audio-storage').StoryComposerAudioRecord>
   saveStoryComposerAudio(accountUid:string,request:import('./story-composer-audio-storage').StoryComposerAudioWrite):Promise<import('./story-composer-audio-storage').StoryComposerAudioRecord>
@@ -1003,6 +1088,9 @@ export interface DesktopBridge {
   // #451: a post left out of the first list, on the account (or back in it).
   setChannelPostHidden(accountUid: string, channelId: string, postId: string, hidden: boolean): Promise<void>
   refreshChannelHome(accountUid: string): Promise<void>
+  // #891: the next posts under the ones the tab has; and a post of it that was opened, read again (one deleted since leaves the tab).
+  moreChannelHome(accountUid: string): Promise<void>
+  openedChannelHomePost(accountUid: string, channelId: string, postId: string): Promise<void>
   setVisibleChannelStories(accountUid: string, channelIds: string[]): Promise<void>
   setStoryRowShown(accountUid: string, shown: boolean): Promise<void>
   setChannelStoryScreen(accountUid: string, channelId: string | null): Promise<void>
@@ -1051,6 +1139,9 @@ export interface DesktopBridge {
   fetchChannelPicture(accountUid: string, place: 'channel' | 'home', picture: { channelId: string; postId: string; index: number }): Promise<void>
   clearGroupPhoto(accountUid: string, request: GroupPhotoClear): Promise<GroupPhotoResult>
   saveGroupAnnouncement(accountUid: string, request: GroupAnnouncementEdit): Promise<GroupAnnouncementResult>
+  // #100 ③: the creator's «멤버 권한» (shown only while group_member_rights is on).
+  groupMemberRightsOn(accountUid: string): Promise<boolean>
+  saveMemberRights(accountUid: string, request: import('./group-member-rights').MemberRightsEdit): Promise<import('./group-member-rights').MemberRightsResult>
   forwardTargets(accountUid: string, source: ForwardSource): Promise<ForwardTarget[]>
   cancelChannelForward(accountUid: string, operationId: string): Promise<boolean>
   channelForwardTargets(accountUid: string, share: import('./channel-share').ChannelShareRequest): Promise<ForwardTarget[]>
@@ -1081,7 +1172,10 @@ export interface DesktopBridge {
   clearProfilePhoto(accountUid: string, edit: ProfilePhotoClear): Promise<ProfilePhotoClearResult>
   pickProfilePhoto(accountUid: string, version: string): Promise<{ id: string; bytes: Uint8Array } | null>
   queueProfilePhoto(accountUid: string, version: string, id: string, bytes: Uint8Array): Promise<void>
-  profilePhotoUploadAction(accountUid: string, action: ProfilePhotoUploadAction): Promise<void>
+  // 'checking': sent, and no answer came; «profile-answered» says what became of it.
+  profilePhotoUploadAction(accountUid: string, action: ProfilePhotoUploadAction): Promise<'done' | 'checking'>
+  // #856: the old photos whose files are gone from the server leave the list.
+  checkProfilePhotoHistory(accountUid: string): Promise<void>
   profilePhotoHistoryAction(accountUid: string, action: ProfilePhotoHistoryAction): Promise<void>
   pickContactPhoto(accountUid: string, binding: ContactPhotoBinding): Promise<{ id: string; bytes: Uint8Array } | null>
   saveContactPhoto(accountUid: string, edit: ContactPhotoEdit, bytes?: Uint8Array): Promise<void>
@@ -1112,6 +1206,7 @@ export interface DesktopBridge {
   closeHistory(accountUid: string, chatId: string, place?: LeftPlace | null): Promise<void>
   // B598 gap 2 (나-4): the person moved in the room; a notice's message waiting for the network is not gone to.
   dropEntryWait(accountUid: string, chatId: string): Promise<void>
+  nearRoom(accountUid: string, chatId: string): Promise<void>
   leftPlace(accountUid: string, chatId: string): Promise<LeftPlace | null>
   searchMessages(accountUid: string, chatId: string, searchId: string, query: string): Promise<SearchSnapshot>
   moreSearch(accountUid: string, chatId: string, searchId: string): Promise<SearchSnapshot>
@@ -1131,6 +1226,7 @@ export interface DesktopBridge {
   // readAt (#87): when each read it (ms), null when not known; absent when times are not shown (hidden by this account).
   messageReaders(accountUid: string, chatId: string, messageId: string): Promise<{ uid: string; name: string; readAt?: number | null }[]>
   refreshDialogs(accountUid: string): Promise<void>
+  retryLinkNow(accountUid: string): Promise<void>
   markVisibleRead(accountUid: string, chatId: string, revision: number, messageId: string): Promise<boolean>
   markReactionVisible(accountUid: string, chatId: string, messageId: string): Promise<boolean>
   markBottomRead(accountUid: string, chatId: string, revision: number): Promise<boolean>
@@ -1154,8 +1250,9 @@ export interface DesktopBridge {
   closeRoundLoop(accountUid: string, requestId: string): Promise<void>
   // B558: stop a photo loading in its bubble.
   cancelPhotoPreview(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<void>
-  saveMedia(accountUid: string, requestId: string): Promise<boolean>
-  showSavedMedia(accountUid: string, requestId: string): Promise<void>
+  // P2 gaps-21 ★13: a one-time token for the file saved (showSavedFile shows it in its folder), or false.
+  saveMedia(accountUid: string, requestId: string): Promise<string | false>
+  showSavedFile(token: string): Promise<boolean>
   // B323-a·b: a picture or a video the window chose, held by main and shown from the address it answers.
   holdLocalPreview(bytes: Uint8Array): Promise<string>
   releaseLocalPreview(url: string): Promise<void>
@@ -1169,9 +1266,11 @@ export interface DesktopBridge {
   cancelFile(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<void>
   openFile(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<'opened' | 'shown' | 'cancelled'>
   showFileInFolder(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<void>
-  pickAttachment(accountUid: string, chatId: string, mode: AttachmentMode): Promise<AttachmentDraft | null>
+  pickAttachment(accountUid: string, chatId: string, mode: AttachmentPickMode): Promise<AttachmentDraft | null>
   dropAttachments(accountUid: string, chatId: string, files: File[], mode: AttachmentDropMode): Promise<AttachmentDraft | null>
   pasteAttachments(accountUid: string, chatId: string, files: File[]): Promise<AttachmentDraft>
+  // P2 gaps-6 #5: a paste past one message as a «message.txt» selection (tdesktop sendTextAsFile).
+  pasteTextFile(accountUid: string, chatId: string, text: string): Promise<AttachmentDraft>
   discardAttachment(accountUid: string, id: string): Promise<void>
   // B311: the next item of a picked selection that is sent one at a time, or null.
   // B280 ③: «보내기» was pressed: from here the selection is that send's, whichever chat is on screen.
@@ -1182,7 +1281,14 @@ export interface DesktopBridge {
   cacheUsage(): Promise<number>
   // How many opened files the person had changed: put in the downloads folder's «Morse» first (#587).
   clearCache(): Promise<number>
-  sendAttachment(accountUid: string, chatId: string, id: string, caption: string, itemIds: string[], reply?: ReplyBinding | null, video?: import('./uploads').VideoFacts | null, silent?: boolean, later?: import('./deferred-send').DeferredWhen): Promise<void>
+  // D16: the folder saves go to without asking (custom: chosen, else the Downloads folder).
+  downloadFolder(): Promise<{ path: string; custom: boolean }>
+  chooseDownloadFolder(): Promise<{ path: string; custom: boolean }>
+  resetDownloadFolder(): Promise<{ path: string; custom: boolean }>
+  // #161 stage 2: bytes kept of each type (and «profile», people's pictures); one type cleared alone.
+  cacheUsageTypes(): Promise<Partial<Record<import('./cache-types').MediaCacheType | 'profile', number>>>
+  clearCacheType(type: import('./cache-types').MediaCacheType | 'profile'): Promise<number>
+  sendAttachment(accountUid: string, chatId: string, id: string, caption: string, itemIds: string[], reply?: ReplyBinding | null, video?: import('./uploads').VideoFacts | null, silent?: boolean, later?: import('./deferred-send').DeferredWhen, more?: boolean): Promise<void>
   messageActions(accountUid: string, chatId: string): Promise<MessageActionsSnapshot>
   mutateMessage(accountUid: string, chatId: string, request: MessageActionRequest): Promise<void>
   checkMessageAction(accountUid: string, chatId: string, operationId: string): Promise<void>
@@ -1192,15 +1298,20 @@ export interface DesktopBridge {
   fieldDraft(accountUid: string, field: import('./field-drafts').FieldDraftKind, room: string): Promise<import('./field-drafts').FieldDraft | null>
   editDraft(accountUid: string, chatId: string): Promise<{ messageId: string; text: string; message: ChatMessage | null } | null>
   saveDraft(accountUid: string, chatId: string, text: string): Promise<void>
+  // #166 G16: every draft of the account, here and on its other devices; left = those that go once connected.
+  clearAllDrafts(accountUid: string): Promise<{ cleared: number; left: number }>
   giveBackComposerWords(accountUid: string, chatId: string, text: string): Promise<boolean>
   pushDraft(accountUid: string, chatId: string): Promise<void>
   replyDraft(accountUid: string, chatId: string): Promise<ReplyDraftSnapshot>
   selectReply(accountUid: string, chatId: string, messageId: string, version: string): Promise<void>
   cancelReply(accountUid: string, chatId: string, selectionId: string): Promise<void>
-  translationGate(accountUid: string, chatId: string, messageId: string): Promise<boolean>
-  translateMessage(accountUid: string, chatId: string, messageId: string): Promise<import('./translation').TranslationResult>
+  // #119: `target` — the room's language (shared/translate-target.ts); none, the app's.
+  translationGate(accountUid: string, chatId: string, messageId: string, target?: string): Promise<boolean>
+  translateMessage(accountUid: string, chatId: string, messageId: string, target?: string): Promise<import('./translation').TranslationResult>
   // B343: «전체번역» on the server's route, the messages on screen together; empty on any other route.
-  translateMessages(accountUid: string, chatId: string, messageIds: string[]): Promise<Record<string, import('./translation').TranslationResult>>
+  translateMessages(accountUid: string, chatId: string, messageIds: string[], target?: string): Promise<Record<string, import('./translation').TranslationResult>>
+  // #119: the languages this route translates into (shared/translate-target.ts translateLanguages).
+  translationLanguages(accountUid: string): Promise<import('./translate-target').TranslateLanguage[]>
   pinMessage(accountUid: string, request: import('./pinned-messages').PinMessageRequest): Promise<'done'>
   jumpPinned(accountUid: string, chatId: string, messageId: string): Promise<HistorySnapshot>
   openTranslationSettings(): Promise<void>
@@ -1212,16 +1323,17 @@ export interface DesktopBridge {
   openMessageLink(url: string): Promise<void>
   openSupportChat(accountUid: string): Promise<string>
   openPostLikers(accountUid: string, request: import('./post-likers').PostLikersRequest): Promise<'done'>
-  addSticker(accountUid: string, bytes: Uint8Array): Promise<string>
+  // #865: full — how many favourites are kept, where the oldest left for this one; null where none did. So with the three below.
+  addSticker(accountUid: string, bytes: Uint8Array): Promise<{ id: string; full: number | null }>
   stickerCutout(accountUid: string, bytes: Uint8Array): Promise<Uint8Array>
   // The square of a GIF or MP4 sticker, cut by the Mac media helper; where there is none, as it was picked. It says no place (#622).
   stickerCropAnimated(accountUid: string, bytes: Uint8Array, kind: 'gif' | 'mp4', square: { x: number; y: number; size: number }, part?: { start: number; seconds: number }): Promise<Uint8Array>
   transcribeVoice(accountUid: string, bytes: Uint8Array, chatId: string, messageId: string, language?: string): Promise<import('./transcript').TranscriptResult>
   removeSticker(accountUid: string, id: string): Promise<'done'>
   // B210: a recent sticker out of the server's list (saveRecentSticker unsave), and a sticker message into the favourites.
-  faveSticker(accountUid: string, id: string): Promise<'done'>
+  faveSticker(accountUid: string, id: string): Promise<number | null>
   removeRecentSticker(accountUid: string, id: string): Promise<'done'>
-  faveStickerMessage(accountUid: string, chatId: string, messageId: string, version: string): Promise<'done'>
+  faveStickerMessage(accountUid: string, chatId: string, messageId: string, version: string): Promise<number | null>
   sendSticker(accountUid: string, chatId: string, id: string, stickerId: string, reply: import('./reply-draft').ReplyBinding | null, silent?: boolean): Promise<void>
   // Telegram StickerPackScreen (iOS MorseStickerPackSheet): the set a tapped sticker belongs to, install/remove,
   // and sending one of its stickers into the chat the sheet was opened from.
@@ -1235,7 +1347,7 @@ export interface DesktopBridge {
   copyStickerPackLink(accountUid: string, setId: string, kind: 'text' | 'link'): Promise<void>
   removeFromStickerPack(accountUid: string, setId: string, itemId: string): Promise<void>
   deleteStickerPack(accountUid: string, setId: string): Promise<void>
-  savePackSticker(accountUid: string, setId: string, itemId: string): Promise<string>
+  savePackSticker(accountUid: string, setId: string, itemId: string): Promise<number | null>
   ownedStickerPacks(accountUid: string): Promise<import('./sticker-packs').StickerPack[]>
   createStickerPack(accountUid: string, title: string): Promise<import('./sticker-packs').StickerPack>
   addStickerToPack(accountUid: string, setId: string, bytes: Uint8Array, still?: Uint8Array): Promise<import('./sticker-packs').StickerPack>

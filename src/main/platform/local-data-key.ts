@@ -2,7 +2,8 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { safeStorage } from 'electron'
 import { createCipheriv, createDecipheriv, createHash, pbkdf2, randomBytes } from 'node:crypto'
-import { mkdir, open, readFile, rename } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { copyFile, mkdir, open, readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tr } from '../../shared/i18n'
 
@@ -104,9 +105,11 @@ export class LocalDataKey {
     })
   }
   // PasscodeLockWidget log out with a forgotten passcode: the data sealed by the old key can no longer be opened,
-  // so a new key starts a new, empty local store.
+  // so a new key starts a new, empty local store. #855: the old key's file stays beside it under another name — it is the
+  // only thing that opens the data moved to the Trash, and a keychain that was refused today may be allowed tomorrow.
   reset(): Promise<void> {
     return this.serial(async () => {
+      await this.setAside()
       this.key?.fill(0)
       const key = randomBytes(32)
       await this.write({ version: 1, mode: 'keychain', key: key.toString('base64') })
@@ -115,6 +118,18 @@ export class LocalDataKey {
   }
   get failed(): boolean { return this.unreadable }
 
+  // A copy, not a move: until the new key is written in its place, the old one is still the key.
+  private async setAside(): Promise<void> {
+    const at = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
+    for (let n = 0; ; n++) {
+      try { await copyFile(this.file, join(this.directory, `local-key-${at}${n ? `-${n}` : ''}.old`), constants.COPYFILE_EXCL); return }
+      catch (error) {
+        const { code } = error as NodeJS.ErrnoException
+        if (code === 'ENOENT') return
+        if (code !== 'EEXIST' || n >= 9) throw error
+      }
+    }
+  }
   private async write(next: KeyRecord): Promise<void> {
     if (!['darwin', 'win32'].includes(process.platform) || !await safeStorage.isAsyncEncryptionAvailable()) throw new Error(tr('이 기기에서는 로컬 데이터를 안전하게 보관할 수 없습니다.'))
     await mkdir(this.directory, { recursive: true, mode: 0o700 })

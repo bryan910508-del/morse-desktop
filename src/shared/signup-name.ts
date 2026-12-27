@@ -32,6 +32,12 @@ export function signupNameProblem(raw: string): SignupNameProblem | null {
 export function signupNameMessage(problem: SignupNameProblem): string {
   return problem === 'reserved' ? tr('쓸 수 없는 이름이에요.') : profileNameMessage(problem)
 }
+// #864: a rename asks the same of a name, so the official account's is refused by its reason under the field and not, once sent, by the rules with «reload the
+// latest». The rules let an account the server marked official have it (firestore.rules displayNameAllowed), and a name that stays as it is asks nothing.
+export function renameProblem(raw: string, now: { name: string; official: boolean }): SignupNameProblem | null {
+  const problem = signupNameProblem(raw)
+  return problem === 'reserved' && (now.official || raw.trim() === now.name.trim()) ? null : problem
+}
 // The red words under the sign-up's name field (iOS MorseProfileName.notice): the rule's while typing; an empty field
 // says «이름을 입력해 주세요.» only once a way to make the account was pressed (tdesktop intro_signup.cpp:160-187).
 export function signupNameNotice(raw: string, required: boolean): string | null {

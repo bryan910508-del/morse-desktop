@@ -9,7 +9,8 @@ import { duration as formatDuration } from '../app/format'
 import { Spinner } from '../ui/controls'
 import { endPlayback, isCurrentPlayback, startPlayback, useRoundPlayback } from './playback-bar'
 import { useRoundLoop } from './round-loop'
-import { useVideoFrame } from './video-frame'
+import { MediaUnreadDot, useMediaUnread } from './media-unread'
+import { thumbFallsShort, useVideoFrame } from './video-frame'
 
 // Telegram's round video message (history_view_gif.cpp, isVideoMessage): the square video cut to a
 // circle no wider than maxVideoMessageSize (240px), its length at the bottom. A press does not open the
@@ -29,16 +30,16 @@ export function RoundVideo({ accountUid, chatId, message, still = false }: { acc
   const [position, setPosition] = useState({ at: 0, length: 0 })
   // Whether the video has a picture of its own to show, and whether all of it has come.
   const [drawn, setDrawn] = useState(false), [whole, setWhole] = useState(false)
-  const [sharp, setSharp] = useState<boolean | null>(null), place = useRef<HTMLButtonElement>(null)
+  const [sharp, setSharp] = useState<boolean | null>(null), [short, setShort] = useState(false), place = useRef<HTMLButtonElement>(null)
   const video = useRef<HTMLVideoElement | null>(null), request = useRef<string | null>(null)
   // 1-21 review ②: the element given to the player, kept here — React has set the DOM ref `video` to null by the time
   // the cleanup below runs, so the round video stayed the player's (its bar in every chat) after its bubble went.
   const played = useRef<HTMLVideoElement | null>(null)
-  const sounding = useRoundPlayback(message.id)
+  const sounding = useRoundPlayback(message.id), unread = useMediaUnread(accountUid, chatId, message)
   const loop = useRoundLoop(place, accountUid, chatId, message, available && !opened && !still, sounding && !opened)
   const url = opened ?? loop.url, looping = Boolean(loop.url) && !opened && !sounding
   // Its first frame (#613) is read out of the video apart only where the video itself does not come, or once it is here whole.
-  const carried = message.mediaMetadata?.thumbData ?? '', frame = useVideoFrame(place, accountUid, chatId, message, 0, available && (!carried || sharp === false), whole || !loop.allowed)
+  const carried = message.mediaMetadata?.thumbData ?? '', frame = useVideoFrame(place, accountUid, chatId, message, 0, available && (!carried || sharp === false || short), whole || !loop.allowed)
   const thumb = frame || carried, seconds = message.mediaMetadata?.videoDuration ?? 0
   useEffect(() => () => {
     played.current?.pause(); endPlayback(played.current)
@@ -106,7 +107,8 @@ export function RoundVideo({ accountUid, chatId, message, still = false }: { acc
   return <button ref={place} type="button" className={`round-video ${state}`} disabled={!available} aria-label={state === 'playing' ? tr('일시 정지') : tr('영상 메시지 재생')}
     onClick={event => { event.stopPropagation(); press() }}>
     {(frame || inlineJpegSrc(thumb)) && <img className={`round-video-thumb${frame || sharp ? ' sharp' : ''}`} src={frame || inlineJpegSrc(thumb)} alt="" aria-hidden="true"
-      onLoad={event => { const image = event.currentTarget; setSharp(image.naturalWidth >= 240 || image.naturalHeight >= 240) }} />}
+      onLoad={event => { const image = event.currentTarget, size = { width: image.naturalWidth, height: image.naturalHeight }; setSharp(Math.max(size.width, size.height) >= 240)
+        if (!frame && place.current) setShort(thumbFallsShort(place.current.getBoundingClientRect(), size, { width: message.mediaMetadata?.mediaWidthPx, height: message.mediaMetadata?.mediaHeightPx }, window.devicePixelRatio || 1)) }} />}
     {url && <video key={url} ref={element => { video.current = element }} src={url} playsInline preload="auto"
       onLoadedData={() => setDrawn(true)}
       onProgress={event => { const { buffered, duration } = event.currentTarget; if (!whole && buffered.length === 1 && buffered.start(0) < .1 && buffered.end(0) > duration - .1) setWhole(true) }}
@@ -119,6 +121,6 @@ export function RoundVideo({ accountUid, chatId, message, still = false }: { acc
     </svg>
     {silent ? <span className="round-video-muted" aria-hidden="true"><VolumeX size={14} /></span>
       : state !== 'playing' && <span className="round-video-icon">{state === 'loading' ? <Spinner size={24} /> : <Play size={30} />}</span>}
-    <span className="round-video-time">{state === 'error' ? tr('재생할 수 없습니다') : formatDuration(Math.ceil(shown))}</span>
+    <span className="round-video-time">{state === 'error' ? tr('재생할 수 없습니다') : formatDuration(Math.ceil(shown))}{unread && <MediaUnreadDot />}</span>
   </button>
 }

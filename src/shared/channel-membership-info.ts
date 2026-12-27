@@ -1,6 +1,8 @@
 import { identifier, object } from './validation'
 import { tr } from './i18n'
 
+// #840: where this account stands with a channel: subscribed, asked to be let in, neither — or the channel is not there.
+export type ChannelStanding = 'joined' | 'pending' | 'none' | 'gone'
 export interface ChannelMembershipRequest { requestId: string; channelId: string }
 export interface ChannelMembershipInfo {
   administrator: boolean

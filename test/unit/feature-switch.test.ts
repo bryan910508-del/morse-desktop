@@ -35,8 +35,23 @@ test('the server\'s names', () => {
     forward_media_share: 'forwardMediaShare',
     // Backlog #37 ①-가: the server's table names it so (morse-feature-switch.js:22 @d0d3ed17).
     channel_forward_media: 'channelForwardMedia', channel_invite_approval: 'channelInviteApproval',
+    // #171 (contracts/group-add-privacy.md §9 Desktop line): the name the server is asked to add to its table beside privacyApart
+    // (morse-feature-switch.js SWITCHES — not there yet at 6ef3b4df; until it is, app_config/group_add_privacy alone turns it on).
+    group_add_privacy: 'groupAddPrivacy',
+    // #903: links to groups in people's messages are not offered until the server says so.
+    group_invite_links: 'groupInviteLinks',
     // #181 (contracts/chat-media-token.md 끝 덧): the server's name for gs:// chat objects.
-    chat_media_gs_send: 'chatMediaGsSend' })
+    chat_media_gs_send: 'chatMediaGsSend',
+    // #179 (server plan 2026-12-04 §3): voice_listened ↔ voiceListened.
+    voice_listened: 'voiceListened',
+    // #100 ③ (contracts/group-permissions.md §3): group_member_rights ↔ groupMemberRights.
+    group_member_rights: 'groupMemberRights',
+    // #818 (contracts/818-channel-new-post-push.md): channel_new_post_push ↔ channelNewPostPush (server morse-feature-switch.js).
+    channel_new_post_push: 'channelNewPostPush',
+    // #170 B · C (reports/desktop/2026-12-02-plan-170c-desktop.md §7): the name the server is asked to add beside profilePhotosFor.
+    profile_photo_privacy: 'profilePhotoPrivacy',
+    // #173 (contracts/message-privacy.md §4): the name the server is asked to add beside the messages rule.
+    message_privacy: 'messagePrivacy' })
   assert.equal(featureAccessPath('u1'), 'users/u1/featureAccess/state')
 })
 

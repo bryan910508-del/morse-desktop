@@ -16,7 +16,7 @@ test('#506: silence after the archive asks again a few times and then leaves it 
 
 test('#506: the updater waits so on macOS, its silence is an error that a check may follow, and a late word still offers the update', () => {
   const updates = readFileSync('src/main/platform/app-updates.ts', 'utf8')
-  assert.match(updates, /new SquirrelWait\(again => \{ if \(this\.value\.status !== 'downloading'\) return; this\.set\(\{ status: 'error', progress: 0 \}\); if \(again\) this\.check\(\); else this\.schedule\(\) \}\)/)
+  assert.match(updates, /new SquirrelWait\(again => \{ if \(this\.value\.status !== 'downloading'\) return; this\.fail\(\); if \(again\) this\.check\(\); else this\.schedule\(\) \}\)/)
   assert.match(updates, /if \(mac\) this\.squirrel\.archiveHere\(\)/)
   assert.match(updates, /autoUpdater\.on\('update-downloaded', \(\) => \{ this\.squirrel\.heard\(\); this\.set\(\{ status: 'ready', progress: 1 \}\) \}\)/)
   assert.match(updates, /autoUpdater\.on\('error', \(\) => \{ this\.squirrel\.heard\(\);/)

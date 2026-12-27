@@ -12,6 +12,7 @@ import { confirmBox } from '../ui/layers'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { reloadNotes, useNotesRequest } from './notes-state'
 import { NoteReadView } from './note-read-view'
+import { toggleNoteCheck } from '../../../shared/notes-markdown'
 import { editedDraft, meetNote, sameWords } from './note-draft'
 import { openNoteActions } from './note-actions'
 import '../styles/notes.css'
@@ -158,6 +159,17 @@ export function NoteEditor({ accountUid, noteId, oneColumn, leftmost }: { accoun
     timer.current = setTimeout(() => { void flush().catch(reason => controller.toast(errorText(reason, tr('편집 내용을 기기에 저장하지 못했습니다.')), 'error')) }, 400)
   }
 
+  // Notes format (contracts/notes-format.md §3-6): a box pressed in the read view turns its one mark and saves at once when
+  // nothing else waits to be saved; with other changes waiting it joins them, saved with «저장».
+  function toggleCheck(mark: number): void {
+    if (saving || !loaded) return
+    const next = toggleNoteCheck(latest.current.body, mark)
+    if (next === null) return
+    const alone = !changed && !stale
+    change({ body: next })
+    if (alone) void save()
+  }
+
   async function save(): Promise<void> {
     if (saving || stale || !noteRef.current) return
     setSaving(true)
@@ -238,9 +250,11 @@ export function NoteEditor({ accountUid, noteId, oneColumn, leftmost }: { accoun
       }, {
         waiting: tr('이전 노트 삭제 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
         denied: tr('지금은 이 노트를 삭제할 수 없습니다.'),
-        rejected: tr('노트를 삭제하지 못했습니다.')
+        rejected: tr('노트를 삭제하지 못했습니다.'),
+        unknown: { accountUid, same: old => old.noteId === noteId, meaning: outcome => outcome === 'absent' ? 'done' : outcome === 'original' || outcome === 'different' ? 'not' : null,
+          done: tr('노트를 삭제했습니다.'), not: tr('노트를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.'), after: () => { void reloadNotes(accountUid).catch(() => {}) } }
       })
-      controller.toast(result === 'done' ? tr('노트를 삭제했습니다.') : tr('삭제 결과를 확인하고 있습니다.'))
+      controller.toast(result === 'done' ? tr('노트를 삭제했습니다.') : tr('노트가 삭제됐는지 확인하지 못했어요. 노트 목록에서 확인해 주세요.'))
       controller.openNote(null)
       await reloadNotes(accountUid)
     } catch (reason) { controller.toast(errorText(reason, tr('노트를 삭제하지 못했습니다.')), 'error') }
@@ -292,7 +306,7 @@ export function NoteEditor({ accountUid, noteId, oneColumn, leftmost }: { accoun
             {editing || !body
               ? <textarea ref={field} className="note-editor-text" value={body} maxLength={120000} placeholder={tr('내용을 입력하세요')} aria-label={tr('노트 내용')}
                 onChange={event => change({ body: event.target.value })} onFocus={() => { setEditing(true); begin() }} onBlur={() => { if (document.hasFocus()) setEditing(false) }} />
-              : <NoteReadView ref={reading} accountUid={accountUid} text={body} onEdit={startEditing} />}
+              : <NoteReadView ref={reading} accountUid={accountUid} text={body} onEdit={startEditing} onToggle={toggleCheck} />}
             {shown?.created && <p className="note-editor-meta">{tr('{0} 작성', [fullTime(positionTime(shown.created) ?? 0)])}</p>}
           </div>}
   </section>

@@ -11,9 +11,10 @@ import { test } from 'node:test'
 // (mainwindow.cpp:182-188), _mediaView->close() (:1355-1356).
 test('the layers open when the app locks close before the lock screen is drawn; the lock screen keeps its own', () => {
   const window = readFileSync('src/renderer/src/window/main-window.tsx', 'utf8')
-  assert.match(window, /useLayoutEffect\(\(\) => \{ if \(locked\) controller\.closeAllLayers\(\) \}, \[locked\]\)/)
+  // Review 12-03 18:1x ⓐ: through setLocked, which closes them and refuses new ones while locked (b0315-delta3-p3 X-1).
+  assert.match(window, /useLayoutEffect\(\(\) => \{ controller\.setLocked\(locked\) \}, \[locked\]\)/)
   // Before the first early return, so it runs on every render path (hooks keep their order).
-  assert.ok(window.indexOf('controller.closeAllLayers()') < window.indexOf('if (blocked) return'))
+  assert.ok(window.indexOf('controller.setLocked(locked)') < window.indexOf('if (blocked) return'))
   assert.match(window, /if \(locked\) return <><LockScreen \/><LayerHost \/><ToastHost \/><\/>/)
   const ui = readFileSync('src/renderer/src/app/ui.ts', 'utf8')
   assert.match(ui, /closeAllLayers\(\): void \{\n\s+const layers = state\.layers\n\s+set\(\{ layers: \[\] \}\)\n\s+for \(const layer of layers\) layer\.onClose\?\.\(\)/)

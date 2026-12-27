@@ -62,27 +62,43 @@ export class ChatTranslator {
     child.stdin.on('error', () => {})
     return child
   }
-  private call(op: 'gate' | 'translate' | 'language', text: string, timeout: number): Promise<Record<string, unknown>> {
+  private call(op: 'gate' | 'translate', text: string, target: string, timeout: number): Promise<Record<string, unknown>> {
+    return this.ask({ op, text, target }, timeout)
+  }
+  private ask(request: Record<string, unknown>, timeout: number): Promise<Record<string, unknown>> {
     const child = this.process()
     if (!child) return Promise.resolve({ status: 'unavailable' })
     const id = randomUUID()
     return new Promise(resolve => {
       const timer = setTimeout(() => { this.waiting.delete(id); resolve({ status: 'failed' }) }, timeout)
       this.waiting.set(id, { resolve, timer })
-      child.stdin.write(`${JSON.stringify({ id, op, text, target: translationTarget() })}\n`)
+      child.stdin.write(`${JSON.stringify({ id, ...request })}\n`)
     })
   }
-  private key(text: string): string { return createHash('sha256').update(translationTarget()).update('\0').update(text).digest('hex') }
+  // #119 (review 11-29 23:4x, contract §2-3): what Apple translates on this Mac into each language — 'ready', 'download' or
+  // 'unsupported' — asked once and kept while the app runs (a language downloaded meanwhile reads 'download' until the next
+  // start; translating it then works, as a pair's own status decides there).
+  private languages: Promise<Record<string, string>> | null = null
+  availability(codes: readonly string[]): Promise<Record<string, string>> {
+    this.languages ??= this.ask({ op: 'availability', targets: [...codes] }, 15000).then(reply => {
+      const value = reply.availability
+      if (!value || typeof value !== 'object' || Array.isArray(value)) { this.languages = null; return {} }
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+    })
+    return this.languages
+  }
+  // #119: the language is part of what is kept — the same text in another room's language is asked again.
+  private key(text: string, target: string): string { return createHash('sha256').update(target).update('\0').update(text).digest('hex') }
   private remember<T>(map: Map<string, T>, key: string, value: T): void {
     map.delete(key); map.set(key, value)
     if (map.size > cacheLimit) map.delete(map.keys().next().value!)
   }
   // MorseChatTranslateLanguageGate: offer translation only for text in another language.
-  async differs(text: string): Promise<boolean> {
+  async differs(text: string, target: string = translationTarget()): Promise<boolean> {
     if (!text.trim() || text.length > maxTranslationText) return false
-    const key = this.key(text), known = this.gates.get(key)
+    const key = this.key(text, target), known = this.gates.get(key)
     if (known !== undefined) return known
-    const reply = await this.call('gate', text, 5000)
+    const reply = await this.call('gate', text, target, 5000)
     if (typeof reply.differs !== 'boolean') return false
     this.remember(this.gates, key, reply.differs)
     return reply.differs
@@ -90,15 +106,15 @@ export class ChatTranslator {
   // backlog #228: the language root of a voice message's sender's texts ('ru', 'en' …), or null when it cannot tell.
   async language(text: string): Promise<string | null> {
     if (!text.trim()) return null
-    const reply = await this.call('language', text.slice(0, 4000), 5000)
+    const reply = await this.ask({ op: 'language', text: text.slice(0, 4000) }, 5000)
     return typeof reply.language === 'string' && /^[a-z]{2,3}$/.test(reply.language) ? reply.language : null
   }
-  async translate(text: string): Promise<TranslationResult> {
+  async translate(text: string, target: string = translationTarget()): Promise<TranslationResult> {
     if (!text.trim()) return { status: 'same-language' }
-    if (text.length > maxTranslationText) return { status: 'failed' }
-    const key = this.key(text), known = this.results.get(key)
+    if (text.length > maxTranslationText) return { status: 'too-long' }
+    const key = this.key(text, target), known = this.results.get(key)
     if (known) return known
-    const reply = await this.call('translate', text, 60000)
+    const reply = await this.call('translate', text, target, 60000)
     const result: TranslationResult = reply.status === 'translated' && typeof reply.text === 'string' && reply.text.length <= maxTranslationText * 4
       ? { status: 'translated', text: reply.text }
       : { status: ['same-language', 'unsupported', 'not-installed', 'unavailable'].includes(String(reply.status)) ? reply.status as 'same-language' : 'failed' }

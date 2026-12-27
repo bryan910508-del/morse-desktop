@@ -9,12 +9,22 @@ import { maxQueuedMessages } from './delivery'
 // boxes/share_box.cpp:1593-1600 @42f8a36d4) and the server's FLOOD_WAIT paces the sends, which the outbox waits out and goes
 // on after (outbox.ts FloodWaited, a written message first: nextIntent). The one bound left is the device queue's: every chat
 // takes a copy at least, so no chat is chosen that could not be queued. Was twenty (review 11-26 09:4x, 0fc1445).
-// Review 12-23 (1-21 rejoin): the lift waits for the server's pacing in production (backlog #2, the March line); 1-21 keeps
-// twenty, as 0fc1445 set it and iOS and Android choose — it fits the server as it is now. b0121-forward-cap-as-shipped.
-export const maxForwardTargets = Math.min(20, maxQueuedMessages)
+// Backlog #53 ⑤ (review 12-01 11:0x ③, reports/desktop/2026-11-27-forward-cap-lift.md §5 · §7, 3월): every forward into chats
+// is a forward job now (④-a · ④-b), which names its chats and feeds the device queue copy by copy as it empties (storage
+// forward-job-table.ts feedForwardJobs) — so a forward is bound by what a job stores, not by the queue, and nothing is
+// refused any more for being more than goes at once (the 11-27 fitsAtOnce). Android: no bound.
+export const maxForwardJobTargets = 10_000
+export const maxForwardTargets = maxForwardJobTargets
+// A scheduled or «온라인시 보내기» forward writes every copy as a server queue document at once (session.ts
+// scheduleForwardSheet), not through a job: twenty chats, as Android's MAX_DEFERRED_TARGETS.
+export const maxDeferredForwardTargets = 20
+// A forward into inquiry rooms goes room by room through the inquiry queue (channel-inquiries deliverForward): the device
+// queue's hundred, as before.
+export const maxInquiryForwardTargets = maxQueuedMessages
 export interface ForwardSource { chatId: string; messageId: string; version: string }
 // official: a 1:1 whose other person is an official account (B178 §2-2).
-export interface ForwardTarget { chatId: string; title: string; kind: 'direct' | 'group'; preview: string; official?: import('./model').OfficialKind }
+// memberCount: a group's people (P2 gaps-10 #20, peer_list_box.cpp:717-745 — the row's «N members»).
+export interface ForwardTarget { chatId: string; title: string; kind: 'direct' | 'group'; preview: string; official?: import('./model').OfficialKind; memberCount?: number }
 // tdesktop Data::ForwardOptions (data_types.h:392-396): PreserveInfo (absent here), NoSenderNames, NoNamesAndCaptions.
 // Names dropped is a copy without isForwarded and forwardSource, so the server writes no «Forwarded from» header (B263;
 // F-forward decision 3 — the server is not changed); captions dropped leaves the caption out as well.

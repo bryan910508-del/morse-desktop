@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import { viewerWindowOf } from '../media/viewer-place'
-import { composingKey, shortcutFor, type ShortcutCommand, type ShortcutPlatform } from '../../../shared/shortcuts'
+import { composingKey, shortcutFor, type ShortcutCommand, type ShortcutPlatform, fieldKeepsKey } from '../../../shared/shortcuts'
 
 type Handler = (command: ShortcutCommand) => boolean
 const handlers = new Set<{ priority: number; handle: Handler }>()
@@ -35,6 +35,7 @@ export function listenShortcuts(window: Window, platform: ShortcutPlatform): () 
     if (event.defaultPrevented || composing || composingKey(event)) return
     const command = shortcutFor(event, platform)
     if (!command) return
+    if (fieldKeepsKey(event, event.target)) return
     if (event.repeat && command !== 'previous-dialog' && command !== 'next-dialog') { event.preventDefault(); return }
     if (dispatchShortcut(command)) { event.preventDefault(); event.stopPropagation() }
   }

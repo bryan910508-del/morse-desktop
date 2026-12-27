@@ -5,6 +5,8 @@ export interface AppUpdateSnapshot {
   // A release build that knows where its updates are published.
   available: boolean
   status: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error'
+  // #865: with 'error' — the look for a new version, or bringing it here.
+  failed?: 'check' | 'download'
   version: string | null
   // 0…1 while downloading.
   progress: number

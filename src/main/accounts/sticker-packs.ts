@@ -136,14 +136,22 @@ export class StickerPacks {
     return rows.flatMap(doc => { try { const pack = stickerPackFromDocument(doc); return pack && pack.ownerUid === this.uid ? [pack] : [] } catch { return [] } })
   }
   // createSet: a new empty set this account owns, installed at once as Telegram installs a set it just created.
+  // #860: one whose answer never came may be there. The same name asked for again is that pack, found or written under the same id — not a second one.
+  private unanswered: StickerPack | null = null
   async createPack(rawTitle: string): Promise<StickerPack> {
     const title = rawTitle.trim().slice(0, maxStickerPackTitle)
     if (!title) throw new Error(tr('스티커팩 이름을 입력해 주세요.'))
     const reader = this.currentReader()
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-    const setId = Array.from({ length: 20 }, () => alphabet[randomInt(alphabet.length)]).join('')
+    const lost = this.unanswered?.title === title ? this.unanswered : null
+    const found = lost ? await readStickerPack(reader, lost.id, this.auth.signal, () => this.validate()) : null
+    const setId = lost && (!found || !found.items.length) ? lost.id : Array.from({ length: 20 }, () => alphabet[randomInt(alphabet.length)]).join('')
     const pack: StickerPack = { id: setId, ownerUid: this.uid, title, items: [] }
-    await reader.commitStickerPackWrites([stickerPackCreateWrite(setId, this.uid, title)], this.auth.signal)
+    if (found?.id !== setId) {
+      this.unanswered = pack
+      await reader.commitStickerPackWrites([stickerPackCreateWrite(setId, this.uid, title)], this.auth.signal)
+    }
+    this.unanswered = null
     this.validate()
     await reader.installStickerPack(this.uid, pack, this.auth.signal, () => this.validate()).catch(() => {})
     this.installed = [pack, ...(this.installed ?? []).filter(known => known.id !== setId)]

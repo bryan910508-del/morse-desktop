@@ -4,6 +4,7 @@ import { maxStickerBytes, maxStickerVideoSeconds, stickerKind, stickerSidePx, st
 import { maxStickerPackItems, maxStickerPackTitle, type StickerPack } from '../../../shared/sticker-packs'
 import { useDesktop } from '../app/store'
 import { stickerStill } from './sticker-still'
+import { tellFavourite } from './sticker-actions'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
@@ -65,6 +66,15 @@ function chooseDestination(accountUid: string): Promise<Destination | null> {
   })
 }
 
+// #860 (marketing 12-24, screen texts 20): a pack made for a sticker that then did not go in is kept (`made`), and the next press puts the sticker there —
+// it made another empty pack each time.
+export async function putInPack(accountUid: string, to: Exclude<Destination, { kind: 'favorites' }>, made: { current: StickerPack | null }, bytes: Uint8Array, still: Uint8Array | undefined): Promise<StickerPack> {
+  const pack = to.kind === 'pack' ? to.pack : made.current = await window.morse.createStickerPack(accountUid, to.title)
+  try { await window.morse.addStickerToPack(accountUid, pack.id, bytes, still) }
+  catch (reason) { throw made.current ? new Error(tr('스티커팩은 만들었지만 스티커를 넣지 못했어요. 다시 시도해 주세요.')) : reason }
+  return pack
+}
+
 // iOS MorseStickerEditor: a picture cropped to a square and drawn at 512px with its transparency, «배경 제거» through
 // Vision, «원본 복원», and «저장» / «저장 후 전송». A GIF or MP4 is cropped the same way by the Mac media helper, every
 // frame kept; where the helper is not available it is kept as it is, as iOS keeps it.
@@ -82,7 +92,7 @@ function StickerEditor({ accountUid, close, done }: { accountUid: string; close(
   const [source, setSource] = useState<Source | null>(null), [still, setStill] = useState<Source | null>(null)
   const [zoom, setZoom] = useState(1), [x, setX] = useState(50), [y, setY] = useState(50)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const input = useRef<HTMLInputElement>(null)
+  const input = useRef<HTMLInputElement>(null), made = useRef<StickerPack | null>(null)
   useEffect(() => { input.current?.click() }, [])
   // Every preview address stays until the editor closes, so «원본 복원» can show the original again. B323-b: main holds
   // the picture and answers its address — the page's policy allows no blob: copy, and the frame stayed empty.
@@ -172,20 +182,19 @@ function StickerEditor({ accountUid, close, done }: { accountUid: string; close(
         bytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer())
       }
       if (bytes.length > maxStickerBytes) throw new Error(tr('10MB 이하 파일을 선택해 주세요.'))
-      const destination = await chooseDestination(accountUid)
+      const destination: Destination | null = made.current ? { kind: 'pack', pack: made.current } : await chooseDestination(accountUid)
       if (!destination) { setBusy(false); return }
       // The sticker goes only where it was put, as iOS MorseStickerEditor.commit stores it and then sends those bytes:
       // one put in a set is sent as that set's sticker (its id is its bytes' SHA-256) and is not kept in the favourites.
       if (destination.kind !== 'favorites') {
-        const pack = destination.kind === 'pack' ? destination.pack : await window.morse.createStickerPack(accountUid, destination.title)
-        await window.morse.addStickerToPack(accountUid, pack.id, bytes, stickerKind(bytes) === 'mp4' ? await stillOf(bytes) : undefined)
+        const pack = await putInPack(accountUid, destination, made, bytes, stickerKind(bytes) === 'mp4' ? await stillOf(bytes) : undefined)
         controller.toast(tr('«{0}» 스티커팩에 추가했습니다.', [pack.title]))
         const itemId = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), byte => byte.toString(16).padStart(2, '0')).join('')
         done(send ? { kind: 'pack', setId: pack.id, itemId } : null); close(); return
       }
-      const id = await window.morse.addSticker(accountUid, bytes)
+      const { id, full } = await window.morse.addSticker(accountUid, bytes)
       const kind = stickerKind(bytes)!
-      controller.toast(tr('스티커를 저장했습니다.'))
+      tellFavourite(full, tr('스티커를 저장했습니다.'))
       done(send ? { kind: 'favourite', sticker: { id, kind, size: bytes.length, url: `morse://app/__sticker/${id}` } } : null); close()
     } catch (reason) { setError(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.'))); setBusy(false) }
   }

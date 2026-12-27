@@ -1,16 +1,17 @@
-import { messageLineLabel } from '../../shared/message-kinds'
 import { historyReadable } from '../network/firestore-values'
 import { serverNow } from '../network/server-clock'
 import type { ChatMessage, MessagePosition, Preferences } from '../../shared/model'
 import type { NotificationHint } from '../../shared/notifications'
 import { readCovers, readCursor } from '../../shared/read-receipts'
 import { postCovered } from '../../shared/unread-entry'
+import { callIsNews } from '../../shared/call-line'
 import { alerting, notificationAlerts } from '../../shared/notification-alerts'
 import type { NotificationCommand } from '../storage/notification-protocol'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { decodeMessage, documents, expiry, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 import { notifyView, type NotifyView } from '../../shared/notify-view'
+import { messageListPreview } from '../../shared/chat-list-preview'
 import { channelNotice, type ChannelNotice } from '../accounts/channel-notification-info'
 
 // picture (P2 gaps #6): the chat's picture as this account holds it, only where the words show.
@@ -66,17 +67,24 @@ interface Pending extends NotificationHint { at: number }
 // What a shown notification says, so that only a change to it counts as an edit: the message's document also changes when
 // it is marked delivered or read, gets a reaction, or the server finishes sending a scheduled one, and none of those make
 // the words shown out of date (tdesktop takes a notification back only with its message, history.cpp:742).
-interface Displayed { chatId: string; doc: FirestoreDocument; position: MessagePosition; shown: string; title: string; detailed: NotifyView; close(): void; stop(): void; timer?: ReturnType<typeof setTimeout> }
+interface Displayed { chatId: string; doc: FirestoreDocument; position: MessagePosition; shown: string; title: string; detailed: NotifyView; forwarded: number; close(): void; stop(): void; timer?: ReturnType<typeof setTimeout> }
+// backlog #209 (tdesktop window/notifications_manager.cpp:847-910 · :926-944): forwarded messages of one sender in one chat, each
+// within 2 s of the newest, wait together; a second with no more (kWaitingForAllGroupedDelay, :65), or another kind of message
+// in the chat, shows them as one — the newest's notification, «{count} forwarded messages» (:1601-1611).
+interface ForwardGroup { senderId: string; time: number; count: number; hint: Pending; doc: FirestoreDocument; message: ChatMessage; signal: AbortSignal; timer?: ReturnType<typeof setTimeout> }
+const forwardGroupGap = 2000, forwardGroupWait = 1000
 // The card keeps the post's first 180 characters, or the server's own words when the post has none.
 export function channelPostNotice(doc: FirestoreDocument, fallbackTitle: string): { title: string; body: string } {
   const text = stringField(doc.fields, 'text', 1000).trim(), kind = stringField(doc.fields, 'mediaType', 32)
-  const generic = text === '' || text === '새 게시물' || text === '새 사진 게시물' || text === '새 영상 게시물'
-  const body = !generic ? text : kind === 'image' ? tr('📷 새 사진 게시물') : kind === 'video' ? tr('🎬 새 영상 게시물') : tr('새 게시물이 올라왔어요')
-  return { title: stringField(doc.fields, 'channelName', 512).trim() || fallbackTitle, body }
+  const generic = text === '새 게시물' || text === '새 사진 게시물' || text === '새 영상 게시물'
+  return { title: stringField(doc.fields, 'channelName', 512).trim() || fallbackTitle, body: postWords(generic ? '' : text, kind) }
+}
+export function postWords(text: string, kind: string): string {
+  return text || (kind === 'image' ? tr('📷 새 사진 게시물') : kind === 'video' ? tr('🎬 새 영상 게시물') : tr('새 게시물이 올라왔어요'))
 }
 const clean = (value: string, max: number) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, max)
 // The title and words of a message's notification: the chat (or the channel) over the message, or only that something came.
-export function noticeText(message: ChatMessage, doc: FirestoreDocument, chatTitle: string, view: NotifyView): { title: string; body: string } {
+export function noticeText(message: ChatMessage, doc: FirestoreDocument, chatTitle: string, view: NotifyView, forwarded = 1): { title: string; body: string } {
   // onChannelPostCreated's push: the channel's name over the post's words, or a line for a photo or video post.
   const post = message.kind === 'channelPost' ? channelPostNotice(doc, chatTitle) : null
   const generic = post ? tr('새 게시물이 올라왔어요') : tr('새 메시지가 도착했습니다.')
@@ -84,11 +92,17 @@ export function noticeText(message: ChatMessage, doc: FirestoreDocument, chatTit
   // gaps-3 #4 (ShowName): the chat's (or channel's) name over tdesktop's lng_notification_preview line — no words, no sender.
   if (view === 'name') return { title: clean(post ? post.title : chatTitle, 80), body: generic }
   if (post) return { title: clean(post.title, 80), body: clean(post.body, 240) }
+  // backlog #209: several forwarded at once say how many (lng_forward_messages), the sender before it as on one message.
+  if (forwarded > 1) return { title: clean(chatTitle, 80), body: clean(`${message.senderName ? `${message.senderName}: ` : ''}${tr('전달된 메시지 {0}개', [forwarded])}`, 240) }
   return { title: clean(chatTitle, 80), body: clean(`${message.senderName ? `${message.senderName}: ` : ''}${messageWords(message)}`, 240) }
 }
-// A message's own words for a notice: its text, or what kind it is with its caption.
+// A message's own words for a notice — P2 gaps-12 ★1: the chat list's line for it (messageListPreview: a poll's question, a file's
+// name, an event's title, a contact), then its caption, as tdesktop builds both from the media's preview (data_media_types.cpp
+// :2439-2445 · :1341-1342). A channel post keeps its own word (reaction notices); nothing to say is «메시지».
 export function messageWords(message: ChatMessage): string {
-  return message.kind === 'text' ? message.text : [messageLineLabel(message), message.caption].filter(Boolean).join(' · ')
+  if (message.kind === 'text') return message.text
+  if (message.kind === 'channelPost') return [tr('게시물', [], 'kind'), message.caption].filter(Boolean).join(' · ')
+  return [messageListPreview(message) || tr('메시지'), message.caption].filter(Boolean).join(' · ')
 }
 export const cleanNotice = clean
 // P2 gaps 11-27 #5: a shown notification is its message's own, as tdesktop's request identifier is the manager, the chat
@@ -101,6 +115,7 @@ export class AccountNotifications {
   private pending = new Map<string, Pending>()
   private recent = new Set<string>()
   private displayed = new Map<string, Displayed>()
+  private groups = new Map<string, ForwardGroup>()
   private task: Promise<void> | null = null
   private wake?: ReturnType<typeof setTimeout>
   constructor(private readonly uid: string, private readonly ownerSignal: AbortSignal,
@@ -146,6 +161,8 @@ export class AccountNotifications {
     if (channelPost ? !preferences.notifyChannel : dialog.summary.kind === 'group' ? !preferences.notifyGroup : !preferences.notifyPersonal) return 'kind-off'
     if (!preferences.inAppNotifications && this.host.appActive()) return 'in-app-off'
     if (!message || (message.senderId === this.uid && !reminder) || message.encrypted || (message.system && !channelPost && !message.memberService) || !message.readEligible || message.kind === 'unsupported') return 'not-notifiable'
+    // #420: a call this account answered or declined, or one that failed, is no news (the server counts it read).
+    if (message.kind === 'call' && !callIsNews(message.call)) return 'call-not-missed'
     // P2 gaps-82 N1 (data_histories.cpp:276; iOS AppState.swift:7939-7945): a channel post read in the channel is read here too.
     if (!reminder && (readCovers(dialog.summary.readPositions[this.uid], readCursor(message.position)) || postCovered(message, dialog.summary.postReadMark))) return 'read-position'
     if (suppressForeground && this.host.foreground(chatId)) return 'foreground'
@@ -203,6 +220,38 @@ export class AccountNotifications {
     if (!await this.claim({ kind: 'notification-claim', chatId: hint.chatId, messageId: hint.id }) || !this.active(signal)) return
     // Re-evaluate reads, expiry, privacy and owner state after the storage await.
     if (!this.message(doc, hint.chatId)) return
+    if (message.forward) { this.group(hint, doc, message, signal); return }
+    this.showGroup(hint.chatId)
+    await this.present(hint, doc, message, signal)
+  }
+  // backlog #209: a forwarded message joins its chat's group when it is the same sender's within 2 s of the newest; another
+  // starts a new one, the old shown first.
+  private group(hint: Pending, doc: FirestoreDocument, message: ChatMessage, signal: AbortSignal): void {
+    const time = message.position.seconds * 1000 + Math.floor(message.position.nanoseconds / 1e6), open = this.groups.get(hint.chatId)
+    let group: ForwardGroup
+    if (open && open.senderId === message.senderId && Math.abs(time - open.time) < forwardGroupGap) {
+      group = open; clearTimeout(group.timer); group.count++
+      if (time >= group.time) Object.assign(group, { time, hint, doc, message, signal })
+    } else {
+      this.showGroup(hint.chatId)
+      group = { senderId: message.senderId, time, count: 1, hint, doc, message, signal }
+      this.groups.set(hint.chatId, group)
+    }
+    group.timer = setTimeout(() => { if (this.groups.get(hint.chatId) === group) this.showGroup(hint.chatId) }, forwardGroupWait)
+  }
+  private showGroup(chatId: string): void {
+    const group = this.groups.get(chatId)
+    if (!group) return
+    this.groups.delete(chatId); clearTimeout(group.timer)
+    void this.present(group.hint, group.doc, group.message, group.signal, group.count).catch(() => {
+      if (this.active(group.signal)) this.host.report(tr('알림을 확인하지 못했습니다. 대화 목록에서 확인해 주세요.'))
+    })
+  }
+  private async present(hint: Pending, doc: FirestoreDocument, message: ChatMessage, signal: AbortSignal, forwarded = 1): Promise<void> {
+    // Looked at again: a forwarded group waited up to a second.
+    const reader = this.context().reader
+    if (!reader || !this.active(signal) || !this.message(doc, hint.chatId)) return
+    const name = `${documents}/chats/${hint.chatId}/messages/${hint.id}`
     const key = shownKey(hint.chatId, hint.id)
     if (this.displayed.has(key)) return
     // B378 ②: the flash goes by its own switch, before the toast and whether or not one shows.
@@ -222,9 +271,9 @@ export class AccountNotifications {
     }
     if (this.displayed.size >= 12) this.remove(this.displayed.keys().next().value!, 'overflow')
     const title = this.context().dialogs.get(hint.chatId)!.summary.title
-    const text = noticeText(message, doc, title, view)
+    const text = noticeText(message, doc, title, view, forwarded)
     // A notice naming its chat is withdrawn when the app locks, as one with its words is (resume below).
-    const entry: Displayed = { chatId: hint.chatId, doc, position: message.position, shown: `${text.title}\n${text.body}`, title, detailed: view, close: () => {}, stop: () => {} }
+    const entry: Displayed = { chatId: hint.chatId, doc, position: message.position, shown: `${text.title}\n${text.body}`, title, detailed: view, forwarded, close: () => {}, stop: () => {} }
     this.displayed.set(key, entry)
     // Backlog #56: a reply and «읽음» are checked as the click is — the same notification, this account still open, its
     // message still one to notify of.
@@ -262,7 +311,7 @@ export class AccountNotifications {
       if (typeof verdict === 'string') return verdict
       // What the message says now against what it said when shown, both with the names known now: under the lock the contacts' own names are not,
       // and that is no edit.
-      const says = (message: ChatMessage, of: FirestoreDocument): string => { const text = noticeText(message, of, entry.title, entry.detailed); return `${text.title}\n${text.body}` }
+      const says = (message: ChatMessage, of: FirestoreDocument): string => { const text = noticeText(message, of, entry.title, entry.detailed, entry.forwarded); return `${text.title}\n${text.body}` }
       const before = decodeMessage(entry.doc, this.context().dialogs.get(hint.chatId)!)
       return says(verdict, doc) !== (before ? says(before, entry.doc) : entry.shown) ? 'edited' : verdict
     }
@@ -339,6 +388,8 @@ export class AccountNotifications {
   }
   pause(): void {
     this.generation.abort(); this.generation = new AbortController(); clearTimeout(this.wake); this.wake = undefined
+    for (const group of this.groups.values()) clearTimeout(group.timer)
+    this.groups.clear()
     this.pending.clear(); for (const key of [...this.displayed.keys()]) this.remove(key, 'paused')
     this.reactions?.pause()
   }

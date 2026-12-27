@@ -2,6 +2,7 @@ import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { boolField, documents, numberField, stringField, timestamp } from '../network/firestore-values'
 import { callChannelMembership, ChannelMembershipFailure } from '../network/channel-membership-api'
 import { featureAccessPath, featureOn } from './feature-switch'
+import type { ChannelStanding } from '../../shared/channel-membership-info'
 import { tr } from '../../shared/i18n'
 
 // Api::JoinChannel / LeaveChannel: one server call per user action. An unknown
@@ -16,6 +17,15 @@ export class ChannelMembershipApi {
   private start(): void {
     if (this.closed) throw new Error(tr('계정이 변경되었습니다.'))
     this.allowed()
+  }
+  // #840: what became of a joining, a leaving or a deletion whose answer never came, for the window to look again (channel-outcome.ts).
+  // To change with firestore.rules A8 step 3 (review 12-24 17:29): once a private channel's document is closed to those outside it, this read is
+  // refused for one that was left, and it would say null for good — read users/{me}/subscriptions/{channel} first then.
+  async standing(channelId: string): Promise<ChannelStanding | null> {
+    this.start()
+    const reader = this.reader()
+    try { if (!await reader.getDocument(`${documents}/channels/${channelId}`, this.auth.signal)) return 'gone' } catch { return null } finally { reader.close() }
+    return this.observe(channelId)
   }
   private async observe(channelId: string): Promise<'joined' | 'pending' | 'none' | null> {
     const reader = this.reader()
@@ -70,6 +80,8 @@ export class ChannelMembershipApi {
       return result === 'pending' || result === 'joined-discussion-full' ? result : 'joined'
     }
     catch (error) {
+      if (error instanceof ChannelMembershipFailure && !error.sent) throw new Error(tr('채널에 가입하지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
+      if (error instanceof ChannelMembershipFailure && ['INVITE_EXPIRED', 'INVITE_INVALID'].includes(error.reason)) throw new Error(tr('이 초대 링크는 더 이상 쓸 수 없어요. 채널 소유자에게 새 링크를 받아 주세요.'))
       if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw invitation?.state === 'over' ? gone() : new Error(tr('채널에 가입할 수 없습니다. 채널이 없어졌거나 참여가 제한되었습니다.'))
       const state = await this.observe(channelId)
       // With an invitation that lets one in at once, a request seen waiting is one sent before it: whether this join went in is not
@@ -78,11 +90,14 @@ export class ChannelMembershipApi {
     }
   }
 
-  async leave(channelId: string): Promise<'done' | 'unconfirmed'> {
+  async leave(channelId: string): Promise<'done' | 'gone' | 'unconfirmed'> {
     this.start()
     try { await callChannelMembership(this.auth, 'leaveMorseChannel', channelId, this.auth.signal, this.allowed); return 'done' }
     catch (error) {
-      if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw new Error(tr('채널에서 나가지 못했습니다. 연결을 확인해 주세요.'))
+      // #839: no such channel, so there is nothing to leave (one left already is answered as left).
+      if (error instanceof ChannelMembershipFailure && error.missing) return 'gone'
+      if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw new Error(error instanceof ChannelMembershipFailure && error.sent
+        ? tr('채널에서 나가지 못했습니다. 잠시 후 다시 시도해 주세요.') : tr('채널에서 나가지 못했습니다. 연결을 확인해 주세요.'))
       const state = await this.observe(channelId)
       if (state === 'joined') throw new Error(tr('채널에서 나가지 못했습니다. 잠시 후 다시 시도해 주세요.'))
       return state === null ? 'unconfirmed' : 'done'

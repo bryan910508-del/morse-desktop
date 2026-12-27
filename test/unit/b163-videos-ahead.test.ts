@@ -8,7 +8,7 @@ import { MediaCache } from '../../src/main/accounts/media-cache'
 import { partBytes, RangedVideo, type RangeFetch } from '../../src/main/media/ranged-video'
 import { probeBytes, VideosAhead, videosAtOnce, wholeInMemory, type AheadVideo } from '../../src/main/media/videos-ahead'
 import { MediaCacheStore, type MediaCacheCommand } from '../../src/main/storage/media-cache-table'
-import { autoDownloadVideoChoices, autoDownloadVideoDefaults, autoDownloadVideoLimits, videoLimitsBeside } from '../../src/shared/auto-download'
+import { autoDownloadFromPhotos, autoDownloadVideoBytes, migrateAutoDownload } from '../../src/shared/auto-download'
 import { defaultPreferences } from '../../src/shared/model'
 import { preferencePatch } from '../../src/shared/validation'
 
@@ -132,15 +132,22 @@ test('#163-8: the cache keeps its own limit however many videos are fetched ahea
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }) }
 })
 
-test('#163-9: the setting — six sizes up to 200 MB, people and groups 8 MB, channels off; one who had turned photos off gets no videos either', () => {
-  assert.deepEqual([...autoDownloadVideoChoices], [0, 8, 20, 50, 100, 200].map(size => size * mb))
-  assert.deepEqual(autoDownloadVideoDefaults, { user: 8 * mb, group: 8 * mb, channel: 0 })
-  assert.deepEqual(defaultPreferences.autoDownloadVideos, autoDownloadVideoDefaults)
-  const chosen = { user: 200 * mb, group: 0, channel: 20 * mb }
-  assert.deepEqual(preferencePatch({ autoDownloadVideos: chosen }).autoDownloadVideos, chosen)
-  for (const value of [{ user: 5, group: 0, channel: 0 }, { user: 0 }, 'off', true, null]) assert.throws(() => autoDownloadVideoLimits(value), /동영상 자동 내려받기/)
-  assert.deepEqual(videoLimitsBeside({ user: 0, group: 8 * mb, channel: 8 * mb }), { user: 0, group: 8 * mb, channel: 0 })
-  assert.match(readFileSync('src/main/platform/settings.ts', 'utf8'), /stored\.autoDownloadVideos === undefined\) preferences\.autoDownloadVideos = videoLimitsBeside\(preferences\.autoDownloadPhotos\)/)
+// The March merge (review 12-23 ②): the setting is contracts/auto-download.md's; the 12-21 values are its defaults, and the
+// sizes 2-18 kept (autoDownloadVideos) are carried into it.
+test('#163-9: the setting — people and groups 8 MB, channels off; the sizes kept before are carried over, and one who had turned photos off gets no videos either', () => {
+  const all = (settings: Parameters<typeof autoDownloadVideoBytes>[0]): number[] => (['user', 'group', 'channel'] as const).map(source => autoDownloadVideoBytes(settings, source))
+  assert.deepEqual(all(defaultPreferences.autoDownload), [8 * mb, 8 * mb, 0])
+  const photos = { user: 8 * mb, group: 8 * mb, channel: 8 * mb }
+  assert.deepEqual(all(autoDownloadFromPhotos(photos, { user: 8 * mb, group: 8 * mb, channel: 0 })), [8 * mb, 8 * mb, 0])
+  assert.deepEqual(all(autoDownloadFromPhotos(photos, { user: 200 * mb, group: 0, channel: 20 * mb })), [20 * mb, 0, 20 * mb], 'one bar now: the smallest chosen, never more than was')
+  assert.deepEqual(all(autoDownloadFromPhotos(photos, { user: 0, group: 0, channel: 0 })), [0, 0, 0])
+  assert.deepEqual(all(autoDownloadFromPhotos({ user: 0, group: 8 * mb, channel: 8 * mb })), [0, 8 * mb, 0], 'no video setting yet: off where photos were')
+  for (const value of [{ user: -5, group: 0, channel: 0 }, { user: 0 }, 'off', true, null]) assert.throws(() => autoDownloadFromPhotos(photos, value), /자동 미디어 다운로드/)
+  const moved = migrateAutoDownload({ theme: 'dark', autoDownloadPhotos: photos, autoDownloadVideos: { user: 50 * mb, group: 50 * mb, channel: 0 } })
+  assert.deepEqual(Object.keys(moved).sort(), ['autoDownload', 'theme'], 'the old keys go')
+  assert.deepEqual(all(moved.autoDownload as never), [50 * mb, 50 * mb, 0])
+  assert.deepEqual(all(preferencePatch({ autoDownloadPhotos: photos, autoDownloadVideos: { user: 20 * mb, group: 0, channel: 0 } }).autoDownload!), [20 * mb, 0, 0])
+  assert.match(readFileSync('src/main/platform/settings.ts', 'utf8'), /migrateAutoDownload\(migrateCloseToTray\(/)
 })
 
 test('#163-10: a one-time view, a round video and the shared media grid are left alone; locking, leaving the room and closing stop it', () => {

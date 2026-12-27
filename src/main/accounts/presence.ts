@@ -3,7 +3,7 @@ import { deleteApp, initializeApp, type FirebaseApp } from '@firebase/app'
 import { _initStandalone, goOffline, onDisconnect, onValue, ref, serverTimestamp, set, update, type Database } from '@firebase/database'
 import type { FirebaseAuthInternal } from '@firebase/auth-interop-types'
 import type { FirebaseAppCheckInternal } from '@firebase/app-check-interop-types'
-import { peerPresence, presenceAfterMessage, presenceFromCopy, presenceTargets, type PeerPresence } from '../../shared/presence'
+import { groupOnlineAnswer, peerPresence, presenceAfterMessage, presenceFromCopy, presenceTargets, type GroupServerOnline, type PeerPresence } from '../../shared/presence'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { callMorseFunction } from '../network/morse-callable'
 import { PresenceHold } from './presence-hold'
@@ -53,6 +53,65 @@ export function watchTargets(surfaces: ReadonlyMap<PresenceSurface, readonly str
 // (ManagedAccountPresence.swift:48-56). presence/{me} is not written again for it: that write fans out to every viewer.
 export const presenceBeatMs = 30000
 
+// #74 ②4-2 (contracts/group-online-count.md §6 · 덧, server groupOnlineCount 40a0a242): the open group with more others than
+// the watch bound has its «M명 온라인» counted by the server — asked when it opens and every 60 s (the server keeps a count
+// 60 s) while the window is in front with this account; nothing while it is behind, in front again it asks at once if its
+// turn has passed. Telegram asks messages.getOnlines for the count alone (TI ChatOnlineMembers.swift:6-25, every 30 s
+// PeerChannelMemberCategoriesContextsManager.swift:80-96; TA MessagesController.java:10745-10765, 5 min) and takes any
+// error as none (ChatOnlineMembers.swift:22-24): a refusal or failure keeps the last count of that group, nothing is sent
+// again before the next turn, and an older server without the function (not-found) leaves the members alone.
+export const groupOnlineCountMs = 60000
+export class GroupOnlineCount {
+  private chatId: string | null = null
+  private value: GroupServerOnline | null = null
+  private askedFor: string | null = null
+  private askedAt = 0
+  private running = false
+  private front = false
+  private closed = false
+  private timer: ReturnType<typeof setTimeout> | null = null
+  constructor(private readonly ask: (chatId: string) => Promise<unknown>, private readonly changed: () => void,
+    private readonly period = groupOnlineCountMs, private readonly now: () => number = Date.now) {}
+  get snapshot(): GroupServerOnline | null { return this.value && this.value.chatId === this.chatId ? { ...this.value } : null }
+  setChat(chatId: string | null): void {
+    if (this.closed || this.chatId === chatId) return
+    this.chatId = chatId
+    if (this.value) { this.value = null; this.changed() }
+    this.plan()
+  }
+  setFront(front: boolean): void {
+    if (this.closed || this.front === front) return
+    this.front = front
+    this.plan()
+  }
+  private plan(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    const chatId = this.chatId
+    if (this.closed || !this.front || !chatId || this.running) return
+    const wait = this.askedFor === chatId ? this.askedAt + this.period - this.now() : 0
+    if (wait <= 0) { void this.run(chatId); return }
+    this.timer = setTimeout(() => { this.timer = null; void this.run(chatId) }, wait)
+  }
+  private async run(chatId: string): Promise<void> {
+    if (this.closed || !this.front || this.chatId !== chatId || this.running) return
+    this.running = true; this.askedFor = chatId; this.askedAt = this.now()
+    try {
+      const online = groupOnlineAnswer(await this.ask(chatId))
+      if (!this.closed && this.chatId === chatId) {
+        const next = online === null ? null : { chatId, online }
+        if (next?.online !== this.value?.online || (next === null) !== (this.value === null)) { this.value = next; this.changed() }
+      }
+    } catch { /* The last count stays; the next turn asks again. */ }
+    finally { this.running = false; this.plan() }
+  }
+  close(): void {
+    this.closed = true
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null; this.value = null
+  }
+}
+
 // One account's presence on the Realtime Database, as MorseAccountPresenceWriter and
 // MorsePeerPresenceStore do on iOS: presence/{me} {online, lastSeen} with an onDisconnect
 // fallback, and presenceRedacted/{me}/{peer} for the people on screen. When the account is
@@ -80,6 +139,8 @@ export class AccountPresence {
   // (main index.ts updatePresence) — each watch asked writes a viewer entry on the server.
   private watching = true
   private groupCounted = false
+  // #74 ②4-2: the open group above the watch bound, counted by the server while this window is in front with this account.
+  private readonly groupCount = new GroupOnlineCount(chatId => callMorseFunction(this.credentials, 'groupOnlineCount', { chatId }, this.credentials.signal), () => this.changed())
   constructor(private readonly uid: string, private readonly credentials: ReadCredentials, private readonly changed: () => void) {}
 
   private token = async (force: boolean): Promise<{ idToken: string; appCheckToken: string }> => this.credentials.authorize(this.credentials.signal, force)
@@ -166,6 +227,7 @@ export class AccountPresence {
     if (online) this.db()
     else { this.stopOwn?.(); this.stopOwn = null; this.stopBeat() }
     this.apply()
+    this.groupCount.setFront(this.online && this.watching)
   }
 
   // The people whose status is on screen: the open chat, an open profile, visible chat rows and contacts.
@@ -183,9 +245,13 @@ export class AccountPresence {
     // 2-04 release review ⑦: the contacts box's last-seen order ends too; the box asks again when shown.
     if (!watching) this.watchOrder(false)
     this.reconcile()
+    this.groupCount.setFront(this.online && this.watching)
   }
   // Whether the open group's members are all watched, so its header may count them.
   groupOnlineCounted(): boolean { return this.groupCounted }
+  // #74 ②4-2: the open group whose others are more than the watch bound (session showChatPresence), or none.
+  setGroupCount(chatId: string | null): void { if (!this.closed) this.groupCount.setChat(chatId) }
+  groupServerOnline(): GroupServerOnline | null { return this.groupCount.snapshot }
   private reconcile(): void {
     const next = this.watching ? watchTargets(this.surfaces) : { target: [], groupCounted: false }
     const target = new Set(next.target)
@@ -306,6 +372,7 @@ export class AccountPresence {
     const database = this.database, app = this.app, wasOnline = this.connected && this.written
     this.closed = true
     this.stopBeat()
+    this.groupCount.close()
     this.stopConnected?.(); this.stopConnected = null
     this.stopOwn?.(); this.stopOwn = null
     this.stopOrder?.(); this.stopOrder = null; this.ordered.clear()

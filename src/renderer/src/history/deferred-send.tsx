@@ -4,13 +4,14 @@ import { defaultScheduleAheadMs, maxScheduleAheadMs, minScheduleAheadMs, type De
 import { canSendSilently, isSavedMessages } from '../../../shared/silent-send'
 import { serverDoes } from '../../../shared/server-parts'
 import { onlineSendOffered } from '../../../shared/forward-sheet'
-import { desktop, useDesktop } from '../app/store'
+import { desktop, useDesktop, dialogById } from '../app/store'
 import { controller } from '../app/ui'
 import { duration as formatDuration, errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { Box, confirmBox } from '../ui/layers'
 import { pointFor, popupMenu, type MenuEntry } from '../ui/popup-menu'
 import { locale, tr } from '../../../shared/i18n'
+import { copyText } from '../app/clipboard'
 
 const pad = (value: number): string => String(value).padStart(2, '0')
 
@@ -45,7 +46,7 @@ export function queuedToast(later: DeferredWhen): void {
   controller.toast(later.kind === 'scheduled' ? tr('메시지가 예약됐어요') : tr('상대방이 접속하면 자동 전송돼요'))
 }
 // Review 11:3x Q6: told once when a scheduled attachment went up past its time and goes at once (session queuedLate).
-desktop.on(event => { if (event.type === 'queued-late' && event.accountUid === desktop.value?.activeAccountUid) controller.toast(tr('예약 시각이 지나 바로 보냈어요')) })
+desktop.on(event => { if (event.type === 'queued-late' && event.accountUid === desktop.value?.activeAccountUid) controller.toast(tr('예약 시각이 지나 바로 보내요')) })
 function localInput(ms: number): string {
   const date = new Date(ms)
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
@@ -87,11 +88,12 @@ export function showScheduleBox(onPick: (at: number, silent: boolean) => void, t
 // scheduled messages section (TI «Scheduled Messages», ChatController.swift:10717). Under a head for each day («{날짜} 예약»)
 // or «상대가 접속하면 전송», a row is the text's first line and its state; pressing it offers what the state allows (§1-3).
 // Finished ones (sent, cancelled) are not listed: a sent message is in the chat.
-export interface DeferredActions { drop(item: DeferredItem): Promise<void>; retry?(item: DeferredItem): Promise<void> }
+// copyAllowed (P2 gaps-11 #17): whether a queued message's words may be copied — not in a protected room; none said, no copy.
+export interface DeferredActions { drop(item: DeferredItem): Promise<void>; retry?(item: DeferredItem): Promise<void>; copyAllowed?(): boolean }
 const dayFormat = new Intl.DateTimeFormat(locale(), { dateStyle: 'medium' })
 const timeFormat = new Intl.DateTimeFormat(locale(), { timeStyle: 'short' })
 export function deferredStateText(item: DeferredItem): string {
-  return item.status === 'failed' ? tr('보내지 못했어요') : item.status === 'late' ? tr('예약 시각이 지나 바로 보냈어요') : item.status === 'checking' ? tr('확인 중') : tr('대기 중')
+  return item.status === 'failed' ? tr('보내지 못했어요') : item.status === 'late' ? tr('예약 시각이 지나 바로 보내요') : item.status === 'checking' ? tr('확인 중') : tr('대기 중')
 }
 // N-36 §1-4 덧 11-24 (review 11-24 18:2x, the words the review decided; as Android shows them): why the server refused a
 // «send when online». notDirect names the menu row by its own words. No reason, or one this app does not know: nothing
@@ -144,8 +146,11 @@ function DeferredRow({ item, actions }: { item: DeferredItem; actions: DeferredA
       <small className={item.status === 'failed' ? 'error' : undefined}>{item.silent && <BellOff size={13} className="deferred-silent" aria-label={tr('무음 전송')} />}{when}{deferredStateText(item)}</small>
       {refusal && <small className="deferred-refusal">{refusal}</small>}
     </button>
+    {/* P2 gaps-11 #17 (the scheduled section's bubble and «Copy», history_view_context_menu.cpp:1883): opened, the whole text. */}
+    {open && item.text && !item.media && !item.voice && <p className="deferred-row-text selectable">{item.text}</p>}
     {open && <div className="deferred-row-actions">
       {item.retry && actions.retry && <button type="button" className="button flat" disabled={busy} onClick={() => { void retry() }}>{tr('다시 시도', [], 'deferred')}</button>}
+      {item.text && !item.media && !item.voice && actions.copyAllowed?.() && <button type="button" className="button flat" disabled={busy} onClick={() => controller.toast(copyText(item.text) ? tr('텍스트를 복사했습니다.') : tr('복사하지 못했습니다.'))}>{tr('텍스트 복사')}</button>}
       <button type="button" className="button flat danger" disabled={busy} onClick={() => { void cancel() }}>{tr('취소')}</button>
     </div>}
   </div>
@@ -187,6 +192,7 @@ const noItems: DeferredItem[] = []
 export function chatDeferredActions(accountUid: string, chatId: string): DeferredActions {
   return {
     drop: async item => { await trackWrite(window.morse.cancelDeferred(accountUid, chatId, item.kind, item.id)) },
-    retry: async item => { await trackWrite(window.morse.retryDeferred(accountUid, chatId, item.kind, item.id)) }
+    retry: async item => { await trackWrite(window.morse.retryDeferred(accountUid, chatId, item.kind, item.id)) },
+    copyAllowed: () => dialogById(desktop.value, chatId)?.contentProtected !== true
   }
 }

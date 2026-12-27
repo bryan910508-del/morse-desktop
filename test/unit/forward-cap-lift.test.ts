@@ -12,50 +12,50 @@ import { maxQueuedMessages } from '../../src/shared/delivery'
 // message forward chooses chats with no bound of its own, as Telegram does (tdesktop ShareBox::Inner::changePeerCheckState
 // takes every chat checked, boxes/share_box.cpp:1593-1600 @42f8a36d4), and the server's slow-down paces the sends (FLOOD_WAIT,
 // below). The one bound left is the device queue's (delivery.ts maxQueuedMessages, 100 — every chat takes a copy at least),
-// so no chat is chosen that could not be queued. Was twenty (review 11-26 09:4x, 0fc1445).
-// Review 12-23 (1-21 rejoin, backlog #2): on 1-21 the bound is twenty again — the lift waits for the server's pacing in
-// production and lives on the March line, where this file's hundred stands. b0121-forward-cap-as-shipped.
+// so no chat is chosen that could not be queued. Was twenty (review 11-26 09:4x, 0fc1445). Since #53 ⑤ (review 12-01 11:0x ③)
+// every forward into chats is a forward job: the job's bound (10,000) and a hundred messages; a scheduled or «온라인시
+// 보내기» forward twenty chats; inquiry rooms a hundred (b0301-forward-cap-five.test.ts).
 const source = { chatId: 'src1', messageId: 'm1', version: '1700000000:0' }
 const chats = (n: number) => Array.from({ length: n }, (_, i) => ({ chatId: `c${i}`, messageId: `n${i}` }))
 
-test('a message forward is bound at twenty on 1-21, within the device queue', () => {
-  assert.ok(maxForwardTargets <= maxQueuedMessages)
-  assert.equal(maxForwardTargets, 20)
-  assert.equal(maxChannelForwardTargets, 20, 'a channel post\'s share: twenty, as 33accb04')
-  assert.equal(maxForwardMessages, 10, 'the messages stay ten')
+test('a message forward has no bound of its own: what a forward job stores', () => {
+  assert.equal(maxQueuedMessages, 100, 'the queue keeps its hundred')
+  assert.equal(maxForwardTargets, 10_000)
+  assert.equal(maxChannelForwardTargets, 100, 'a channel post\'s share: the server\'s window, 100 a minute per post')
+  assert.equal(maxForwardMessages, 100, 'a hundred messages')
   const forward = readFileSync('src/shared/forward.ts', 'utf8')
-  assert.match(forward, /export const maxForwardTargets = Math\.min\(20, maxQueuedMessages\)/)
+  assert.match(forward, /export const maxForwardTargets = maxForwardJobTargets/)
   assert.match(forward, /share_box\.cpp:1593-1600/)
 })
 
-test('one message: twenty chats taken, the twenty-first refused with the number', () => {
-  assert.equal(forwardRequest({ id: 'op1', source, targets: chats(20) }).targets.length, 20)
-  assert.throws(() => forwardRequest({ id: 'op1', source, targets: chats(21) }), /20개 이내/)
+test('one message: the bound\'s chats taken, the next refused with the number', () => {
+  assert.equal(forwardRequest({ id: 'op1', source, targets: chats(10_000) }).targets.length, 10_000)
+  assert.throws(() => forwardRequest({ id: 'op1', source, targets: chats(10_001) }), /10000개 이내/)
 })
 
-test('several messages: twenty chats taken, the next refused naming both numbers; their product within the queue', () => {
+test('several messages: the bound\'s chats taken, the next refused naming both numbers; their product no bound', () => {
   const one = [source]
   const targets = (n: number, per = 1) => Array.from({ length: n }, (_, i) => ({ chatId: `c${i}`, messageIds: Array.from({ length: per }, (_, j) => `a${i}_${j}`) }))
-  assert.equal(forwardBatchRequest({ id: 'op1', sources: one, targets: targets(20) }).targets.length, 20)
-  assert.throws(() => forwardBatchRequest({ id: 'op1', sources: one, targets: targets(21) }), /메시지는 10개, 전달 대상은 20개까지/)
-  // Review 12-20 17:2x 1: everything that can be chosen fits — two messages into twenty chats.
+  assert.equal(forwardBatchRequest({ id: 'op1', sources: one, targets: targets(10_000) }).targets.length, 10_000)
+  assert.throws(() => forwardBatchRequest({ id: 'op1', sources: one, targets: targets(10_001) }), /메시지는 100개, 전달 대상은 10000개까지/)
+  // #53 ⑤: the 11-27 at-once check is gone — two messages into fifty-one chats go into one job.
   const two = [source, { ...source, messageId: 'm2' }]
-  assert.equal(forwardBatchRequest({ id: 'op1', sources: two, targets: targets(20, 2) }).targets.length, 20, 'review 12-20 17:2x 1: everything that can be chosen fits')
+  assert.equal(forwardBatchRequest({ id: 'op1', sources: two, targets: targets(51, 2) }).targets.length, 51)
 })
 
-test('the forward sheet\'s scheduled send and a forward into inquiry rooms take the same', () => {
+test('the forward sheet\'s scheduled send takes twenty, a forward into inquiry rooms a hundred', () => {
   const ids = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`)
   const request = (n: number) => ({ id: 'op1', kind: 'scheduled', scheduledAt: 5, silent: false, targets: ids(n), items: { sources: [source] } })
   assert.equal(forwardSheetScheduleRequest(request(20)).targets.length, 20)
   assert.throws(() => forwardSheetScheduleRequest(request(21)), /20개 이내/)
   const rooms = (n: number) => Array.from({ length: n }, (_, i) => `ch${i}_sub1`)
-  assert.equal(inquiryForwardRequest({ id: 'op1', source, inquiryIds: rooms(20) }).inquiryIds.length, 20)
-  assert.throws(() => inquiryForwardRequest({ id: 'op1', source, inquiryIds: rooms(21) }), /20개 이내/)
+  assert.equal(inquiryForwardRequest({ id: 'op1', source, inquiryIds: rooms(100) }).inquiryIds.length, 100)
+  assert.throws(() => inquiryForwardRequest({ id: 'op1', source, inquiryIds: rooms(101) }), /100개 이내/)
 })
 
 test('the share box counts by the constant, and the words carry the numbers in en and ru', () => {
   const box = readFileSync('src/renderer/src/boxes/share-box.tsx', 'utf8')
-  assert.equal(box.match(/chosen < maxForwardTargets \?/g)?.length, 2, 'a chat and a room')
+  assert.equal(box.match(/chosen < maxForwardTargets\b/g)?.length, 2, 'a chat and a room')
   // No count written in its words or rows (an icon's size of 20 is not one).
   assert.doesNotMatch(box, /\((10|20)\) chats|chosen (<|>=) (10|20)\b/)
   const key = '메시지는 {0}개, 전달 대상은 {1}개까지 선택해 주세요.'

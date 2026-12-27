@@ -27,6 +27,12 @@ export function lastSeenRuleOf(doc: FirestoreDocument): PrivacyRule {
   return { mode: mode === 'contacts' || mode === 'nobody' ? mode : 'everybody', alwaysShareWith: ids(rule?.alwaysShareWith), neverShareWith: ids(rule?.neverShareWith) }
 }
 
+// #861: how long a write whose answer never came may still be carried out (its deadline, 30 s, and a little), and how soon a reading that failed is tried again.
+const writeLife = 32000, lookAgain = 60000
+type Kind = 'name' | 'bio' | 'clear-photo'
+interface Unanswered { value: string; version: string; sentAt: number; saved: string; refused: string }
+const written = (kind: Kind, doc: FirestoreDocument): string => kind === 'clear-photo' ? photoSource(doc) : stringField(doc.fields, kind === 'name' ? 'displayName' : 'bio', 512)
+
 export class SelfProfileSession {
   private reader: FirestoreReader | null = null
   private doc: FirestoreDocument | null = null
@@ -36,6 +42,8 @@ export class SelfProfileSession {
   private generation = 0
   private job: Promise<BioSaveResult> | null = null
   private displayAbort: AbortController | null = null
+  private readonly unanswered = new Map<Kind, Unanswered>()
+  private settling: ReturnType<typeof setTimeout> | undefined
   private value: Omit<ProfileSnapshot, 'photo' | 'photoUpload'> = { status: 'loading', profile: null, message: '', saving: false, result: 'none', resultMessage: '' }
   private readonly photo: ProfilePhoto
   readonly photoUpload: ProfilePhotoUpload
@@ -48,10 +56,13 @@ export class SelfProfileSession {
   }
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly changed: () => void, store: (command: ProfileUploadCommand, validate?: () => void) => Promise<ProfileUploadState>,
     // My own picture belongs to the same album this device keeps of everyone's (ProfilePhotoHistory).
-    private readonly seen: (uid: string, raw: string) => void = () => {}) {
+    private readonly seen: (uid: string, raw: string) => void = () => {},
+    // What became of a save that could not be told when it ended (#861).
+    private readonly told: (saved: boolean, message: string) => void = () => {},
+    private readonly open: () => FirestoreReader = () => new FirestoreReader(auth)) {
     this.photo = new ProfilePhoto(uid, auth, () => this.publish())
     this.photoUpload = new ProfilePhotoUpload(uid, auth, store, {
-      validate: version => this.photoGuard(version), changed: () => this.publish(), completed: () => this.restart(),
+      validate: version => this.photoGuard(version), changed: () => { this.publish(); this.settle() }, completed: () => this.restart(),
       apply: (photoId, url, version, signal, beforeCommit) => {
         this.photoGuard(version)
         const reader = this.reader!, generation = this.generation
@@ -73,7 +84,7 @@ export class SelfProfileSession {
       bio: stringField(doc.fields, 'bio', 500), personalChannelId: personalChannelIdField(doc.fields), premium: boolField(doc.fields, 'isPremium') || boolField(doc.fields, 'premium'), hasPhoto: typeof doc.fields.photoURL?.stringValue === 'string' && doc.fields.photoURL.stringValue.length > 0, version }
   }
   private invalidate(): void {
-    this.displayAbort?.abort(); this.photoUpload.pause()
+    this.displayAbort?.abort(); this.photoUpload.pause(); clearTimeout(this.settling); this.settling = undefined
     this.generation++; this.reader?.close(); this.reader = null; this.doc = null; this.photo.clear()
     this.value.profile = null; this.value.status = 'loading'; this.value.message = ''
   }
@@ -81,7 +92,6 @@ export class SelfProfileSession {
     if (this.closed) return
     this.connected = ready
     if (!ready) {
-      if (this.job) { this.value.result = 'uncertain'; this.value.resultMessage = tr('연결이 끊겨 프로필 저장 결과를 확인해야 합니다.') }
       this.invalidate(); this.publish()
     } else if (!this.reader) this.restart()
   }
@@ -95,7 +105,7 @@ export class SelfProfileSession {
     const generation = this.generation
     const current = (): boolean => !this.closed && this.generation === generation
     let reader: FirestoreReader
-    try { reader = new FirestoreReader(this.auth); this.reader = reader }
+    try { reader = this.open(); this.reader = reader }
     catch {
       this.value.status = 'error'; this.value.message = tr('프로필 연결을 준비하지 못했습니다. 앱 설치 파일을 확인해 주세요.')
       this.publish(); return
@@ -119,7 +129,7 @@ export class SelfProfileSession {
           this.doc = null; this.photo.clear(); this.value.profile = null; this.value.status = 'error'
           this.value.message = tr('프로필 정보를 확인하지 못했습니다. 다시 불러와 주세요.')
         }
-        this.publish()
+        this.publish(); this.settle()
       },
       // A stream renewal or network retry reads the profile again; the menu keeps it until then.
       reconnecting: () => {},
@@ -131,6 +141,45 @@ export class SelfProfileSession {
         this.publish()
       }
     }, 1)
+  }
+  // #861: a save whose answer never came was left at that, and shut out every save after it until the app was opened again. What became of it is read
+  // from the server instead: there as it was written — saved; the profile changed in another way, or as it was once the write can no longer be carried
+  // out — not. (The write names the version it changes, so one that finds another can never land.)
+  private settle(): void {
+    clearTimeout(this.settling); this.settling = undefined
+    const reader = this.reader
+    if (this.closed || !this.connected || !reader || !this.doc || this.value.status !== 'ready') return
+    this.answer(this.doc, 0)
+    const photo = this.photoUpload.unanswered, sent = [...this.unanswered.values(), ...(photo ? [photo] : [])].map(save => save.sentAt)
+    if (sent.length) this.settling = setTimeout(() => { void this.look(reader) }, Math.max(0, Math.min(...sent) + writeLife - Date.now()))
+  }
+  private async look(reader: FirestoreReader): Promise<void> {
+    const readAt = Date.now()
+    const doc = await reader.getDocument(`${documents}/users/${this.uid}`, this.auth.signal).catch(() => null)
+    // The connection began anew meanwhile: its own first reading settles it.
+    if (this.closed || this.reader !== reader) return
+    if (!doc) { clearTimeout(this.settling); this.settling = setTimeout(() => { void this.look(reader) }, lookAgain); return }
+    this.answer(doc, readAt)
+    if (this.doc && documentVersion(this.doc) !== documentVersion(doc)) this.restart(); else this.settle()
+  }
+  // readAt: when this reading began; 0 for the profile being listened to, which may be from before the write ran out.
+  private answer(doc: FirestoreDocument, readAt: number): void {
+    const version = documentVersion(doc)
+    for (const [kind, save] of [...this.unanswered]) {
+      const there = written(kind, doc) === save.value
+      if (!there && version === save.version && readAt < save.sentAt + writeLife) continue
+      this.unanswered.delete(kind)
+      const message = there ? save.saved : save.refused
+      if (this.value.result === 'uncertain') { this.value.result = there ? 'saved' : 'rejected'; this.value.resultMessage = message; this.publish() }
+      this.told(there, message)
+    }
+    const photo = this.photoUpload.unanswered, there = photo?.url === photoSource(doc)
+    if (!photo || (!there && readAt < photo.sentAt + writeLife)) return
+    void this.photoUpload.answered(there).then(() => { if (photo.here) this.told(there, there ? tr('프로필 사진을 바꿨습니다.') : tr('프로필 사진을 바꾸지 못했습니다.')) }).catch(() => {})
+  }
+  private unclear(kind: Kind, save: Unanswered): { status: 'uncertain'; message: string } {
+    this.unanswered.set(kind, save)
+    return { status: 'uncertain', message: kind === 'clear-photo' ? tr('결과를 확인하고 있습니다.') : tr('저장 결과를 확인하고 있습니다.') }
   }
   setLocked(locked: boolean): void {
     this.locked = locked
@@ -144,7 +193,7 @@ export class SelfProfileSession {
   }
   private photoGuard(version?: string): void {
     if (this.closed || this.locked || !this.connected || this.job || !this.reader || !this.doc || this.value.status !== 'ready' ||
-      this.value.result === 'uncertain' || (version !== undefined && this.value.profile?.version !== version)) throw new Error(tr('최신 프로필과 계정 연결을 확인해 주세요.'))
+      (version !== undefined && this.value.profile?.version !== version)) throw new Error(tr('최신 프로필과 계정 연결을 확인해 주세요.'))
   }
   photoPreparation(version: string): BackgroundPhotoOwner {
     const generation = this.generation
@@ -175,33 +224,38 @@ export class SelfProfileSession {
   }
   async save(edit: BioEdit): Promise<BioSaveResult> {
     const doc = this.doc, reader = this.reader, generation = this.generation
-    if (this.closed || this.locked || this.job || this.photoUpload.blocked || !doc || !reader || this.value.status !== 'ready' || this.value.result === 'uncertain' || this.value.profile?.version !== edit.version) throw new Error(tr('최신 프로필을 불러온 뒤 소개를 다시 저장해 주세요.'))
+    if (this.closed || this.locked || this.job || this.photoUpload.busy || !doc || !reader || this.value.status !== 'ready' || this.value.profile?.version !== edit.version) throw new Error(tr('최신 프로필을 불러온 뒤 소개를 다시 저장해 주세요.'))
+    this.unanswered.delete('bio'); let sentAt = 0
     this.value.saving = true; this.value.result = 'none'; this.value.resultMessage = ''; this.publish()
     const task = (async (): Promise<BioSaveResult> => {
       let result: BioSaveResult
-      try { await reader.saveBio(this.uid, doc, edit.bio, this.auth.signal); result = { status: 'saved', message: tr('서버에 소개를 저장했습니다.') } }
-      catch (error) { result = { status: error instanceof ProfileWriteFailure && !error.uncertain ? 'rejected' : 'uncertain', message: error instanceof ProfileWriteFailure ? error.message : tr('소개 저장 결과를 확인하지 못했습니다. 서버 정보를 다시 불러와 주세요.') } }
-      if (!this.closed && generation === this.generation) {
+      try { await reader.saveBio(this.uid, doc, edit.bio, this.auth.signal, () => { sentAt = Date.now() }); result = { status: 'saved', message: tr('서버에 소개를 저장했습니다.') } }
+      catch (error) {
+        const refused = error instanceof ProfileWriteFailure && !error.uncertain
+        result = refused ? { status: 'rejected', message: error.message }
+          : this.unclear('bio', { value: edit.bio, version: edit.version, sentAt: sentAt || Date.now(), saved: tr('서버에 소개를 저장했습니다.'), refused: tr('소개를 저장하지 못했습니다.') })
+      }
+      if (!this.closed) {
         this.value.result = result.status; this.value.resultMessage = result.message
-        if (result.status === 'saved') this.restart()
+        if (result.status === 'saved' && generation === this.generation) this.restart()
         else this.publish()
       }
       return result
     })()
     this.job = task
     try { return await task }
-    finally { if (this.job === task) { this.job = null; this.value.saving = false; this.publish() } }
+    finally { if (this.job === task) { this.job = null; this.value.saving = false; this.publish(); this.settle() } }
   }
   saveName(edit: ProfileNameEdit): Promise<ProfileNameSaveResult> { return this.saveDisplay({ kind: 'name', edit }) }
   clearPhoto(edit: ProfilePhotoClear): Promise<ProfilePhotoClearResult> {
     if (!this.value.profile?.hasPhoto) throw new Error(tr('현재 사진이 없습니다. 최신 프로필을 확인해 주세요.'))
     return this.saveDisplay({ kind: 'clear-photo', edit })
   }
-  private async saveDisplay(change: ProfileDisplayEdit): Promise<ProfileNameSaveResult> {
+  private async saveDisplay(change: Exclude<ProfileDisplayEdit, { kind: 'photo' }>): Promise<ProfileNameSaveResult> {
     const edit = change.edit
     const reader = this.reader, generation = this.generation
-    if (this.closed || this.locked || !this.connected || this.job || this.photoUpload.blocked || !reader || !this.doc || this.value.status !== 'ready' ||
-      this.value.result === 'uncertain' || this.value.profile?.version !== edit.version) throw new Error(tr('최신 프로필을 불러온 뒤 변경 내용을 다시 확인해 주세요.'))
+    if (this.closed || this.locked || !this.connected || this.job || this.photoUpload.busy || !reader || !this.doc || this.value.status !== 'ready' ||
+      this.value.profile?.version !== edit.version) throw new Error(tr('최신 프로필을 불러온 뒤 변경 내용을 다시 확인해 주세요.'))
     const controller = new AbortController()
     this.displayAbort = controller
     const validate = (): void => {
@@ -209,20 +263,24 @@ export class SelfProfileSession {
       if (this.closed || this.locked || !this.connected || generation !== this.generation || this.reader !== reader ||
         this.value.status !== 'ready' || this.value.profile?.version !== edit.version) throw new Error(tr('프로필이 변경되었습니다.'))
     }
+    const saved = change.kind === 'name' ? tr('이름을 저장했습니다. 대화 상대에게는 잠시 뒤 바뀐 이름이 보여요.') : tr('프로필 사진을 제거했습니다. 기존 사진 파일과 모바일 기록은 보존됩니다.')
+    this.unanswered.delete(change.kind); let sentAt = 0
     this.value.saving = true; this.value.result = 'none'; this.value.resultMessage = ''; this.publish()
     const task = (async (): Promise<ProfileNameSaveResult> => {
       let result: ProfileNameSaveResult
       try {
-        await reader.saveProfileDisplay(this.uid, change, controller.signal, validate)
+        await reader.saveProfileDisplay(this.uid, change, controller.signal, validate, async () => { sentAt = Date.now() })
         // B481 ③: only this account's profile is written; the copies others read follow from the server (1–7 s).
-        result = { status: 'saved', message: change.kind === 'name' ? tr('이름을 저장했습니다. 대화 상대에게는 잠시 뒤 바뀐 이름이 보여요.') : tr('프로필 사진을 제거했습니다. 기존 사진 파일과 모바일 기록은 보존됩니다.') }
+        result = { status: 'saved', message: saved }
       } catch (error) {
-        result = { status: error instanceof ProfileDisplayWriteFailure && !error.uncertain ? 'rejected' : 'uncertain',
-          message: error instanceof ProfileDisplayWriteFailure ? error.message : tr('프로필 변경 결과를 확인하지 못했습니다. 서버 정보를 다시 불러와 주세요.') }
+        const refused = error instanceof ProfileDisplayWriteFailure && !error.uncertain
+        result = refused ? { status: 'rejected', message: error.message }
+          : this.unclear(change.kind, { value: change.kind === 'name' ? change.edit.displayName : '', version: edit.version, sentAt: sentAt || Date.now(), saved,
+            refused: change.kind === 'name' ? tr('이름을 저장하지 못했습니다.') : tr('프로필 사진을 삭제하지 못했습니다.') })
       }
-      if (!this.closed && generation === this.generation) {
+      if (!this.closed) {
         this.value.result = result.status; this.value.resultMessage = result.message
-        if (result.status === 'saved') this.restart()
+        if (result.status === 'saved' && generation === this.generation) this.restart()
         else this.publish()
       }
       return result
@@ -231,7 +289,7 @@ export class SelfProfileSession {
     try { return await task }
     finally {
       if (this.displayAbort === controller) this.displayAbort = null
-      if (this.job === task) { this.job = null; this.value.saving = false; this.publish() }
+      if (this.job === task) { this.job = null; this.value.saving = false; this.publish(); this.settle() }
     }
   }
   async close(): Promise<void> { this.closed = true; this.connected = false; this.invalidate(); await this.job; await this.photoUpload.close() }

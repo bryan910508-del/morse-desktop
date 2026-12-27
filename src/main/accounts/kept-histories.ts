@@ -22,6 +22,8 @@ export interface KeptHistory {
   // #294 ①: the messages shown above that page and joined to it, newest first, and whether there are more above them.
   older?: FirestoreDocument[]
   hasMore?: boolean
+  // #989: messages deleted while the room was closed, seen as what is kept was renewed (rooms-ahead.ts): the room's opening lets their pictures go.
+  gone?: FirestoreDocument[]
 }
 export const keptHistoryLimit = 300
 
@@ -37,6 +39,8 @@ export class KeptHistories {
     this.entries.set(chatId, history)
     while (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!)
   }
+  // #989: looked at, not taken: what comes to the room while it is closed is put with it (rooms-ahead.ts).
+  peek(chatId: string, query: string): KeptHistory | null { const history = this.entries.get(chatId); return history && history.query === query ? history : null }
   // Handed to the history that opens: it is that history's own from then on.
   take(chatId: string, query: string): KeptHistory | null {
     const history = this.entries.get(chatId)
@@ -56,5 +60,7 @@ export class KeptHistories {
     for (const chatId of [...this.entries.keys()]) if (!has(chatId)) this.entries.delete(chatId)
     for (const chatId of [...this.places.keys()]) if (!has(chatId)) this.places.delete(chatId)
   }
-  clear(): void { this.entries.clear(); this.places.clear() }
+  // #989: what is being read to be kept (rooms-ahead.ts) ends with what is kept, wherever it is forgotten.
+  cleared: () => void = () => {}
+  clear(): void { this.entries.clear(); this.places.clear(); this.cleared() }
 }

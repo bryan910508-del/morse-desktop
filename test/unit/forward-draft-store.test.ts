@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import Database from 'better-sqlite3-multiple-ciphers'
+import { forwardJobPartsTable, forwardJobsTable } from '../../src/main/storage/forward-job-protocol'
 import { executeForwardBatch } from '../../src/main/storage/forward-batch-table'
 import { executeUpload } from '../../src/main/storage/upload-table'
 import { forwardHeaderShown } from '../../src/main/storage/forward-media-table'
@@ -24,6 +25,7 @@ function db(): Database.Database {
     CREATE TABLE intents (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, chat_id TEXT NOT NULL, wire TEXT, digest TEXT NOT NULL, created_at REAL NOT NULL,
       state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', upload TEXT, source BLOB, source_digest TEXT, upload_request_digest TEXT, forward_operation_id TEXT);
     CREATE TABLE upload_parts (intent_id TEXT NOT NULL, part_index INTEGER NOT NULL, descriptor TEXT NOT NULL, source BLOB NOT NULL, url TEXT, PRIMARY KEY(intent_id,part_index));`)
+  value.exec(forwardJobsTable); value.exec(forwardJobPartsTable)
   return value
 }
 const photo = (seed: number, caption: string): PreparedForwardMedia => {

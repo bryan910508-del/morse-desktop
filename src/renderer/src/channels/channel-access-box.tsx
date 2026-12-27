@@ -72,7 +72,7 @@ function ChannelAccessBox({ accountUid, channel, close }: { accountUid: string; 
       controller.toast(record.mode === 'sync' ? tr('토론방을 다시 맞췄습니다.') : tr('채널 설정을 저장했습니다.'))
       close(); return
     }
-    if (result && submittedStates.includes(result.state)) { controller.toast(tr('설정 변경 결과를 확인하고 있습니다. 이미 반영되었을 수 있어 다시 보내지 않습니다.')); close(); return }
+    if (result && submittedStates.includes(result.state)) { controller.toast(tr('저장됐는지 확인하지 못했어요. 연결된 뒤 이 설정을 다시 확인해 주세요.')); close(); return }
     setError(result ? rejectedText[result.state] ?? after?.message ?? '' : after?.message || tr('설정 기록을 확인하지 못했습니다.'))
   }
   async function save(mode: 'edit' | 'sync'): Promise<void> {
@@ -121,6 +121,8 @@ function ChannelAccessBox({ accountUid, channel, close }: { accountUid: string; 
       <Choices name="access-type" options={types} value={shownType(next.type)} disabled={key => locked || (key === 'public' && current?.type !== 'public')}
         onChange={type => setNext(value => ({ ...value, type, category: type === 'public' ? value.category : null }))} />
       {next.type !== 'public' && <p className="box-note channel-access-note">{tr('초대 링크를 받은 사람만 참여할 수 있어요')}</p>}
+      {/* #823: said while it is chosen, not only after it was saved — no app can make the channel public again for now. */}
+      {current?.type === 'public' && next.type !== 'public' && <p className="box-note channel-access-note">{tr('비공개로 저장하면 지금은 다시 공개 채널로 바꿀 수 없습니다.')}</p>}
       {current?.type !== 'public' && <p className="box-note channel-access-note">{tr('새로 공개 채널로 바꾸는 기능은 현재 잠겨 있습니다.')}</p>}
       <div className="section-label">{tr('가입 방식')}</div>
       <Choices name="access-join" options={channelJoinPolicies} value={next.joinPolicy} disabled={() => locked} onChange={joinPolicy => setNext(value => ({ ...value, joinPolicy }))} />

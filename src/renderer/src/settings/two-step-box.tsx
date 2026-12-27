@@ -104,7 +104,7 @@ function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(
     if (busy) return
     const due = settings?.resetAt != null && settings.resetAt <= now
     if (!due && !await confirmBox({ title: tr('비밀번호를 잊으셨나요?'), confirm: tr('재설정 요청'), danger: true,
-      text: tr('이메일 복구가 없어 7일 뒤에 비밀번호가 꺼져요. 그동안 비밀번호를 알면 재설정을 취소할 수 있어요. 요청할까요?') })) return
+      text: tr('이메일 복구가 없어 7일을 기다려야 해요. 7일이 지나면 이 화면에서 비밀번호를 끌 수 있어요. 그 전에는 로그인된 기기에서 언제든 취소할 수 있어요. 요청할까요?') })) return
     const done = await send({ action: 'reset' })
     if (done && !done.enabled) { controller.toast(tr('2단계 인증을 껐어요.')); setCurrent(''); go({ kind: 'start' }) }
   }
@@ -118,7 +118,7 @@ function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(
   const resetAt = settings?.enabled ? settings.resetAt : null
   const resetLine = resetAt && resetAt > now
     ? <>
-      <p className="box-note" role="status">{tr('{0}에 비밀번호가 꺼져요.', [resetDateText(resetAt)])}</p>
+      <p className="box-note" role="status">{tr('{0}부터 비밀번호를 끌 수 있어요.', [resetDateText(resetAt)])}</p>
       <ListButton label={tr('재설정 취소')} disabled={busy} onClick={() => { void cancelReset() }} />
     </>
     : <button className="intro-link" type="button" disabled={busy} onClick={() => { void forgot() }}>{resetAt ? tr('이제 비밀번호를 재설정할 수 있어요.') : tr('비밀번호를 잊으셨나요?')}</button>

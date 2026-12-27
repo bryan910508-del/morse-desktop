@@ -1,10 +1,10 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { PeerStoryRing, usePeerStoryEntry } from '../stories/peer-story-ring'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type CSSProperties, type WheelEvent as ReactWheelEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type WheelEvent as ReactWheelEvent } from 'react'
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import { Heart, ArrowDown, ArrowLeft, Bookmark, Check, ChevronDown, Copy, Download, FolderOpen, EllipsisVertical, File as FileIcon, Flag, Forward, Images, Info, Link, Pencil, Pin, PinOff, Reply, RotateCcw, Search, Star, StarOff, Timer, Trash2, X } from 'lucide-react'
-import { fileReady } from './file-states'
+import { fileReady, fileLoading } from './file-states'
 import type { ChatMessage, DialogSummary, HistorySnapshot } from '../../../shared/model'
 import { deliveryFailed, type LocalOutgoing, type OutgoingSnapshot } from '../../../shared/delivery'
 import type { ReplyDraftSnapshot } from '../../../shared/reply-draft'
@@ -18,8 +18,9 @@ import { entryPageArrived, focusMoved, messageEntry, unreadEntry } from '../../.
 import { placeOnScreen, placeToOpen, type LeftPlace } from '../../../shared/left-place'
 import { canForwardMessage, forwardedCopy } from '../../../shared/forward'
 import { canReply } from '../../../shared/reply-draft'
-import { maxAlbumPhotos } from '../../../shared/uploads'
+import { maxPhotoSelection } from '../../../shared/uploads'
 import { desktop, dialogById, useDesktop, useDesktopEvent } from '../app/store'
+import { savedToast } from '../app/saved-toast'
 // gaps-4 #14: who has read one's own group message.
 import { messageReaders, readByShown } from '../../../shared/read-by'
 import { controller, ui, useUi } from '../app/ui'
@@ -50,9 +51,8 @@ import { SecretLock } from '../ui/secret-lock'
 import { showReportBox } from '../boxes/report-box'
 import { showShareBox } from '../boxes/share-box'
 // P2 gaps-4 #6: «여기까지 선택».
-import { CheckCheck } from 'lucide-react'
-import { showSendFilesBox } from '../boxes/send-files-box'
-import { savedToast } from '../media/saved-toast'
+import { CheckCheck, CircleStop, Undo2 } from 'lucide-react'
+import { showSendFilesBox, pickFiles } from '../boxes/send-files-box'
 import { ReplyReturns } from './reply-returns'
 import { showMediaViewer } from '../media/media-viewer'
 import { BackgroundSurface } from './background'
@@ -62,6 +62,7 @@ import { showChatBackgroundBox } from '../boxes/chat-background-box'
 import { showChatAutoDeleteBox } from '../boxes/auto-delete-box'
 import { canChangeAutoDelete } from '../../../shared/chat-auto-delete'
 import { Compose, keepEditWords } from './compose'
+import { autoDeleteTinyText } from '../dialogs/list-reach'
 import { askLeftEdit, leftEditStep, type LeftEdit } from './left-edit'
 import { PlaybackBar, setVoicePlaylist } from './playback-bar'
 import { showDateJumpBox } from './date-jump-box'
@@ -71,13 +72,15 @@ import { MessageView, ReadMark, type MessageLayout, type MessageMenuTarget } fro
 import { localChatMessage } from './local-media'
 import { isPressedItem, stillPressed, withPressed, type PressedSend } from './pressed-sends'
 import { appendedCount, reveal, revealAllowed } from './item-reveal'
-import { deleteMessage, overlayMessage, reconcileActions, reconcileMessages, toggleReaction, useMessageOverlay } from './message-overlay'
+import { deleteMessage, overlayMessage, reconcileActions, reconcileMessages, toggleReaction, useMessageOverlay, votePoll } from './message-overlay'
 import { useVisibleRead, visibleReadEnabled } from './visible-read'
 import { useScrollDate } from './scroll-date'
 import { followsBottom, keepBottomOnResize, keepsBottomOnChange } from './keep-bottom'
-import { autoTranslate, learnTranslationGates, translationMenuEntry, useAutoTranslateTurn, useTextsTurn } from '../app/translations'
+import { observeLiveOffset } from '../ui/live-offset'
+import { autoTranslate, learnTranslationGates, translationMenuEntry, translateOtherEntry, useAutoTranslateTurn, useTextsTurn } from '../app/translations'
 import { voiceTranscriptMenuEntry } from './voice-transcripts'
 import { stickerFavouriteNow } from './sticker-favourite'
+import { tellFavourite } from './sticker-actions'
 import { useGroupOnline, usePresence } from '../app/presence'
 import { useTyping } from '../app/typing'
 import { PinnedBar, togglePin } from './pinned-bar'
@@ -87,9 +90,13 @@ import { linkLabel, useShownConnection } from '../app/connection'
 import { tr } from '../../../shared/i18n'
 import { pageRetryWait } from './page-retry'
 import { blockedPeerOf } from '../../../shared/account-tools'
+import { reactedCount, showAllReactionPeople } from './reaction-people'
+import { dropsOnlyFiles } from './drop-kind'
 import { useBlockedUids } from '../app/blocked-users'
 import { menuTranslatable, translationAvailable } from '../../../shared/translation'
-import { expandedReactions, reactionStrip, readRecentReactions, recordReaction } from './recent-reactions'
+import { expandedReactions, quickFirstStrip, readRecentReactions, recordReaction } from './recent-reactions'
+import { currentQuickReaction } from '../app/quick-reaction'
+import { doubleClickIntent, type DoubleClickAction } from '../../../shared/reaction-settings'
 import emojiList from './emoji-data.json'
 import { chatRestrictedNotice } from '../../../shared/sanctions'
 import { PeerBar } from './peer-bar'
@@ -98,11 +105,13 @@ import { useDragSelect, type DragPreview } from './use-drag-select'
 import { swipeAllowed } from './swipe-gesture'
 import { historyEntries, type Entry } from './history-entries'
 import { replyStep } from '../../../shared/reply-step'
+import { attachKey, typesIntoComposer } from '../../../shared/compose-reach'
 import { messageReportAllowed } from '../../../shared/reports'
 import { setChatFlag } from '../app/chat-flags'
 import { discussionOwner, groupStatusText } from '../../../shared/presence'
 import { chatFlagMenu } from '../dialogs/chat-flag-menu'
 import { MediaStripFeed } from '../../../shared/media-strip'
+import { accountBadgeState, backBadgeText } from '../../../shared/app-badge'
 
 const noPeople: string[] = []
 
@@ -132,6 +141,48 @@ function messageDeletion(message: ChatMessage, dialog: DialogSummary | null, acc
   return deletionChoices({ kind: dialog.kind, discussion: dialog.discussion, moderates: dialog.moderates, saved: dialog.id === `memo_${accountUid}`, owner: dialog.createdBy === accountUid },
     message.senderId === accountUid, canMutate(message, dialog))
 }
+// The room's «삭제», wherever it is pressed — the message's menu, the selection, the viewer, and the viewer opened from the room's «미디어» (#804): one
+// question, «모두에게» or «나에게만». `chosen`: once an answer is given.
+export function messageRemovable(message: ChatMessage, dialog: DialogSummary | null, accountUid: string): boolean {
+  return dialog?.service === true || canDelete(messageDeletion(message, dialog, accountUid))
+}
+export async function askRemoveMessages(accountUid: string, dialog: DialogSummary | null, messages: ChatMessage[], chosen: () => void = () => {}): Promise<void> {
+  if (!messages.length || !dialog) return
+  const chatId = dialog.id
+  // Saved Messages holds one copy and nobody else sees it, so there is nothing to choose between:
+  // Telegram's box there offers a plain Delete, and it takes the note off the server. Deleting it
+  // only in this window left it on the phone and brought it back on the next install.
+  const saved = chatId === `memo_${accountUid}`
+  // B154 §2-1: a notice of the official notice chat is deleted with one question — this account is the room's only
+  // person, so «for me» and «for everyone» are the same — and goes as a 1:1 delete for everyone.
+  if (dialog.service) {
+    if (!await confirmBox({ text: messages.length > 1 ? tr('알림 {0}개를 삭제할까요?', [messages.length]) : tr('이 알림을 삭제할까요?'), confirm: tr('삭제'), danger: true })) return
+    chosen()
+    // A notice the device could not hand over comes back; several are said once.
+    void Promise.all(messages.map(message => deleteMessage(accountUid, message, true))).then(done => {
+      if (done.includes(false)) controller.toast(done.length > 1 ? tr('알림 일부를 삭제하지 못했습니다.') : tr('알림을 삭제하지 못했습니다.'), 'error')
+    })
+    return
+  }
+  const choices = messages.map(message => messageDeletion(message, dialog, accountUid))
+  const forEveryone = choices.every(choice => choice.everyone), forMe = choices.every(choice => choice.me)
+  // P2 gaps-28 ★ (tdesktop delete_messages_box.cpp:352-358): «모두에게 삭제» says whom it reaches by the room — the other
+  // person by name in a 1:1 or secret chat, every member in a group.
+  const oneToOne = dialog.kind === 'direct' || dialog.kind === 'secret'
+  if (!forEveryone && !forMe) return
+  const choice = saved ? (forEveryone && await confirmBox({ title: messages.length > 1 ? tr('메모 {0}개 삭제', [messages.length]) : tr('메모 삭제'),
+    text: tr('저장한 메시지에서 지웁니다. 다른 기기에서도 사라져요. 되돌릴 수 없어요.'), confirm: tr('삭제'), danger: true }) ? 'everyone' : null)
+    : await chooseDeletion(messages.length, forEveryone, oneToOne, forMe, oneToOne ? dialog.title : undefined)
+  if (!choice) return
+  chosen()
+  // P2 gaps-83 D2 (iOS ChatRoomView.swift:1709-1724): several fail quietly and are said once; one keeps its own words.
+  if (choice === 'everyone') {
+    if (messages.length === 1) { void deleteMessage(accountUid, messages[0]!); return }
+    void Promise.all(messages.map(message => deleteMessage(accountUid, message, true))).then(done => { if (done.includes(false)) controller.toast(tr('메시지를 삭제하지 못했습니다.'), 'error') })
+    return
+  }
+  void trackWrite(window.morse.hideMessages(accountUid, chatId, messages.map(message => message.id))).then(hideAnswered, reason => controller.toast(errorText(reason, tr('메시지를 삭제하지 못했습니다.')), 'error'))
+}
 function attachable(entry: Entry): boolean {
   return entry.kind === 'local' || (!entry.message.system && !entry.message.encrypted && entry.message.kind !== 'channelPost' && entry.message.kind !== 'unsupported')
 }
@@ -141,7 +192,8 @@ function attachable(entry: Entry): boolean {
 // has already left on the message, which are not recorded again.
 // B285: its last button expands it, in the menu's place, into every reaction this account may leave (ReactionPanel).
 export function ReactionStrip({ accountUid, mine = [], onPick }: { accountUid: string; mine?: readonly string[]; onPick(emoji: string): void }) {
-  return <div className="reaction-strip">{reactionStrip(readRecentReactions(accountUid)).map(emoji =>
+  // D12: the account's quick reaction leads it (tdesktop LookupPossibleReactions).
+  return <div className="reaction-strip">{quickFirstStrip(currentQuickReaction(accountUid), readRecentReactions(accountUid)).map(emoji =>
     <button key={emoji} type="button" aria-label={tr('{0} 반응', [emoji])}
       onClick={() => { recordReaction(accountUid, emoji, mine.includes(emoji)); onPick(emoji) }}>{emoji}</button>)}
     <button type="button" className="reaction-expand" aria-label={tr('반응 더 보기')}
@@ -162,11 +214,11 @@ function ReactionPanel({ accountUid, mine, onPick }: { accountUid: string; mine:
 const pageRetryMs = 3000
 // HistoryWidget: top bar, virtualized history over the chat background, and
 // compose controls. Every action reflects immediately in the list.
-// P2 gaps-13 #12: a key's step through the history, as a scroll area's arrow key moves it (the 3-15 line's constant, which
-// gaps-58 E1 brought into the 1-21 chain without it; rejoin 12-23).
+// P2 gaps-13 #12: a key's step through the history, as a scroll area's arrow key moves it.
 const historyKeyStep = 48
 export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { accountUid: string; chatId: string; oneColumn: boolean; leftmost: boolean }) {
   const dialog = useDesktop(snapshot => dialogById(snapshot, chatId))
+  const platform = useDesktop(snapshot => snapshot?.platform ?? 'unsupported')
   const pending = useDesktop(snapshot => snapshot?.pendingDirects.find(item => item.chatId === chatId) ?? null)
   // The chat list's own state: the header's mute and archive wait for it, as the row's do (chat-flag-menu.tsx).
   const listReady = useDesktop(snapshot => snapshot?.dialogStatus === 'ready')
@@ -212,6 +264,8 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   useEffect(() => { replyReturns.current.clear(); setReturnId(null) }, [accountUid, chatId])
   const [paging, setPaging] = useState(false)
   const [dragging, setDragging] = useState<AttachmentDropMode | 'none' | null>(null)
+  // P2 gaps-18 ★10: a drag with a file that is not a photo or a video offers only «파일로 보내기» (drop-kind.ts).
+  const [dropFilesOnly, setDropFilesOnly] = useState(false)
   const overlayRevision = useMessageOverlay()
   const scroll = useRef<HTMLDivElement>(null)
   const revisions = useRef({ history: -1, outgoing: -1, reply: -1, actions: -1 })
@@ -223,6 +277,8 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const ownSends = useOwnSends(chatId, outgoing.items, pressed)
   useEffect(() => { setPressed([]) }, [chatId])
   const dialogRef = useRef(dialog); dialogRef.current = dialog
+  // D12: what a double click does on this device (tdesktop DoubleClickQuickAction), read when the click comes.
+  const doubleClickAction = useRef<DoubleClickAction>('reply'); doubleClickAction.current = useDesktop(snapshot => snapshot?.preferences.doubleClickAction ?? 'reply')
   // Backlog #80: a discussion group of a channel that is not public is left out of screenshots and its words are not copied
   // (shared/copy-protection.ts) — tdesktop's !allowsForwarding() (history_inner_widget.cpp:3913-3915).
   const copyProtected = dialog?.contentProtected === true
@@ -268,6 +324,8 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     const offset = element.scrollTop, first = virtual.getVirtualItems().find(item => item.end > offset)
     anchor.current = first ? { key: String(first.key), offset: offset - first.start } : null
   }
+  // #1167: the newest page was asked for from a page away from it, and is on its way.
+  const latestWait = useRef(false)
   const applyHistory = (next: HistorySnapshot): void => {
     if (next.revision <= revisions.current.history) return
     revisions.current.history = next.revision
@@ -309,9 +367,11 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       // result, pinned message, date, reply or notice — is centred and marked; the waiting unread mark goes with it.
       // Review 00:1x D2: a notice's message the network held lands here too; its hold goes and what it shows is read.
       if (entryWaiting.current?.kind === 'unread' || entryWaiting.current?.kind === 'message') waitEntry(null)
-      pendingScroll.current = { key: next.focusMessageId, align: 'center' }; bottom.current = false; holdPlace.current = null; highlightMessage(next.focusMessageId)
-    } else if (next.status !== 'ready') {
-      pendingScroll.current = 'bottom'; bottom.current = true; holdPlace.current = null
+      pendingScroll.current = { key: next.focusMessageId, align: 'center' }; bottom.current = false; holdPlace.current = null; latestWait.current = false; highlightMessage(next.focusMessageId)
+    // The newest page asked for — or read again after a jump that went wrong — in place of one far from it: nothing of what stood there is left.
+    } else if (next.status !== 'ready' || (latestWait.current && !next.newerAvailable) ||
+      (previous.newerAvailable && !next.newerAvailable && !next.messages.some(message => previous.messages.some(shown => shown.id === message.id)))) {
+      latestWait.current = false; pendingScroll.current = 'bottom'; bottom.current = true; holdPlace.current = null
     } else if (next.keptStale && firstUnread.current === undefined) {
       // #294 (가): the kept page lacks what came while the room was closed (B606) — drawn at its bottom at once, as tdesktop
       // draws the History it holds (history_widget.cpp:3565-3568); the entry is decided on the first current snapshot.
@@ -519,7 +579,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     firstUnread.current = undefined; holdStart.current = null; entryJump.current = null; entryEpoch.current++; revisions.current.history = -1; revisions.current.actions = -1
     leftPlace.current = null; holdPlace.current = null; placeNow.current = null; waitEntry(null); keptRecheck.current = false
     if (unreadHold.current) { clearTimeout(unreadHold.current.timer); unreadHold.current = null }
-    pendingScroll.current = 'bottom'; bottom.current = true
+    pendingScroll.current = 'bottom'; bottom.current = true; latestWait.current = false
     // B184d: the left place is known before the first page is, so that page can open there.
     void window.morse.leftPlace(accountUid, chatId).catch(() => null).then(place => {
       if (!alive) return
@@ -554,7 +614,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     void window.morse.chatBackground(accountUid, chatId).then(value => { if (alive) setBackground(value) }).catch(() => {})
     return () => { alive = false }
   }, [accountUid, chatId, historyReady, dialogExists, secret])
-  useEffect(() => { reconcileMessages(chatId, history.messages) }, [chatId, history.messages])
+  useEffect(() => { reconcileMessages(chatId, history.messages, history.newerAvailable) }, [chatId, history.messages, history.newerAvailable])
   // #71: the open chat's messages are the player's list for the voice message after the one playing.
   useEffect(() => { setVoicePlaylist(accountUid, chatId, history.messages); return () => setVoicePlaylist(accountUid, chatId, null) }, [accountUid, chatId, history.messages])
   // #456: an edit refused because the message had changed opens again on the message as it is now, with the words typed — and
@@ -624,6 +684,8 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const group = dialog?.kind === 'group'
   // A channel's discussion room shows only what the room itself carries; see UserAvatar's roomOnly.
   const roomOnly = Boolean(dialog?.discussion)
+  // P2 gaps-13 ★9: the group's owner (createdBy, as the member list's «방장»).
+  const owner = dialog?.createdBy
   const layouts = useMemo<MessageLayout[]>(() => entries.map((entry, index) => {
     const previous = entries[index - 1], next = entries[index + 1]
     const sender = (value: Entry): string => value.kind === 'local' ? accountUid : value.message.senderId
@@ -632,11 +694,12 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     const top = joins(previous, entry), bottomJoined = joins(entry, next)
     const incoming = entry.kind === 'message' && !entry.own && !entry.message.system
     return { date: !previous || !sameDay(previous.time, entry.time), unread: entry.kind === 'message' && entry.key === firstUnread.current,
-      top, bottom: bottomJoined, name: group && incoming && !top, photo: group && incoming && !bottomJoined, gutter: group && incoming, roomOnly }
-  }), [entries, group, accountUid, roomOnly])
+      top, bottom: bottomJoined, name: group && incoming && !top, photo: group && incoming && !bottomJoined, gutter: group && incoming, roomOnly,
+      owner: group && !roomOnly && incoming && Boolean(owner) && sender(entry) === owner }
+  }), [entries, group, accountUid, roomOnly, owner])
 
   const virtual = useVirtualizer({
-    count: entries.length, getScrollElement: () => scroll.current, overscan: 12, paddingStart: 10, paddingEnd: 8,
+    count: entries.length, getScrollElement: () => scroll.current, observeElementOffset: observeLiveOffset, overscan: 12, paddingStart: 10, paddingEnd: 8,
     // #294 (가)-1: a kept room starts where it was left, its rows at the heights they were measured at.
     initialOffset: seed?.scrollTop ?? 0, initialRect: seed ? { width: seed.width, height: seed.height } : undefined,
     estimateSize: index => {
@@ -893,6 +956,8 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     bottom.current = true; pendingScroll.current = 'bottom'
     if (entryCut || current.current.newerAvailable) {
       const jump = ++latestJump.current
+      // #1167: a page read away from the newest stays where it is until the newest is here (HistoryReader.latest); then the room goes to its end.
+      if (current.current.newerAvailable) { latestWait.current = true; pendingScroll.current = null; bottom.current = false }
       // Scroll-follow O1 (review 17:4x ④): the jump failed — the room stays where it is read, so no «bottom» is left asked for
       // the next change of its rows (a page above, a reaction) to take it to the end of the window it has.
       try { applyHistory(await window.morse.latestHistory(accountUid, chatId)) } catch (reason) {
@@ -900,6 +965,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
         if (pendingScroll.current === 'bottom') pendingScroll.current = null
         const element = scroll.current
         if (element) bottom.current = followsBottom(element.scrollHeight - element.scrollTop - element.clientHeight, current.current.newerAvailable)
+        latestWait.current = false
         controller.toast(errorText(reason, tr('최근 메시지를 불러오지 못했습니다.')), 'error')
       }
     } else if (entries.length) { virtual.scrollToIndex(entries.length - 1, { align: 'end' }); pendingScroll.current = null }
@@ -918,7 +984,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   // B113: a service chat's is «서비스 알림» instead (tdesktop OnlineTextSpecial → lng_status_support, data_peer_values.cpp:69-70).
   const peerPresence = usePresence(dialog?.kind === 'direct' && !service && !chatId.startsWith('memo_') ? peers[0] ?? null : null)
   // #74 ②: «참여자 N명, M명 온라인» from the hidden copies of the open group's members (none above the watch cap).
-  const groupOnline = useGroupOnline(accountUid, group && dialog ? dialog.participantUids : noPeople, group && dialog ? discussionOwner(dialog) : '')
+  const groupOnline = useGroupOnline(accountUid, group && dialog ? dialog.participantUids : noPeople, group && dialog ? discussionOwner(dialog) : '', group && dialog ? dialog.id : '')
   // History::isServerSideUnread: an own message is read once it is within the room's one outbox boundary.
   const outboxRead = dialog?.outboxRead ?? null
   const readState = (message: ChatMessage): 'sent' | 'read' =>
@@ -932,47 +998,22 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   }, [accountUid, chatId])
   // iOS DeleteConfirmOverlay / Telegram DeleteMessagesBox: for everyone where the room allows it, or for me only.
   // B327b: a message the room lets be deleted at all — the selection offers «삭제» only when every chosen one is.
-  const removableMessage = useCallback((message: ChatMessage): boolean => dialogRef.current?.service === true || canDelete(messageDeletion(message, dialogRef.current, accountUid)), [accountUid])
-  const removeMessages = useCallback(async (messages: ChatMessage[]): Promise<void> => {
-    if (!messages.length) return
-    // Saved Messages holds one copy and nobody else sees it, so there is nothing to choose between:
-    // Telegram's box there offers a plain Delete, and it takes the note off the server. Deleting it
-    // only in this window left it on the phone and brought it back on the next install.
-    const saved = chatId === `memo_${accountUid}`
-    // B154 §2-1: a notice of the official notice chat is deleted with one question — this account is the room's only
-    // person, so «for me» and «for everyone» are the same — and goes as a 1:1 delete for everyone.
-    if (dialogRef.current?.service) {
-      if (!await confirmBox({ text: messages.length > 1 ? tr('알림 {0}개를 삭제할까요?', [messages.length]) : tr('이 알림을 삭제할까요?'), confirm: tr('삭제'), danger: true })) return
-      setSelection(null)
-      // A notice the device could not hand over comes back; several are said once.
-      void Promise.all(messages.map(message => deleteMessage(accountUid, message, true))).then(done => {
-        if (done.includes(false)) controller.toast(done.length > 1 ? tr('알림 일부를 삭제하지 못했습니다.') : tr('알림을 삭제하지 못했습니다.'), 'error')
-      })
-      return
-    }
-    const choices = messages.map(message => messageDeletion(message, dialogRef.current, accountUid))
-    const forEveryone = choices.every(choice => choice.everyone), forMe = choices.every(choice => choice.me)
-    // P2 gaps-28 ★ (tdesktop delete_messages_box.cpp:352-358): «모두에게 삭제» says whom it reaches by the room — the other
-    // person by name in a 1:1 or secret chat, every member in a group.
-    const oneToOne = dialogRef.current?.kind === 'direct' || dialogRef.current?.kind === 'secret'
-    if (!forEveryone && !forMe) return
-    const choice = saved ? (forEveryone && await confirmBox({ title: messages.length > 1 ? tr('메모 {0}개 삭제', [messages.length]) : tr('메모 삭제'),
-      text: tr('저장한 메시지에서 지웁니다. 다른 기기에서도 사라져요. 되돌릴 수 없어요.'), confirm: tr('삭제'), danger: true }) ? 'everyone' : null)
-      : await chooseDeletion(messages.length, forEveryone, oneToOne, forMe, oneToOne ? dialogRef.current?.title : undefined)
-    if (!choice) return
-    setSelection(null)
-    // P2 gaps-83 D2 (iOS ChatRoomView.swift:1709-1724): several fail quietly and are said once; one keeps its own words.
-    if (choice === 'everyone') {
-      if (messages.length === 1) { void deleteMessage(accountUid, messages[0]!); return }
-      void Promise.all(messages.map(message => deleteMessage(accountUid, message, true))).then(done => { if (done.includes(false)) controller.toast(tr('메시지를 삭제하지 못했습니다.'), 'error') })
-      return
-    }
-    void trackWrite(window.morse.hideMessages(accountUid, chatId, messages.map(message => message.id))).then(hideAnswered, reason => controller.toast(errorText(reason, tr('메시지를 삭제하지 못했습니다.')), 'error'))
+  const removableMessage = useCallback((message: ChatMessage): boolean => messageRemovable(message, dialogRef.current, accountUid), [accountUid])
+  // P2 gaps-11 #3 (history_view_context_menu.cpp:2405-2419): tdesktop asks before it stops a poll, as it cannot be undone.
+  const stopPoll = useCallback(async (message: ChatMessage): Promise<void> => {
+    const quiz = message.poll?.quiz === true
+    if (!await confirmBox({ text: quiz ? tr('지금 퀴즈를 종료하면 더는 아무도 답할 수 없어요. 되돌릴 수 없어요.') : tr('지금 투표를 종료하면 더는 아무도 투표할 수 없어요. 되돌릴 수 없어요.'),
+      confirm: quiz ? tr('퀴즈 종료') : tr('투표 종료'), danger: true })) return
+    try { await window.morse.closePoll(accountUid, chatId, message.id, message.version) }
+    catch (reason) { controller.toast(errorText(reason, tr('투표를 종료하지 못했어요.')), 'error') }
   }, [accountUid, chatId])
+  const removeMessages = useCallback((messages: ChatMessage[]): Promise<void> => askRemoveMessages(accountUid, dialogRef.current, messages, () => setSelection(null)), [accountUid])
   // B58 (Telegram R-66, history_inner_widget.cpp:641-809): two-finger swipes over the messages. Fingers right close
   // the chat (showBackFromStack with nothing stacked); fingers left reply to the message under the pointer, where a
   // reply is possible and nothing is being chosen.
   const historyBox = useRef<HTMLDivElement>(null)
+  // P2 gaps-6 ★2: the chat as tdesktop's HistoryWidget — the drop areas' container (history_widget.cpp:695).
+  const section = useRef<HTMLElement>(null)
   const swipeTarget = useRef<{ message: ChatMessage; row: HTMLElement } | null>(null)
   const swipeFrame = useSwipe(scroll, {
     enabled: () => true,
@@ -1019,10 +1060,16 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       return
     }
     const link = target?.link
+    // P2 gaps-11 #7 (history_inner_widget.cpp:3547-3583): on chosen text the menu copies that part — not under copy
+    // restriction — in place of the whole text's copy; the link's copy gives way as well. The rest is the message's.
+    const chosen = target?.selectedText && !message.encrypted ? target.selectedText : undefined
     // Telegram «Save As…» / iOS «저장»·«파일로 저장»: the attachment under the pointer, or the first one.
     const parts = (message.attachments ?? []).filter(part => part.available && !part.blind)
     const savable = !message.encrypted && mediaSavable(dialogRef.current) ? parts.find(part => part.index === target?.part) ?? parts[0] : undefined
+    // P2 gaps-16 #8 (AddDocumentActions, history_view_context_menu.cpp:438-443): a file still coming down offers to cancel that, alone.
+    const downloading = savable?.kind === 'file' && fileLoading(chatId, message.id, savable.index)
     const owner = dialogRef.current, mutable = canMutate(message, owner), own = message.senderId === accountUid
+    const reacted = message.reactions.filter(item => item.users?.length)
     const text = message.kind === 'text' ? message.text : message.caption ?? ''
     const deletable = Boolean(message.version)
     const removable = deletable && canDelete(messageDeletion(message, owner, accountUid))
@@ -1031,15 +1078,16 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     const ownPin = pinnedRef.current?.items.find(entry => entry.id === message.id)
     // Message menu «번역»: text in another language, one's own too (B356); chosen again, the original returns.
     // B-menu-now: the menu opens at once with what is known (translations.ts, sticker-favourite.ts) — nothing is waited for.
-    const open = (translate: MenuEntry): void => {
+    const open = (translate: MenuEntry, otherLanguage: MenuEntry = null): void => {
       const favourite = message.kind === 'sticker' && savable ? stickerFavouriteNow(accountUid, chatId, message.id, message.version, desktop.value?.stickers) : null
-      const copyLink: MenuEntry | null = link ? { label: link.email ? tr('이메일 복사') : tr('링크 복사'), icon: <Link size={18} />, onSelect: () => { const copied = copyText(link.email ? link.url.replace(/^mailto:/, '') : link.url); controller.toast(copied ? tr('복사했습니다.') : tr('복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null
-      const copyMessage: MenuEntry | null = text && !message.encrypted && !copyProtected ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(text); controller.toast(copied ? tr('복사했습니다.') : tr('복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null
+      const copyLink: MenuEntry | null = link && !chosen ? { label: link.email ? tr('이메일 복사') : tr('링크 복사'), icon: <Link size={18} />, onSelect: () => { const copied = copyText(link.email ? link.url.replace(/^mailto:/, '') : link.url); controller.toast(copied ? tr('복사했습니다.') : tr('복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null
+      const copyMessage: MenuEntry | null = text && !chosen && !message.encrypted && !copyProtected ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(text); controller.toast(copied ? tr('복사했습니다.') : tr('복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null
+      const copyChosen: MenuEntry | null = chosen && !copyProtected ? { label: tr('선택한 부분 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(chosen); controller.toast(copied ? tr('복사했습니다.') : tr('복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null
       // B113: a notice of the official notice chat offers copying (A13-5 §3-2), and B154 §2-1 one «삭제» (Telegram lets
       // a 777000 message be deleted — MessageObject.canDeleteMessage).
       if (owner?.service) {
         const notice = deletable && message.serverConfirmed && !message.encrypted
-        popupMenu.open(point, [copyLink, copyMessage, notice && (copyLink || copyMessage) ? 'separator' : null,
+        popupMenu.open(point, [copyLink, copyChosen, copyMessage, notice && (copyLink || copyChosen || copyMessage) ? 'separator' : null,
           notice ? { label: tr('삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void removeMessages([message]) } } : null])
         return
       }
@@ -1056,9 +1104,11 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
         link ? 'separator' : null,
         canReply(message) && outgoingRef.current.canCompose ? { label: tr('답장'), icon: <Reply size={18} />, onSelect: () => { void selectReply(message) } } : null,
         mutable && own && message.kind === 'text' && !forwardedCopy(message) ? { label: tr('수정'), icon: <Pencil size={18} />, onSelect: () => { setEditing(message) } } : null,
+        copyChosen,
         copyMessage,
         translate,
         voiceTranscriptMenuEntry(accountUid, chatId, message, owner?.kind),
+        otherLanguage,
         message.version && message.serverConfirmed && !message.system && !message.encrypted && owner?.kind !== 'secret'
           ? (pinnedIdsRef.current.has(message.id)
             ? (ownPin?.forMe || canPinAll ? { label: tr('고정 해제'), icon: <PinOff size={18} />, onSelect: () => { void togglePin(accountUid, chatId, message.id, pinnedRef.current, canPinAll) } } : null)
@@ -1068,11 +1118,21 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
         message.kind === 'sticker' && savable ? (favourite?.favourite
           ? { label: tr('즐겨찾기에서 삭제'), icon: <StarOff size={18} />, onSelect: () => { void window.morse.removeSticker(accountUid, favourite.id).then(() => controller.toast(tr('즐겨찾기에서 삭제했어요')), reason => controller.toast(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.')), 'error')) } }
           : { label: tr('즐겨찾기에 추가'), icon: <Star size={18} />, onSelect: () => { void saveSticker(accountUid, chatId, message) } }) : null,
-        savable && !copyProtected && message.kind !== 'sticker' ? { label: message.kind === 'voice' ? tr('파일로 저장') : tr('저장'), icon: <Download size={18} />, onSelect: () => { void saveAttachment(accountUid, chatId, message, savable.index) } } : null,
+        downloading ? { label: tr('내려받기 취소'), icon: <X size={18} />, onSelect: () => { void window.morse.cancelFile(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index: savable!.index }).catch(() => {}) } } : null,
+        savable && !downloading && !copyProtected && message.kind !== 'sticker' ? { label: message.kind === 'voice' ? tr('파일로 저장') : tr('저장'), icon: <Download size={18} />, onSelect: () => { void saveAttachment(accountUid, chatId, message, savable.index) } } : null,
         // Decide-86 F1: under copy protection a file is not shown in its folder (main refuses it too).
         savable && !copyProtected ? showInFolderItem(accountUid, chatId, message, savable.index) : null,
+        // P2 gaps-11 #6 (AddCopyFilename, history_view_context_menu.cpp:2697-2721): a document's name, not under copy protection.
+        savable?.kind === 'file' && !downloading && !copyProtected ? { label: tr('파일 이름 복사'), icon: <Copy size={18} />, onSelect: () => controller.toast(copyText(savable.name) ? tr('파일 이름을 복사했습니다.') : tr('복사하지 못했습니다.')) } : null,
         // AddPhotoActions: «Copy Image» beside the save, under the same restriction.
         savable?.kind === 'image' && !copyProtected ? { label: tr('이미지 복사'), icon: <Copy size={18} />, onSelect: () => { void copyAttachmentImage(accountUid, chatId, message, savable.index) } } : null,
+        // P2 gaps-11 #1 (history_view_context_menu.cpp:2397-2403 sendVotes(itemId, {})): a vote given is taken back — not a quiz,
+        // revote allowed, the poll open; the server takes an empty vote as the retraction.
+        message.poll && message.poll.mine?.length && !message.poll.quiz && message.poll.canRevote && !message.poll.closed
+          ? { label: tr('투표 취소'), icon: <Undo2 size={18} />, onSelect: () => { void votePoll(accountUid, message, []) } } : null,
+        // P2 gaps-11 #3 (canStopPoll = canBeEdited && isRegular, history_item.cpp:3407-3443): one's own poll, not a forwarded copy, still open.
+        message.poll && own && !message.poll.closed && message.serverConfirmed && message.version && !forwardedCopy(message)
+          ? { label: message.poll.quiz ? tr('퀴즈 종료') : tr('투표 종료'), icon: <CircleStop size={18} />, danger: true, onSelect: () => { void stopPoll(message) } } : null,
         canForwardMessage(message, copyProtected) ? { label: tr('전달'), icon: <Forward size={18} />, onSelect: () => showShareBox(accountUid, [message]) } : null,
         message.version && !message.system ? { label: tr('선택'), icon: <Check size={18} />, onSelect: () => setSelection([message.id]) } : null,
         // A10 §3-1: 메시지 자체를 신고한다(type message + chatId, 규칙이 신고자가 그 방 참여자인지 본다). 6A-5 결정(텔레그램
@@ -1083,13 +1143,16 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
             ? showReportBox(accountUid, { type: 'message', targetId: message.id, chatId }, tr('메시지 신고'))
             : showReportBox(accountUid, { type: 'user', targetId: message.senderId }, tr('메시지 신고'), null, tr('신고한 메시지: 대화 {0}, 메시지 {1}', [chatId, message.id])) } : null,
         removable ? 'separator' : null,
-        removable ? { label: tr('삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void removeMessages([message]) } } : null
+        removable ? { label: tr('삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void removeMessages([message]) } } : null,
+        // P2 gaps-19 ★2: who reacted, last (AddWhoReactedAction, history_view_context_menu.cpp:1940-1942).
+        reacted.length ? 'separator' : null,
+        reacted.length ? { label: tr('{0}명 반응', [reactedCount(reacted)]), icon: <Heart size={18} />, onSelect: () => showAllReactionPeople(reacted, accountUid, !owner?.discussion) } : null
       ]
       popupMenu.open(point, entries, { header: mutable ? <ReactionStrip accountUid={accountUid} mine={message.reactions.filter(item => item.selected).map(item => item.emoji)}
         onPick={emoji => { popupMenu.close(); void toggleReaction(accountUid, message, emoji) }} /> : undefined })
     }
-    open(translationMenuEntry(accountUid, chatId, message, owner?.kind, desktop.value?.translationRoute, autoTranslateRef.current))
-  }, [accountUid, chatId, selectReply, removeMessages, copyMessages, copyProtected])
+    open(translationMenuEntry(accountUid, chatId, message, owner?.kind, desktop.value?.translationRoute, autoTranslateRef.current), translateOtherEntry(accountUid, chatId, message, autoTranslateRef.current))
+  }, [accountUid, chatId, selectReply, removeMessages, copyMessages, copyProtected, stopPoll])
   // P2 gaps 11-27 #7: the ring's ✕ asks first, as tdesktop's cancelUploadLayer does (window_session_controller.cpp:3189-3217
   // «Cancel uploading?»), then takes the message off its way as the menu's «보내기 취소» does. #551: in words that say what
   // happens — the send stops and the message goes from everyone (outbox cancelPlan). tdesktop pauses the upload
@@ -1170,7 +1233,11 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const react = useCallback((message: ChatMessage, emoji: string) => {
     if (canMutate(message, dialogRef.current)) void toggleReaction(accountUid, message, emoji)
   }, [accountUid])
-  const replyByDoubleClick = useCallback((message: ChatMessage) => { void selectReply(message) }, [selectReply])
+  const replyByDoubleClick = useCallback((message: ChatMessage) => {
+    const intent = doubleClickIntent(doubleClickAction.current, canMutate(message, dialogRef.current))
+    if (intent === 'reply') void selectReply(message)
+    else if (intent === 'react') react(message, currentQuickReaction(accountUid))
+  }, [selectReply, react, accountUid])
 
   useShortcut(30, command => {
     if (command === 'back' && selection !== null) { setSelection(null); return true }
@@ -1229,22 +1296,32 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     const mode = target instanceof Element ? target.closest('[data-drop-mode]')?.getAttribute('data-drop-mode') : null
     return mode === 'media' || mode === 'file' ? mode : null
   }
-  function dragOver(event: DragEvent<HTMLDivElement>): void {
+  function dragOver(event: DragEvent<HTMLElement>): void {
     if (!hasFiles(event.dataTransfer)) return
     event.preventDefault()
     const mode = canAttach ? dropMode(event.target) : null
     event.dataTransfer.dropEffect = mode ? 'copy' : 'none'
+    setDropFilesOnly(dropsOnlyFiles(event.dataTransfer.items))
     setDragging(mode ?? 'none')
   }
-  function drop(event: DragEvent<HTMLDivElement>): void {
+  function drop(event: DragEvent<HTMLElement>): void {
     if (!hasFiles(event.dataTransfer)) return
     event.preventDefault()
     const mode = canAttach ? dropMode(event.target) : null, files = Array.from(event.dataTransfer.files)
     setDragging(null)
     if (!mode || !files.length) return
-    if (mode === 'media' && files.length > maxAlbumPhotos) { controller.toast(tr('사진은 한 번에 {0}장까지 보낼 수 있습니다.', [maxAlbumPhotos]), 'error'); return }
+    // P2 gaps-11 #18: past ten, albums of ten; one drop is bounded at a hundred.
+    if (mode === 'media' && files.length > maxPhotoSelection) { controller.toast(tr('사진은 한 번에 {0}장까지 보낼 수 있습니다.', [maxPhotoSelection]), 'error'); return }
     void window.morse.dropAttachments(accountUid, chatId, files, mode).then(draft => { if (draft) showSendFilesBox(accountUid, chatId, draft, () => reply.selection) })
       .catch(reason => controller.toast(errorText(reason, tr('첨부를 준비하지 못했습니다.')), 'error'))
+  }
+
+  // P2 gaps-6 ★1 (tdesktop tryProcessKeyInput, history_widget.cpp:2688-2698): a character typed in the message list — after a
+  // click there took the focus from the field — goes to this chat's field, the key itself landing there once it has focus.
+  function typeIntoComposer(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    if (!typesIntoComposer(event.nativeEvent, event.target instanceof Element ? event.target : null)) return
+    const field = section.current?.querySelector<HTMLTextAreaElement>('textarea[data-composer]')
+    if (field && !field.disabled && document.activeElement !== field) field.focus({ preventScroll: true })
   }
 
   // B327: «나에게만» (every device of this account) or «모두에게» (clear-history-box.tsx); the notice chat clears for this
@@ -1261,7 +1338,8 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       dialog ? { label: tr('정보 보기'), icon: <Info size={18} />, onSelect: () => controller.setRight('info') } : null,
       dialog && historyReady && !secret && !service ? { label: tr('메시지 선택'), icon: <Check size={18} />, onSelect: () => setSelection([]) } : null,
       dialog && !secret ? { label: tr('배경 설정'), icon: <Images size={18} />, onSelect: () => showChatBackgroundBox(accountUid, chatId) } : null,
-      dialog && !secret && !service ? { label: tr('자동 삭제'), icon: <Timer size={18} />, disabled: !canChangeAutoDelete(dialog, accountUid), onSelect: () => showChatAutoDeleteBox(accountUid, dialog) } : null,
+      // P2 gaps-22 #11 (Filler::addTTLSubmenu, window_peer_menu.cpp:1654-1668): for one who may change it, its period at the right.
+      dialog && !secret && !service && canChangeAutoDelete(dialog, accountUid) ? { label: tr('자동 삭제'), detail: autoDeleteTinyText(dialog.autoDeleteSeconds) ?? undefined, icon: <Timer size={18} />, onSelect: () => showChatAutoDeleteBox(accountUid, dialog) } : null,
       flagItems?.archive ?? null, flagItems?.folder ?? null,
       dialog && !secret && !chatId.startsWith('memo_') ? { label: tr('대화 기록 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => clearHistory() } : null,
       !dialog && pending ? { label: tr('새 대화 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => {
@@ -1279,6 +1357,12 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const storyEntry = usePeerStoryEntry(accountUid, storyPeer)
   const title = saved ? tr('저장한 메시지') : dialog?.title ?? pending?.displayName ?? tr('대화')
   const typing = useTyping(chatId, dialog?.kind === 'group')
+  // P2 gaps-16 ★4 (top_bar_widget.cpp:1800-1841 unreadBadgeIgnoreOne): in one column the back button carries the account's badge — the
+  // Dock's count without this chat, grey when all of it is muted.
+  const backBadge = useDesktop(snapshot => oneColumn && snapshot ? accountBadgeState(accountUid, snapshot.dialogs.filter(item => item.id !== chatId),
+    snapshot.preferences.badgeMode ?? 'messages', snapshot.preferences.badgeIncludeMuted ?? true, snapshot.preferences) : null, (a, b) => a?.count === b?.count && a?.muted === b?.muted)
+  // P2 gaps-20 ★13 (history_view_top_bar_widget.cpp:776-797): the connecting line turns while connecting or updating, as the chat list's.
+  const connecting = Boolean(dialog) && shownConnection !== 'ready' && shownConnection !== 'waiting-network'
   const subtitle = !dialog ? pending ? tr('새 대화') : '' : shownConnection !== 'ready' ? linkLabel(shownConnection) : secret ? tr('비밀 대화') : service ? tr('서비스 알림') : typing ? typing : group ? groupStatusText(dialog.participantUids.length, groupOnline) : peerPresence?.text ?? ''
   const surface = secret ? defaultChatBackground : background?.value ?? deviceBackground
   // #259 (user 12-07 11:1x · 11:2x): the room's own theme, else the app's — its colours and picture on this column alone
@@ -1293,7 +1377,11 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
   const bodyNotice = closed ? chatRestrictedNotice() : !dialog ? pending ? tr('첫 메시지를 보내면 대화가 시작됩니다.') : tr('대화를 찾을 수 없습니다.')
     : history.status === 'loading' && !entries.length ? null : history.status !== 'ready' && !entries.length ? history.message || tr('대화를 불러오지 못했습니다.') : historyReady && !entries.length ? tr('아직 메시지가 없습니다.') : ''
 
-  return <section className="history-widget" data-chat-picture={themeVariables ? shownTheme : undefined} style={themeVariables ?? undefined} aria-label={tr('{0} 대화', [title])}>
+  // P2 gaps-6 ★2: files dragged anywhere on the chat — the field's bar too — show the drop areas over all of it.
+  return <section ref={section} className="history-widget" data-chat-picture={themeVariables ? shownTheme : undefined} style={themeVariables ?? undefined} aria-label={tr('{0} 대화', [title])} onDragEnter={dragOver} onDragOver={dragOver} onDrop={drop}
+    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(null) }}
+    // P2 gaps-6 #6 (tdesktop chooseAttach on Ctrl+O, history_widget.cpp:9318-9320): one window of every file, the drop's box after.
+    onKeyDown={event => { if (canAttach && attachKey(event.nativeEvent, platform)) { event.preventDefault(); void pickFiles(accountUid, chatId, 'any', () => reply.selection) } }}>
     {/* Backlog 403: the background is the whole column's, as tdesktop paints it for the chat widget's width and the window
         content's height (window/section_widget.cpp:364-387); the bars and the composer lie on it and do not change its size. */}
     <div className="history-backdrop" aria-hidden="true">
@@ -1301,7 +1389,8 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       <ThemeMotion key={chatId} theme={shownTheme} sent={ownSends} on={surface.preset === 'theme'} />
     </div>
     <header className={`top-bar${leftmost ? ' leftmost' : ''}`}>
-      {oneColumn && !barShown && <button className="icon-button" aria-label={tr('대화 목록으로')} onClick={() => controller.closeChat()}><ArrowLeft size={22} /></button>}
+      {oneColumn && !barShown && <button className="icon-button back-button" aria-label={tr('대화 목록으로')} onClick={() => controller.closeChat()}><ArrowLeft size={22} />
+        {backBadge && backBadge.count > 0 && <span className={`back-badge${backBadge.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [backBadge.count])}>{backBadgeText(backBadge.count)}</span>}</button>}
       {barShown ? <SelectionBar buttons={barButtons} onForward={() => showShareBox(accountUid, selected, undefined, () => setSelection(null))}
         onDelete={() => { void removeMessages(selected) }} onCancel={() => setSelection(null)} /> : <>
         {/* B408 S2: the other person's picture carries their stories' ring, and a press on it opens them (tdesktop
@@ -1314,7 +1403,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
               asked for (the account has no peer here, so every such request could only fail). */}
           {storyEntry && storyPeer ? null : saved ? <span className="avatar avatar-saved" style={{ width: 36, height: 36 }} aria-hidden="true"><Bookmark size={18} /></span>
             : dialog ? <PeerAvatar id={dialog.id} name={dialog.title} image={secret ? null : dialog.avatar} surface="dialogs" kind={secret ? 'secret' : undefined} size={36} priority /> : pending ? <PeerAvatar id={chatId} name={title} image={pending.avatar ?? null} surface="dialogs" size={36} priority /> : <Avatar name={title} size={36} />}
-          <span className="top-bar-title"><strong className={`top-bar-name${secret ? ' secret' : ''}`}><span className="ellipsis">{title}</span>{secret && <SecretLock />}{titleOfficial && <OfficialMark kind={titleOfficial} size={15} className="title-official" />}</strong>{subtitle && <span className={`ellipsis${typing && subtitle === tr('입력 중...') ? ' typing' : peerPresence?.online && subtitle === peerPresence.text ? ' online' : ''}`}>{subtitle}</span>}</span>
+          <span className="top-bar-title"><strong className={`top-bar-name${secret ? ' secret' : ''}`}><span className="ellipsis">{title}</span>{secret && <SecretLock />}{titleOfficial && <OfficialMark kind={titleOfficial} size={15} className="title-official" />}</strong>{subtitle && <span className={`ellipsis${connecting ? ' connecting' : typing && subtitle === typing ? ' typing' : peerPresence?.online && subtitle === peerPresence.text ? ' online' : ''}`}>{connecting && <Spinner size={12} />}{subtitle}</span>}</span>
         </button>
         {dialog && !secret && <button className={`icon-button${right === 'search' ? ' active' : ''}`} aria-label={tr('대화 안 검색')} disabled={!historyReady} onClick={() => controller.toggleRight('search')}><Search size={20} /></button>}
         {dialog && <button className={`icon-button${right === 'info' ? ' active' : ''}`} aria-label={tr('정보')} onClick={() => controller.toggleRight('info')}><Info size={20} /></button>}
@@ -1327,8 +1416,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       owner={dialog.kind === 'group' && dialog.createdBy === accountUid && !dialog.discussion} />}
     <PlaybackBar accountUid={accountUid} chatId={chatId} />
     {dialog?.historyMessage && <p className="history-banner" role="status">{dialog.historyMessage}</p>}
-    <div className="history" ref={historyBox} data-copy-protected={copyProtected || undefined} onDragEnter={dragOver} onDragOver={dragOver} onDrop={drop}
-      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(null) }}>
+    <div className="history" ref={historyBox} data-copy-protected={copyProtected || undefined} onKeyDown={typeIntoComposer}>
       {scrollDate.value && <div className={`history-floating-date${scrollDate.value.shown ? ' shown' : ''}`}>
         <button type="button" className="service-pill" tabIndex={scrollDate.value.shown ? 0 : -1} title={tr('날짜로 이동')}
           onClick={() => { if (dialog && !secret && historyReady) showDateJumpBox(accountUid, chatId, scrollDate.value!.time) }}>{serviceDate(scrollDate.value.time)}</button>
@@ -1370,12 +1458,6 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       {historyReady && (away || history.newerAvailable || returnId !== null) && <button className="history-down" aria-label={returnId !== null ? tr('답장으로 돌아가기') : tr('최근 메시지로 이동')} onClick={event => { if (returnId !== null && !event.metaKey && !event.ctrlKey) goBack(returnId); else void jumpLatest() }}>
         <ArrowDown size={22} />{(dialog?.unreadCount ?? 0) > 0 && <span>{dialog!.unreadCount > 99 ? '99+' : dialog!.unreadCount}</span>}
       </button>}
-      {dragging !== null && <div className="drop-overlay">
-        {canAttach ? <>
-          <div className={`drop-zone${dragging === 'media' ? ' active' : ''}`} data-drop-mode="media"><Images size={40} /><strong>{tr('사진·동영상으로 보내기')}</strong><span>{tr('압축된 미리보기로 보냅니다')}</span></div>
-          <div className={`drop-zone${dragging === 'file' ? ' active' : ''}`} data-drop-mode="file"><FileIcon size={40} /><strong>{tr('파일로 보내기')}</strong><span>{tr('원본 그대로 보냅니다')}</span></div>
-        </> : <div className="drop-zone disabled"><strong>{tr('지금은 이 대화에 첨부할 수 없습니다')}</strong></div>}
-      </div>}
     </div>
     {/* B113: a read-only chat has no composer; its place holds the mute, as tdesktop's broadcast channel bar (muteUnmute). */}
     {service && dialog ? <div className="compose compose-readonly">
@@ -1383,6 +1465,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     </div>
     : (dialog || pending) && <Compose accountUid={accountUid} chatId={chatId} dialog={dialog} pending={!dialog && Boolean(pending)} outgoing={outgoing} reply={reply} editing={editing}
       onCancelEdit={() => setEditing(null)} onEditAgain={editAgain} onTyped={() => { typedHere.current = true }}
+      onRemoveEdited={message => { void removeMessages([message]) }}
       onEditLast={() => {
         // P2 gaps-58 E1 (history_widget.cpp:9276-9293 · history.cpp:3871-3874): off the latest, or with a message still going, ↑ only scrolls.
         const tail = [...entries].reverse().find(entry => entry.kind === 'message' || entry.kind === 'local')
@@ -1392,6 +1475,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
       }}
       onSent={() => { const cut = cutEntryJump(); sentRelease.current?.(); bottom.current = true; if (cut || current.current.newerAvailable) void jumpLatest(cut) }}
       onPressed={pressedSend} onPressSettled={pressSettled}
+      onScrollHistory={direction => { scroll.current?.scrollBy({ top: direction * historyKeyStep }) }}
       onReplyStep={direction => {
         // P2 gaps-4 #3 (tdesktop replyToPreviousMessage / replyToNextMessage, history_widget.cpp:9373-9451): among the loaded
         // messages that can be replied to, the one before or after the reply (from none, the last); past the last, the
@@ -1405,7 +1489,14 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
         highlightMessage(step)
         void selectReply(target)
         return true
-      }} />}
+      }}
+      onJumpTo={messageId => { void jumpToMessage(messageId) }} />}
+    {dragging !== null && <div className="drop-overlay">
+      {canAttach ? <>
+        {!dropFilesOnly && <div className={`drop-zone${dragging === 'media' ? ' active' : ''}`} data-drop-mode="media"><Images size={40} /><strong>{tr('사진·동영상으로 보내기')}</strong><span>{tr('압축된 미리보기로 보냅니다')}</span></div>}
+        <div className={`drop-zone${dragging === 'file' ? ' active' : ''}`} data-drop-mode="file"><FileIcon size={40} /><strong>{tr('파일로 보내기')}</strong><span>{tr('압축하지 않고 보냅니다')}</span></div>
+      </> : <div className="drop-zone disabled"><strong>{tr('지금은 이 대화에 첨부할 수 없습니다')}</strong></div>}
+    </div>}
   </section>
 }
 
@@ -1452,7 +1543,8 @@ function mediaSavable(dialog: DialogSummary | null): boolean { return Boolean(di
 // `ready`: whether the file is here, as the chat's bubble left it (file-states.ts) unless the caller knows it itself (#76).
 export function showInFolderItem(accountUid: string, chatId: string, message: ChatMessage, index: number, ready = fileReady(chatId, message.id, index)) {
   if (message.kind !== 'file' || !ready) return null
-  return { label: tr('폴더에서 보기'), icon: <FolderOpen size={18} />, onSelect: () => {
+  // P2 gaps-21 ★14 (history_view_context_menu.cpp:491-495): «Show in Finder» on a Mac.
+  return { label: desktop.value?.platform === 'macOS' ? tr('Finder에서 보기') : tr('폴더에서 보기'), icon: <FolderOpen size={18} />, onSelect: () => {
     void window.morse.showFileInFolder(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index })
       .catch(reason => controller.toast(errorText(reason, tr('파일을 열지 못했습니다.')), 'error'))
   } }
@@ -1462,7 +1554,8 @@ export async function saveAttachment(accountUid: string, chatId: string, message
   const requestId = crypto.randomUUID()
   try {
     await window.morse.openMedia(accountUid, chatId, { requestId, messageId: message.id, version: message.version, index })
-    if (await window.morse.saveMedia(accountUid, requestId)) savedToast(accountUid, requestId)
+    const saved = await window.morse.saveMedia(accountUid, requestId)
+    if (saved) savedToast(saved)
   } catch (reason) { controller.toast(errorText(reason, tr('파일을 저장하지 못했습니다.')), 'error') }
   finally { void window.morse.closeMedia(accountUid, requestId).catch(() => {}) }
 }
@@ -1480,8 +1573,7 @@ export async function copyAttachmentImage(accountUid: string, chatId: string, me
 export async function saveSticker(accountUid: string, chatId: string, message: ChatMessage): Promise<void> {
   try {
     // B210: main faves the message's sticker document (or registers its bytes first, for one sent before references).
-    await window.morse.faveStickerMessage(accountUid, chatId, message.id, message.version)
-    controller.toast(tr('즐겨찾기에 저장했어요'))
+    tellFavourite(await window.morse.faveStickerMessage(accountUid, chatId, message.id, message.version))
   } catch (reason) { controller.toast(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.')), 'error') }
 }
 

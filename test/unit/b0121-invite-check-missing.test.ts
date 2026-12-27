@@ -20,7 +20,9 @@ function api(answers: Record<string, () => unknown>) {
   return { owner, calls }
 }
 const page404 = () => callableAnswer(false, '<html><body>Page not found</body></html>', 404)
-const refused = (error: Error) => !(error instanceof MorseCallableFailure) && error.message === '초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.'
+// #839: each refusal has its own words (invite-failure.ts); a page that is not the function's is a connection cut off.
+const refused = (words: RegExp) => (error: Error) => !(error instanceof MorseCallableFailure) && words.test(error.message)
+const cutOff = /^연결이 끊겨 초대 링크를 열지 못했어요/
 const token = 'abcdefghijklmnop'
 
 test('A-1 a server without checkInviteLink: the link is used once as it opens, and adding its maker does not use it again', async () => {
@@ -35,18 +37,18 @@ test('A-1 a server without checkInviteLink: the link is used once as it opens, a
 })
 
 test('A-2 a link the function does not find, or a page that is not a 404: an error, and the link is not used', async () => {
-  for (const answer of [() => callableAnswer(false, JSON.stringify({ error: { status: 'NOT_FOUND', message: 'not found' } }), 404),
-    () => callableAnswer(false, '<html><body>Bad gateway</body></html>', 502), () => callableAnswer(true, '<html>sign in to this network</html>', 200)]) {
+  for (const [answer, words] of [[() => callableAnswer(false, JSON.stringify({ error: { status: 'NOT_FOUND', message: 'not found' } }), 404), /^초대 링크를 찾을 수 없어요/],
+    [() => callableAnswer(false, '<html><body>Bad gateway</body></html>', 502), cutOff], [() => callableAnswer(true, '<html>sign in to this network</html>', 200), cutOff]] as const) {
     const { owner, calls } = api({ checkInviteLink: answer, useInviteLink: () => maker })
-    await assert.rejects(owner.checkInviteLink(token), refused)
+    await assert.rejects(owner.checkInviteLink(token), refused(words))
     assert.deepEqual(calls.map(([name]) => name), ['checkInviteLink'], 'no useInviteLink after the check fails')
   }
 })
 
 test('A-4 a link such a server refuses is an error, and is asked again', async () => {
   const { owner, calls } = api({ checkInviteLink: page404, useInviteLink: () => { throw new MorseCallableFailure('answered', 'ALREADY_EXISTS', '') } })
-  await assert.rejects(owner.checkInviteLink(token), refused)
-  await assert.rejects(owner.checkInviteLink(token), refused)
+  await assert.rejects(owner.checkInviteLink(token), refused(/^이미 쓴 초대 링크예요/))
+  await assert.rejects(owner.checkInviteLink(token), refused(/^이미 쓴 초대 링크예요/))
   assert.equal(calls.length, 4)
 })
 

@@ -6,8 +6,9 @@ import { controller } from '../app/ui'
 import type { ChatMessage } from '../../../shared/model'
 import { tr } from '../../../shared/i18n'
 import { keepPlaybackRate, nextPlaybackRate, playbackRateNames, playbackRateText, readPlaybackRate } from './playback-rate'
-import { nextVoice, removedFromWindow } from './voice-queue'
+import { mediaKeysHeld, nextVoice, previousVoice, removedFromWindow } from './voice-queue'
 import { popupMenu } from '../ui/popup-menu'
+import { listenedNow } from './media-unread'
 
 // One player for voice messages and round videos (Telegram's Media::Player, iOS MorseChatPlaybackCoordinator):
 // starting one pauses the other, and the chat shows a bar with play/pause, the position, the speed and close.
@@ -67,22 +68,73 @@ function release(playback: Playback): void {
   const element = playback.element
   element.pause()
   for (const name of events) element.removeEventListener(name, notify)
+  for (const name of holdEvents) element.removeEventListener(name, bindMediaKeys)
   element.removeEventListener('ended', finished)
   if (playback.blob) { element.removeAttribute('src'); element.load(); URL.revokeObjectURL(playback.blob) }
   if (playback.room) void window.morse.closeMedia(playback.accountUid, playback.room).catch(() => {})
 }
+// The open chat's messages as its window holds them (history-widget.tsx), for #179's dot and its «played».
+export function playlistOf(accountUid: string, chatId: string): readonly ChatMessage[] {
+  return playlist && playlist.accountUid === accountUid && playlist.chatId === chatId ? playlist.messages : []
+}
 export function startPlayback(next: Playback): void {
+  // #179: a received voice or round video message is played — told once (media-unread.tsx listenedNow).
+  if ((next.kind === 'voice' || next.kind === 'round') && (current?.element !== next.element || current?.messageId !== next.messageId))
+    listenedNow(next.accountUid, next.chatId, next.messageId, playlistOf(next.accountUid, next.chatId))
   if (current && current.element !== next.element) release(current)
-  if (current?.element !== next.element) { for (const name of events) next.element.addEventListener(name, notify); next.element.addEventListener('ended', finished) }
+  if (current?.element !== next.element) {
+    for (const name of events) next.element.addEventListener(name, notify)
+    for (const name of holdEvents) next.element.addEventListener(name, bindMediaKeys)
+    next.element.addEventListener('ended', finished)
+  }
   current = next
   next.element.defaultPlaybackRate = rate; next.element.playbackRate = rate
+  bindMediaKeys()
   notify()
 }
 export function endPlayback(element: HTMLMediaElement | null): void {
   if (!element || current?.element !== element) return
   release(current)
   current = null
+  bindMediaKeys()
   notify()
+}
+
+// Review 12-05 14:03: the keyboard's media keys play, pause, stop and step what the player holds, as tdesktop's Media*
+// commands do on the active voice (Instance::setupShortcuts, media_player_instance.cpp:1449-1476; getActiveType :231-240;
+// previous/next = moveInPlaylist ∓1, :1211-1223) — through the page's media session, bound only while the player holds
+// something and plays (14:1x ②: held on 'play', let go on 'pause' · 'ended' · leaving). No title or sender goes to the system's media panel. A video playing in a viewer takes play and pause itself
+// (it paused the player, pausePlayback).
+export type MediaKey = 'play' | 'pause' | 'stop' | 'next' | 'previous'
+export function mediaKey(key: MediaKey): boolean {
+  const playing = current
+  if (!playing) return false
+  const element = playing.element
+  const other = [...document.querySelectorAll<HTMLMediaElement>('video, audio')].find(media => media !== element && !media.paused)
+  if (other && (key === 'play' || key === 'pause')) { if (key === 'pause') other.pause(); return true }
+  switch (key) {
+    case 'play': void element.play().catch(() => {}); return true
+    case 'pause': element.pause(); return true
+    case 'stop': endPlayback(element); return true
+    case 'next': case 'previous': {
+      if (playing.kind !== 'voice' || !playlist || playlist.accountUid !== playing.accountUid || playlist.chatId !== playing.chatId) return false
+      const to = key === 'next' ? nextVoice(playlist.messages, playing.messageId) : previousVoice(playlist.messages, playing.messageId)
+      if (!to) return false
+      void playVoice(playing.accountUid, playing.chatId, to)
+      return true
+    }
+  }
+}
+const mediaKeys: Array<[MediaSessionAction, MediaKey]> = [['play', 'play'], ['pause', 'pause'], ['stop', 'stop'], ['nexttrack', 'next'], ['previoustrack', 'previous']]
+const holdEvents = ['play', 'pause', 'ended'] as const
+function bindMediaKeys(): void {
+  const session = typeof navigator === 'undefined' ? undefined : navigator.mediaSession
+  if (!session) return
+  const hold = mediaKeysHeld(current)
+  for (const [action, key] of mediaKeys) {
+    try { session.setActionHandler(action, hold ? () => { mediaKey(key) } : null) } catch { /* this action is not offered here */ }
+  }
+  try { session.playbackState = hold ? 'playing' : 'none' } catch { /* not offered */ }
 }
 
 // The player stops when the window locks or another account becomes the active one (its chats are no longer on screen).

@@ -52,9 +52,17 @@ export function earlierScopesOf(previous: SavedCredential | null, next: Pick<Sav
   const list = [...new Set([storageScopeOf(previous), ...(previous.earlierScopes ?? [])])].filter(scope => scope !== storageScopeOf(next)).slice(0, maxEarlierScopes)
   return list.length ? { earlierScopes: list } : {}
 }
-export type AuthFailureCode = 'unavailable' | 'busy' | 'signing-out' | 'vault-unreadable' | 'update-required' | 'app-proof' | 'app-proof-refused' | 'invalid-code' | 'rate-limited' | 'invalid-credential' | 'revoked' | 'network' | 'storage' | 'protocol' | 'cancelled' | 'id-taken' | 'reserved-name' | 'account-limit' | 'saved-account' | 'already-added' | 'device-limit' | 'apple' | 'google' | 'account-exists' | 'stale-identity' | 'banned' | 'qr-disabled' | 'qr-expired' | 'password-needed'
+export type AuthFailureCode = 'unavailable' | 'not-accepted' | 'other-account' | 'account-gone' | 'sign-out-left' | 'busy' | 'signing-out' | 'vault-unreadable' | 'update-required' | 'app-proof' | 'app-proof-refused' | 'invalid-code' | 'rate-limited' | 'invalid-credential' | 'revoked' | 'network' | 'storage' | 'protocol' | 'cancelled' | 'id-taken' | 'reserved-name' | 'account-limit' | 'device-used-up' | 'accounts-today' | 'saved-account' | 'already-added' | 'device-limit' | 'apple' | 'google' | 'account-exists' | 'stale-identity' | 'banned' | 'qr-disabled' | 'qr-expired' | 'password-needed'
 const messages: Record<AuthFailureCode, string> = {
   unavailable: tr('현재 이 버전에서는 계정을 연결할 수 없습니다.'),
+  // #842: the server refused this connection (401, 403 — the app check, not the sign-in), and another account's code given
+  // to a saved one: neither is this version's doing.
+  'not-accepted': tr('서버가 이 연결을 받지 않았어요. 잠시 후 다시 시도해 주세요.'),
+  'other-account': tr('저장된 계정과 다른 계정이에요. 다른 계정은 «계정 추가»로 넣어 주세요.'),
+  // Firebase's USER_NOT_FOUND: the account itself is deleted, and no code signs in to it again.
+  'account-gone': tr('이 계정은 삭제되어 더 이상 쓸 수 없어요.'),
+  // The saved sign-in could not be taken off this device — not «could not save».
+  'sign-out-left': tr('이 컴퓨터에 저장된 로그인 정보를 지우지 못했어요. 다시 로그아웃해 주세요.'),
   // Review 11-21 21:4x #3: this account is busy with other sign-in work, or signing out — said as it is.
   busy: tr('계정 작업이 진행 중이에요. 끝난 뒤 다시 시도해 주세요.'),
   'signing-out': tr('로그아웃하는 중이에요. 끝난 뒤 다시 시도해 주세요.'),
@@ -77,6 +85,8 @@ const messages: Record<AuthFailureCode, string> = {
   'id-taken': tr('이미 사용 중인 ID예요. 다른 ID를 만들어 주세요.'),
   'reserved-name': tr('쓸 수 없는 이름이에요.'),
   'account-limit': tr('이 기기에서 만들 수 있는 계정 수에 도달했어요. 기존 계정은 복구 코드로 연결해 주세요.'),
+  'device-used-up': tr('이 기기에서 만들 수 있는 계정을 모두 만들었어요. 이미 있는 계정은 복구 코드로 로그인해 주세요.'),
+  'accounts-today': tr('이 기기에서는 오늘 계정을 더 만들 수 없어요. 내일 다시 시도해 주세요.'),
   'saved-account': tr('이 기기에 저장된 로그인이 있어요. 저장된 로그인을 지운 뒤 새 계정을 만들어 주세요.'),
   'already-added': tr('이미 이 기기에 추가된 계정이에요. 계정 목록에서 선택해 주세요.'),
   'device-limit': tr('계정 한도에 도달했어요.'),
@@ -96,17 +106,28 @@ const messages: Record<AuthFailureCode, string> = {
   // A13-2 ②: the account's two-step password is asked for on its own step; this is only the word if one ever escapes.
   'password-needed': tr('이 계정은 2단계 인증 비밀번호가 필요해요.')
 }
+// The server's answers that end a sign-in: its saved credential goes, and what this device kept for the account with it.
+export function signInGone(code: AuthFailureCode): boolean { return code === 'invalid-credential' || code === 'revoked' || code === 'account-gone' }
+// #842: such an end, said with what went along — the drafts and the messages not yet sent. Only for a sign-in that was saved
+// here before; one that ends while it is being made had nothing to lose.
+export function signInGoneText(code: AuthFailureCode): string {
+  return code === 'revoked' ? tr('이 기기의 로그인이 해제되었습니다. 이 컴퓨터에 있던 초안과 보내지 못한 메시지는 지워졌고, 서버에 있는 대화는 남아 있어요. 다시 로그인해 주세요.')
+    : code === 'invalid-credential' ? tr('로그인 정보가 만료되었습니다. 이 컴퓨터에 있던 초안과 보내지 못한 메시지는 지워졌고, 서버에 있는 대화는 남아 있어요. 다시 로그인해 주세요.')
+      : new AuthenticationFailure(code).message
+}
 // What a failed token refresh does to the account on this device. When the sign-in itself is over — the refresh
 // token refused, or the session revoked — the account is signed out and what it kept is cleared, as Telegram does on
 // 401. A failure to save the new token in the Keychain is this device's own trouble, not the server's word: the
 // account is only disconnected, and the messages waiting to go, the uploads and drafts stay for when it connects
 // again (F-RT-001, 11_phase1-work §E-1).
 export function tokenFailureEffect(code: AuthFailureCode): 'none' | 'disconnect' | 'sign-out' {
-  if (code === 'invalid-credential' || code === 'revoked') return 'sign-out'
+  if (signInGone(code)) return 'sign-out'
   if (code === 'storage' || code === 'banned') return 'disconnect'
   return 'none'
 }
 export class AuthenticationFailure extends Error {
+  // #830: the request had left this device and no answer of the server's came back, so it may have been carried out.
+  unanswered = false
   constructor(readonly code: AuthFailureCode) { super(messages[code]); this.name = 'AuthenticationFailure' }
 }
 // A failed check's wait (web-app-proof proofRetryDelay) asked into: how long is left, rather than the same failure again.

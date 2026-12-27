@@ -114,7 +114,7 @@ test('G387-6 the viewer asks as it goes, shows each picture\'s own sender, time 
   assert.match(viewer, /<strong className="ellipsis">\{shown\.sender\}<\/strong>/)
   assert.match(viewer, /const count = whole \? \{ at: position, of: slots\.length \} : \{ at: inAlbum, of: album\.length \}/)
   assert.match(viewer, /count\.of > 1 && count\.at >= 0 \? ` · \$\{count\.at \+ 1\} \/ \$\{count\.of\}` : ''/)
-  assert.match(readFileSync('src/renderer/src/media/room-strip.ts', 'utf8'), /whole: stripWhole\(held, feed\.ends, read\)/)
+  assert.match(readFileSync('src/renderer/src/media/room-strip.ts', 'utf8'), /whole: !feed\.partial && stripWhole\(held, feed\.ends, read\)/)
   assert.match(viewer, /openChatAt\(accountUid, chatId, message\.id\)/, '«대화에서 보기» goes to the one on screen')
 })
 

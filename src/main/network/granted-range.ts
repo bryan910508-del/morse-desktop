@@ -107,8 +107,9 @@ export function grantedRange(auth: ReadCredentials, path: string, check: Granted
           idle.touch()
           if (chunk.done) break
           size += chunk.value.byteLength
-          if (size > limit) throw new GrantedReadFailure('response', `${check.label} range too long`)
-          chunks.push(Buffer.from(chunk.value))
+          // Review 12-03 18:1x ⓒ: the stream's own chunk is zeroed too — once copied, and the one that ran over before the throw.
+          if (size > limit) { chunk.value.fill(0); throw new GrantedReadFailure('response', `${check.label} range too long`) }
+          chunks.push(Buffer.from(chunk.value)); chunk.value.fill(0)
         }
         bytes = Buffer.concat(chunks, size)
       } finally { for (const chunk of chunks) chunk.fill(0); await reader.cancel().catch(() => {}); reader.releaseLock() }

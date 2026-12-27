@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import Database from 'better-sqlite3-multiple-ciphers'
+import { forwardJobPartsTable } from '../../src/main/storage/forward-job-protocol'
 import { executeForward } from '../../src/main/storage/forward-table'
 import { insertForwardMedia } from '../../src/main/storage/forward-media-table'
 import { executeForwardBatch } from '../../src/main/storage/forward-batch-table'
@@ -18,9 +19,11 @@ const md5 = (bytes: Uint8Array) => createHash('md5').update(bytes).digest('base6
 function db(): Database.Database {
   const value = new Database(':memory:')
   value.exec(`CREATE TABLE forward_receipts (operation_id TEXT PRIMARY KEY, request_digest TEXT NOT NULL, content_digest TEXT NOT NULL);
+    CREATE TABLE forward_jobs (operation_id TEXT PRIMARY KEY, content TEXT NOT NULL, targets TEXT NOT NULL, next INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
     CREATE TABLE intents (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, chat_id TEXT NOT NULL, wire TEXT, digest TEXT NOT NULL, created_at REAL NOT NULL,
       state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', upload TEXT, source BLOB, source_digest TEXT, upload_request_digest TEXT, forward_operation_id TEXT);
     CREATE TABLE upload_parts (intent_id TEXT NOT NULL, part_index INTEGER NOT NULL, descriptor TEXT NOT NULL, source BLOB NOT NULL, url TEXT, PRIMARY KEY(intent_id,part_index));`)
+  value.exec(forwardJobPartsTable)
   return value
 }
 const wires = (value: Database.Database): MediaSendWire[] => (value.prepare('SELECT wire FROM intents ORDER BY sequence').all() as { wire: string }[]).map(row => JSON.parse(row.wire))

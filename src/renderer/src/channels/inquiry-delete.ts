@@ -1,4 +1,5 @@
 import { tr } from '../../../shared/i18n'
+import { inquiryDeleteOutcome, pressed } from '../app/channel-outcome'
 import { trackWrite } from '../app/drafts'
 import { errorText } from '../app/format'
 import { controller } from '../app/ui'
@@ -15,10 +16,11 @@ export async function deleteInquiryRoom(accountUid: string, inquiryId: string, t
   if (!await confirmBox({ title, text: tr('이 문의를 삭제하면 상대방의 목록과 기록에서도 사라지고 되돌릴 수 없어요.'), confirm: tr('모두에게 삭제'), danger: true })) return
   controller.closeInquiryRoom(inquiryId)
   try {
-    const result = await trackWrite(window.morse.deleteInquiryRoom(accountUid, inquiryId))
+    const unknown = pressed(accountUid, inquiryId), result = await trackWrite(window.morse.deleteInquiryRoom(accountUid, inquiryId))
     // B484 (tdesktop deleteConversationLocally): the room is gone, and what this device kept for its row goes with it. An
     // answer not yet known leaves it for the gone check after the lists (gone-inquiry-rows.ts).
     if (result === 'done') forgetInquiryRows(accountUid, [subscriberRowId(inquiryId)])
+    else void unknown(inquiryDeleteOutcome(accountUid, inquiryId, () => forgetInquiryRows(accountUid, [subscriberRowId(inquiryId)])))
     controller.toast(result === 'done' ? tr('문의를 삭제했습니다.') : tr('삭제 결과를 확인하고 있습니다. 잠시 후 목록을 확인해 주세요.'))
   } catch (reason) { controller.toast(errorText(reason, tr('문의를 삭제하지 못했습니다.')), 'error') }
 }

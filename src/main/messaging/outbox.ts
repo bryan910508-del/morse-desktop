@@ -39,7 +39,7 @@ import type { ChannelJoinDecisionCommand } from '../storage/channel-join-decisio
 import type { ChannelAccessCommand } from '../storage/channel-access-table'
 import type { ChannelPhotoUploadCommand } from '../storage/channel-photo-upload-table'
 import type { DialogSummary, MessagePosition, SendAcknowledgement, SendWire, TextSendWire } from '../../shared/model'
-import type { AttachmentMode, AttachmentDropMode } from '../../shared/uploads'
+import type { AttachmentPickMode, AttachmentDropMode } from '../../shared/uploads'
 import { AttachmentStaging, type VideoEdit } from '../media/attachment-staging'
 import { uploadAttachment, UploadFailure, type ChatMediaAddress } from '../network/media-upload-api'
 import type { ReadAcknowledgement } from '../../shared/read-receipts'
@@ -63,18 +63,19 @@ import type { GroupPhotoUploadCommand } from '../storage/group-photo-upload-tabl
 import type { ChatBackgroundCommand } from '../storage/chat-background-table'
 import type { ProfileUploadCommand } from '../storage/profile-photo-upload-table'
 import { deliveryFailed, maxQueuedMessages } from '../../shared/delivery'
-import { fitsAtOnce, maxForwardCopies } from '../../shared/forward-batch'
 import { outgoingText } from '../../shared/validation'
 import { DeliveryCommandFailure, DeliveryRepository, LocalDataKeyUnavailable } from '../storage/delivery-client'
 import { recordDeliveryStep } from '../platform/delivery-diagnostics'
-import type { DeliveryCommand, StoredIntent } from '../storage/delivery-protocol'
+import type { DeliveryCommand, DroppedMessages, StoredIntent } from '../storage/delivery-protocol'
 import type { QueuedSend } from '../storage/upload-protocol'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
-import { documents, ReadFailure, stringField, type FirestoreDocument } from '../network/firestore-values'
+import { documents, ReadFailure, stringField, type FirestoreDocument, boolField } from '../network/firestore-values'
 import { FloodWaited, MessageMutationFailure, NotEmitted, ServerRejection } from '../network/contracts'
+import { forwardJobRoom, forwardSourceGone, type ForwardJobOrigins } from '../storage/forward-job-protocol'
+import type { ForwardWireSource } from '../../shared/model'
 import { outgoingCategory } from '../../shared/forum'
 import { stickerContentType, stickerSidePx, type StickerKind } from '../../shared/stickers'
-import { afterNotAccepted, deliveryReason, sendRefusalFinal, retryableRejections, revokedRejection, stickerReferenceRefusals, suspendedNotice, suspendedRejection, textDigest, textDigestMatches } from './text-identity'
+import { afterNotAccepted, definiteRejections, deliveryReason, sendRefusalFinal, retryableRejections, revokedRejection, stickerReferenceRefusals, suspendedNotice, suspendedRejection, textDigest, textDigestMatches } from './text-identity'
 import type { SendSuspension } from './send-suspension'
 import { draftPreviewChars } from '../../shared/chat-list-preview'
 import { directChatId } from './direct-chat-id'
@@ -84,6 +85,7 @@ import { secureStoreReopenHint } from '../../shared/secure-store-hint'
 import { tr } from '../../shared/i18n'
 import { rejectionCode, rejectionUntil, sanctionOf, storedRejection } from '../../shared/sanctions'
 import { mediaCacheFor } from '../accounts/media-cache'
+import { cacheTypeOf } from '../../shared/cache-types'
 
 // The delivery worker words a waiting attachment in Korean («사진 3장», «음성 메시지.m4a», «스티커.png»); the chat shows it in
 // the app's language.
@@ -115,7 +117,9 @@ export interface AccountAuthorization extends ReadCredentials {
   sender: { readonly ready: boolean; readonly inOrder?: boolean; send(wire: SendWire, signal: AbortSignal): Promise<SendAcknowledgement>
     markRead(chatId: string, target: MessagePosition, signal: AbortSignal): Promise<ReadAcknowledgement>
     // The socket's setReaction, while the server offers it (docs/reaction-socket-contract-2026-09-22.md).
-    readonly reactions?: boolean; react?(payload: Record<string, unknown>, signal: AbortSignal): Promise<unknown> }
+    readonly reactions?: boolean; react?(payload: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
+    // #179: a played voice or round video message, told once (content-read.ts).
+    markContentRead?(chatId: string, messageId: string, signal: AbortSignal): Promise<import('./content-read').ContentReadAnswer> }
 }
 interface ReadContext { ready: boolean; dialogs: Map<string, DialogSummary>; reader: FirestoreReader | null }
 // B88 §28: how long opening a person's chat waits for their pair document before the device's list answers.
@@ -124,10 +128,14 @@ const directPairReadMs = 5000
 // A message on its way goes again by itself: one that never left, one whose answer is not known yet, an upload the
 // connection cut off. Only a definite refusal waits for the person.
 export function resumableIntent(row: StoredIntent): boolean {
-  return row.state === 'uploading' || row.state === 'queued' || row.state === 'uncertain' || (row.state === 'upload-failed' && row.reason === 'upload-network')
+  return row.state === 'uploading' || row.state === 'queued' || row.state === 'uncertain' || waitingUpload(row)
 }
 // An upload the connection cut off resumes by itself: it is shown waiting, with the clock, and offers no «다시 전송».
-export const waitingUpload = (row: Pick<StoredIntent, 'state' | 'reason'>): boolean => row.state === 'upload-failed' && row.reason === 'upload-network'
+// So does one the server was too busy for (upload-busy; #274, review 12-20 14:1x — a FLOOD_WAIT's own time first, uploadRetryAfter).
+const uploadWaits = new Set(['upload-network', 'upload-busy'])
+export const waitingUpload = (row: Pick<StoredIntent, 'state' | 'reason'>): boolean => row.state === 'upload-failed' && uploadWaits.has(row.reason)
+// #835: an attachment the server refused by a name a text is not sent again for (a deleted account, a closed room) offers no «다시 보내기» either.
+const refusedForGood = (reason: string): boolean => definiteRejections.has(rejectionCode(reason)) && !retryableRejections.has(rejectionCode(reason))
 export const shownState = (row: Pick<StoredIntent, 'state' | 'reason'>): StoredIntent['state'] => waitingUpload(row) ? 'uploading' : row.state
 // iOS MorseChatListRowDisplay hasFailedOutgoing / hasSendingOutgoing: a room's row marks a message of mine that did not
 // go, and a clock while the newest of mine is still on its way — each as its bubble shows it (B280: an upload the
@@ -206,6 +214,32 @@ export function sendableBesideUpload(row: Pick<StoredIntent, 'id' | 'state'>, up
   return !uploading.has(row.id) && !(row.state === 'uploading' && uploading.size >= maxUploadsAtOnce)
 }
 export interface UploadProgress { loaded: number; total: number; current: number; count: number }
+// Release security pass 12-01 (review 20:3x C ⓔ): where a forward's original lives, and whether what is read of it says it is
+// gone — deleted (for everyone: no document; a tombstone: isDeleted · deletedAt · «__deleted__:»), or no longer this
+// account's to read (permission). A read that fails otherwise says nothing (the next part tries again).
+export function forwardOriginPath(origin: ForwardWireSource): string {
+  return origin.kind === 'channel' ? `${documents}/channels/${origin.roomId}/posts/${origin.messageId}`
+    : origin.kind === 'inquiry' ? `${documents}/channelInquiries/${origin.roomId}/messages/${origin.messageId}`
+    : `${documents}/chats/${origin.roomId}/messages/${origin.messageId}`
+}
+export async function forwardOriginsGone(origins: ForwardWireSource[], read: (path: string) => Promise<FirestoreDocument | null>): Promise<boolean> {
+  for (const origin of origins) {
+    let doc: FirestoreDocument | null
+    try { doc = await read(forwardOriginPath(origin)) }
+    catch (error) { if (error instanceof ReadFailure && error.code === 'permission') return true; continue }
+    if (!doc || boolField(doc.fields, 'isDeleted') || doc.fields.deletedAt !== undefined || stringField(doc.fields, 'text', 100000).startsWith('__deleted__:')) return true
+  }
+  return false
+}
+// When a message's next try comes: after the time the server said to wait (review 12-04 16:3x ④, a FLOOD_WAIT from the
+// upload's prepare — not counted as a failed try, as a send told to wait, FloodWaited below; tdesktop sendAt), otherwise
+// 2 s doubling to 60 s.
+export function uploadRetryAfter(error: unknown, now: number, previous?: { at: number; attempts: number }): { at: number; attempts: number } {
+  const waitMs = error instanceof UploadFailure ? error.waitMs : 0
+  if (waitMs > 0) return { at: now + waitMs, attempts: previous?.attempts ?? 0 }
+  const attempts = Math.min(6, (previous?.attempts ?? 0) + 1)
+  return { at: now + Math.min(60000, 2000 * 2 ** (attempts - 1)), attempts }
+}
 // Review 11-23 10:3x (plan-send-priority 3): of the rows due, one that is not a forward's copy goes first, so a message
 // written while a large forward waits out FLOOD_WAIT takes the next slot; among the rest, the order written. A room's
 // own order (holdsBack) is kept, as tdesktop chains a room's sends (afterRequest, data/data_histories.cpp:1173-1193) — but a
@@ -382,7 +416,9 @@ export class OutboxPump {
     // versions that read it have spread, B585), else its token link as before.
     private readonly mediaAddress: () => Promise<ChatMediaAddress> = async () => 'token',
     // #716: this account's store was damaged and a new one was started.
-    startedAnew: () => void = () => {}) {
+    startedAnew: () => void = () => {},
+    // #841: a chat that is gone took messages still waiting to go with it (its name as last listed, '' when it never was).
+    private readonly droppedWithChat: (title: string, count: number) => void = () => {}) {
     this.opening = (async () => {
       await previousClose
       if (this.closed || auth.signal.aborted) return
@@ -569,6 +605,7 @@ export class OutboxPump {
   hiddenChatState<T>(command: import('../storage/hidden-chat-table').HiddenChatCommand): Promise<T> { return this.store<T>(command) }
   hiddenMessageState<T>(command: import('../storage/hidden-message-table').HiddenMessageCommand): Promise<T> { return this.store<T>(command) }
   chatFlagState<T>(command: import('../storage/chat-flag-table').ChatFlagCommand): Promise<T> { return this.store<T>(command) }
+  contentReadState<T>(command: import('../storage/content-read-table').ContentReadCommand): Promise<T> { return this.store<T>(command) }
   contactFlagState<T>(command: import('../storage/contact-flag-table').ContactFlagCommand): Promise<T> { return this.store<T>(command) }
   stickerState<T>(command: import('../storage/sticker-table').StickerCommand): Promise<T> { return this.store<T>(command) }
   // The picture cache is a copy of server pictures: its failures never block the delivery storage.
@@ -596,6 +633,8 @@ export class OutboxPump {
     const result=await this.store<T>(command,validate)
     try{this.voiceQueueAccess(chatId);validate();return result}catch(error){if(command.kind==='voice-draft-source')(result as import('../../shared/voice-draft').VoiceDraftSource)?.bytes.fill(0);throw error}
   }
+  // #854: a lock came upon a recording — nothing is asked but the store itself: the sign-in may be put away by then (a computer going to sleep).
+  keptVoiceState(command:import('../storage/voice-draft-table').VoiceDraftCommand,validate:()=>void):Promise<import('../../shared/voice-draft').VoiceDraftRecord>{return this.store(command,validate)}
   voiceQueueAccess(chatId:string):void{if(!this.queueAvailable(chatId) || !this.context().dialogs.has(chatId))throw new Error(tr('현재 대화의 전송 보관함을 확인해 주세요.'))}
   async voiceQueueSource(reference:import('../../shared/voice-queue-preview').VoiceQueueReference,validate:()=>void):Promise<import('../../shared/voice-queue-preview').VoiceQueueSource|null>{
     await this.opening;this.voiceQueueAccess(reference.chatId);validate()
@@ -632,7 +671,7 @@ export class OutboxPump {
   async backgroundState<T>(command: ChatBackgroundCommand, validate: () => void): Promise<T> {
     try { return await this.store<T>(command, validate) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('배경 저장 한도에 도달했습니다. 설정의 저장공간 → 대화별 사진 배경에서 보관 사진을 정리해 주세요.'))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('배경 저장 한도에 도달했습니다. 설정 → 데이터 및 저장공간 → 이 기기에 보관한 파일 → 대화 배경 사진에서 보관 사진을 정리해 주세요.'))
       throw error
     }
   }
@@ -648,9 +687,9 @@ export class OutboxPump {
         // An upload the connection cut off is not a failure: it resumes by itself, so it shows the clock, not the red
         // mark that waits for the person (Telegram R-52: a clock until the server has it, failed only on its refusal).
         state: shownState(row),
-        reason: heldByItsForward(row, rows, id => this.stalls.stalled(id, Date.now())) ? tr('앞선 전달 메시지의 결과 확인 또는 대기 정리가 필요합니다.') : waitingUpload(row) ? tr('연결 대기 중') : row.state === 'uploading' ? tr('첨부 업로드 대기 중') : row.state === 'queued' ? (Date.now() < this.holdUntil ? suspendedNotice() : tr('메시지 전송 대기 중')) : deliveryReason(row.reason), busy: this.busy.has(row.id) || this.uploads.has(row.id),
+        reason: row.jobWaiting ? tr('전달 차례를 기다리는 중') : heldByItsForward(row, rows, id => this.stalls.stalled(id, Date.now())) ? tr('앞선 전달 메시지의 결과 확인 또는 대기 정리가 필요합니다.') : waitingUpload(row) ? (Date.now() < this.holdUntil ? suspendedNotice() : tr('연결 대기 중')) : row.state === 'uploading' ? tr('첨부 업로드 대기 중') : row.state === 'queued' ? (Date.now() < this.holdUntil ? suspendedNotice() : tr('메시지 전송 대기 중')) : deliveryReason(row.reason), busy: this.busy.has(row.id) || this.uploads.has(row.id),
         voicePreview:row.voicePreview, forwarded: row.forwarded, storyReply: Boolean(row.wire.replyStoryId), progress: this.uploads.get(row.id)?.progress, ...this.mediaOf(row),
-        retryable: (row.state === 'upload-failed' && !waitingUpload(row)) || (row.state === 'failed' && retryableRejections.has(rejectionCode(row.reason))),
+        retryable: (row.state === 'upload-failed' && !waitingUpload(row) && !refusedForGood(row.reason)) || (row.state === 'failed' && retryableRejections.has(rejectionCode(row.reason))),
         ...(row.state === 'failed' && sanctionOf(row.reason) ? { sanction: sanctionOf(row.reason)!, ...(rejectionUntil(row.reason) ? { sanctionUntil: rejectionUntil(row.reason)! } : {}) } : {}) })) : [] }
   }
   // B269: a row's media, and — for a picture row read back after a restart, its bytes still queued — where its pictures
@@ -687,7 +726,7 @@ export class OutboxPump {
     this.views.add(chatId)
     if (this.targetExists(chatId)) this.known.add(chatId)
     const revision = ++this.revision
-    try { return this.frame(chatId, await this.store<StoredIntent[]>({ kind: 'list', chatId }), revision) }
+    try { return this.frame(chatId, (await this.store<StoredIntent[]>({ kind: 'list', chatId })).concat(await this.jobWaiting(chatId)), revision) }
     catch { return this.frame(chatId, [], revision) }
   }
   forget(chatId: string): void { this.views.delete(chatId) }
@@ -707,7 +746,13 @@ export class OutboxPump {
     if (signature !== this.queuedSignature) { this.queuedSignature = signature; this.queuedChanged?.() }
     this.noteChatSends(rows)
     this.noteChatDrafts(drafts)
-    for (const chatId of this.views) this.changed(chatId, this.frame(chatId, rows, revision))
+    for (const chatId of this.views) this.changed(chatId, this.frame(chatId, rows.concat(await this.jobWaiting(chatId)), revision))
+  }
+  // Backlog #53 step 3: a room's copies still waiting in a forward job (forward-job-table.ts forwardJobWaiting) — for the
+  // room's window only, never the drain's, so one send's cost stays the queue's. A storage that cannot say shows none.
+  private async jobWaiting(chatId: string): Promise<StoredIntent[]> {
+    if (!this.initialized || this.closed || this.storageFailed) return []
+    try { return await this.store<StoredIntent[]>({ kind: 'forward-job-waiting', chatId }) } catch { return [] }
   }
   private chatSends = new Map<string, { failed: boolean; newest: number }>()
   private noteChatSends(rows: StoredIntent[]): void {
@@ -855,6 +900,22 @@ export class OutboxPump {
     if (this.closed || this.auth.signal.aborted) throw new Error(tr('계정이 변경되었습니다.'))
     return state
   }
+  // #166 G16: every draft and reply target on this device at once; the list's draft lines go with them.
+  async clearDrafts(mark: number | null): Promise<{ chats: string[]; clearedAt: number }> {
+    await this.opening
+    const cleared = await this.store<{ chats: string[]; clearedAt: number }>({ kind: 'drafts-clear', mark })
+    this.noteChatDrafts({})
+    void this.publish()
+    return cleared
+  }
+  // Review 12-03 16:2x: a clear's mark found after it (the first listing's newest copy).
+  async markDraftsCleared(at: number): Promise<void> { await this.opening; await this.store({ kind: 'drafts-clear-mark', at }) }
+  async draftsClearedAt(): Promise<number | null> { await this.opening; return this.store<number | null>({ kind: 'drafts-cleared-at' }) }
+  // Review 12-04 09:1x ⓑ: the kept mark is this device's time for now — a clear made before any listing, not marked yet.
+  async draftsClearPending(): Promise<boolean> { await this.opening; return this.store<boolean>({ kind: 'drafts-clear-pending' }) }
+  // Review 12-03 15:3x ★2: whether a server switch was last read on (photo-addresses SwitchMemory).
+  async switchRemembered(name: string): Promise<boolean> { await this.opening; return this.store<boolean>({ kind: 'switch-remembered', name }) }
+  async rememberSwitch(name: string, on: boolean): Promise<void> { await this.opening; await this.store({ kind: 'switch-remember', name, on }) }
   async markDraftSynced(chatId: string, synced: string): Promise<void> { await this.opening; await this.store({ kind: 'draft-synced', chatId, synced }) }
   // Another device's copy becomes this device's draft (the room is not open here).
   async adoptDraft(chatId: string, text: string): Promise<void> {
@@ -951,7 +1012,7 @@ export class OutboxPump {
     const content = prepare()
     try { await this.store({ kind: 'enqueue-forward', request, ...content }, validate) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 메시지는 {0}개까지 보관할 수 있습니다. 대기 목록을 정리한 뒤 다시 확인해 주세요.', [maxForwardCopies]))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 메시지는 {0}개까지 보관할 수 있습니다. 대기 목록을 정리한 뒤 다시 확인해 주세요.', [maxQueuedMessages]))
       throw error
     }
     void this.publish(); this.kick()
@@ -963,8 +1024,6 @@ export class OutboxPump {
   // Backlog #37 ③: a post of words alone, its words (channelText) instead of the card for every chat.
   async enqueueShareText(chats: { id: string; targets: { chatId: string; messageId: string }[] }, prepare: () => string, channelCopies?: ChannelCopies, channelText?: ChannelText, copiesOnly?: true): Promise<void> {
     await this.opening
-    // Review 11-27 11:5x ③: a post's copies in every chat (the card one each), all at once.
-    fitsAtOnce(chats.targets.reduce((sum, target) => sum + (channelCopies?.copies[target.chatId]?.length ?? 1), 0))
     if (!this.active(this.generation.signal)) throw new Error(tr('대화 목록과 연결을 확인해 주세요.'))
     const request: ShareTextRequest = { id: chats.id, targets: chats.targets.map(target => {
       const pending = this.pending.get(target.chatId)
@@ -979,7 +1038,7 @@ export class OutboxPump {
     const text = prepare(), newChat = request.targets.some(target => target.peerUid !== undefined)
     try { await this.store({ kind: 'enqueue-share-text', request, text, ...(newChat ? { newChatAutoDelete: this.newChatAutoDelete().seconds } : {}), ...(channelCopies ? { channelCopies } : {}), ...(channelText ? { channelText } : {}), ...(copiesOnly ? { copiesOnly } : {}) }, validate) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 메시지는 {0}개까지 보관할 수 있습니다. 대기 목록을 정리한 뒤 다시 확인해 주세요.', [maxForwardCopies]))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 메시지는 {0}개까지 보관할 수 있습니다. 대기 목록을 정리한 뒤 다시 확인해 주세요.', [maxQueuedMessages]))
       throw error
     }
     void this.publish(); this.kick()
@@ -996,7 +1055,7 @@ export class OutboxPump {
     const content = prepare()
     try { await this.store({ kind: 'enqueue-forward-texts', request, content }, validate) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전체 전달을 저장할 공간이 부족합니다. 전송 대기 메시지는 {0}개까지 보관할 수 있습니다.', [maxForwardCopies]))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전체 전달을 저장할 공간이 부족합니다. 전송 대기 메시지는 {0}개까지 보관할 수 있습니다.', [maxQueuedMessages]))
       throw error
     }
     void this.publish(); this.kick()
@@ -1013,7 +1072,7 @@ export class OutboxPump {
     const media = await prepare()
     try { await this.store({ kind: 'enqueue-forward-media', request, media }, () => { current(); committing() }) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전송 대기 원본은 대상별 합계 250 MB, 메시지는 {0}개까지 보관할 수 있습니다.', [maxForwardCopies]))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('보내는 중인 첨부와 전달 원본은 합쳐서 250 MB까지 보관할 수 있습니다. 보내는 중인 것이 끝난 뒤 다시 전달해 주세요.'))
       throw error
     }
     finally { for (const part of media.parts) part.bytes.fill(0) }
@@ -1031,13 +1090,13 @@ export class OutboxPump {
     const content = await prepare()
     try { await this.store({ kind: 'enqueue-forward-batch', request, content }, () => { current(); committing() }) }
     catch (error) {
-      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('전체 전달을 저장할 공간이 부족합니다. 대기 메시지 {0}개와 대상별 원본 합계 250 MB 이내로 정리해 주세요.', [maxForwardCopies]))
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('보내는 중인 첨부와 전달 원본은 합쳐서 250 MB까지 보관할 수 있습니다. 보내는 중인 것이 끝난 뒤 다시 전달해 주세요.'))
       throw error
     }
     finally { clearForwardBatch(content) }
     void this.publish(); this.kick()
   }
-  pickAttachment(chatId: string, mode: AttachmentMode, choose: () => Promise<string[] | null>) {
+  pickAttachment(chatId: string, mode: AttachmentPickMode, choose: () => Promise<string[] | null>) {
     return this.staging.pick(chatId, mode, () => this.attachable(chatId), choose)
   }
   discardAttachment(id?: string, all = false): void { this.staging.discard(id, all) }
@@ -1061,6 +1120,9 @@ export class OutboxPump {
   }
   pasteAttachments(chatId: string, items: { name: string; bytes: Uint8Array }[]) {
     return this.staging.receive(chatId, items, () => this.attachable(chatId))
+  }
+  pasteTextFile(chatId: string, text: string) {
+    return this.staging.receiveText(chatId, text, () => this.attachable(chatId))
   }
   attachmentPreview(chatId: string, path: string, request: Request): Response {
     return this.attachable(chatId) ? this.staging.response(chatId, path, request) : new Response(null, { status: 403 })
@@ -1163,7 +1225,7 @@ export class OutboxPump {
     if (await this.store<boolean>({ kind: 'attachment-known', request })) { void this.publish(); this.kick(); return }
     validate()
     const stored = source ?? await this.store<{ kind: StickerKind; data: Uint8Array } | null>({ kind: 'sticker-read', id: stickerId })
-    if (!stored) throw new Error(tr('스티커를 찾지 못했습니다. 보관함을 확인해 주세요.'))
+    if (!stored) throw new Error(tr('스티커를 찾지 못했습니다. 스티커 판에서 다시 골라 주세요.'))
     const bytes = Buffer.from(stored.data)
     try {
       const category = outgoingCategory(this.context().dialogs.get(chatId))
@@ -1191,18 +1253,19 @@ export class OutboxPump {
   // B280 ③: from the press on, the selection is this send's (AttachmentStaging.pressed).
   // B518: a mixed selection goes as several messages, each of these calls one of them; the selection stays the press's until
   // its last is queued, so a chat changed between two of them does not let the rest go.
-  async enqueueAttachment(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, validate: () => void, video: VideoFacts | null = null, circular = false, silent = false, queued?: QueuedSend): Promise<void> {
+  async enqueueAttachment(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, validate: () => void, video: VideoFacts | null = null, circular = false, silent = false, queued?: QueuedSend, keepReply = false): Promise<void> {
     const release = this.staging.pressed(id)
-    try { await this.enqueuePressed(chatId, id, caption, itemIds, reply, validate, video, circular, silent, queued) }
+    try { await this.enqueuePressed(chatId, id, caption, itemIds, reply, validate, video, circular, silent, queued, keepReply) }
     catch (error) { release(); throw error }
     if (!this.staging.holds(id)) release()
   }
-  private async enqueuePressed(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, validate: () => void, video: VideoFacts | null, circular: boolean, silent: boolean, queued?: QueuedSend): Promise<void> {
+  private async enqueuePressed(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, validate: () => void, video: VideoFacts | null, circular: boolean, silent: boolean, queued?: QueuedSend, keepReply = false): Promise<void> {
     await this.opening
     if (!this.attachable(chatId)) throw new Error(tr('이 대화에는 지금 메시지를 보낼 수 없습니다.'))
     // B518: the message's own id — the selection's, or one of a mixed selection's messages (AttachmentStaging.messageId).
     const messageId = this.staging.messageId(id, itemIds)
-    const request = { id: messageId, chatId, senderId: this.uid, caption, itemIds, reply, ...(queued ? { queued } : {}) }
+    // backlog #219: a message with more of its send after it leaves the reply drafted for them (upload-table).
+    const request = { id: messageId, chatId, senderId: this.uid, caption, itemIds, reply, ...(queued ? { queued } : {}), ...(reply && keepReply ? { keepReply: true as const } : {}) }
     // Check the durable receipt before accessing staging: successful enqueue
     // clears its bytes, even if the renderer never receives the IPC response.
     if (await this.store<boolean>({ kind: 'attachment-known', request })) {
@@ -1239,6 +1302,10 @@ export class OutboxPump {
     finally { for (const part of parts) part.bytes.fill(0) }
     this.staging.sent(id, itemIds); void this.publish(); this.kick()
   }
+  // #841: the names of the chats this run has listed, and those the person is leaving here — told nothing of what goes with them.
+  private readonly titles = new Map<string, string>()
+  private readonly leaving = new Set<string>()
+  leavingChat(chatId: string, leaving: boolean): void { if (leaving) this.leaving.add(chatId); else this.leaving.delete(chatId) }
   pause(): void {
     // #745: files picked in an open send box are not the connection's: the box still shows them.
     for (const upload of this.uploads.values()) upload.abort.abort()
@@ -1248,12 +1315,14 @@ export class OutboxPump {
   resume(): void {
     if (this.closed) return
     for (const upload of this.uploads.values()) if (!this.eligible(upload.chatId)) upload.abort.abort()
-    for (const dialog of this.context().dialogs.values()) if (dialog.kind !== 'secret') this.known.add(dialog.id)
+    for (const dialog of this.context().dialogs.values()) if (dialog.kind !== 'secret') { this.known.add(dialog.id); if (dialog.title) this.titles.set(dialog.id, dialog.title) }
     void this.publish()
     if (this.initialized && this.context().ready) {
       const allowed = [...this.context().dialogs.values()].filter(dialog => dialog.kind !== 'secret').map(dialog => dialog.id)
       for (const id of this.pending.keys()) this.known.add(id)
-      void this.syncDirects().then(() => this.store({ kind: 'prune', allowed })).then(() => this.kick()).catch(() => {})
+      void this.syncDirects().then(() => this.store<DroppedMessages[]>({ kind: 'prune', allowed }))
+        .then(dropped => { for (const { chatId, count } of dropped ?? []) if (!this.leaving.has(chatId)) this.droppedWithChat(this.titles.get(chatId) ?? '', count) })
+        .then(() => this.kick()).catch(() => {})
     }
   }
   private async syncDirects(): Promise<void> {
@@ -1305,14 +1374,32 @@ export class OutboxPump {
     })
   }
   private backoff(id: string): void {
-    const attempts = Math.min(6, (this.retryAt.get(id)?.attempts ?? 0) + 1)
-    this.retryAt.set(id, { at: Date.now() + Math.min(60000, 2000 * 2 ** (attempts - 1)), attempts })
+    this.retryAt.set(id, uploadRetryAfter(null, Date.now(), this.retryAt.get(id)))
   }
   // Telegram resends with the same random_id. The existing server has the same
   // contract: a stored message ID returns alreadyExisted, a different payload
   // is rejected as CONFLICT. Unconfirmed sends and interrupted uploads
   // therefore resume automatically; definite rejections wait for the user.
   private resumable(row: StoredIntent): boolean { return resumableIntent(row) }
+  // C ⓔ (release security pass 12-01, review 20:3x): a forward job goes on for hours or days, its copies made from what it
+  // kept. Its originals are read again when this run first sends one of its copies and after every part of it
+  // (forwardJobRoom copies fed); one deleted, or no longer this account's, stops what is left and fails the copies still
+  // waiting — as a forward's request names its originals and fails when one is gone (tdesktop ApiWrap::forwardMessages,
+  // MESSAGE_ID_INVALID). A job that has fed all its copies is not in the table any more: its last part was looked at.
+  private readonly jobLooks = new Map<string, number>()
+  private async forwardOriginGone(operationId: string, signal: AbortSignal): Promise<boolean> {
+    const reader = this.context().reader
+    if (!reader) return false
+    const job = (await this.store<ForwardJobOrigins[]>({ kind: 'forward-job-origins' })).find(item => item.id === operationId)
+    if (!job || !job.origins.length) { this.jobLooks.delete(operationId); return false }
+    const looked = this.jobLooks.get(operationId)
+    if (looked !== undefined && job.next < looked + forwardJobRoom) return false
+    this.jobLooks.set(operationId, job.next)
+    if (!await forwardOriginsGone(job.origins, path => reader.getDocument(path, signal)) || !this.active(signal)) return false
+    await this.store({ kind: 'forward-job-stop', id: operationId, reason: forwardSourceGone })
+    this.jobLooks.delete(operationId); void this.publish()
+    return true
+  }
   private async drain(signal: AbortSignal): Promise<void> {
     const flying = new Set<Promise<void>>()
     let failure: unknown, failed = false
@@ -1380,6 +1467,11 @@ export class OutboxPump {
             !this.matchesDirect({ chatId: intent.chatId, peerUid: intent.wire.peerUid })) {
           await this.store({ kind: 'state', id: intent.id, state: 'failed', reason: 'CONFLICT' }); continue
         }
+        // C ⓔ: a forward job's originals, read again when its first copy goes and after each part of it. Sends on their way go
+        // on meanwhile (#427), and one of them may have been told to wait: looked at anew then.
+        if (intent.forwardOperationId && (intent.state === 'queued' || intent.state === 'uploading') && await this.forwardOriginGone(intent.forwardOperationId, signal)) continue
+        if (!this.active(signal)) return
+        if (rest || failed || Date.now() < this.holdUntil) continue
         if (intent.state === 'uploading') { this.startUpload(intent, signal); continue }
         this.busy.set(intent.id, intent.chatId); void this.publish()
         if (intent.state === 'queued') { this.onWay.add(intent.id); this.sentAt.push(now) }
@@ -1401,10 +1493,10 @@ export class OutboxPump {
       return this.onWay.has(id) && (!earlier || (earlier.sequence < row.sequence && !earlier.wire.peerUid))
     })
   }
-  // One message's next step: looked up, put back for its upload, or sent and its answer written. false: it never left.
   // A send that never left takes back its time of the last minute — its own, not one another room's send put there since.
   private unsent(at: number): void { const index = this.sentAt.lastIndexOf(at); if (index >= 0) this.sentAt.splice(index, 1) }
-  // One message's next step; `at`, when its send's time was counted.
+  // One message's next step: looked up, put back for its upload, or sent and its answer written. false: it never left.
+  // at: when its send's time was counted.
   private async step(intent: StoredIntent, signal: AbortSignal, at: number): Promise<boolean> {
     if (intent.state === 'upload-failed') {
       await this.store({ kind: 'state', id: intent.id, state: 'uploading', reason: '' })
@@ -1581,7 +1673,7 @@ export class OutboxPump {
         await this.store({ kind: 'upload-complete', id: intent.id, index: part.index, url })
         // F2: what this device sent is here. tdesktop keeps a sent document's own file, so it is loaded in the sender's
         // bubble and opens without coming back; the account's cache keeps the bytes under the object they now are.
-        mediaCacheFor(this.auth)?.write(part.upload.path, bytes)
+        mediaCacheFor(this.auth)?.write(part.upload.path, bytes, cacheTypeOf(localMediaOf(intent)?.kind))
         completed += part.upload.size
         bytes.fill(0); bytes = null
       }
@@ -1590,8 +1682,16 @@ export class OutboxPump {
       this.retryAt.delete(intent.id)
     } catch (error) {
       if (this.active(signal)) {
-        this.backoff(intent.id)
-        await this.store({ kind: 'state', id: intent.id, state: 'upload-failed', reason: error instanceof UploadFailure ? error.reason : 'upload-network' })
+        // An attachment refused for the account's suspension waits for its end with the rest of the queue, as a text does (step), and goes by itself.
+        const suspended = error instanceof UploadFailure && error.reason === suspendedRejection
+        if (suspended) {
+          // A minute, not Infinity: with nothing on its way the queue sets a timer for it (drain), and a timer cannot be that long.
+          this.holdUntil = Date.now() + 60000
+          try { await this.suspension?.refresh(signal) } finally { this.holdUntil = Date.now() + (this.suspension?.resumeDelay() ?? 2000) }
+          if (!this.active(signal)) return
+          this.retryAt.set(intent.id, { at: this.holdUntil, attempts: this.retryAt.get(intent.id)?.attempts ?? 0 })
+        } else this.retryAt.set(intent.id, uploadRetryAfter(error, Date.now(), this.retryAt.get(intent.id)))
+        await this.store({ kind: 'state', id: intent.id, state: 'upload-failed', reason: suspended ? 'upload-busy' : error instanceof UploadFailure ? error.reason : 'upload-network' })
       }
     } finally { bytes?.fill(0); entry.progress = undefined }
   }
@@ -1643,7 +1743,8 @@ export class OutboxPump {
     if (reviewed && (reviewed.kind !== 'outgoing' || reviewed.id !== id || reviewed.target.chatId !== chatId)) throw new Error(tr('정리할 전송 기록을 다시 선택해 주세요.'))
     if (!reviewed) {
       const row = (await this.store<StoredIntent[]>({ kind: 'list', chatId })).find(item => item.id === id)
-      if (!row) return
+      // Backlog #53 step 3: a copy still waiting in its forward job lets go there.
+      if (!row) { if (await this.store<boolean>({ kind: 'forward-job-drop', chatId, id })) { void this.publish() } return }
       const plan = cancelPlan({ uploading: this.uploads.get(id)?.chatId === chatId, state: row.state })
       this.cancelled.add(id); this.retryAt.delete(id)
       if (plan.abortUpload) this.uploads.get(id)?.abort.abort()

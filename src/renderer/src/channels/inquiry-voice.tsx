@@ -5,11 +5,12 @@ import { startVoiceRecorder, voiceAudioConstraints } from '../history/voice-capt
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
-import { atLongest, recordTips, takeHold, type HeldRef } from '../history/record-button'
+import { longestVoice, recordTips, takeHold, useRecordEscape, type HeldRef } from '../history/record-button'
 import { usePreviewAudio } from '../history/voice-record'
 import { tr } from '../../../shared/i18n'
 import { captureMessage } from '../app/capture-message'
 import { popupMenu, pointFor } from '../ui/popup-menu'
+import { endResting, lockTakesBars, restingPlace, restRecording, type RestingVoice } from '../history/resting-recording'
 
 // The voice recording bar of a channel inquiry, built as the chat's (VoiceRecordBar): record, send at once or
 // stop to listen, then delete or send. The recording is made as iOS makes one (MorseVoiceRecordingSession):
@@ -22,28 +23,36 @@ export interface InquiryVoiceSend { captureId: string; sha256: string; duration:
 const bins = 36, meterMs = 80, maxSeconds = 60
 const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 
-export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend, onClose }: {
-  accountUid: string; requestId: string; inquiryId: string; held?: HeldRef; onSend(voice: InquiryVoiceSend): Promise<void>; onClose(): void
+// resume: the recording the app's lock took this room's bar away from (resting-recording.ts).
+export function InquiryVoiceBar({ accountUid, requestId, inquiryId, resume, held, onSend, onClose }: {
+  accountUid: string; requestId: string; inquiryId: string; resume?: RestingVoice; held?: HeldRef; onSend(voice: InquiryVoiceSend): Promise<void>; onClose(): void
 }) {
-  const [phase, setPhase] = useState<'starting' | 'recording' | 'finishing' | 'preview'>('starting')
+  const [phase, setPhase] = useState<'starting' | 'recording' | 'finishing' | 'preview'>(resume ? 'preview' : 'starting')
   const [elapsed, setElapsed] = useState(0), [level, setLevel] = useState(0), [locked, setLocked] = useState(!held)
-  const [preview, setPreview] = useState<{ capture: VoiceCapturePreview; duration: number } | null>(null)
+  const [preview, setPreview] = useState<{ capture: VoiceCapturePreview; duration: number } | null>(resume ? { capture: resume.capture, duration: resume.duration } : null)
   const [busy, setBusy] = useState(false)
-  const target = useRef({ requestId, inquiryId, captureId: crypto.randomUUID() })
+  const target = useRef({ requestId, inquiryId, captureId: resume?.id ?? crypto.randomUUID() })
   const recorder = useRef<MediaRecorder | null>(null), stream = useRef<MediaStream | null>(null), chunks = useRef<Blob[]>([]), size = useRef(0)
-  const started = useRef(0), waveform = useRef<number[]>(Array(bins).fill(0.08)), finished = useRef(false), stopping = useRef(false), sending = useRef(false), alive = useRef(true)
-  const attempt = useRef<InquiryVoiceSend | null>(null)
+  const started = useRef(0), waveform = useRef<number[]>(resume?.waveform ?? Array(bins).fill(0.08)), finished = useRef(false), stopping = useRef(Boolean(resume)), sending = useRef(false), alive = useRef(true)
+  const attempt = useRef<InquiryVoiceSend | null>(resume?.attempt ?? null)
+  // #869: what is here to be listened to, and whether the app's lock took this bar off the screen: then it goes to rest instead of ending.
+  const shown = useRef(preview), away = useRef(false)
   const ticking = useRef<ReturnType<typeof setInterval> | null>(null)
   const phaseRef = useRef(phase); phaseRef.current = phase
   const closeRef = useRef(onClose); closeRef.current = onClose
   const sendRef = useRef(onSend); sendRef.current = onSend
   const player = usePreviewAudio(preview?.capture.url ?? null)
+  const [lockHeld, setHeld] = useState(resume?.held ?? false), pauseRef = useRef(player.pause); pauseRef.current = player.pause
 
   const report = (step: string, reason?: unknown, detail?: string): void => {
     window.morse.recordVoiceStep({ surface: 'inquiry', step, ...(reason instanceof Error ? { name: reason.name } : {}), ...(detail ? { detail } : {}) })
   }
   const stopTracks = (): void => { stream.current?.getTracks().forEach(track => track.stop()); stream.current = null }
-  const release = (): void => { void window.morse.releaseVoiceCapture(target.current.captureId).catch(() => {}) }
+  const release = (): void => { endResting(target.current.captureId); void window.morse.releaseVoiceCapture(target.current.captureId).catch(() => {}) }
+  const show = (capture: VoiceCapturePreview, duration: number): void => { shown.current = { capture, duration }; if (alive.current) { setPreview(shown.current); setPhase('preview') } }
+  const rest = (): void => {
+    if (shown.current && !finished.current) restRecording(restingPlace(accountUid, 'inquiry', inquiryId), { kind: 'voice', id: target.current.captureId, ...shown.current, waveform: [...waveform.current], attempt: attempt.current, held: lockTakesBars() })
+  }
   const cancel = (message?: string): void => {
     if (finished.current || sending.current) return
     finished.current = true
@@ -62,15 +71,16 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
     try {
       await sendRef.current(request)
       report('sent')
-      finished.current = true
+      finished.current = true; endResting(target.current.captureId)
       if (alive.current) closeRef.current()
     } catch (reason) {
       report('send-failed', reason)
-      if (alive.current) { setPreview({ capture, duration }); setPhase('preview') }
-      controller.toast(tr('{0} 다시 보내면 같은 메시지로 확인합니다.', [errorText(reason, tr('음성 메시지를 보내지 못했습니다.'))]), 'error')
+      show(capture, duration)
+      if (!away.current) controller.toast(tr('{0} 다시 보내면 같은 메시지로 확인합니다.', [errorText(reason, tr('음성 메시지를 보내지 못했습니다.'))]), 'error')
     } finally {
       sending.current = false
       if (alive.current) setBusy(false)
+      else if (away.current) rest()
       else if (!finished.current) { finished.current = true; release() }
     }
   }
@@ -85,9 +95,10 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
     } catch (reason) { sending.current = false; cancel(errorText(reason, tr('녹음을 준비하지 못했습니다.'))); return }
     finally { data.fill(0) }
     sending.current = false
-    if (!alive.current && mode !== 'send') { cancel(); return }
+    if (!alive.current && !away.current && mode !== 'send') { cancel(); return }
     if (mode === 'send') { await send(capture, seconds); return }
-    setPreview({ capture, duration: seconds }); setPhase('preview')
+    show(capture, seconds)
+    if (away.current) rest()
   }
   const stop = (mode: 'send' | 'review'): void => {
     const current = recorder.current
@@ -103,13 +114,16 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
     current.onstop = () => { stopTracks(); void deliver(mode, seconds) }
     if (current.state === 'recording') current.stop()
   }
-  const actions = useRef({ stop, cancel }); actions.current = { stop, cancel }
+  const actions = useRef({ stop, cancel, rest }); actions.current = { stop, cancel, rest }
+  useRecordEscape(phase === 'preview', busy, tr('녹음한 음성 메시지를 버릴까요?'), () => cancel())
 
   // Held from the record button, as in a chat: releasing sends or cancels until the recording is locked.
   useEffect(() => {
     if (!held) return
     return takeHold(held, {
       release: go => {
+        // Let go after it had stopped at its longest length: it waits to be listened to (voice-record.tsx).
+        if (stopping.current) return
         if (!go) { actions.current.cancel(); return }
         if (phaseRef.current !== 'recording' || performance.now() - started.current < 500) { actions.current.cancel(); controller.toast(recordTips.hold); return }
         actions.current.stop('send')
@@ -122,15 +136,23 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
     alive.current = true
     let meter: { context: AudioContext; interval: ReturnType<typeof setInterval> } | null = null
     let timer: ReturnType<typeof setTimeout> | undefined
-    const escape = (event: KeyboardEvent): void => { if (event.key === 'Escape' && !sending.current) { event.preventDefault(); actions.current.cancel() } }
-    window.addEventListener('keydown', escape)
-    // The grant ends on its own when the room closes, the account changes or the screen locks.
+    // The grant ends on its own when the room closes, the account changes or the app locks.
     const unsubscribe = window.morse.onEvent(event => {
+      // #854: the computer's lock stops it, and it waits here to be listened to; its time starts over once the screen is back.
+      if (event.type === 'voice-capture-locked' && event.id === target.current.captureId) {
+        setHeld(true); pauseRef.current()
+        if (!stopping.current && !finished.current) { if (recorder.current) actions.current.stop('review'); else actions.current.cancel(tr('녹음을 더 이상 사용할 수 없어 닫았습니다.')) }
+        return
+      }
+      if (event.type === 'voice-capture-back' && event.id === target.current.captureId) {
+        setHeld(false); if (shown.current) { shown.current = { ...shown.current, capture: { ...shown.current.capture, expiresAt: event.expiresAt } }; setPreview(shown.current) }
+        return
+      }
       if (event.type !== 'voice-capture-revoked' || event.id !== target.current.captureId || sending.current || finished.current) return
       // The microphone goes off with it (voice-record.tsx).
       report('grant-revoked'); actions.current.cancel(tr('녹음을 더 이상 사용할 수 없어 닫았습니다.'))
     })
-    void (async () => {
+    if (!resume) void (async () => {
       try {
         if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported(voiceCaptureMime)) { report('recorder-unsupported'); throw new Error(tr('이 환경에서는 Morse 음성 형식(AAC)으로 녹음할 수 없습니다.')) }
         try { await window.morse.beginInquiryVoice(accountUid, target.current) } catch (reason) { report('begin-failed', reason); throw reason }
@@ -159,7 +181,8 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
           step: (step, detail) => report(step, undefined, detail)
         })
         setPhase('recording'); report('recording-started')
-        timer = setTimeout(() => actions.current.stop(atLongest()), maxSeconds * 1000)
+        // At its longest length it stops to be listened to, as a chat's does (voice-record.tsx).
+        timer = setTimeout(() => { if (stopping.current) return; actions.current.stop('review'); controller.toast(longestVoice()) }, maxSeconds * 1000)
         const context = new AudioContext(), analyser = context.createAnalyser(), samples = new Float32Array(1024)
         analyser.fftSize = samples.length
         context.createMediaStreamSource(input).connect(analyser)
@@ -176,19 +199,22 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, held, onSend
     })()
     return () => {
       alive.current = false
-      window.removeEventListener('keydown', escape)
       unsubscribe()
       if (timer) clearTimeout(timer)
       if (meter) { clearInterval(meter.interval); void meter.context.close().catch(() => {}) }
-      actions.current.cancel()
+      away.current = lockTakesBars()
+      if (!away.current || (!recorder.current && !stopping.current)) actions.current.cancel()
+      // One still being finished or sent goes to rest at its own end.
+      else if (!stopping.current) actions.current.stop('review')
+      else if (!sending.current) actions.current.rest()
     }
   }, [])
   useEffect(() => { if (phase === 'finishing' || phase === 'preview') setLevel(0) }, [phase])
   useEffect(() => {
-    if (!preview) return
+    if (!preview || lockHeld) return
     const timer = setTimeout(() => actions.current.cancel(tr('미리 듣기 시간이 지나 녹음을 닫았습니다.')), Math.max(0, preview.capture.expiresAt - Date.now()))
     return () => clearTimeout(timer)
-  }, [preview])
+  }, [preview, lockHeld])
 
   if (phase === 'preview' && preview) return <div className="voice-record-bar preview" role="group" aria-label={tr('녹음 미리 듣기')}>
     <button className="icon-button" aria-label={tr('녹음 삭제')} disabled={busy} onClick={() => cancel()}><Trash2 size={20} /></button>

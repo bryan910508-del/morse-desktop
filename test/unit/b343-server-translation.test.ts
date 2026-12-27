@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { translationAvailable, translationRoute, translationTarget, serverTranslationBatch } from '../../src/shared/translation'
+import { translationAvailable, translationMessage, translationRoute, translationTarget, serverTranslationBatch } from '../../src/shared/translation'
 import { featureOn } from '../../src/main/api/feature-switch'
 import { ServerTranslator } from '../../src/main/messaging/server-translation'
 import { MorseCallableFailure } from '../../src/main/network/morse-callable'
@@ -62,6 +62,18 @@ test('each message keeps its own answer; translations and «same language» are 
   assert.deepEqual(requests[2]!.messageIds, ['a'], 'an edited message is asked again')
 })
 
+test('#845: the day\'s count used up and a text the model refuses are named by the server from 2-02, and each has its words', async () => {
+  const day = rig(async (data, call) => { if (call === 2) throw new MorseCallableFailure('answered', 'RESOURCE_EXHAUSTED', 'DAILY_LIMIT'); return translated(data) })
+  const results = await day.translator.translate('chat1', items(50))
+  assert.equal(day.requests.length, 2); assert.deepEqual([results.get('m0')!.status, results.get('m20')!.status, results.get('m49')!.status], ['translated', 'day-limit', 'day-limit'])
+  const { translator, requests } = rig(async () => ({ results: [{ messageId: 'a', status: 'failed', reason: 'REFUSED' }, { messageId: 'b', status: 'failed' }] })), two = [{ id: 'a', text: 'x' }, { id: 'b', text: 'y' }]
+  const first = await translator.translate('chat1', two)
+  assert.deepEqual([first.get('a'), first.get('b')], [{ status: 'refused' }, { status: 'failed' }], 'without a name, as before')
+  await translator.translate('chat1', two); assert.deepEqual(requests[1]!.messageIds, ['a', 'b'], 'neither is kept: a press asks again')
+  assert.deepEqual((['day-limit', 'refused', 'rate-limited', 'failed'] as const).map(status => translationMessage({ status })), ['오늘 번역할 수 있는 만큼 모두 썼어요. 내일 다시 번역할 수 있어요.', '이 메시지는 번역할 수 없어요.',
+    '번역을 너무 많이 했어요. 잠시 후 다시 시도해 주세요.', '번역할 수 없습니다. 잠시 후 다시 시도해 주세요.'])
+})
+
 test('the account\'s rate (RATE_LIMITED) answers every message still waiting so; other refusals are failures', async () => {
   const limited = rig(async (data, call) => { if (call === 2) throw new MorseCallableFailure('answered', 'RESOURCE_EXHAUSTED', 'RATE_LIMITED'); return translated(data) })
   const results = await limited.translator.translate('chat1', items(50))
@@ -102,4 +114,12 @@ test('on the server\'s route «전체번역» asks for the messages on screen to
   translations.autoTranslate('acc', 'chat2', [message('r2')], true)
   await settle()
   assert.deepEqual(calls, [['r1']], 'that room is not asked again after its rate')
+  calls.length = 0
+  answer = ids => Object.fromEntries(ids.map(id => [id, { status: id === 'd1' ? 'refused' : 'day-limit' }]))
+  translations.autoTranslate('acc', 'chat3', [message('d1')], true); await settle()
+  translations.autoTranslate('acc', 'chat3', [message('d1')], true); await settle()
+  assert.deepEqual(calls, [['d1']], 'a refused text is not asked for again by itself')
+  translations.autoTranslate('acc', 'chat3', [message('d2')], true); await settle()
+  translations.autoTranslate('acc', 'chat3', [message('d3')], true); await settle()
+  assert.deepEqual(calls, [['d1'], ['d2']], 'nor the room once the day is used up'); assert.equal((await import('../../src/renderer/src/app/ui')).ui().toasts.at(-1)?.text, '오늘 번역할 수 있는 만큼 모두 썼어요. 내일 다시 번역할 수 있어요.')
 })

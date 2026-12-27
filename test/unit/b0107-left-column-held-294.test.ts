@@ -13,7 +13,7 @@ const css = readFileSync('src/renderer/src/styles/window.css', 'utf8')
 test('in one column with a room open the list stays mounted, held out of sight and out of reach', () => {
   assert.match(window, /const holdLeft = oneColumn && hasMain/)
   assert.match(window, /\{\(showLeft \|\| holdLeft\) && <aside className=\{`column-left\$\{holdLeft \? ' held' : ''\}`\} data-region inert=\{holdLeft\} aria-hidden=\{holdLeft \|\| undefined\}/)
-  assert.match(window, /\{showLeft && showMain && <ColumnResizer left=\{left\} \/>\}/, 'no resizer beside a held list')
+  assert.match(window, /\{showLeft && showMain && <ColumnResizer width=\{left\} /, 'no resizer beside a held list')
   assert.match(window, /leftmost=\{!showLeft\}/, 'the room is still the leftmost column')
 })
 

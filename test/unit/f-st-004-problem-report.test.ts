@@ -56,6 +56,21 @@ test('§6 13: 32 hex characters or more (contract §6 «맞춤»)', () => {
   assert.equal(mask(`hash ${'a1'.repeat(16)} end`), 'hash [가림] end', 'exactly 32 is masked')
   assert.equal(mask(`short ${'a1'.repeat(15)}f end`), `short ${'a1'.repeat(15)}f end`, '31 stays')
 })
+test('#879: a bare account id the server made is 20 characters, and is a number as well', () => {
+  const id = 'Ab3dEf6hIj9kLm2nOp5q'
+  assert.equal(mask(`peer ${id} left`), 'peer u1 left')
+  assert.equal(mask(`uid=${id} then ${id}, "${id}"`), 'uid=u1 then u1, "u1"')
+  assert.equal(mask(`open ~/accounts/${id}/morse.db`), 'open ~/accounts/u1/morse.db')
+  for (const word of [`${id}r`, `${id}_x`, `x-${id}`, 'abcdefghijklmnopqrst', '12345678901234567890', id.slice(1)]) assert.equal(mask(`word ${word} end`), `word ${word} end`, 'a piece of a longer word, one of letters or digits alone, or 19')
+})
+test('#879 · §6 12: a frame keeps its class, function and file of 20 or 28 characters; an id in its folders goes', () => {
+  const name = 'ChannelNewPosts2Read', long = 'ChannelNewPostsReader2Closed'
+  assert.deepEqual([name.length, long.length], [20, 28])
+  for (const frame of [`at ${name}.tell (out/main/index.js:12:3)`, `    at async ${long}.${name} (/app/main/index.js:12:3)`, `at new ${name} (${name}.js:12:3)`, `at ~/app/${name}.ts:12:3`,
+    `at com.morse.messenger.${name}.send(${name}.kt:120)`, `MorseMessenger ${name}.swift:853`, `at ${name} (native)`]) assert.equal(mask(frame), frame)
+  assert.equal(mask(`at ${name}.tell (~/x/Ab3dEf6hIj9kLm2nOp5q/index.js:12:3)`), `at ${name}.tell (~/x/u1/index.js:12:3)`)
+  assert.equal(mask('at Ab3dEf6hIj9kLm2nOp5q (their words)'), 'at u1 (their words)', 'words that begin «at» are no frame')
+})
 test('§6 14: masking twice is masking once', () => {
   const raw = ['TypeError: x', 'uid=Ab3dEf6hIj9kLm2nOp5qRs8tUv1w chatId=dm_fakeRoom0001 messageId=msg_fake01', 'token=abc Bearer zz a.b@example.com',
     '+82 10-1234-5678 203.0.113.7 2001:db8::1 /Users/alice/x C:\\Users\\alice\\y', `${'f'.repeat(40)}`, 'at send (main.js:42:7)'].join('\n')

@@ -29,7 +29,7 @@ function useLowBattery(): boolean {
 export function powerSavingActive(preferences: Preferences | undefined, lowBattery = low): boolean {
   return Boolean(preferences && (preferences.powerSavingAlwaysOn || (preferences.powerSavingAuto && lowBattery)))
 }
-export type PowerSavingOption = 'compressMediaUploads' | 'reduceMessageAnimations' | 'disableTypingIndicators'
+export type PowerSavingOption = 'compressMediaUploads' | 'reduceMessageAnimations' | 'disableTypingIndicators' | 'pauseChatStickers'
 export function effectivePowerSaving(option: PowerSavingOption): boolean {
   start()
   const preferences = desktop.value?.preferences

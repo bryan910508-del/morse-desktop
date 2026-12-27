@@ -68,7 +68,7 @@ test('desktop0: a changed code is kept before the server is asked, and one the s
 test('desktop0: the box opens again after a lock, another account or a start; only its button lets the code go', () => {
   const boxes = read('renderer/src/boxes/shown-codes.tsx'), main = read('renderer/src/main.tsx'), index = read('main/index.ts')
   assert.match(boxes, /close=\{\(\) => \{ closed\.add\(code\); void window\.morse\.confirmBackupCode\(code\)/)
-  assert.match(boxes, /dismissible: false, onClose: \(\) => \{ open\.delete\(code\) \}/)
+  assert.match(boxes, /dismissible: false, afterUnlock: true, onClose: \(\) => \{ open\.delete\(code\) \}/)
   assert.match(main, /if \(ready && !locked\) void showWaitingCodes\(\) \}, \[ready, account, locked\]\)/)
   assert.ok(main.indexOf('controller.resetAccount()') < main.indexOf('showWaitingCodes() }'), 'after the layers of the account before are gone')
   assert.match(index, /handle\('shown-backup-codes', async \(\): Promise<ShownBackupCode\[\]> => \{\n\s+if \(screenLocked\) throw/)

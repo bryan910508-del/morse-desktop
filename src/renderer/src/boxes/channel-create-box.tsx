@@ -27,10 +27,12 @@ function ChannelCreateBox({ accountUid, close }: { accountUid: string; close(): 
       }, {
         waiting: tr('이전 채널 만들기 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
         denied: tr('지금은 채널을 만들 수 없습니다. 프로필과 연결을 확인해 주세요.'),
-        rejected: tr('채널을 만들지 못했습니다. 이름과 연결을 확인해 주세요.')
+        rejected: tr('서버가 받지 않아 채널을 만들지 못했어요. 이름을 확인해 주세요.'),
+        unknown: { accountUid, meaning: outcome => outcome === 'absent' ? 'not' : outcome === 'matching' || outcome === 'different' ? 'done' : null,
+          done: tr('채널을 만들었습니다.'), not: tr('채널을 만들지 못했습니다. 이름과 연결을 확인해 주세요.') }
       }, id)
       close()
-      if (result !== 'done') { controller.toast(tr('채널 생성 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.')); return }
+      if (result !== 'done') { controller.toast(tr('채널이 만들어졌는지 확인하지 못했어요. 채널 목록에서 확인해 주세요.')); return }
       controller.toast(tr('채널을 만들었습니다.'))
       const release = retainChannels(accountUid)
       try {

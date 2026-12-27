@@ -1,4 +1,4 @@
-import { chatTarget, forwardSource, maxForwardTargets, type ForwardSource } from './forward'
+import { chatTarget, forwardSource, maxDeferredForwardTargets, type ForwardSource } from './forward'
 import { maxForwardMessages } from './forward-batch'
 import { deferredWhen, type DeferredKind } from './deferred-send'
 import { sendWhenOnlineOffered, type PeerPresence } from './presence'
@@ -56,7 +56,9 @@ export function forwardSheetRows(choice: ForwardSheetChoice): ForwardSheetRows {
   const { chats, rooms, savedId } = choice
   const savedOnly = chats.length === 1 && !rooms && chats[0]!.chatId === savedId
   const direct = !rooms && !choice.fromInquiry && chats.length > 0
-  const later = direct && choice.scheduleOn
+  // #53 ⑤: a scheduled or «온라인시 보내기» forward takes twenty chats (forward.ts maxDeferredForwardTargets); more, and the
+  // box offers sending now alone.
+  const later = direct && choice.scheduleOn && chats.length <= maxDeferredForwardTargets
   return {
     silent: direct && !savedOnly,
     schedule: later ? savedOnly ? 'reminder' : 'scheduled' : null,
@@ -78,14 +80,14 @@ export type ForwardSheetItems = { sources: ForwardSource[] } | { draftChatId: st
 export interface ForwardSheetScheduleRequest { id: string; kind: DeferredKind; scheduledAt: number | null; silent: boolean; targets: string[]; items: ForwardSheetItems }
 export function forwardSheetScheduleRequest(raw: unknown): ForwardSheetScheduleRequest {
   const value = object(raw), when = deferredWhen(value)
-  if (!Array.isArray(value.targets) || !value.targets.length || value.targets.length > maxForwardTargets) throw new Error(tr('전달할 대화를 {0}개 이내로 선택해 주세요.', [maxForwardTargets]))
+  if (!Array.isArray(value.targets) || !value.targets.length || value.targets.length > maxDeferredForwardTargets) throw new Error(tr('전달할 대화를 {0}개 이내로 선택해 주세요.', [maxDeferredForwardTargets]))
   const targets = value.targets.map(identifier)
   if (new Set(targets).size !== targets.length || !targets.every(chatTarget)) throw new Error(tr('전달할 다른 대화를 확인해 주세요.'))
   const items = object(value.items)
   let parsed: ForwardSheetItems
   if (items.draftChatId !== undefined) parsed = { draftChatId: identifier(items.draftChatId) }
   else {
-    if (!Array.isArray(items.sources) || !items.sources.length || items.sources.length > maxForwardMessages) throw new Error(tr('메시지는 {0}개, 전달 대상은 {1}개까지 선택해 주세요.', [maxForwardMessages, maxForwardTargets]))
+    if (!Array.isArray(items.sources) || !items.sources.length || items.sources.length > maxForwardMessages) throw new Error(tr('메시지는 {0}개, 전달 대상은 {1}개까지 선택해 주세요.', [maxForwardMessages, maxDeferredForwardTargets]))
     const sources = items.sources.map(forwardSource)
     if (new Set(sources.map(source => source.messageId)).size !== sources.length || sources.some(source => source.chatId !== sources[0]!.chatId) || !chatTarget(sources[0]!.chatId)) throw new Error(tr('같은 대화의 서로 다른 메시지를 선택해 주세요.'))
     parsed = { sources }

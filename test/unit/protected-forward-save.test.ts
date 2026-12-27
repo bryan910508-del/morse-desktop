@@ -43,7 +43,7 @@ test('the session decides it once: the list’s mark, the menu’s «전달» ch
 test('the discussion group’s menu and viewer: no «전달», «저장», «이미지 복사» or «폴더에서 보기»; sticker favourites stay', () => {
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(history, /canForwardMessage\(message, copyProtected\) \? \{ label: tr\('전달'\)/)
-  assert.match(history, /savable && !copyProtected && message\.kind !== 'sticker' \? \{ label: message\.kind === 'voice' \? tr\('파일로 저장'\) : tr\('저장'\)/)
+  assert.match(history, /savable && (?:!downloading && )?!copyProtected && message\.kind !== 'sticker' \? \{ label: message\.kind === 'voice' \? tr\('파일로 저장'\) : tr\('저장'\)/)
   assert.match(history, /savable\?\.kind === 'image' && !copyProtected \? \{ label: tr\('이미지 복사'\)/)
   assert.match(history, /savable && !copyProtected \? showInFolderItem\(accountUid, chatId, message, savable\.index\) : null/)
   assert.match(history, /message\.kind === 'sticker' && savable \? \(favourite\?\.favourite/)

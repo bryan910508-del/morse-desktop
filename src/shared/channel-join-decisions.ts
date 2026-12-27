@@ -5,7 +5,9 @@ export interface ChannelJoinDecisionTarget { channelId: string; version: string;
 export interface ChannelJoinDecisionRequest extends ChannelJoinDecisionTarget { id: string }
 export type ChannelJoinDecisionState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingChannelJoinDecision extends ChannelJoinDecisionRequest { state: ChannelJoinDecisionState }
-export interface ChannelJoinDecisionSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingChannelJoinDecision | null; message: string }
+export interface ChannelJoinDecisionSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingChannelJoinDecision | null; message: string
+  // #840: what the last check saw of the request: decided as this record asks, decided the other way, still waiting, or not told.
+  observation?: { outcome: 'done' | 'other' | 'waiting' | 'unavailable'; observedAt: number; message: string } | null }
 export interface ChannelJoinDecisionAction { id: string; state: ChannelJoinDecisionState; action: 'send' | 'check' | 'dismiss' }
 export function channelJoinDecisionRequest(raw: unknown): ChannelJoinDecisionRequest {
   const value = object(raw), version = /^\d{1,12}:\d{1,9}$/

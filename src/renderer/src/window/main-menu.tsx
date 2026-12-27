@@ -9,9 +9,11 @@ import { useShortcut } from '../app/shortcuts'
 import { Avatar } from '../ui/avatar'
 import { Switch } from '../ui/controls'
 import { popupMenu, pointFor } from '../ui/popup-menu'
+import { confirmBox } from '../ui/layers'
 import { archiveMenuShown, setArchiveInMainMenu, useArchiveInMainMenu, useArchiveLine } from '../dialogs/archive-placement'
 import { mainMenuItems } from './main-menu-items'
 import { AccountsList } from './accounts-list'
+import { showSettingsBox } from '../settings/settings-box'
 import { tr } from '../../../shared/i18n'
 import { otherAccountsMenuBadge } from '../../../shared/app-badge'
 import type { AccountAuthState } from '../../../shared/auth'
@@ -50,6 +52,7 @@ export function MainMenu({ accountUid }: { accountUid: string }) {
   const account = useDesktop(snapshot => snapshot?.accounts.find(item => item.uid === snapshot.activeAccountUid) ?? null)
   const theme = useDesktop(snapshot => snapshot?.preferences.theme ?? 'system')
   const systemDark = useDesktop(snapshot => snapshot?.systemDark ?? true)
+  const nightTheme = useDesktop(snapshot => snapshot?.preferences.nightTheme ?? 'dark')
   const appVersion = useDesktop(snapshot => snapshot?.appVersion ?? '')
   const archive = useArchiveLine(accountUid), inMainMenu = useArchiveInMainMenu(accountUid)
   // B191: the account list is open unless the person closed it, and stays as they left it (tdesktop
@@ -67,6 +70,13 @@ export function MainMenu({ accountUid }: { accountUid: string }) {
   }
   useShortcut(150, command => { if (command === 'back') { controller.setMainMenu(false); return true } return false })
   const dark = theme === 'dark' || theme === 'black' || (theme === 'system' && systemDark)
+  // P2 gaps-20 ★1 · #2 (tdesktop ToggleNightModeWithConfirmation, window_theme.cpp:1513-1531 · readThemeAfterSwitch :1257): a theme
+  // following the system stops following only once asked; night on again is the night theme last chosen.
+  async function switchNight(value: boolean): Promise<void> {
+    if (theme === 'system' && !await confirmBox({ title: tr('야간 모드'), text: tr('지금은 시스템 설정을 따라 바뀌어요. 이제부터 직접 바꿀까요?'), confirm: tr('직접 바꾸기') })) return
+    try { desktop.replace(await window.morse.updatePreferences({ theme: value ? nightTheme : 'light' })) }
+    catch { controller.toast(tr('테마를 바꾸지 못했습니다.'), 'error') }
+  }
   const name = profile?.profile?.displayName || account?.displayName || 'Morse'
   const userId = profile?.profile?.userId || account?.userId || ''
   return <div className="main-menu-layer" onMouseDown={event => { if (event.target === event.currentTarget) controller.setMainMenu(false) }}>
@@ -84,9 +94,10 @@ export function MainMenu({ accountUid }: { accountUid: string }) {
       <div className="main-menu-items">
         {archiveMenuShown(inMainMenu, archive) && <ArchiveMenuItem accountUid={accountUid} unread={archive!.unread} />}
         {mainMenuItems(accountUid).map(item => <MainMenuItem key={item.label} {...item} />)}
-        <label className="main-menu-item main-menu-night-row"><Moon size={20} /><span>{tr('야간 모드')}</span><Switch checked={dark} label={tr('야간 모드')} onChange={value => { void window.morse.updatePreferences({ theme: value ? 'dark' : 'light' }).catch(() => controller.toast(tr('테마를 바꾸지 못했습니다.'), 'error')) }} /></label>
+        <label className="main-menu-item main-menu-night-row"><Moon size={20} /><span>{tr('야간 모드')}</span><Switch checked={dark} label={tr('야간 모드')} onChange={value => { void switchNight(value) }} /></label>
       </div>
-      <footer className="main-menu-footer">Morse Desktop {appVersion}</footer>
+      {/* P2 gaps-8 #16 (window_main_menu.cpp:390-415): the version line opens the app's information. */}
+      <footer className="main-menu-footer"><button type="button" className="main-menu-version" onClick={() => { controller.setMainMenu(false); showSettingsBox(accountUid, 'about') }}>Morse Desktop {appVersion}</button></footer>
     </nav>
   </div>
 }

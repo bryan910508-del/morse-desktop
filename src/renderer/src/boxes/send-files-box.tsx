@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { BellOff, Check, File as FileIcon, Film, Image as ImageIcon, Pencil, Scissors } from 'lucide-react'
-import { overviewChosen, overviewTitle, sendGroups, sendSteps, type AttachmentDraft, type AttachmentMode, type VideoFacts } from '../../../shared/uploads'
+import { overviewChosen, overviewTitle, sendGroups, sendSteps, type AttachmentDraft, type AttachmentPickMode, type VideoFacts } from '../../../shared/uploads'
 import type { ReplyBinding } from '../../../shared/reply-draft'
 import { controller } from '../app/ui'
 import { bytes, duration as formatDuration, errorText } from '../app/format'
@@ -19,7 +19,7 @@ import { tr } from '../../../shared/i18n'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { canSendSilently } from '../../../shared/silent-send'
 import { sendsOnEnter } from '../../../shared/shortcuts'
-import { giveBackFieldText, takeComposerText } from '../history/composer-text'
+import { giveBackFieldText, takeComposerText, takeFieldText, type TakenText } from '../history/composer-text'
 import type { DeferredWhen } from '../../../shared/deferred-send'
 import { attachmentSendRows, queuedToast } from '../history/deferred-send'
 
@@ -44,7 +44,7 @@ function Preview({ item, url, video }: { item: AttachmentDraft['items'][number];
 // caption · giveBack (P2 gaps 11-27 #4): the words the box starts from, taken from the chat's field, and how they go back
 // to it when the box closes unsent (tdesktop SendFilesBox setCancelledCallback, history_widget.cpp:8022-8033).
 // Contract attach-schedule: `chat` — a chat's box, whose send menu is the field's (attachmentSendRows); `later` goes to its queue.
-export interface AttachmentSender { caption?: string; giveBack?(back?: string): Promise<void>; send(caption: string, itemIds: string[], video: VideoFacts | null, options?: { hd: boolean; first?: boolean; silent?: true; later?: DeferredWhen }): Promise<void>; discard(): void; sendWords?(text: string, options: { silent?: true; later?: DeferredWhen }): Promise<void>; highQuality?: true; silent?: true;
+export interface AttachmentSender { caption?: string; giveBack?(back?: string): Promise<void>; send(caption: string, itemIds: string[], video: VideoFacts | null, options?: { hd: boolean; first?: boolean; more?: boolean; silent?: true; later?: DeferredWhen }): Promise<void>; discard(): void; sendWords?(text: string, options: { silent?: true; later?: DeferredWhen }): Promise<void>; highQuality?: true; silent?: true;
   chat?: { accountUid: string; chatId: string };
   editImage?(itemId: string, bytes: Uint8Array): Promise<string>; restoreImage?(itemId: string): Promise<string>; editVideo?(itemId: string, value: VideoEditValue, overlay: Uint8Array | null): Promise<string> }
 
@@ -152,7 +152,7 @@ function SendFilesBox({ draft, sender, close, sent, retry, onCaption }: { draft:
         }
         const first = draft.items.find(item => item.id === group[0])
         const video = first?.kind === 'video' ? await (reading.current[first.id]?.facts ?? Promise.resolve(null)) : null
-        await sender.send(words, group, video, { hd: pick, first: at === 0, ...how })
+        await sender.send(words, group, video, { hd: pick, first: at === 0, more: at < groups.length - 1, ...how })
       }
       if (later) queuedToast(later)
     })()).catch(reason => { const left = steps.slice(at); showAttachmentBox(draft, sender, { caption: left.map(step => step.caption).join(''), itemIds: left.flatMap(step => step.group ?? []), hd: pick, edits, ...(silent ? { silent: true as const } : {}), ...(later ? { later, offset: offset + at } : {}),
@@ -206,12 +206,14 @@ export function showAttachmentBox(draft: AttachmentDraft, sender: AttachmentSend
   heldWords.add(leave)
 }
 
-export function showSendFilesBox(accountUid: string, chatId: string, draft: AttachmentDraft, reply: () => ReplyBinding | null): void {
-  const taken = takeComposerText(accountUid, chatId, draft.kind)
+export function showSendFilesBox(accountUid: string, chatId: string, draft: AttachmentDraft, reply: () => ReplyBinding | null, restore?: TakenText | null): void {
+  const taken = restore === undefined ? takeComposerText(accountUid, chatId, draft.kind) : null
   let alone: { text: string; id: string } | null = null
   showAttachmentBox(draft, {
     // P2 gaps 11-27 #4: the field's words are the caption the box starts from, and come back if it closes unsent.
     ...(taken ? { caption: taken.text, giveBack: (back?: string) => taken.giveBack(back) }
+      // P2 gaps-6 #5: a long paste's file took the field's words with it; they only come back if the box closes unsent.
+      : restore ? { giveBack: () => restore.giveBack() }
       : draft.kind !== 'file' ? { giveBack: async (back?: string) => { if (back !== undefined) await giveBackFieldText(accountUid, chatId, back) } } : {}),
     ...(canSendSilently(accountUid, chatId) ? { silent: true as const } : {}),
     highQuality: true, chat: { accountUid, chatId },
@@ -221,8 +223,9 @@ export function showSendFilesBox(accountUid: string, chatId: string, draft: Atta
       if (first) await window.morse.pressAttachment(accountUid, chatId, draft.id)
       const photos = itemIds.filter(itemId => draft.items.find(item => item.id === itemId)?.kind === 'image')
       if (photos.length) await reencodePhotos(accountUid, chatId, draft, photos, photoSendMode(choice, hd))
-      // The reply goes with the first message only.
-      await trackWrite(window.morse.sendAttachment(accountUid, chatId, draft.id, caption, itemIds, first ? reply() : null, video, options?.silent === true, options?.later))
+      // backlog #219 (tdesktop one SendAction for every group, history_widget.cpp:8061 · :8080-8084): the reply goes with every
+      // message of the send; the device queue keeps it drafted while more of them follow (`more`) and spends it with the last.
+      await trackWrite(window.morse.sendAttachment(accountUid, chatId, draft.id, caption, itemIds, reply(), video, options?.silent === true, options?.later, options?.more === true))
       // B365: the pick is kept for the next box once the photos are on their way (tdesktop saves SendFilesWay on send).
       if (photos.length) {
         const keep = photoSendHdRemembered(choice, hd)
@@ -259,7 +262,15 @@ export async function pasteFiles(accountUid: string, chatId: string, files: File
     showSendFilesBox(accountUid, chatId, draft, reply)
   } catch (reason) { controller.toast(errorText(reason, tr('붙여넣은 사진을 첨부하지 못했습니다.')), 'error') }
 }
-export async function pickFiles(accountUid: string, chatId: string, mode: AttachmentMode, reply: () => ReplyBinding | null): Promise<void> {
+// P2 gaps-6 #5 (tdesktop CheckLargeTextPaste → sendTextAsFile, history_widget.cpp:625-640 · :1611-1627): the field's text with
+// the paste in it goes as «message.txt» through the files box; the field is emptied, and given back if the box closes unsent.
+export async function pasteTextFile(accountUid: string, chatId: string, text: string, reply: () => ReplyBinding | null): Promise<void> {
+  try {
+    const draft = await window.morse.pasteTextFile(accountUid, chatId, text)
+    if (draft) showSendFilesBox(accountUid, chatId, draft, reply, takeFieldText(accountUid, chatId))
+  } catch (reason) { controller.toast(errorText(reason, tr('첨부를 준비하지 못했습니다.')), 'error') }
+}
+export async function pickFiles(accountUid: string, chatId: string, mode: AttachmentPickMode, reply: () => ReplyBinding | null): Promise<void> {
   try {
     const draft = await window.morse.pickAttachment(accountUid, chatId, mode)
     if (draft) showSendFilesBox(accountUid, chatId, draft, reply)

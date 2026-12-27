@@ -18,7 +18,7 @@ export interface MainMenuEntry { icon: ReactNode; label: string; onClick(): void
 export function mainMenuItems(accountUid: string): MainMenuEntry[] {
   return [
     { icon: <CircleUser size={20} />, label: tr('내 프로필'), onClick: () => showSettingsBox(accountUid, 'profile') },
-    { icon: <Radio size={20} />, label: tr('채널'), separatorBefore: true, onClick: () => controller.showChannels() },
+    { icon: <Radio size={20} />, label: tr('채널', [], 'folder'), separatorBefore: true, onClick: () => controller.showChannels() },
     { icon: <Users size={20} />, label: tr('새 그룹'), onClick: () => showCreateGroupBox(accountUid) },
     { icon: <Megaphone size={20} />, label: tr('새 채널'), onClick: () => showChannelCreateBox(accountUid) },
     { icon: <User size={20} />, label: tr('연락처'), onClick: () => showContactsBox(accountUid) },

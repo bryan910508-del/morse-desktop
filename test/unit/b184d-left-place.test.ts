@@ -55,7 +55,7 @@ test('B184d (b): the place is kept beside the kept history in memory — a botto
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.match(session, /private leavePlace\(chatId: string, place: LeftPlace \| null\): void \{ if \(!this\.closed && !this\.locked && this\.index\.has\(chatId\)\) this\.keptHistories\.leave\(chatId, place\) \}/)
   assert.match(session, /leftPlace\(chatId: string\): LeftPlace \| null \{ return this\.closed \|\| this\.locked \? null : this\.keptHistories\.place\(chatId\) \}/)
-  assert.match(session, /forgetKeptHistories\(\): void \{ this\.keptHistories\.clear\(\) \}/)
+  assert.match(session, /forgetKeptHistories\(\): void \{ this\.keptHistories\.clear\(\); this\.pins\.forget\(\) \}/)
 })
 
 test('B184d (a): the order — a notice\'s message, the first unread, the left place, the bottom; the room hands over its place as it goes', () => {

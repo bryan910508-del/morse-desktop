@@ -52,11 +52,13 @@ test('the field\'s bar says whose messages and what they are (ForwardPanel::upda
   assert.equal(draft.forwardDraftView('c', 'a', 1, [item('민수', 'video')], null).text, '동영상')
 })
 
-test('a draft names one to ten messages of one chat, never an inquiry room\'s', () => {
+test('a draft names one to a hundred messages of one chat, never an inquiry room\'s', () => {
   const source = (messageId: string, chatId = 'chat-a') => ({ chatId, messageId, version: '1:0' })
   assert.deepEqual(draft.forwardDraftSources([source('m1'), source('m2')]).map(value => value.messageId), ['m1', 'm2'])
   assert.throws(() => draft.forwardDraftSources([]))
-  assert.throws(() => draft.forwardDraftSources(Array.from({ length: 11 }, (_, index) => source(`m${index}`))))
+  // #53 ⑤ (12-01 11:0x ③): a hundred, as one forward takes (was ten).
+  assert.equal(draft.forwardDraftSources(Array.from({ length: 100 }, (_, index) => source(`m${index}`))).length, 100)
+  assert.throws(() => draft.forwardDraftSources(Array.from({ length: 101 }, (_, index) => source(`m${index}`))))
   assert.throws(() => draft.forwardDraftSources([source('m1'), source('m1')]))
   assert.throws(() => draft.forwardDraftSources([source('m1'), source('m2', 'chat-b')]))
   assert.throws(() => draft.forwardDraftSources([source('m1', 'sub_inq_x')]))

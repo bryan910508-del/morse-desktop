@@ -8,7 +8,7 @@ const read = (path: string) => readFileSync(join(__dirname, '../../src', path), 
 
 // B495: the owner deletes an inquiry room too — from its «1:1 문의» list and from the room's «더 보기» — the one way the
 // asking side's chat-list row already does: the same question, «모두에게 삭제», and the same server path (main
-// deleteRoom: the history through clearMorseInquiryHistory, then the room document both sides may remove).
+// deleteRoom: by the device queue, the history through clearMorseInquiryHistory, then the room document both sides may remove).
 test('every «문의 삭제» goes one way: asked first, the room closed here first, then deleted for both', () => {
   const shared = read('renderer/src/channels/inquiry-delete.ts')
   assert.match(shared, /confirmBox\(\{ title, text: tr\('이 문의를 삭제하면 상대방의 목록과 기록에서도 사라지고 되돌릴 수 없어요\.'\), confirm: tr\('모두에게 삭제'\), danger: true \}\)\) return\n  controller\.closeInquiryRoom\(inquiryId\)\n/)
@@ -19,7 +19,7 @@ test('every «문의 삭제» goes one way: asked first, the room closed here fi
   assert.match(panel, /className="inquiry-row" onClick=\{\(\) => showInquiryThread\(channelId, item\.id\)\}\n    onContextMenu=\{event => \{ event\.preventDefault\(\); popupMenu\.open\(pointFor\(event, event\.currentTarget\), \[\n      \{ label: tr\('문의 삭제'\), icon: <Trash2 size=\{18\} \/>, danger: true, onSelect: \(\) => \{ void deleteInquiryRoom\(accountUid, item\.id, item\.peerName\) \} \}\]\) \}\}>/, 'the owner\'s list row')
   assert.match(panel, /\{ label: tr\('문의 삭제'\), icon: <Trash2 size=\{18\} \/>, danger: true, onSelect: \(\) => \{ void deleteInquiryRoom\(accountUid, inquiryId, thread\?\.title \|\| tr\('1:1 문의'\)\) \} \}/, 'the room\'s menu, either side')
   const main = read('main/accounts/channel-inquiries.ts')
-  assert.match(main, /async deleteRoom\(inquiryId: string\)[\s\S]*?decodeInquiry\(doc, this\.uid\)[\s\S]*?clearMorseInquiryHistory[\s\S]*?reader\.deleteInquiryRoom\(inquiryId, this\.signal\(\)\)/, 'one server path for both sides')
+  assert.match(main, /async deleteRoom\(inquiryId: string\)[\s\S]*?decodeInquiry\(doc, this\.uid\)[\s\S]*?this\.clearHistory\(\{ id: randomUUID\(\), kind: 'inquiry-delete', targetId: inquiryId, seen: inquiryMadeAt\(doc\), \.\.\.last \}\)/, 'one server path for both sides, by the device queue (#840)')
 })
 
 // B493c (three apps' rule; tdesktop calls closeChatFromWindows only when this account leaves the chat — data_chat.cpp:

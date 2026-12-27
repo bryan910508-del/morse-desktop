@@ -61,10 +61,11 @@ function session(hidden: boolean) {
 }
 
 test('R-4 main lists the room\'s read times once and gives each reader theirs; hidden, it asks for none', async t => {
-  // 12-24: before 2-16 no server writes them — nothing is asked, and the list names the readers alone.
+  // Before 1-05 no server writes them: with the part off nothing is asked, and the list names the readers alone.
+  const was = serverDoes.readTimes; serverDoes.readTimes = false; t.after(() => { serverDoes.readTimes = was })
   const before = session(false)
   assert.deepEqual((await before.owner.messageReaders('g', 'm1')).map(reader => 'readAt' in reader), [false, false]); assert.deepEqual(before.asked, [])
-  serverDoes.readTimes = true; t.after(() => { serverDoes.readTimes = false })
+  serverDoes.readTimes = true
   const shown = session(false)
   const readers = await shown.owner.messageReaders('g', 'm1')
   assert.deepEqual(shown.asked, ['get:users/me', 'list:chats/g/readTimes'])

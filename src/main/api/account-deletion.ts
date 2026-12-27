@@ -13,6 +13,11 @@ export interface PasswordAnswer { srpId: string; A: string; M1: string }
 // password (turned on meanwhile), a wrong one, a lock, too many checks — each back to the password step with its words.
 const passwordRefusals = new Set(['password-needed', 'password-wrong', 'password-flood', 'rate-limited', 'check-expired'])
 
+// #829: the server deletes in steps (the owned channels before the account) and one that stops in between has one answer for it, so without a
+// clear answer it may have begun: said as that, in a window, and pressed again it goes on from what is left.
+const unsure = (): DeleteAccountOutcome => ({ ok: false, reason: 'unsure',
+  message: tr('계정 삭제가 끝났는지 확인하지 못했어요. 이미 시작돼 채널이나 정보 일부가 지워졌을 수 있어요. 잠시 후 앱을 다시 열어, 계정이 남아 있으면 회원 탈퇴를 다시 눌러 주세요.') })
+
 export async function deleteOwnAccount(uid: string, password: string | null, prove: (password: string) => Promise<PasswordAnswer | null>,
   send: (data: Record<string, unknown>) => Promise<Record<string, unknown>>): Promise<DeleteAccountOutcome> {
   // A check that ran out between its making and its answer is made again once (contract §9), never more.
@@ -32,10 +37,10 @@ export async function deleteOwnAccount(uid: string, password: string | null, pro
         return { ok: false, reason: error.reason,
           message: error.reason === 'password-needed' ? tr('계정을 삭제하려면 2단계 인증 비밀번호를 입력해 주세요.') : twoStepReasonText(error.reason, error.retryAfterSec) }
       }
-      throw new Error(error.delivery === 'not-sent' ? tr('계정을 삭제하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.')
-        : error.delivery === 'unknown' ? tr('계정 삭제 결과를 확인하지 못했습니다.') : tr('계정을 삭제하지 못했습니다.'))
+      if (error.delivery === 'unknown') return unsure()
+      throw new Error(error.delivery === 'not-sent' ? tr('계정을 삭제하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.') : tr('계정을 삭제하지 못했습니다.'))
     }
-    if (result.ok !== true || result.deletedUid !== uid) throw new Error(tr('계정 삭제 결과를 확인하지 못했습니다.'))
+    if (result.ok !== true || result.deletedUid !== uid) return unsure()
     return { ok: true }
   }
 }

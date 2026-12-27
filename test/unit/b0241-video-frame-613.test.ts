@@ -6,7 +6,7 @@ import type { MediaResource } from '../../src/main/media/media-document'
 import { partBytes, type RangeFetch } from '../../src/main/media/ranged-video'
 import { framePath, VideoFrames } from '../../src/main/media/video-frames'
 import type { ReadCredentials } from '../../src/main/network/firestore-rpc'
-import { frameSize } from '../../src/renderer/src/history/video-frame'
+import { frameSize, thumbFallsShort } from '../../src/renderer/src/history/video-frame'
 
 // #613 (the user 12-23: «다른 사진이나 영상들도 다 뿌옇게», «휴대폰에서는 잘 보인다»): a chat video whose own picture is 160 px is drawn from its first frame.
 const request = { requestId: 'r1', messageId: 'm1', version: '1:0', index: 0 }
@@ -74,8 +74,19 @@ test('the window: 800 px on the long side, one at a time, the bubble keeps its b
   const bubble = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
   assert.match(bubble, /const placeholder = preview \|\| part\.blind \? '' : frame \|\| carried \|\| fetched/)
   assert.match(bubble, /media-thumb\$\{frame \|\| sharpThumb \? ' sharp' : ''\}/)
-  assert.match(bubble, /useVideoFrame\(tile, accountUid, chatId, message, part\.index, part\.kind === 'video' && part\.available && !part\.blind && \(!albumPlaceholder\(message\.mediaMetadata, part\.index\) \|\| sharpThumb === false\), !grid\)/)
+  assert.match(bubble, /useVideoFrame\(tile, accountUid, chatId, message, part\.index, part\.kind === 'video' && part\.available && !part\.blind && \(!albumPlaceholder\(message\.mediaMetadata, part\.index\) \|\| sharpThumb === false \|\| shortThumb\), !grid\)/)
   assert.match(readFileSync('src/renderer/src/history/round-video.tsx', 'utf8'), /round-video-thumb\$\{frame \|\| sharp \? ' sharp' : ''\}/, 'a round one too')
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.match(session, /if \(locked\) \{ this\.photoPreviews\.clear\(\); this\.videoFrames\.clear\(\)/)
+})
+
+// 12-24, on the test accounts: a video sent from Desktop came with a 320×180 picture, drawn over 640×360 of the screen's pixels and never replaced.
+test('a picture that would be drawn larger than it is gives way to the first frame, where the video has more', () => {
+  const place = { width: 320, height: 180 }, film = { width: 1280, height: 720 }, small = { width: 320, height: 180 }
+  assert.equal(thumbFallsShort(place, small, film, 2), true, 'as it was seen'); assert.equal(thumbFallsShort(place, small, film, 1), false, 'enough on a 1x screen')
+  assert.equal(thumbFallsShort(place, small, { width: 320, height: 180 }, 2), false, 'the video is no larger'); assert.equal(thumbFallsShort(place, small, undefined, 2), true, 'a size the message does not say')
+  assert.equal(thumbFallsShort(place, { width: 600, height: 338 }, film, 2), false, 'a little under, as a photo in a bubble (bubbleSlack)'); assert.equal(thumbFallsShort(place, { width: 0, height: 0 }, film, 2), false)
+  // Cut to a square of an album: what counts is the whole picture behind it.
+  assert.equal(thumbFallsShort({ width: 180, height: 180 }, small, film, 2), true); assert.equal(thumbFallsShort({ width: 90, height: 90 }, small, film, 2), false)
+  for (const [file, name] of [['message.tsx', 'tile'], ['round-video.tsx', 'place']]) assert.match(readFileSync(`src/renderer/src/history/${file}`, 'utf8'), new RegExp(`thumbFallsShort\\(${name}\\.current\\.getBoundingClientRect\\(\\), size`), file)
 })

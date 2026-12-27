@@ -46,11 +46,24 @@ export function sessionTtlDays(raw: unknown): number {
 // mode and the people made exceptions of. Stored at users/{uid}.privacy.<key> and saved through syncPrivacySettings'
 // <key>Privacy (B263 §4: «forwards» is lastSeen's twin).
 export type PrivacyMode = 'everybody' | 'contacts' | 'nobody'
-export type PrivacyKey = 'lastSeen' | 'forwards'
-export const privacyKeys: readonly PrivacyKey[] = ['lastSeen', 'forwards']
+// groupAdds (#171, contracts/group-add-privacy.md): who may put this account into a group — tdesktop Key::Invites.
+// photo (#170 B, contracts/profile-photo-visibility.md §2; review 12-03 15:3x ★1): who sees this account's picture —
+// tdesktop Key::ProfilePhoto, the same box with its two exception lists, as Android · iOS.
+export type PrivacyKey = 'lastSeen' | 'forwards' | 'groupAdds' | 'photo'
+export const privacyKeys: readonly PrivacyKey[] = ['lastSeen', 'forwards', 'groupAdds', 'photo']
+// The picture rule keeps B153's word for everyone on the wire and in the document («everyone»: the server's
+// syncPrivacySettings photoPrivacy · publicProfiles privacy.photo); the other keys say «everybody». The box speaks one way.
+export function privacyModeOfWire(key: PrivacyKey, raw: unknown): PrivacyMode | null {
+  if (key === 'photo') return raw === 'everyone' ? 'everybody' : raw === 'contacts' || raw === 'nobody' ? raw : null
+  return raw === 'everybody' || raw === 'contacts' || raw === 'nobody' ? raw : null
+}
+export function privacyWireMode(key: PrivacyKey, mode: PrivacyMode): string { return key === 'photo' && mode === 'everybody' ? 'everyone' : mode }
 // AccountSecurityView: «비공개 모드» (users.isPrivate) and «자동 회원 탈퇴» (privacy.autoDeleteAccountMonths).
 // hideReadTime (#87, contracts/read-times.md §4): this account's read times are not kept for others, and it sees no one's.
-export interface AccountPrivacy { isPrivate: boolean; autoDeleteMonths: number; inviteAddBack: boolean; hideReadTime: boolean }
+export interface AccountPrivacy { isPrivate: boolean; autoDeleteMonths: number; inviteAddBack: boolean; hideReadTime: boolean; archiveAndMuteNewNonContacts: boolean }
+// #172 (contracts/archive-unknown.md §3): new chats from strangers archived and muted — users/{uid}.privacy.
+// archiveAndMuteNewNonContacts, off when nothing is stored (Telegram's archive_and_mute_new_noncontact_peers is off by default).
+export function archiveAndMuteNewNonContactsOf(stored: boolean | undefined): boolean { return stored === true }
 // Off when nothing is stored (Telegram's default, TI PrivacySettings.swift:412).
 export function hideReadTimeOf(stored: boolean | undefined): boolean { return stored === true }
 // #113 (contracts/invite-mutual-contact.md §4): whether the people who come in by this account's invite links go into its
@@ -143,4 +156,35 @@ export function inviteToken(raw: unknown): string {
 // there are none; before the list is read, what it opens.
 export function blockedRowDetail(count: number | null): string {
   return count === null ? tr('차단 목록 보기와 해제') : count ? tr('{0}명', [count]) : tr('없음')
+}
+
+// #173 (contracts/message-privacy.md): who may start a 1:1 with this account — users/{uid}.privacy.messages.mode, two
+// choices as tdesktop's EditMessagesPrivacyBox (the paid branch left out); anything but «contacts» is «everybody», the
+// default the user decided (12-03 10:3x) and Telegram's. The server judges a new 1:1 only; one already going goes on.
+export type MessagePrivacy = 'everybody' | 'contacts'
+export const messagePrivacyChoices: readonly MessagePrivacy[] = ['everybody', 'contacts']
+export function messagePrivacyValue(raw: unknown): MessagePrivacy { return raw === 'contacts' ? 'contacts' : 'everybody' }
+
+// #173 preview lock (contracts/message-privacy.md §3 · 덧 12:0x): whether this account may start a 1:1 with a person —
+// canStartDirect's answer: open, refused by the person's rule, or not known (a failure, an older server, any other
+// answer), which locks nothing. Telegram locks the field before a send (TA ChatActivity users.getIsPremiumRequiredToContact).
+export type DirectStart = 'open' | 'refused' | 'unknown'
+export function directStartAnswer(raw: unknown): DirectStart {
+  const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+  if (value.ok === true) return 'open'
+  return value.ok === false && value.reason === 'MESSAGE_PRIVACY' ? 'refused' : 'unknown'
+}
+// An answer is kept 30 minutes; an unknown one a minute, then asked again.
+export class DirectStartMemory {
+  private readonly kept = new Map<string, { answer: DirectStart; until: number }>()
+  constructor(private readonly now: () => number = Date.now) {}
+  get(peerUid: string): DirectStart | null {
+    const held = this.kept.get(peerUid)
+    return held && this.now() < held.until ? held.answer : null
+  }
+  set(peerUid: string, answer: DirectStart): void {
+    this.kept.delete(peerUid)
+    this.kept.set(peerUid, { answer, until: this.now() + (answer === 'unknown' ? 60_000 : 30 * 60_000) })
+    while (this.kept.size > 500) this.kept.delete(this.kept.keys().next().value!)
+  }
 }

@@ -118,6 +118,6 @@ test('#616 · #620: a held photo draws the download arrow and its press gets it;
   assert.match(home, /if \(held\) void window\.morse\.fetchChannelPicture\(accountUid, 'home'/)
   for (const source of [section, home]) assert.doesNotMatch(source, /(?:channel-tile-play|channel-post-play|channel-home-post-video)">\s*<Film/)
   const main = readFileSync('src/main/index.ts', 'utf8')
-  assert.match(main, /if \('autoDownloadPhotos' in update\) for \(const session of accounts\.all\) \{ session\.channelHome\.images\.allowedMore\(\); session\.channels\.posts\.pictures\.allowedMore\(\) \}/)
+  assert.match(main, /if \('autoDownload' in update\) for \(const session of accounts\.all\) \{ session\.channelHome\.images\.allowedMore\(\); session\.channels\.posts\.pictures\.allowedMore\(\) \}/)
   const tab = readFileSync('src/main/accounts/channel-home.ts', 'utf8'); assert.match(tab, /this\.visible = false\n    this\.images\.rest\(\)/)
 })

@@ -1,14 +1,19 @@
 import type { ReportRequest } from '../../shared/reports'
-import { autoDeleteMonthsOf, defaultSessionTtlDays, hideReadTimeOf, inviteAddBackAnswer, inviteAddBackOf, inviteLinkHours, sessionTtlDayOptions, type AccountPrivacy, type BlockTarget, type BlockedUser, type DataExport, type PrivacyKey, type PrivacyRule, type SessionPlatform, type SignInSession, type SignInSessions } from '../../shared/account-tools'
+import { archiveAndMuteNewNonContactsOf, messagePrivacyValue, type MessagePrivacy, autoDeleteMonthsOf, defaultSessionTtlDays, hideReadTimeOf, inviteAddBackAnswer, inviteAddBackOf, inviteLinkHours, sessionTtlDayOptions, type AccountPrivacy, type BlockTarget, type BlockedUser, type DataExport, type PrivacyKey, type PrivacyRule, type SessionPlatform, type SignInSession, type SignInSessions, privacyModeOfWire, privacyWireMode } from '../../shared/account-tools'
+import { privacyDefaultMode } from '../../shared/group-add-privacy'
+import { quickReactionValue } from '../../shared/reaction-settings'
 import { normalizeBackupCode } from '../../shared/auth'
 import type { AccountAuthorization } from '../messaging/outbox'
 import type { ProviderKind, ProviderProof } from '../auth/backup-code-rotation'
 import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
 import { maxFolderChats, maxFolders, type ChatFolder, secretChatIdPattern } from '../../shared/chat-folders'
-import { DocumentWriteFailure, FirestoreReader } from '../network/firestore-rpc'
+import { DocumentWriteFailure, FirestoreReader, newReportId } from '../network/firestore-rpc'
+import { inviteFailureText } from './invite-failure'
 import { boolField, childId, documents, numberField, ownMemoRoom, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
 import { callMorseFunction, MorseCallableFailure, noSuchFunction } from '../network/morse-callable'
 import { tr } from '../../shared/i18n'
+import { decodePeerProfile, publicProfilePath } from '../accounts/peer-profiles'
+import { groupInviteRefusalText, readGroupInviteJoin, readGroupInviteLink, readGroupInviteLinks, readGroupInvitePreview, type GroupInviteJoin, type GroupInviteLink, type GroupInvitePreview, type GroupInviteRequest } from '../../shared/group-invite'
 import { deleteOwnAccount, type PasswordAnswer } from './account-deletion'
 import type { DeleteAccountOutcome } from '../../shared/two-step'
 
@@ -109,9 +114,9 @@ export class AccountToolsApi {
     const reader = new FirestoreReader(this.auth)
     try { return await work(reader, AbortSignal.timeout(35000)) } finally { reader.close() }
   }
-  private call(name: string, data: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private call(name: string, data: Record<string, unknown>, timeout = 65000): Promise<Record<string, unknown>> {
     this.allowed()
-    return callMorseFunction(this.auth, name, data, AbortSignal.timeout(65000))
+    return callMorseFunction(this.auth, name, data, AbortSignal.timeout(timeout), { timeout })
   }
 
   // Clearing a room's history for everyone (clearMorseChatHistory, deleteDirectChatHistory) is the device queue's:
@@ -130,8 +135,15 @@ export class AccountToolsApi {
   blockedUsers(): Promise<BlockedUser[]> {
     return this.read(async (reader, signal) => (await reader.query(`${documents}/users/${this.uid}`, { from: [{ collectionId: 'blocked' }] }, signal)).map(doc => {
       const f = fieldsOf(doc), userId = text(f.userId, 160)
-      return { uid: lastSegment(doc.name), userId, displayName: text(f.displayName) || userId || tr('알 수 없는 사용자'), blockedAt: time(f.blockedAt) }
+      return { uid: lastSegment(doc.name), userId, displayName: text(f.displayName) || tr('알 수 없는 사용자'), blockedAt: time(f.blockedAt) }
     }).sort((a, b) => (b.blockedAt ?? 0) - (a.blockedAt ?? 0)))
+  }
+  // backlog #192 (tdesktop addBlockUser, window_peer_menu.cpp:1924-1928): the chat list's row blocks a person it knows only by
+  // uid — their Morse ID and name for the block record come from their public profile, read now (the chat's title if none).
+  async blockPeer(uid: string, blocked: boolean, fallbackName: string): Promise<void> {
+    if (!blocked) return this.setBlocked({ uid, userId: '', displayName: fallbackName }, false)
+    const profile = await this.read((reader, signal) => reader.getDocument(publicProfilePath(uid), signal)).then(doc => decodePeerProfile(doc ?? undefined, false)).catch(() => null)
+    return this.setBlocked(peerBlockTarget(uid, profile, fallbackName), true)
   }
   async setBlocked(target: BlockTarget, blocked: boolean): Promise<void> {
     if (target.uid === this.uid) throw new Error(tr('자기 자신은 차단할 수 없습니다.'))
@@ -193,14 +205,18 @@ export class AccountToolsApi {
       const doc = await reader.getDocument(`${documents}/users/${this.uid}`, signal)
       const rule = doc ? fieldsOf(doc).privacy?.mapValue?.fields?.[key]?.mapValue?.fields : undefined
       const ids = (value: Value | undefined): string[] => (value?.arrayValue?.values ?? []).map(item => item.stringValue).filter((item): item is string => typeof item === 'string').slice(0, 200)
-      const mode = text(rule?.mode, 16)
-      // MorseLastSeenPrivacySettings.default, and B263 §4 for forwards (Telegram's default): everybody when nothing is stored.
-      return { mode: mode === 'contacts' || mode === 'nobody' ? mode : 'everybody', alwaysShareWith: ids(rule?.alwaysShareWith), neverShareWith: ids(rule?.neverShareWith) }
+      // MorseLastSeenPrivacySettings.default, and B263 §4 for forwards (Telegram's default): everybody when nothing is stored;
+      // #171 groupAdds: «내 연락처» (the user's default 12-02 21:2x, the server's too — contracts/group-add-privacy.md §5).
+      // #170 B: the picture rule says «everyone» there (privacyModeOfWire).
+      return { mode: privacyModeOfWire(key, rule?.mode?.stringValue) ?? privacyDefaultMode(key), alwaysShareWith: ids(rule?.alwaysShareWith), neverShareWith: ids(rule?.neverShareWith) }
     })
   }
   async setPrivacyRule(key: PrivacyKey, value: PrivacyRule): Promise<void> {
-    try { await this.call('syncPrivacySettings', { [`${key}Privacy`]: { mode: value.mode, alwaysShareWith: value.alwaysShareWith, neverShareWith: value.neverShareWith } }) }
-    catch { throw new Error(key === 'forwards' ? tr('전달된 메시지 설정을 저장하지 못했습니다.') : tr('마지막 접속 공개 범위를 저장하지 못했습니다.')) }
+    let result: Record<string, unknown>
+    try { result = await this.call('syncPrivacySettings', { [`${key}Privacy`]: { mode: privacyWireMode(key, value.mode), alwaysShareWith: value.alwaysShareWith, neverShareWith: value.neverShareWith } }) }
+    catch { throw new Error(key === 'forwards' ? tr('전달된 메시지 설정을 저장하지 못했습니다.') : key === 'groupAdds' ? tr('그룹 초대 설정을 저장하지 못했습니다.') : key === 'photo' ? tr('프로필 사진 공개 범위를 저장하지 못했습니다.') : tr('마지막 접속 공개 범위를 저장하지 못했습니다.')) }
+    // #171 · #170 B: a server older than groupAddsPrivacy · photoPrivacy writes nothing ({skipped: 'empty'}, as #113 · #87) — not saved.
+    if ((key === 'groupAdds' || key === 'photo') && inviteAddBackAnswer(result) === 'unsupported') throw new Error(tr('서버가 아직 이 설정을 받지 않아요. 나중에 다시 바꿔 주세요.'))
   }
   // AppState folder listener: users/{uid}/folders sorted by order. Unreadable documents are skipped.
   chatFolders(): Promise<ChatFolder[]> {
@@ -210,6 +226,16 @@ export class AccountToolsApi {
   }
   // The account's default for new chats. An account that has never stored one adopts this device's old value once,
   // so moving the setting off the device does not quietly turn it off.
+  // D12 (contracts/quick-reaction.md): the account's quick reaction, read where its devices keep their chat settings.
+  quickReaction(): Promise<string> {
+    return this.read(async (reader, signal) => {
+      const doc = await reader.getDocument(`${documents}/users/${this.uid}/private/chatSettings`, signal)
+      return quickReactionValue(doc?.fields?.quickReaction?.stringValue)
+    })
+  }
+  async setQuickReaction(emoji: string): Promise<void> {
+    await this.documentWrite((reader, signal) => reader.setAccountQuickReaction(this.uid, emoji, signal), tr('빠른 반응을 저장하지 못했습니다.'))
+  }
   async accountAutoDeleteDefault(deviceSeconds: number): Promise<number> {
     return this.read(async (reader, signal) => {
       const doc = await reader.getDocument(`${documents}/users/${this.uid}/private/chatSettings`, signal)
@@ -229,11 +255,12 @@ export class AccountToolsApi {
     if (await write === 'done') return value
     try { return await read() } catch { return 'unconfirmed' }
   }
-  private async documentWrite(work: (reader: FirestoreReader, signal: AbortSignal) => Promise<void>, failure: string): Promise<'done' | 'unconfirmed'> {
+  // `refused`: the words when the server said no, where they differ from a write that never left (code 0).
+  private async documentWrite(work: (reader: FirestoreReader, signal: AbortSignal) => Promise<void>, failure: string, refused = failure): Promise<'done' | 'unconfirmed'> {
     try { await this.read(work); return 'done' }
     catch (error) {
       if (error instanceof DocumentWriteFailure && error.uncertain) return 'unconfirmed'
-      throw new Error(failure)
+      throw new Error(error instanceof DocumentWriteFailure && error.code ? refused : failure)
     }
   }
   // AppState.createFolder writes the whole folder; updateFolder merges the edited fields into an existing one.
@@ -259,7 +286,9 @@ export class AccountToolsApi {
   }
   // The server policy trigger posts the notice to the other participants.
   setChatAutoDelete(chatId: string, seconds: number): Promise<'done' | 'unconfirmed'> {
-    return this.documentWrite((reader, signal) => reader.setChatAutoDelete(this.uid, chatId, seconds, signal), tr('자동 삭제 설정을 저장할 수 없어요. 연결을 확인해 주세요.'))
+    // #838: refused, it is not the connection — the right to change it went meanwhile.
+    return this.documentWrite((reader, signal) => reader.setChatAutoDelete(this.uid, chatId, seconds, signal), tr('자동 삭제 설정을 저장할 수 없어요. 연결을 확인해 주세요.'),
+      tr('이 대화의 자동 삭제를 바꿀 수 없어요. 권한이 바뀌었을 수 있어요.'))
   }
   // InviteLinkService.createLink uses its defaults: one use, valid for 24 hours.
   async createInviteLink(): Promise<{ token: string; url: string; expiresAt: number }> {
@@ -268,6 +297,21 @@ export class AccountToolsApi {
     if (typeof result.token !== 'string' || typeof result.url !== 'string' || typeof result.expiresAt !== 'number' || !/^https:\/\//.test(result.url)) throw new Error(tr('초대 링크를 만들지 못했습니다.'))
     return { token: result.token, url: result.url, expiresAt: result.expiresAt }
   }
+  // #118 (contracts/group-invite-link.md, server morse-group-invite.js): a group's invite links. Only the group's owner
+  // makes, lists and revokes them; anyone signed in checks one and joins with it. A refusal says why (its reason).
+  private async groupInvite<T>(name: string, data: Record<string, unknown>, read: (value: Record<string, unknown>) => T): Promise<T> {
+    let result: Record<string, unknown>
+    try { result = await this.call(name, data) }
+    catch (error) { throw new Error(groupInviteRefusalText(error instanceof MorseCallableFailure && error.delivery === 'answered' ? error.reason : '')) }
+    return read(result)
+  }
+  createGroupInvite(request: GroupInviteRequest): Promise<Pick<GroupInviteLink, 'token' | 'url' | 'expiresAt' | 'usageLimit'>> {
+    return this.groupInvite('createMorseGroupInvite', { chatId: request.chatId, expiresInSeconds: request.expiresInSeconds, usageLimit: request.usageLimit, title: request.title }, readGroupInviteLink)
+  }
+  listGroupInvites(chatId: string): Promise<GroupInviteLink[]> { return this.groupInvite('listMorseGroupInvites', { chatId }, readGroupInviteLinks) }
+  async revokeGroupInvite(token: string): Promise<void> { await this.groupInvite('revokeMorseGroupInvite', { token }, () => null) }
+  checkGroupInvite(token: string): Promise<GroupInvitePreview> { return this.groupInvite('checkMorseGroupInvite', { token }, readGroupInvitePreview) }
+  joinGroupInvite(token: string): Promise<GroupInviteJoin> { return this.groupInvite('joinMorseGroupInvite', { token }, readGroupInviteJoin) }
   // Review 11-30 14:0x (contracts/invite-check.md §3 · its 1-19 addendum): opening a link only looks at it — checkInviteLink
   // writes nothing, so a one-time link stays for whoever adds its maker — and «연락처에 추가» uses it, `add: true` asking the
   // 1-19 server for the contacts and the maker's notice (invite-mutual-contact.md), before the contact is written here.
@@ -287,7 +331,7 @@ export class AccountToolsApi {
   // Both answer the same: the person who made the link (InviteLinkService.useLink).
   private async inviteAnswer(name: 'checkInviteLink' | 'useInviteLink', data: Record<string, unknown>): Promise<InviteMaker> {
     let result: Record<string, unknown>
-    try { result = await this.call(name, data) } catch (cause) { throw new Error(tr('초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.'), { cause }) }
+    try { result = await this.call(name, data) } catch (cause) { throw new Error(inviteFailureText(cause), { cause }) }
     const value = (key: string, max: number): string => typeof result[key] === 'string' ? (result[key] as string).slice(0, max) : ''
     if (typeof result.creatorId !== 'string' || !result.creatorId) throw new Error(tr('초대 링크를 열지 못했습니다.'))
     if (result.creatorId === this.uid) throw new Error(tr('내가 만든 초대 링크입니다.'))
@@ -299,11 +343,20 @@ export class AccountToolsApi {
     return this.read(async (reader, signal) => (await reader.getDocument(`${documents}/users/${this.uid}/settings/peerBar_${peer}`, signal))?.fields?.hidden?.booleanValue === true)
   }
   hidePeerBar(peer: string): Promise<void> { return this.read((reader, signal) => reader.hidePeerBar(this.uid, peer, signal)) }
+  private readonly unsureReports = new Map<string, string>()
   async report(request: ReportRequest): Promise<void> {
     if (request.target.type === 'user' && request.target.targetId === this.uid) throw new Error(tr('자신은 신고할 수 없어요.'))
     const fields = reportFields(this.uid, request, Date.now())
-    try { await this.read((reader, signal) => reader.createReport(fields, signal)) }
+    // #845: a report whose answer did not come may be there; sent again it is the same document, so it counts once. One that is there answers so, or —
+    // the rules let nobody write over a report — as refused.
+    const about = JSON.stringify(request.target), kept = this.unsureReports.get(about), id = kept ?? newReportId()
+    try { await this.read((reader, signal) => reader.createReport(id, fields, signal)); this.unsureReports.delete(about) }
     catch (error) {
+      if (error instanceof DocumentWriteFailure && (error.code === 6 || (kept && error.code === 7))) { this.unsureReports.delete(about); return }
+      if (error instanceof DocumentWriteFailure && error.uncertain) {
+        this.unsureReports.set(about, id)
+        throw new Error(tr('신고가 접수됐는지 확인하지 못했어요. 다시 신고해도 한 번만 접수돼요.'))
+      }
       const code = (error as { code?: number }).code
       throw new Error(code === 7 ? tr('신고 실패: 서버가 신고 저장을 허용하지 않았어요.') : tr('신고 실패: 연결을 확인한 뒤 다시 시도해 주세요.'))
     }
@@ -317,7 +370,8 @@ export class AccountToolsApi {
       const stored = autoDeleteMonthsOf(privacy.autoDeleteAccountMonths === undefined ? undefined : numberField(privacy, 'autoDeleteAccountMonths'))
       return { isPrivate: doc ? boolField(fields, 'isPrivate') : false, autoDeleteMonths: stored,
         inviteAddBack: inviteAddBackOf(privacy.inviteAddBack === undefined ? undefined : boolField(privacy, 'inviteAddBack')),
-        hideReadTime: hideReadTimeOf(privacy.hideReadTime === undefined ? undefined : boolField(privacy, 'hideReadTime')) }
+        hideReadTime: hideReadTimeOf(privacy.hideReadTime === undefined ? undefined : boolField(privacy, 'hideReadTime')),
+        archiveAndMuteNewNonContacts: archiveAndMuteNewNonContactsOf(privacy.archiveAndMuteNewNonContacts === undefined ? undefined : boolField(privacy, 'archiveAndMuteNewNonContacts')) }
     })
   }
   // PrivacyModeRowView.save: AuthService.updateProfile(uid, ["isPrivate": value]).
@@ -338,16 +392,40 @@ export class AccountToolsApi {
   async setInviteAddBack(value: boolean): Promise<'done' | 'unsupported'> {
     let result: Record<string, unknown>
     try { result = await this.call('syncPrivacySettings', { inviteAddBack: value }) }
-    catch { throw new Error(tr('초대 연락처 설정을 저장하지 못했습니다.')) }
+    catch { throw new Error(tr('설정을 저장하지 못했습니다. 다시 시도해 주세요.')) }
     return inviteAddBackAnswer(result)
   }
   // #87 (contracts/read-times.md §4-1): only through syncPrivacySettings — it also drops this account's read times in every
-  // group when turned on (dropReadTimesFor); a server before 2-16 skips the field ('unsupported', the same answer as #113's).
+  // group when turned on (dropReadTimesFor); a server before 1-05 skips the field ('unsupported', the same answer as #113's).
   async setHideReadTime(value: boolean): Promise<'done' | 'unsupported'> {
     let result: Record<string, unknown>
     try { result = await this.call('syncPrivacySettings', { hideReadTime: value }) }
     catch { throw new Error(tr('읽은 시각 설정을 저장하지 못했습니다.')) }
     return inviteAddBackAnswer(result)
+  }
+  // #172 (contracts/archive-unknown.md §3): only through syncPrivacySettings, as #113 · #87; 'unsupported' while the server
+  // does not know the field yet (it skips it, {ok, skipped: 'empty'}).
+  async setArchiveUnknown(value: boolean): Promise<'done' | 'unsupported'> {
+    let result: Record<string, unknown>
+    try { result = await this.call('syncPrivacySettings', { archiveAndMuteNewNonContacts: value }) }
+    catch { throw new Error(tr('새 대화 설정을 저장하지 못했습니다.')) }
+    return inviteAddBackAnswer(result)
+  }
+  // #173 (contracts/message-privacy.md §3): who may start a 1:1 with this account — users/{uid}.privacy.messages, written
+  // only through syncPrivacySettings messagesPrivacy; nothing stored is «모든 사람». A server older than the field skips
+  // it ({skipped: 'empty'}) — not saved, said so (the row shows only while the server's switch is on).
+  messagePrivacy(): Promise<MessagePrivacy> {
+    return this.read(async (reader, signal) => {
+      const doc = await reader.getDocument(`${documents}/users/${this.uid}`, signal)
+      const privacy = (doc ? fieldsOf(doc).privacy?.mapValue?.fields : undefined) ?? {}
+      return messagePrivacyValue(privacy.messages?.mapValue?.fields?.mode?.stringValue)
+    })
+  }
+  async setMessagePrivacy(value: MessagePrivacy): Promise<void> {
+    let result: Record<string, unknown>
+    try { result = await this.call('syncPrivacySettings', { messagesPrivacy: { mode: value } }) }
+    catch { throw new Error(tr('메시지 설정을 저장하지 못했습니다.')) }
+    if (inviteAddBackAnswer(result) === 'unsupported') throw new Error(tr('서버가 아직 이 설정을 받지 않아요. 나중에 다시 바꿔 주세요.'))
   }
   // PrivacyService.requestDataExport: a JSON file on the server and a signed address that expires.
   async requestDataExport(): Promise<DataExport> {
@@ -364,6 +442,12 @@ export class AccountToolsApi {
   // deleteCurrentMorseAccount purges the account and its owned channels on the server — with the two-step password's
   // answer when the account has one (B525, account-deletion.ts); a refusal the screen acts on comes back with its reason.
   deleteAccount(password: string | null, prove: (password: string) => Promise<PasswordAnswer | null>): Promise<DeleteAccountOutcome> {
-    return deleteOwnAccount(this.uid, password, prove, data => this.call('deleteCurrentMorseAccount', data))
+    // #829: the server works on it for up to 120 seconds; given up on before that, a deletion that goes through was called failed.
+    return deleteOwnAccount(this.uid, password, prove, data => this.call('deleteCurrentMorseAccount', data, 130000))
   }
+}
+
+// backlog #192: the block record's Morse ID and name from the person's public profile, else the chat's title.
+export function peerBlockTarget(uid: string, profile: { name: string; userId: string } | null, fallbackName: string): BlockTarget {
+  return { uid, userId: profile?.userId ?? '', displayName: profile?.name || fallbackName }
 }

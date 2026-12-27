@@ -49,7 +49,7 @@ test('RT-3 the room\'s screen, bubbles and motion take the room\'s theme, else t
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(widget, /const roomTheme = secret \? null : background\?\.theme \?\? null/)
   assert.match(widget, /const shownTheme = roomTheme \?\? appTheme, themeVariables = chatThemeVariables\(shownTheme, darkLook\)/)
-  assert.match(widget, /<section className="history-widget" data-chat-picture=\{themeVariables \? shownTheme : undefined\} style=\{themeVariables \?\? undefined\}/)
+  assert.match(widget, /<section ref=\{section\} className="history-widget" data-chat-picture=\{themeVariables \? shownTheme : undefined\} style=\{themeVariables \?\? undefined\}/)
   assert.match(widget, /<ThemeMotion key=\{chatId\} theme=\{shownTheme\} sent=\{ownSends\} on=\{surface\.preset === 'theme'\} \/>/)
   const motion = readFileSync('src/renderer/src/history/theme-motion.tsx', 'utf8')
   assert.match(motion, /export function ThemeMotion\(\{ theme, sent, on \}: \{ theme: ChatThemeId; sent: number; on: boolean \}\)/)

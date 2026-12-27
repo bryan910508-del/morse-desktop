@@ -17,7 +17,7 @@
 .story-progress span { flex: 1; height: 2px; overflow: hidden; border-radius: 1px; background: rgb(255 255 255 / .35) }
 .story-progress i { display: block; height: 100%; background: #fff }
 .story-header { position: absolute; top: 16px; left: 10px; right: 6px; z-index: 3; display: flex; align-items: center; gap: 8px; text-shadow: 0 1px 2px rgb(0 0 0 / .45) }
-.story-header > span:not(.avatar) { flex: 1; min-width: 0; display: grid; gap: 1px }
+.story-header > span:not(.avatar), .story-header-person > span:not(.avatar) { flex: 1; min-width: 0; display: grid; gap: 1px }
 .story-header > .avatar { flex: none }
 .story-header strong { font-size: 13px; font-weight: 600 }
 .story-header small { font-size: 12px; opacity: .8 }
@@ -29,7 +29,8 @@
 .story-tap.next { right: 0; width: 65% }
 .story-caption { position: absolute; left: 0; right: 0; bottom: 58px; z-index: 2; max-height: 30%; margin: 0; padding: 28px 14px 10px; overflow-y: auto; background: linear-gradient(transparent, rgb(0 0 0 / .65)); font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word }
 .story-reactions { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; justify-content: center; gap: 6px; padding: 8px 10px 12px; background: rgb(0 0 0 / .65) }
-.story-reactions button { width: 38px; height: 38px; border-radius: 50%; font-size: 20px; line-height: 1 }
+/* In the smallest window a story is narrower than six of them: they draw together, and do not push the reply's button out of it. */
+.story-reactions button { flex: 0 1 38px; min-width: 0; height: 38px; border-radius: 50%; font-size: 20px; line-height: 1 }
 .story-reactions button:hover:not(:disabled) { background: rgb(255 255 255 / .14) }
 .story-reactions button:disabled { opacity: .5 }
 .story-nav { flex: none; width: 48px; height: 96px; display: grid; place-items: center; color: #fff; opacity: .6 }
@@ -57,9 +58,14 @@
 .story-compose-option { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border-radius: var(--r-control); background: var(--sheet); color: var(--text-medium); font-size: var(--t-caption); font-weight: 500 }
 .story-compose-option.active { background: var(--accent-soft); color: var(--accent) }
 .story-compose-option:disabled { opacity: .6 }
+.box-note.story-compose-day { margin: 6px 0 0 }
+.story-compose-hide { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; margin-top: 6px; padding: 0 12px; border-radius: var(--r-control); background: var(--sheet); color: var(--text-medium); font-size: var(--t-caption); font-weight: 500; text-align: start }
+.story-compose-hide span { flex: 1 }
+.story-compose-hide small { color: var(--accent); font-size: inherit }
+.story-compose-hide:disabled { opacity: .6 }
 
 /* Story reply bar above the reactions. */
-.story-bottom { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: grid; gap: 4px; padding: 10px 10px 12px; background: rgb(0 0 0 / .65) }
+.story-bottom { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 10px 10px 12px; background: rgb(0 0 0 / .65) }
 .story-bottom .story-reactions { position: static; padding: 0; background: none }
 .story-reply { display: flex; align-items: center; gap: 6px }
 .story-reply-field { flex: 1; min-width: 0; height: 36px; padding: 0 14px; border: 1px solid rgb(255 255 255 / .3); border-radius: 18px; background: rgb(255 255 255 / .08); color: #fff; font: inherit; font-size: 14px; outline: none }
@@ -82,3 +88,6 @@
 
 /* Reaction already sent to this story. */
 .story-reactions button.selected { background: rgb(255 255 255 / .22); box-shadow: inset 0 0 0 2px rgb(255 255 255 / .55) }
+/* P2 gaps-9 #7: the header's person is a button that opens them. */
+.story-header-person { text-shadow: inherit; display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; padding: 0; background: none; border: 0; color: inherit; text-align: left; cursor: pointer }
+.story-header-person:disabled { cursor: default }

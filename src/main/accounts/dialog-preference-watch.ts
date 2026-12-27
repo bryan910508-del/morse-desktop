@@ -35,6 +35,14 @@ export function dialogPreferences(uid: string, rows: Iterable<FirestoreDocument>
   return result
 }
 
+// #172 (contracts/archive-unknown.md §3): the server archived and muted this new chat from a stranger — its own operationId
+// («server-autoarchive-<chatId>») on an archived document. Anything a device writes carries that device's id, so the mark goes
+// by itself once the person changes the chat (tdesktop clears PeerBarSetting::AutoArchived on «Unarchive», :943-956).
+export const autoArchiveOperation = 'server-autoarchive-'
+export function autoArchivedPreference(preference: Pick<DialogPreference, 'archived' | 'operationId'>): boolean {
+  return preference.archived === true && typeof preference.operationId === 'string' && preference.operationId.startsWith(autoArchiveOperation)
+}
+
 // users/{uid}/settings where kind == dialogPreference, the query iOS MorseDialogMuteSync listens to.
 export function dialogPreferenceTarget(uid: string): WireObject {
   return { query: { parent: `${documents}/users/${uid}`, structuredQuery: { from: [{ collectionId: 'settings' }],
@@ -54,7 +62,7 @@ export class DialogPreferenceWatch {
   private expiry: (() => void) | null = null
 
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void,
-    private readonly apply: (chatId: string, patch: { muted: boolean; until?: number; archived?: boolean; silent?: true }) => void, private readonly now = Date.now,
+    private readonly apply: (chatId: string, patch: { muted: boolean; until?: number; archived?: boolean; silent?: true; autoArchived?: boolean }) => void, private readonly now = Date.now,
     private readonly timer: (run: () => void, ms: number) => () => void = (run, ms) => { const id = setTimeout(run, ms); return () => clearTimeout(id) },
     // backlog #255 (review 12-07 01:1x (a)): a secret chat's document an earlier version wrote is taken away, once.
     private readonly forget: (chatId: string) => void = () => {}) {}
@@ -116,12 +124,15 @@ export class DialogPreferenceWatch {
         // (tdesktop data_notify_settings.cpp:476-487 unmuteByFinished → history->setMuted). Its isArchived is not applied
         // again: a local archive whose write failed stays this device's choice (session.ts syncDialogPreference). Its sound off
         // goes with it: the session takes a patch without silent as the sound on again (setSilent(chatId, patch.silent === true)).
-        if (seen.muted !== preference.muted) { seen.muted = preference.muted; this.apply(preference.chatId, { muted: preference.muted, ...(preference.silent ? { silent: true } : {}) }) }
+        // Bundle 0315 security pass P3 (#172): and the server's auto-archive mark with it, or the session would take it as gone.
+        if (seen.muted !== preference.muted) { seen.muted = preference.muted; this.apply(preference.chatId, { muted: preference.muted, ...(preference.silent ? { silent: true } : {}), ...(autoArchivedPreference(preference) ? { autoArchived: true } : {}) }) }
         continue
       }
       this.applied.set(preference.chatId, { version: preference.version, muted: preference.muted })
       const until = preference.muteUntil !== null && preference.muteUntil > nowSeconds && preference.muteUntil < 0x7fffffff ? preference.muteUntil : 0
-      this.apply(preference.chatId, { muted: preference.muted, ...(until ? { until } : {}), ...(preference.archived === null ? {} : { archived: preference.archived }), ...(preference.silent ? { silent: true } : {}) })
+      this.apply(preference.chatId, { muted: preference.muted, ...(until ? { until } : {}), ...(preference.archived === null ? {} : { archived: preference.archived }), ...(preference.silent ? { silent: true } : {}),
+        // #172: only when it is so — absent reads as not (session.ts), and the patch stays what it was otherwise.
+        ...(autoArchivedPreference(preference) ? { autoArchived: true } : {}) })
     }
     this.scheduleExpiry(preferences, nowSeconds)
   }

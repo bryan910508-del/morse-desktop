@@ -1,6 +1,6 @@
 import { backgroundPhotoId } from './chat-background'
 import { positionAt, type ChatMessage } from './model'
-import { forwardSource, maxForwardTargets } from './forward'
+import { forwardSource, maxInquiryForwardTargets } from './forward'
 import { identifier, object } from './validation'
 import { autoDeleteSecondsValue } from './chat-auto-delete'
 import { chatListPreviewText } from './chat-list-preview'
@@ -150,10 +150,12 @@ export function inquiryReplyTo(raw: unknown): { replyToId?: string } {
 }
 // A room this account may forward into: one row of the «전달» sheet beside the chats.
 export interface InquiryForwardRoom { inquiryId: string; channelId: string; title: string; role: InquiryRole }
+// #837: the rooms a forward did not reach, and why the first of them was not.
+export interface InquiryForwardOutcome { failed: string[]; message: string }
 export interface InquiryForwardRequest { id: string; source: import('./forward').ForwardSource; inquiryIds: string[] }
 export function inquiryForwardRequest(raw: unknown): InquiryForwardRequest {
   const value = object(raw); keys(value, ['id', 'source', 'inquiryIds'])
-  if (!Array.isArray(value.inquiryIds) || !value.inquiryIds.length || value.inquiryIds.length > maxForwardTargets) throw new Error(tr('전달할 대화를 {0}개 이내로 선택해 주세요.', [maxForwardTargets]))
+  if (!Array.isArray(value.inquiryIds) || !value.inquiryIds.length || value.inquiryIds.length > maxInquiryForwardTargets) throw new Error(tr('전달할 대화를 {0}개 이내로 선택해 주세요.', [maxInquiryForwardTargets]))
   const inquiryIds = value.inquiryIds.map(inquiryIdentifier)
   if (new Set(inquiryIds).size !== inquiryIds.length) throw new Error(tr('전달할 다른 대화를 확인해 주세요.'))
   const source = forwardSource(value.source)

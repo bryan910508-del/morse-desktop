@@ -42,6 +42,7 @@ import type { MessageBookmarkCommand } from './message-bookmark-table'
 import type { HiddenChatCommand } from './hidden-chat-table'
 import type { HiddenMessageCommand } from './hidden-message-table'
 import type { ChatFlagCommand } from './chat-flag-table'
+import type { ContentReadCommand } from './content-read-table'
 import type { ContactFlagCommand } from './contact-flag-table'
 import type { HiddenPostCommand } from './hidden-post-table'
 import type { FieldDraftCommand } from './field-draft-table'
@@ -56,6 +57,7 @@ import type { ReplyBinding } from '../../shared/reply-draft'
 import type { ContactDetailsCommand } from './contact-details-table'
 import type { ForwardCommand, ShareTextCommand } from './forward-table'
 import type { ForwardTextBatchCommand } from './forward-text-batch-table'
+import type { ForwardJobCommand } from './forward-job-table'
 import type { ForwardBatchCommand } from './forward-batch-protocol'
 import type { ChatBackgroundCommand } from './chat-background-table'
 import type { ProfileUploadCommand } from './profile-photo-upload-table'
@@ -66,11 +68,15 @@ export interface StoredIntent extends Omit<LocalOutgoing, 'busy' | 'retryable'> 
   forwardOperationId?: string
   // Contract attach-schedule: goes into the server's queue once uploaded, not into the chat.
   queued?: import('./upload-protocol').QueuedSend
+  // Backlog #53 step 3: a copy still waiting in its forward job — shown in the room's window, never sent from this row.
+  jobWaiting?: true
   sequence: number
   wire: SendWire
   upload?: UploadDescriptor
   parts?: UploadPart[]
 }
+// #841: how many messages of a gone chat were deleted before they went.
+export interface DroppedMessages { chatId: string; count: number }
 export type DeliveryCommand =
   | import('./voice-draft-storage-table').VoiceDraftStorageCommand
   | import('./voice-draft-table').VoiceDraftCommand
@@ -93,6 +99,7 @@ export type DeliveryCommand =
   | HiddenChatCommand
   | HiddenMessageCommand
   | ChatFlagCommand
+  | ContentReadCommand
   | ContactFlagCommand
   | HiddenPostCommand
   | FieldDraftCommand
@@ -107,6 +114,7 @@ export type DeliveryCommand =
   | ForwardCommand
   | ShareTextCommand
   | ForwardTextBatchCommand
+  | ForwardJobCommand
   | ForwardBatchCommand
   | UploadCommand
   | { kind: 'voice-queue-source'; reference: import('../../shared/voice-queue-preview').VoiceQueueReference }
@@ -121,6 +129,17 @@ export type DeliveryCommand =
   | { kind: 'draft-synced'; chatId: string; synced: string }
   | { kind: 'adopt-draft'; chatId: string; text: string }
   | { kind: 'unsynced-drafts' }
+  // #166 G16: every chat's draft and reply target on this device gone at once; answers the chats that had one.
+  | { kind: 'drafts-clear'; mark: number | null }
+  // Review 12-03 16:2x: the mark of a clear made before the account's first listing, once that listing answers.
+  | { kind: 'drafts-clear-mark'; at: number }
+  // The time of the last «모든 초안 지우기» on this device (null: never).
+  | { kind: 'drafts-cleared-at' }
+  // Review 12-04 09:1x ⓑ: whether that time is this device's own for now (the mark not found yet).
+  | { kind: 'drafts-clear-pending' }
+  // Review 12-03 15:3x ★2: a server switch's last «on» (a row while on; none while off or never read).
+  | { kind: 'switch-remembered'; name: string }
+  | { kind: 'switch-remember'; name: string; on: boolean }
   | { kind: 'text-known'; wire: TextSendWire }
   | { kind: 'enqueue'; wire: TextSendWire; expectedDraft: string; reply: ReplyBinding | null }
   | import('./notice-reply-table').NoticeReplyCommand
@@ -135,5 +154,6 @@ export type DeliveryCommand =
   | { kind: 'cancel'; id: string; unemitted?: true }
   | { kind: 'revoke-list' }
   | { kind: 'revoke-done'; id: string }
+  // Answers with what it dropped (DroppedMessages): the messages of a chat that is gone, still waiting to go.
   | { kind: 'prune'; allowed: string[] }
   | { kind: 'close'; purge: boolean }

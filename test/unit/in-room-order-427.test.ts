@@ -19,6 +19,8 @@ function rig(t: TestContext, options: Order = {}) {
   const trip = options.trip ?? 40, rows: StoredIntent[] = [], stored: string[] = [], arrived: { id: string; after?: string; way: string }[] = [], failed: string[] = [], dialogs = new Map<string, unknown>()
   const accepted = new Set<string>(), tries = new Map<string, number>(), state = { order: options.order ?? true, dead: false, line: {} }
   let flying = 0, most = 0, sequence = 0; const perRoom = new Map<string, number>(); let mostRoom = 0
+  // How many sends had to wait for one another, end to end: counted, not timed (a slow machine's timers make every trip longer, 12-24 on Windows).
+  let rounds = 0
   const take = (wire: SendWire, way: string, after?: string): SendAcknowledgement => {
     arrived.push({ id: wire.id, ...(after ? { after } : {}), way }); const nth = (tries.get(wire.id) ?? 0) + 1; tries.set(wire.id, nth)
     const ack = { id: wire.id, chatId: wire.chatId, senderId: 'me', createdAt: 1, alreadyExisted: accepted.has(wire.id) }
@@ -31,11 +33,11 @@ function rig(t: TestContext, options: Order = {}) {
     quiet: (signal: AbortSignal) => new Promise<void>(resolve => { const look = setInterval(() => { if (state.dead) { clearInterval(look); resolve() } }, 5); signal.addEventListener('abort', () => clearInterval(look), { once: true }) }),
     markRead: async () => { throw new Error('unused') },
     send: async (wire: SendWire, signal: AbortSignal, after?: string) => {
-      flying++; most = Math.max(most, flying); perRoom.set(wire.chatId, (perRoom.get(wire.chatId) ?? 0) + 1); mostRoom = Math.max(mostRoom, perRoom.get(wire.chatId)!)
+      const round = rounds + 1; flying++; most = Math.max(most, flying); perRoom.set(wire.chatId, (perRoom.get(wire.chatId) ?? 0) + 1); mostRoom = Math.max(mostRoom, perRoom.get(wire.chatId)!)
       try { await sleep(trip / 2); if (state.dead) { await sleep(400); throw new SocketUnanswered('', 'disconnected') }
         let answer: SendAcknowledgement | unknown, error: unknown = null; try { answer = take(wire, 'socket', after) } catch (reason) { error = reason }
         await sleep(trip / 2); if (signal.aborted) throw new Error('lost'); if (state.dead) { await sleep(400); throw new SocketUnanswered('', 'disconnected') } if (error) throw error; return answer as SendAcknowledgement
-      } finally { flying--; perRoom.set(wire.chatId, perRoom.get(wire.chatId)! - 1) }
+      } finally { rounds = Math.max(rounds, round); flying--; perRoom.set(wire.chatId, perRoom.get(wire.chatId)! - 1) }
     } }
   const callable: fallback.CallablePath = async (_name, data) => { await sleep(trip); const ack = take(data as unknown as SendWire, 'callable'); return { ok: true, persistedByServer: true, serverOwnedMessage: true, ...ack } }
   const online = { online: true, onlineSince: 0, whenOnline: async () => {} }
@@ -59,13 +61,13 @@ function rig(t: TestContext, options: Order = {}) {
     rows.push({ id, chatId, sequence: ++sequence, state: 'queued', reason: '', createdAt: sequence, wire: { id, chatId, senderId: 'me', type: 'text', text: id, ...(extra.peerUid ? { peerUid: extra.peerUid } : {}) },
       ...(extra.forwardOperationId ? { forwardOperationId: extra.forwardOperationId } : {}) } as unknown as StoredIntent) }
   t.after(() => pump.close(false))
-  return { rows, stored, arrived, failed, write, state, inner, kick: () => inner.kick(), most: () => most, mostRoom: () => mostRoom, left: () => rows.filter(row => row.state !== 'failed').length }
+  return { rows, stored, arrived, failed, write, state, inner, kick: () => inner.kick(), most: () => most, mostRoom: () => mostRoom, rounds: () => rounds, left: () => rows.filter(row => row.state !== 'failed').length }
 }
 const ids = (n: number, room = 'm'): string[] => Array.from({ length: n }, (_, i) => `${room}${i}`)
 
 test('#427 ③ twenty-five of one room: in order, once each, five on their way, and not twenty-five round trips', async t => {
-  const q = rig(t, { trip: 60 }); for (const id of ids(25)) q.write(id, 'a'); const at = Date.now(); q.kick(); await until(() => !q.rows.length, 'all')
-  assert.deepEqual(q.stored, ids(25)); assert.equal(q.arrived.length, 25); assert.equal(q.mostRoom(), 5); assert.ok(Date.now() - at < 25 * 60 * 0.6, `${Date.now() - at} ms`)
+  const q = rig(t, { trip: 60 }); for (const id of ids(25)) q.write(id, 'a'); q.kick(); await until(() => !q.rows.length, 'all')
+  assert.deepEqual(q.stored, ids(25)); assert.equal(q.arrived.length, 25); assert.equal(q.mostRoom(), 5); assert.ok(q.rounds() < 25 * 0.6, `${q.rounds()} round trips`)
   for (const [i, one] of q.arrived.entries()) if (one.after) assert.equal(one.after, `m${i - 1}`)
   assert.ok(q.arrived.filter(one => one.after).length >= 15)
 })
@@ -78,7 +80,7 @@ test('#427 ③ a forward of twenty-five copies too, and a message written meanwh
 
 test('#427 ② ③ a server that does not say it keeps the order: one at a time in a room, no `after`, as before', async t => {
   const q = rig(t, { order: false, trip: 10 }); for (const id of ids(8)) q.write(id, 'a'); q.kick(); await until(() => !q.rows.length, 'all')
-  assert.deepEqual(q.stored, ids(8)); assert.equal(q.mostRoom(), 1); assert.ok(q.arrived.every(one => !one.after))
+  assert.deepEqual(q.stored, ids(8)); assert.equal(q.mostRoom(), 1); assert.equal(q.rounds(), 8); assert.ok(q.arrived.every(one => !one.after))
 })
 
 test('#427 ③ ten of an account at most, four rooms at most', async t => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { isLanguage, resolveLanguage } from '../../src/shared/i18n/resolve'
+import { waitingWords } from './i18n-waiting'
 
 // Backlog #105 (review 12-04 19:0x «권장대로해라», target the 3월 release): Japanese as the fourth language — the words by
 // contracts/i18n-ja-glossary.md (§1 words, §2 tone, §4 forbidden), last in the language list (review 22:13 덧: settings
@@ -13,8 +14,9 @@ const ja = (existsSync(jaPath) ? JSON.parse(readFileSync(jaPath, 'utf8')) : {}) 
 
 test('JA-1 the Japanese table has exactly the English table\'s keys, every value a non-empty string', () => {
   assert.ok(existsSync(jaPath), 'ja.json')
-  const missing = Object.keys(en).filter(key => !(key in ja)), extra = Object.keys(ja).filter(key => !(key in en))
+  const missing = Object.keys(en).filter(key => !(key in ja) && !waitingWords.ja.includes(key)), extra = Object.keys(ja).filter(key => !(key in en))
   assert.deepEqual([missing.length, extra.length], [0, 0], `missing ${missing.slice(0, 5).join(' | ')} · extra ${extra.slice(0, 5).join(' | ')}`)
+  assert.deepEqual(waitingWords.ja.filter(key => key in ja || !(key in en)), [], 'its Japanese is here: take it off i18n-waiting.ts')
   const empty = Object.entries(ja).filter(([, value]) => typeof value !== 'string' || !value.trim())
   assert.deepEqual(empty.map(([key]) => key), [])
 })
@@ -64,16 +66,23 @@ test('JA-4 the Mac app is localized in Japanese (system menus and the permission
     assert.match(strings, new RegExp(`"${key}" = "Morseは[^"]+。";`), key)
 })
 
-// 1-07 shape (review 12-08 02:5x): this line has no emoji keyword search (emoji-suggest.tsx, #188 stays apart) and no room
-// translate targets (#119), and its translation helper takes ko · en · ru only — so a Japanese app translates into English.
-test('JA-5 where Morse has no Japanese data yet the English one is used; voice text is Japanese, translation English on this line (review 22:4x · 23:28 · 12-08 02:5x)', async () => {
+test('JA-5 where Morse has no Japanese data yet the English one is used; voice text is Japanese, translation Japanese when the device has it (review 22:4x · 23:28)', async () => {
   const { legalLanguage } = await import('../../src/shared/legal-links')
   assert.equal(legalLanguage('ja'), 'en')
-  // Voice text in the screen's language — macOS speech recognition takes ja-JP (glossary 덧 22:4x; the earlier «en» withdrawn).
+  const { emojiKeywordLanguages } = await import('../../src/shared/emoji-keywords')
+  assert.deepEqual(emojiKeywordLanguages('ja'), ['ja', 'en'])
+  // #188 (12-05 10:5x, the user's «네, 받으세요»): the Japanese words ship now (b0315-ja-emoji JE-1..JE-3), English after them.
+  assert.match(readFileSync('src/renderer/src/history/emoji-suggest.tsx', 'utf8'), /emoji-keywords-ja/)
   // backlog #228 (+ v3): the sender's language first, then the candidates; the screen's language is the last word.
   assert.match(readFileSync('src/main/index.ts', 'utf8'), /candidates\.push\(transcriptLocale\(spoken, speech\.locales, speech\.region, locale\(\)\)\)/)
-  assert.match(readFileSync('src/shared/translation.ts', 'utf8'), /export function translationTarget\(\): Language \{ return language\(\) === 'ja' \? 'en' : language\(\) \}/)
-  assert.match(readFileSync('native/morse-translate/main.swift', 'utf8'), /\["ko", "en", "ru"\]\.contains\(target\)/)
+  // The room's default target: Japanese when this device's translation offers it (or before it is known), else English.
+  const target = await import('../../src/shared/translate-target') as { appTranslateTarget?(app: string, offered: readonly string[] | null): string }
+  assert.equal(typeof target.appTranslateTarget, 'function', 'appTranslateTarget')
+  assert.equal(target.appTranslateTarget!('ja', ['en', 'ko']), 'en')
+  assert.equal(target.appTranslateTarget!('ja', ['ja', 'en']), 'ja')
+  assert.equal(target.appTranslateTarget!('ja', null), 'ja')
+  assert.equal(target.appTranslateTarget!('ko', ['en']), 'ko')
+  assert.match(readFileSync('src/renderer/src/app/translate-target.ts', 'utf8'), /translateTarget\(savedRoomTarget\(accountUid, room\), appTranslateTarget\(language\(\), offered \? offered\.map\(item => item\.code\) : null\),/)
 })
 
 // Japanese counts in 万 as Korean does in 만 (1.2万人, YouTube Japan's 登録者 1.2万人 · 1.2千人), and an event's date reads
@@ -153,7 +162,7 @@ test('JA-10 the words decided by data (12-05 11:5x)', () => {
   }
   for (const [key, value] of Object.entries(expected)) assert.equal(ja[key], value, key)
   const values = Object.values(ja).filter((value): value is string => typeof value === 'string')
-  for (const word of ['全員から削除すると', 'ログアウトさせ', '「オンラインになったら送信」', '最近オンライン']) assert.deepEqual(values.filter(value => value.includes(word)), [], word)
+  for (const word of ['全員から削除', 'ログアウトさせ', '「オンラインになったら送信」', '最近オンライン']) assert.deepEqual(values.filter(value => value.includes(word)), [], word)
 })
 
 // Review 12-05 13:28 ② (the three apps' ja values side by side): the decision 1-4-08 is the channel's «運営者に1対1で問い合わせ»
@@ -187,8 +196,7 @@ test('JA-12 Desktop takes the value iOS and Android share', () => {
     '지금은 다른 사람에게 아이디 @{0}(으)로 보여요. 이름을 정하면 대화와 알림에 이름이 보여요.': '現在、ほかの人にはID @{0}で表示されています。名前を設定すると、チャットと通知に名前が表示されます。',
     '지금은 서로 연락처인 사람에게만 보낼 수 있습니다({0}까지).': '現在は、お互いに友だちになっている人にのみ送信できます（{0}まで）。'
   }
-  // 1-07 shape (review 12-08 02:5x): only the keys this line's English table has («{0} · 횟수를 다 씀» is a 3월 string).
-  for (const [key, value] of Object.entries(expected)) if (key in en) assert.equal(ja[key], value, key)
+  for (const [key, value] of Object.entries(expected)) assert.equal(ja[key], value, key)
   const values = Object.values(ja).filter((value): value is string => typeof value === 'string')
   assert.deepEqual(values.filter(value => /(分前|時間前|今日|昨日)?\{0\}にオンライン$/.test(value)), [], 'no last-seen time says にオンライン')
 })
@@ -199,8 +207,8 @@ test('JA-12 Desktop takes the value iOS and Android share', () => {
 // sessions_terminate_confirm; quitting the app keeps «종료».
 test('JA-13 the session confirm button is «세션 종료» (ログアウト); quitting the app keeps «종료»', () => {
   const boxes = readFileSync('src/renderer/src/settings/security-boxes.tsx', 'utf8')
-  assert.match(boxes, /text: tr\('이 세션을 종료할까요\?'\), confirm: tr\('세션 종료'\)/)
-  assert.match(boxes, /text: tr\('다른 모든 세션을 종료할까요\?'\), confirm: tr\('세션 종료'\)/)
+  assert.match(boxes, /title: tr\('이 세션을 종료할까요\?'\), text: tr\('[^']+'\), confirm: tr\('세션 종료'\)/)
+  assert.match(boxes, /title: tr\('다른 모든 세션을 종료할까요\?'\), text: tr\('[^']+'\), confirm: tr\('세션 종료'\)/)
   assert.doesNotMatch(boxes, /confirm: tr\('종료'\)/)
   assert.match(readFileSync('src/renderer/src/window/update-required.tsx', 'utf8'), /\{tr\('종료'\)\}<\/button>/)
   assert.equal(ja['세션 종료'], 'ログアウト')
@@ -211,4 +219,12 @@ test('JA-13 the session confirm button is «세션 종료» (ログアウト); q
 // «상대가 접속하면 전송» takes it too (the review's 14:03 rule).
 test('JA-14 «상대가 접속하면 전송» is オンライン時に送信, as iOS and Android', () => {
   assert.equal(ja['상대가 접속하면 전송'], 'オンライン時に送信')
+})
+
+// 12-24, found by walking the app in Japanese for the 0.241.64 day sheet: a button says what its own box says it does. «다시 시작» read
+// «やり直す» (do it over) under a text that says «再起動», and each kind of cache had «整理» (put in order) beside «すべて消去».
+test('JA the restart button and the cache buttons say the word of their own box', () => {
+  assert.equal(ja['다시 시작'], '再起動')
+  assert.ok(String(ja['언어를 바꾸려면 Morse를 다시 시작해야 해요. 작성 중인 내용은 저장돼요.']).includes('再起動'))
+  assert.deepEqual([ja['정리'], ja['정리 중...'], ja['모두 정리'], ja['캐시 정리']], ['消去', '消去中…', 'すべて消去', 'キャッシュを消去'])
 })

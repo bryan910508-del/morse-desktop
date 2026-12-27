@@ -1,4 +1,3 @@
-import { videoLimitsBeside } from '../../shared/auto-download'
 import { copyFile, mkdir, open, readFile, rename, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Rectangle } from 'electron'
@@ -9,6 +8,7 @@ import { tr } from '../../shared/i18n'
 import { languageToStore, storedLanguage } from '../../shared/i18n/resolve'
 import { migrateCloseToTray } from '../../shared/close-to-tray'
 import type { ChatThemeId } from '../../shared/chat-themes'
+import { migrateAutoDownload } from '../../shared/auto-download'
 
 export interface SavedWindow extends Rectangle { maximized?: boolean }
 // trayHintSeen: B374, the Windows balloon «still running here» was shown once (tdesktop cSeenTrayTooltip).
@@ -53,13 +53,12 @@ export class SettingsStore {
       // A file written by another version may hold a setting this one no longer has (and the next one may add some):
       // what is not known is left behind, a setting or a value of one (#656: a language, a theme), and that setting is
       // read as its default. Refusing the whole file would keep the app from opening at all.
-      const stored = migrateCloseToTray(raw.preferences === undefined ? {} : object(raw.preferences))
+      const stored = migrateAutoDownload(migrateCloseToTray(raw.preferences === undefined ? {} : object(raw.preferences)))
       const preferences = { ...defaultPreferences }
       for (const [key, value] of Object.entries(stored)) {
         if (key in defaultPreferences) try { Object.assign(preferences, preferencePatch({ [key]: value })) } catch { /* its default */ }
       }
       preferences.language = storedLanguage(stored)
-      if (stored.autoDownloadVideos === undefined) preferences.autoDownloadVideos = videoLimitsBeside(preferences.autoDownloadPhotos)
       if (stored.chatTheme === undefined) { preferences.chatTheme = 'classic'; decided = { raw, theme: 'classic' } }
       const window = savedWindow(raw.window)
       let backgroundPhoto: Settings['backgroundPhoto']

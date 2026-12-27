@@ -72,7 +72,7 @@ a { color: var(--accent); text-decoration: none }
 
 .round-check {
   display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%;
-  border: 2px solid var(--divider-strong); color: #fff; transition: background-color .12s, border-color .12s
+  border: 2px solid var(--icon-muted); color: #fff; transition: background-color .12s, border-color .12s
 }
 .round-check.checked { background: var(--accent); border-color: var(--accent) }
 

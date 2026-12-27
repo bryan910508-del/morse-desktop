@@ -32,7 +32,7 @@ test('#544 picking opens the step at the first new picture; a small picture on t
 test('#544 the step: «새 게시물», the picture fitted with its ✕ on it, ‹ › and dots, the strip with «+» and «다음»', () => {
   assert.match(step, /<h2>\{tr\('새 게시물'\)\}<\/h2>/)
   // #545: a video's page holds its picture (a dark box while it is made) and its mark, the ✕ on it all the same.
-  assert.match(step, /<div className="post-media-fit"><span className="post-media-page">\s*\{item\.url \? <img src=\{item\.url\} alt=\{tr\('게시물 사진 \{0\}', \[page \+ 1\]\)\} draggable=\{false\} \/> : <span className="post-media-making"[^\n]*\n\s*\{item\.video && <PostVideoMark[^\n]*\n\s*<button type="button" className="post-media-remove" aria-label=\{tr\('사진 빼기'\)\}/)
+  assert.match(step, /<div className="post-media-fit"><span className="post-media-page">\s*\{item\.url \? <img src=\{item\.url\} alt=\{tr\('게시물 사진 \{0\}', \[page \+ 1\]\)\} draggable=\{false\} \/> : <span className="post-media-making"[^\n]*\n\s*\{item\.video\?\.file [^\n]*\n\s*: item\.video && <PostVideoMark[^\n]*\n\s*<button type="button" className="post-media-remove" aria-label=\{tr\('사진 빼기'\)\}/)
   assert.match(step, /aria-label=\{tr\('이전 사진'\)\}/)
   assert.match(step, /aria-label=\{tr\('다음 사진'\)\}/)
   assert.match(step, /className=\{`post-media-dot\$\{index === page \? ' current' : ''\}`\}/)

@@ -13,5 +13,7 @@ export interface PreparedForwardMedia {
   sticker?: { id: string; kind: 'png' | 'gif' | 'mp4'; setId?: string }
   // B585 (A): the target rooms the server shared the original's objects with (shareMorseForwardMedia); their copies name
   // those objects (gs://, in order) and upload nothing. The other targets upload the parts, which are then present.
-  shared?: { urls: string[]; targets: string[]; name: string; size?: number }
+  // #151: byTarget — a target whose copy names the server's copies for it (chat_*/fwd_<22>/<22>[.ext]), in the original's
+  // order; a target not in it names the originals (urls), as an older server shared them.
+  shared?: { urls: string[]; targets: string[]; byTarget?: Record<string, string[]>; name: string; size?: number }
 }

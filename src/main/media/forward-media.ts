@@ -12,7 +12,7 @@ import { mediaMetadata } from '../../shared/media-metadata'
 import { safeFileName, type MediaResource } from './media-document'
 import { placeAddress } from './storage-place'
 import { tr } from '../../shared/i18n'
-import { sharedTargets, type ShareStep } from '../accounts/forward-media-share'
+import { sharedCopyUrls, type ShareStep } from '../accounts/forward-media-share'
 import { GrantedReadFailure, MediaGone } from '../network/granted-storage-read'
 import { foreignError } from '../platform/foreign-error'
 
@@ -26,7 +26,9 @@ export function shareableMedia(source: ForwardMediaSource): boolean {
 }
 export async function prepareForwardMedia(credentials: ReadCredentials, resolve: () => ForwardMediaSource,
   targetCount: number, signal: AbortSignal, progress: (value: Omit<ForwardProgress, 'operationId'>) => void, reservedBytes = 0,
-  stickerReference?: (sticker: NonNullable<ChatMessage['sticker']>) => Promise<boolean>, share?: ShareStep, silent = false): Promise<PreparedForwardMedia> {
+  stickerReference?: (sticker: NonNullable<ChatMessage['sticker']>) => Promise<boolean>, share?: ShareStep, silent = false,
+  // Backlog #53 step 4-b: how many copies of the bytes are kept — one for a forward job (forward_job_parts), else one a target.
+  copies = targetCount): Promise<PreparedForwardMedia> {
   const original = resolve(), message = original.message
   if (!canForwardMedia(message)) throw new Error(tr('전달할 수 있는 첨부를 다시 선택해 주세요.'))
   const kind = message.kind as PreparedForwardMedia['kind'], parts: PreparedForwardMedia['parts'] = []
@@ -40,13 +42,17 @@ export async function prepareForwardMedia(credentials: ReadCredentials, resolve:
   let retained = false, bytes: Buffer | null = null, totalBytes = 0
   try {
     // The share is asked for first; the bytes are downloaded only when some target still needs them.
-    const sharedTo = share && shareableMedia(original) ? sharedTargets(original.resources, message.id, await share.objects([message.id], signal), share.targets) : []
+    const objects = share && shareableMedia(original) ? await share.objects([message.id], signal) : null
+    // #151: each shared target's own copy (the server's copy for it, or the original an older server shared).
+    const targetCopies = new Map<string, string[]>()
+    if (objects) for (const target of share!.targets) { const urls = sharedCopyUrls(original.resources, message.id, objects, target); if (urls) targetCopies.set(target, urls) }
+    const sharedTo = [...targetCopies.keys()]
     check()
     if (sharedTo.length < targetCount) for (const [index, resource] of original.resources.entries()) {
       check()
       const limit = (kind === 'image' ? 10 : 50) * 1024 * 1024
       bytes = await downloadMedia(credentials, resource, signal, check, (loaded, total) => {
-        if ((reservedBytes + totalBytes + Math.max(loaded, total ?? 0)) * targetCount > 250 * 1024 * 1024) throw new Error(tr('대상별 원본 합계가 250 MB를 넘습니다. 더 적은 메시지나 대화로 전달해 주세요.'))
+        if ((reservedBytes + totalBytes + Math.max(loaded, total ?? 0)) * copies > 250 * 1024 * 1024) throw new Error((copies === 1 ? tr('전달할 원본 합계가 250 MB를 넘습니다. 더 적은 메시지를 전달해 주세요.') : tr('대상별 원본 합계가 250 MB를 넘습니다. 더 적은 메시지나 대화로 전달해 주세요.')))
         progress({ phase: 'preparing', current: index + 1, count: original.resources.length, loaded, total })
       }, limit)
       check()
@@ -61,7 +67,7 @@ export async function prepareForwardMedia(credentials: ReadCredentials, resolve:
       leaveOutToSend(bytes, kind) // #622: a file sent before then, uploaded again
       if (bytes.length >= type.limit) throw new Error(tr('원본 크기가 첨부 전송 범위를 넘습니다. 이미지 스티커는 10 MB 미만이어야 합니다.'))
       totalBytes += bytes.length
-      if ((reservedBytes + totalBytes) * targetCount > 250 * 1024 * 1024) throw new Error(tr('대상별 원본 합계가 250 MB를 넘습니다. 더 적은 메시지나 대화로 전달해 주세요.'))
+      if ((reservedBytes + totalBytes) * copies > 250 * 1024 * 1024) throw new Error((copies === 1 ? tr('전달할 원본 합계가 250 MB를 넘습니다. 더 적은 메시지를 전달해 주세요.') : tr('대상별 원본 합계가 250 MB를 넘습니다. 더 적은 메시지나 대화로 전달해 주세요.')))
       parts.push({ name: safeFileName(resource.summary.name), contentType: type.contentType, extension: type.extension,
         sha256: createHash('sha256').update(bytes).digest('hex'), md5: createHash('md5').update(bytes).digest('base64'), bytes })
       bytes = null
@@ -76,8 +82,12 @@ export async function prepareForwardMedia(credentials: ReadCredentials, resolve:
     // never because the original was.
     return { kind, metadata, caption: message.caption ?? '', isSilent: silent, blind: Boolean(message.attachments?.some(part => part.blind)), parts,
       ...(sticker ? { sticker: { id: sticker.id, kind: sticker.kind, ...(sticker.setId ? { setId: sticker.setId } : {}) } } : {}),
-      ...(sharedTo.length ? { shared: { urls: original.resources.map(resource => placeAddress(resource.path!)), targets: sharedTo,
-        name: safeFileName(first.summary.name), ...(kind === 'file' && first.summary.size ? { size: first.summary.size } : {}) } } : {}) }
+      ...(sharedTo.length ? (() => {
+        const urls = original.resources.map(resource => placeAddress(resource.path!))
+        const byTarget = Object.fromEntries([...targetCopies].filter(([, own]) => own.some((url, index) => url !== urls[index])))
+        return { shared: { urls, targets: sharedTo, ...(Object.keys(byTarget).length ? { byTarget } : {}),
+          name: safeFileName(first.summary.name), ...(kind === 'file' && first.summary.size ? { size: first.summary.size } : {}) } }
+      })() : {}) }
   } catch (error) {
     // Review 11-21 21:4x #2: gone or refused is «no longer viewable»; a dropped line or an answer that was not the object is
     // «could not load» — not fetch's or the reader's English.

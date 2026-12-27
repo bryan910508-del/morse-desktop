@@ -10,6 +10,8 @@
 .dialogs-connection.leaving { animation: dialogs-connection-out .18s ease-in forwards }
 @keyframes dialogs-connection-in { from { transform: translateY(50px); opacity: 0 } }
 @keyframes dialogs-connection-out { to { transform: translateY(50px); opacity: 0 } }
+/* P2 gaps-20 #12: «지금 시도» is the one thing in it to press. */
+.dialogs-connection button { pointer-events: auto; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); cursor: pointer }
 
 .dialogs-folders { flex: none; display: flex; gap: 2px; height: 40px; padding: 0 8px; overflow-x: auto; border-bottom: 1px solid var(--divider); scrollbar-width: none }
 .dialogs-folders::-webkit-scrollbar { display: none }
@@ -20,8 +22,9 @@
 .dialogs-folder:hover { color: var(--text-medium) }
 .dialogs-folder[aria-selected=true] { color: var(--accent) }
 .dialogs-folder[aria-selected=true]::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--accent) }
-.dialogs-folder .count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--text-disabled); color: #fff; font-size: 11px; line-height: 18px; text-align: center }
-.dialogs-folder[aria-selected=true] .count { background: var(--accent) }
+/* P2 gaps-8 #9: accent always, grey only when every unread chat in the tab is muted (chat_filters_tabs_strip.cpp:232-251). */
+.dialogs-folder .count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; text-align: center }
+.dialogs-folder .count.muted { background: var(--text-disabled) }
 
 .dialogs-subheader { flex: none; display: flex; align-items: center; gap: 6px; height: 48px; padding: 0 8px; border-bottom: 1px solid var(--divider); font-size: var(--t-body); font-weight: 600 }
 .dialogs-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden }
@@ -119,3 +122,10 @@
 .dialog-row-official { flex: none; color: var(--accent) }
 /* B111: the same mark after a name elsewhere (a profile's name, a contact row). */
 .official-mark { flex: none; margin-left: 4px; vertical-align: -2px; color: var(--accent) }
+/* P2 gaps-8 ★2: «맨 위로» over the list's lower right; ★5 the auto-delete timer in the photo's corner (CornerBadgeTTL). */
+.dialogs-to-top { position: absolute; right: 16px; bottom: 16px; z-index: 2; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--card); color: var(--text); box-shadow: 0 2px 8px rgb(0 0 0 / .18) }
+.dialog-row-ttl { position: absolute; right: -2px; bottom: -2px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; display: grid; place-items: center; background: rgb(0 0 0 / .6); color: #fff; font-size: 10px; font-style: normal; font-weight: 600; line-height: 1 }
+/* #14: another account's unread on ☰. */
+.dialogs-menu-button { position: relative }
+.dialogs-menu-unread { position: absolute; top: 6px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--window-bg) }
+.dialogs-menu-unread.muted { background: var(--text-disabled) }

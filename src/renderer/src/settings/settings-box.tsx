@@ -1,19 +1,28 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { autoDownloadChoiceLabel, autoDownloadChoices, autoDownloadVideoChoices, autoDownloadSourceLabel } from '../../../shared/auto-download'
-import { changeBackupCode, deleteAccount, showBlockedUsersBox, showPrivacyRuleBox, showSessionsBox, usePrivacyRuleText } from './security-boxes'
+import { usePagePlace } from '../app/page-place'
+import { autoDownloadSourceLabel, autoDownloadKindLabel, autoDownloadKinds, autoDownloadSizeLabel, autoDownloadSizeSteps, autoDownloadSources, type AutoDownloadKind } from '../../../shared/auto-download'
+import { changeBackupCode, deleteAccount, showBlockedUsersBox, showPrivacyRuleBox, showSessionsBox, usePrivacyRuleText, showMessagePrivacyBox, useMessagePrivacyText } from './security-boxes'
 import { TwoStepEntry } from './two-step-box'
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowLeft, AtSign, Forward, Bell, Camera, ChevronRight, FileText, FolderOpen, HardDrive, Image as ImageIcon, Info, LogOut, Megaphone, MessageSquare, Palette, Shield, Star, Trash2, User, X, Clock3, KeyRound, ShieldOff, Timer, Lock, BatteryLow, Download, Lightbulb, CircleHelp, ShieldCheck, Users, QrCode as QrCodeIcon, Crown, CircleCheck, Globe, History, ImagePlus, Keyboard, RefreshCw, Heart } from 'lucide-react'
+import { ArrowLeft, AtSign, Forward, Bell, Camera, ChevronRight, FileText, FolderOpen, HardDrive, Image as ImageIcon, Info, LogOut, Megaphone, MessageSquare, Palette, Shield, Star, Trash2, User, X, Clock3, KeyRound, ShieldOff, Timer, Lock, BatteryLow, Download, Lightbulb, CircleHelp, ShieldCheck, Users, QrCode as QrCodeIcon, Crown, CircleCheck, Globe, History, ImagePlus, Keyboard, RefreshCw, Heart, UsersRound } from 'lucide-react'
+import { cacheDaySteps, cacheSizeLabel, cacheSizeSteps, cacheTimeUnit } from '../../../shared/cache-limits'
+import { downloadAsk } from '../../../shared/download-path'
+import { chooseQuickReaction, useQuickReaction } from '../app/quick-reaction'
+import { expandedReactions, reactionFallback, readRecentReactions } from '../history/recent-reactions'
+import emojiList from '../history/emoji-data.json'
+import { mediaCacheTypes, type MediaCacheType } from '../../../shared/cache-types'
+import { showFileConfirmationsBox } from './file-confirmations-box'
 import type { Preferences, ThemePreference } from '../../../shared/model'
 import { reactionKinds, type ReactionSettings, type ReactionSettingsPatch, type ReactionSource } from '../../../shared/reaction-settings'
 import type { BackgroundStorageSnapshot } from '../../../shared/background-storage'
 import type { ContactPhotoStorage } from '../../../shared/contact-photo'
 import type { VoiceDraftStorageSnapshot } from '../../../shared/voice-draft-storage'
-import { maxProfileNameLength, profileNameMessage, profileNameProblem } from '../../../shared/profile-name'
+import { maxProfileNameLength } from '../../../shared/profile-name'
+import { renameProblem, signupNameMessage } from '../../../shared/signup-name'
 import { desktop, useDesktop } from '../app/store'
 import { updateReady } from '../../../shared/app-updates'
-import { installUpdate } from '../window/update-bar'
+import { installUpdate, updateWords } from '../window/update-bar'
 import { showShortcutsBox } from '../boxes/shortcuts-box'
 import { gplURL, releaseSourceURL } from '../../../shared/app-release'
 import { linkedParts } from '../ui/linked-text'
@@ -41,18 +50,19 @@ import { Box, confirmBox } from '../ui/layers'
 import { autoDeleteMonthOptions, blockedRowDetail, type AccountPrivacy, type DataExport } from '../../../shared/account-tools'
 import { serverDoes } from '../../../shared/server-parts'
 import { useBlockedUids } from '../app/blocked-users'
-import { usePowerSaving } from '../app/power-saving'
+import { usePowerSaving, type PowerSavingOption } from '../app/power-saving'
 import { openPolicy, showGuideBox, showSupportBox } from './support-boxes'
 import { showProfileShareBox } from '../boxes/profile-share-box'
 import { openPersonalChannel, PersonalChannelSection, showPersonalChannelBox, useOwnedChannels, usePersonalChannelCard } from '../info/personal-channel'
 import { inBoth, languageEnglishNames, languageNames, languages, locale, tr, type Language } from '../../../shared/i18n'
+import { onlyHereNote } from '../../../shared/backup-code-text'
 import { notifyView, notifyViewPatch } from '../../../shared/notify-view'
 import { listKeyTarget } from '../../../shared/list-keys'
 import { closeToTrayEffective } from '../../../shared/close-to-tray'
 
-export type Page = 'main' | 'profile' | 'notifications' | 'reactions' | 'chat' | 'privacy' | 'data' | 'storage' | 'power' | 'language' | 'about'
-const titles: Record<Page, string> = { main: tr('설정'), language: tr('언어'), profile: tr('내 정보'), notifications: tr('알림'), reactions: tr('반응'), chat: tr('채팅 설정'), privacy: tr('개인정보'), data: tr('데이터 및 저장공간'), storage: tr('이 기기에 보관한 파일'), power: tr('절전'), about: tr('Morse Desktop 정보') }
-const parents: Partial<Record<Page, Page>> = { storage: 'data', power: 'data', reactions: 'notifications' }
+export type Page = 'main' | 'profile' | 'notifications' | 'reactions' | 'chat' | 'privacy' | 'data' | 'storage' | 'power' | 'language' | 'about' | 'auto-photo' | 'auto-video' | 'auto-file'
+const titles: Record<Page, string> = { main: tr('설정'), language: tr('언어'), profile: tr('내 정보'), notifications: tr('알림'), reactions: tr('반응'), chat: tr('채팅 설정'), privacy: tr('개인정보'), data: tr('데이터 및 저장공간'), storage: tr('이 기기에 보관한 파일'), power: tr('절전'), about: tr('Morse Desktop 정보'), 'auto-photo': tr('사진'), 'auto-video': tr('영상'), 'auto-file': tr('파일') }
+const parents: Partial<Record<Page, Page>> = { storage: 'data', power: 'data', reactions: 'notifications', 'auto-photo': 'data', 'auto-video': 'data', 'auto-file': 'data' }
 const modeLabels: Record<ThemePreference, string> = { system: tr('시스템 설정 따르기'), light: tr('라이트'), dark: tr('다크'), black: tr('블랙') }
 
 function update(patch: Partial<Preferences>): void {
@@ -79,9 +89,7 @@ function Entry({ icon, label, detail, onClick, danger, chevron = !danger }: { ic
 function UpdateStatus() {
   const update = useDesktop(state => state?.appUpdate ?? null)
   if (!update?.available) return null
-  const text = update.status === 'checking' ? tr('업데이트 확인 중…') : update.status === 'latest' ? tr('최신 버전입니다')
-    : update.status === 'downloading' ? tr('업데이트 내려받는 중… {0}%', [Math.round(update.progress * 100)])
-    : update.status === 'ready' ? tr('새 버전 {0} 준비됨', [update.version ?? '']) : update.status === 'error' ? tr('업데이트 확인에 실패했습니다') : ''
+  const text = updateWords(update)
   return <div className="settings-update">
     {text && <span className={update.status === 'error' ? 'error' : ''}>{text}</span>}
     {update.status === 'ready'
@@ -137,7 +145,7 @@ function ContactJoinedToggle({ accountUid }: { accountUid: string }) {
       setMuted(before); controller.toast(errorText(reason, tr('초대 알림 설정을 저장하지 못했습니다.')), 'error')
     }).finally(() => setBusy(false))
   }
-  return <Toggle label={tr('초대로 들어온 사람')} detail={tr('내 초대 링크로 친구가 되면 휴대폰에 알려요')} checked={muted === null ? true : !muted} disabled={muted === null || busy} onChange={change} />
+  return <Toggle label={tr('내 초대로 친구가 됐을 때')} detail={tr('내 초대 링크로 친구가 되면 휴대폰에 알려요')} checked={muted === null ? true : !muted} disabled={muted === null || busy} onChange={change} />
 }
 function ReactionsEntry({ accountUid, open }: { accountUid: string; open(): void }) {
   const { settings } = useReactionSettings(accountUid)
@@ -174,6 +182,8 @@ function ReactionsPage({ accountUid }: { accountUid: string }) {
 
 function ProfilePage({ accountUid, close }: { accountUid: string; close(): void }) {
   const state = useDesktop(value => value?.selfProfile ?? null)
+  // As this window knows it (name-prompt.tsx).
+  const official = useDesktop(value => Boolean(value?.contacts?.marks?.[accountUid]))
   const [photoBusy, setPhotoBusy] = useState(false)
   // The personal channel (settings_information.cpp SetupPersonalChannel; iOS EditProfileView.personalChannelRow): the
   // channel linked as the server has it, except while a pick made here is on its way — that one is shown until the
@@ -184,6 +194,8 @@ function ProfilePage({ accountUid, close }: { accountUid: string; close(): void 
   useEffect(() => { if (pendingChannel && pendingChannel.id === serverChannel) setPendingChannel(null) }, [pendingChannel, serverChannel])
   const linkedChannel = pendingChannel ? pendingChannel.id : serverChannel
   const channelCard = usePersonalChannelCard(accountUid, state?.profile?.uid ?? null, linkedChannel)
+  const oldPhotos = Boolean(state?.photoUpload.history.length)
+  useEffect(() => { if (oldPhotos) void window.morse.checkProfilePhotoHistory(accountUid).catch(() => {}) }, [accountUid, oldPhotos])
   if (!state || state.status === 'loading') return <div className="empty-state"><Spinner size={22} /></div>
   const self = state.status === 'ready' ? state.profile : null
   if (!self) return <div className="empty-state">
@@ -193,7 +205,7 @@ function ProfilePage({ accountUid, close }: { accountUid: string; close(): void 
   const upload = state.photoUpload
   // Review 12-02 16:2x (#66 ③): the sign-up's rule, said before it saves (tdesktop EditNameBox::save, add_contact_box.cpp:1643-1654).
   const editName = (): void => showTextEditBox({ title: tr('이름'), label: tr('이름'), initial: self.displayName, maxLength: maxProfileNameLength,
-    problem: name => { const problem = profileNameProblem(name); return problem && problem !== 'empty' ? profileNameMessage(problem) : null },
+    problem: name => { const problem = renameProblem(name, { name: self.displayName, official }); return problem && problem !== 'empty' ? signupNameMessage(problem) : null },
     save: displayName => window.morse.saveProfileName(accountUid, { version: self.version, displayName: displayName.trim() }).then(result => ({ outcome: result.status, message: result.message })) })
   const editBio = (): void => showTextEditBox({ title: tr('소개'), label: tr('소개'), initial: self.bio, maxLength: 500, multiline: true, note: tr('서로 연락처에 추가한 사람과 내 초대 링크를 연 사람에게 표시됩니다.'),
     save: bio => window.morse.saveBio(accountUid, { version: self.version, bio }).then(result => ({ outcome: result.status, message: result.message })) })
@@ -227,8 +239,8 @@ function ProfilePage({ accountUid, close }: { accountUid: string; close(): void 
         const unsubscribe = desktop.subscribe(check)
         check()
       })
-      await trackWrite(window.morse.profilePhotoUploadAction(accountUid, { id, action: 'apply', version: latestVersion() }))
-      controller.toast(tr('이전 사진으로 바꿨습니다.'))
+      const outcome = await trackWrite(window.morse.profilePhotoUploadAction(accountUid, { id, action: 'apply', version: latestVersion() }))
+      controller.toast(outcome === 'checking' ? tr('사진이 바뀌었는지 확인하고 있어요.') : tr('이전 사진으로 바꿨습니다.'))
     } catch (reason) {
       const value = desktop.value?.selfProfile?.photoUpload
       if (value?.id === id && value.status === 'ready' && !value.busy) await window.morse.profilePhotoUploadAction(accountUid, { id, action: 'discard', version: latestVersion() }).catch(() => {})
@@ -359,32 +371,99 @@ function StoragePage({ accountUid, onOpenChat }: { accountUid: string; onOpenCha
 }
 
 // iOS DataStorageView: what Morse keeps on this computer, the photo send quality, and power saving.
-function DataPage({ preferences, onPage }: { preferences: Preferences; onPage(page: Page): void }) {
-  const [cache, setCache] = useState<number | null>(null), [clearing, setClearing] = useState(false)
+// TimeLimitText (settings_local_storage.cpp:139-148): months, else weeks, else «Never».
+function cacheTimeLabel(days: number): string {
+  const { unit, count } = cacheTimeUnit(days)
+  return unit === 'never' ? tr('계속 보관') : unit === 'months' ? tr('{0}개월', [count]) : tr('{0}주', [count])
+}
+// #174: saved first, then a restart offered; declined, it applies from the next start (boot.ts reads it).
+async function switchHardwareAcceleration(on: boolean): Promise<void> {
+  try { desktop.replace(await window.morse.updatePreferences({ hardwareAcceleration: on })) }
+  catch (reason) { controller.toast(errorText(reason, tr('설정을 저장하지 못했습니다.')), 'error'); return }
+  if (await confirmBox({ title: tr('하드웨어 가속'), text: tr('Morse를 다시 시작하면 적용돼요. 작성 중인 내용은 저장돼요.'), confirm: tr('지금 다시 시작') })) await window.morse.relaunchApp()
+}
+function DataPage({ accountUid, preferences, onPage }: { accountUid: string; preferences: Preferences; onPage(page: Page): void }) {
+  const [cache, setCache] = useState<number | null>(null), [clearing, setClearing] = useState(false), [clearingDrafts, setClearingDrafts] = useState(false)
+  // #166 G16 (TA DataSettingsActivity.java:200 «Delete all drafts»; Telegram messages.clearAllDrafts): asked first — it
+  // cannot be undone and reaches the account's other devices.
+  async function clearDrafts(): Promise<void> {
+    if (clearingDrafts || !await confirmBox({ title: tr('쓰다 만 글 모두 지우기'), text: tr('모든 대화의 보내지 않은 글을 이 계정의 모든 기기에서 지울까요? 되돌릴 수 없어요.'), confirm: tr('지우기'), danger: true })) return
+    setClearingDrafts(true)
+    try {
+      const { left } = await trackWrite(window.morse.clearAllDrafts(accountUid))
+      controller.toast(left ? tr('쓰다 만 글을 지웠어요. 다른 기기에 있는 {0}개는 연결되면 지워져요.', [left]) : tr('쓰다 만 글을 모두 지웠어요.'))
+    } catch (reason) { controller.toast(errorText(reason, tr('쓰다 만 글을 지우지 못했어요.')), 'error') }
+    finally { setClearingDrafts(false) }
+  }
   useEffect(() => { void window.morse.cacheUsage().then(value => setCache(Number.isFinite(value) ? value : null)).catch(() => setCache(null)) }, [clearing])
-  const { active } = usePowerSaving()
+  const { active } = usePowerSaving(), mac = desktop.value?.platform === 'macOS'
   async function clear(): Promise<void> {
-    if (clearing || !await confirmBox({ title: tr('캐시 정리'), text: tr('{0}의 캐시를 정리해요.\n메시지는 삭제되지 않으며, 필요할 때 다시 다운로드돼요.', [bytes(cache ?? 0)]), confirm: tr('정리') })) return
+    if (clearing || !await confirmBox({ title: tr('캐시 정리'), text: tr('{0}의 캐시를 정리해요.\n메시지는 삭제되지 않으며, 필요할 때 다시 다운로드돼요.', [bytes(cache ?? 0)]) + '\n' + cacheOfAll(), confirm: tr('정리') })) return
     setClearing(true)
-    try { const kept = await window.morse.clearCache(); controller.toast(kept > 0 ? tr('캐시가 정리됐어요. 고친 파일 {0}개는 다운로드 폴더의 Morse 로 옮겼어요.', [kept]) : tr('캐시가 정리됐어요')) }
+    try { const kept = await window.morse.clearCache(); controller.toast(kept > 0 ? changedFilesKept(kept) : tr('캐시가 정리됐어요')) }
     catch (reason) { controller.toast(errorText(reason, tr('캐시를 정리하지 못했습니다.')), 'error') }
     finally { setClearing(false) }
   }
   return <>
-    <div className="section-label">{tr('Morse가 사용 중인 저장공간')}</div>
-    <Entry icon={<Trash2 size={20} />} label={clearing ? tr('정리 중...') : tr('캐시 정리')} detail={cache === null ? '' : bytes(cache)} chevron={false} onClick={() => { void clear() }} />
+    <div className="section-label">{tr('비울 수 있는 캐시')}</div>
+    {/* #161 stage 2: the cache told and cleared by type (tdesktop settings_local_storage.cpp:1911-1918); «모두 정리» in the box. */}
+    <Entry icon={<Trash2 size={20} />} label={clearing ? tr('정리 중...') : tr('캐시 정리')} detail={cache === null ? '' : bytes(cache)} onClick={() => showCacheTypesBox(() => { void clear() }, () => setCache(null))} />
+    <DownloadPathRows preferences={preferences} />
     <Entry icon={<HardDrive size={20} />} label={tr('이 기기에 보관한 파일')} detail={tr('대화 배경, 연락처 사진, 보내지 않은 음성')} onClick={() => onPage('storage')} />
+    <Entry icon={<FileText size={20} />} label={clearingDrafts ? tr('지우는 중...') : tr('쓰다 만 글 모두 지우기')} detail={tr('모든 대화의 보내지 않은 글')} chevron={false} onClick={() => { void clearDrafts() }} />
+    {/* #161 (contracts/cache-limits.md): tdesktop's «Manage local storage» bars (settings_local_storage.cpp setupLimits
+        :2047-2091) — the cache's size, and how long it keeps what is not used; a change applies at once. */}
+    <div className="section-label">{tr('캐시 최대 크기')} · {cacheSizeLabel(preferences.cacheLimits.bytes)}</div>
+    <div className="settings-slider"><input type="range" min={0} max={cacheSizeSteps.length - 1} step={1} value={Math.max(0, cacheSizeSteps.indexOf(preferences.cacheLimits.bytes))} aria-label={tr('캐시 최대 크기')}
+      onChange={event => update({ cacheLimits: { ...preferences.cacheLimits, bytes: cacheSizeSteps[Number(event.target.value)]! } })} /></div>
+    <div className="section-label">{tr('보관 기간')} · {cacheTimeLabel(preferences.cacheLimits.days)}</div>
+    <div className="settings-slider"><input type="range" min={0} max={cacheDaySteps.length - 1} step={1} value={Math.max(0, cacheDaySteps.indexOf(preferences.cacheLimits.days))} aria-label={tr('보관 기간')}
+      onChange={event => update({ cacheLimits: { ...preferences.cacheLimits, days: cacheDaySteps[Number(event.target.value)]! } })} /></div>
+    <div className="section-divider" />
+    {/* #163 (contracts/auto-download.md §10): photos, videos and files, each opening its own page — Telegram's «Automatic
+        media download» (tdesktop Settings › Advanced, boxes/auto_download_box.cpp). */}
+    <div className="section-label">{tr('자동 미디어 다운로드')}</div>
+    {autoDownloadKinds.map(kind => <Entry key={kind} icon={<Download size={20} />} label={autoDownloadKindLabel(kind)} detail={preferences.autoDownload[kind].on ? tr('받음') : tr('끔')} onClick={() => onPage(`auto-${kind}`)} />)}
+    <p className="settings-note">{tr('자동으로 받은 미디어는 이 기기에 저장되어 바로 열려요.')}</p>
     <div className="section-divider" />
     <div className="section-label">{tr('전송 화질')}</div>
     {preferences.compressMediaUploads || active ? <p className="settings-note">{tr('절전 모드의 업로드 자동 압축이 켜져 있어 사진을 압축해서 보내요.')}</p> : null}
     {([['auto', tr('자동'), tr('긴 변 1280px')], ['original', tr('원본'), tr('긴 변 2560px까지')], ['compressed', tr('압축'), tr('긴 변 512px')]] as const).map(([id, label, detail]) =>
       <label key={id} className="settings-radio"><input type="radio" name="photo-quality" checked={preferences.photoSendQuality === id} onChange={() => update({ photoSendQuality: id, photoSendHd: null })} /><span>{tr('사진 화질 · {0}', [label])}<small>{detail}</small></span></label>)}
-    {preferences.compressMediaUploads || active ? <p className="settings-note">{tr('절전 모드의 업로드 자동 압축이 켜져 있어 동영상을 360p로 압축해서 보내요.')}</p> : null}
-    {([['auto', tr('자동'), '480p (960×540)'], ['original', tr('원본'), '720p (1280×720)'], ['compressed', tr('압축'), '360p']] as const).map(([id, label, detail]) =>
+    {/* #817: videos are made smaller on a Mac alone (index.ts setVideoCompressor); elsewhere they go as they are. */}
+    {!mac ? <p className="settings-note">{tr('Windows에서는 동영상을 줄이지 않고 보내요. 50 MB 미만의 동영상을 보낼 수 있어요.')}</p> : preferences.compressMediaUploads || active ? <p className="settings-note">{tr('절전 모드의 업로드 자동 압축이 켜져 있어 동영상을 360p로 압축해서 보내요.')}</p> : null}
+    {mac && ([['auto', tr('자동'), '480p (960×540)'], ['original', tr('원본'), '720p (1280×720)'], ['compressed', tr('압축'), '360p']] as const).map(([id, label, detail]) =>
       <label key={id} className="settings-radio"><input type="radio" name="video-quality" checked={preferences.videoSendQuality === id} onChange={() => update({ videoSendQuality: id })} /><span>{tr('영상 화질 · {0}', [label])}<small>{detail}</small></span></label>)}
     <div className="section-divider" />
     <div className="section-label">{tr('절전 모드')}</div>
     <Entry icon={<BatteryLow size={20} />} label={tr('절전')} detail={active ? tr('켜짐') : tr('꺼짐')} onClick={() => onPage('power')} />
+    {/* #174 (D20): tdesktop's graphics choices under Advanced (settings_advanced.cpp:920; a restart asked at :888-893) —
+        the Data page, as its branch had it (review 12-03 18:2x: a hand-join had moved it to the download pages). */}
+    <div className="section-divider" />
+    <Toggle label={tr('하드웨어 가속')} detail={tr('화면이 깨지거나 깜박이면 꺼 보세요. 다시 시작하면 적용돼요.')} checked={preferences.hardwareAcceleration} onChange={on => { void switchHardwareAcceleration(on) }} />
+  </>
+}
+
+// #163 (contracts/auto-download.md §10, Desktop §11 ⓐ): one kind's page — whether it comes without a press (Desktop knows
+// no network, as tdesktop keeps none), from which kinds of room (dimmed while off), and for videos and files up to what size
+// on the contract's bar (§5; a limit between its steps, as the 8 MB default, shows as it is until the bar moves).
+function AutoDownloadPage({ kind, preferences }: { kind: AutoDownloadKind; preferences: Preferences }) {
+  const setting = preferences.autoDownload[kind]
+  const change = (next: Partial<typeof setting>): void => update({ autoDownload: { ...preferences.autoDownload, [kind]: { ...setting, ...next, sources: { ...setting.sources, ...next.sources } } } })
+  const step = autoDownloadSizeSteps.findIndex(size => size >= setting.limit)
+  return <>
+    <Toggle label={tr('자동으로 받기')} checked={setting.on} onChange={on => change({ on })} />
+    <div className="section-divider" />
+    <div className="section-label">{tr('받을 대화')}</div>
+    {autoDownloadSources.map(source => <Toggle key={source} label={autoDownloadSourceLabel(source)} checked={setting.sources[source]} disabled={!setting.on}
+      onChange={value => change({ sources: { ...setting.sources, [source]: value } })} />)}
+    <p className="settings-note">{kind === 'photo' ? tr('채널은 채널 글 사진과 채널 문의방의 사진이에요.') : tr('채널은 채널 문의방의 미디어예요.')}</p>
+    {kind !== 'photo' && <>
+      <div className="section-divider" />
+      <div className="section-label">{kind === 'video' ? tr('최대 영상 크기') : tr('최대 파일 크기')} · {tr('최대 {0}', [autoDownloadSizeLabel(setting.limit)])}</div>
+      <div className="settings-slider"><input type="range" min={0} max={autoDownloadSizeSteps.length - 1} step={1} value={step < 0 ? autoDownloadSizeSteps.length - 1 : step} disabled={!setting.on}
+        aria-label={kind === 'video' ? tr('최대 영상 크기') : tr('최대 파일 크기')} onChange={event => change({ limit: autoDownloadSizeSteps[Number(event.target.value)]! })} /></div>
+    </>}
   </>
 }
 
@@ -393,6 +472,7 @@ function DataPage({ preferences, onPage }: { preferences: Preferences; onPage(pa
 const languageFlags: Readonly<Record<Language, string>> = { ko: '🇰🇷', ru: '🇷🇺', en: '🇺🇸', ja: '🇯🇵' }
 function LanguagePage() {
   const current = window.morse.language
+  const preferences = useDesktop(state => state?.preferences ?? null)
   const [busy, setBusy] = useState(false)
   async function choose(next: Language): Promise<void> {
     if (busy || next === current) return
@@ -411,6 +491,11 @@ function LanguagePage() {
     event.preventDefault(); rows[next]?.focus()
   }
   return <>
+    {/* #174 D15: tdesktop LanguageBox::setupTop (language_box.cpp:1557-1575) — «Show Translate Button» above the languages.
+        On by default here (tdesktop: off) — approved 12-04, automatic translation is Morse's main feature. */}
+    <div className="section-label">{tr('메시지 번역')}</div>
+    <Toggle label={tr('번역 단추 보이기')} detail={tr('텍스트가 있는 메시지의 메뉴에 «번역»이 나와요.')} checked={preferences?.translateButton !== false} onChange={value => update({ translateButton: value })} />
+    <div className="section-divider" />
     <p className="settings-note">{tr('언어를 바꾸면 Morse가 다시 시작돼요')}</p>
     <div className="settings-language-list" role="listbox" aria-label={tr('언어')} onKeyDown={move}>
     {languages.map(id => <button key={id} type="button" role="option" aria-selected={id === current} className="settings-language" lang={id} disabled={busy} onClick={() => { void choose(id) }}>
@@ -426,7 +511,7 @@ function LanguagePage() {
 // iOS PowerSavingView: turned on always or by a low battery, and then every option applies.
 function PowerSavingPage({ preferences }: { preferences: Preferences }) {
   const { active, effective } = usePowerSaving()
-  const option = (key: 'compressMediaUploads' | 'reduceMessageAnimations' | 'disableTypingIndicators', label: string, detail: string) =>
+  const option = (key: PowerSavingOption, label: string, detail: string) =>
     <Toggle label={label} detail={detail} checked={effective(key)} disabled={active} onChange={value => update({ [key]: value })} />
   return <>
     <div className="settings-hero"><strong>{tr('배터리를 더 오래')}</strong><span>{tr('애니메이션, 업로드 크기와 입력 중 표시를 조정해 배터리 사용을 줄여요')}</span></div>
@@ -435,7 +520,9 @@ function PowerSavingPage({ preferences }: { preferences: Preferences }) {
     <Toggle label={tr('배터리 부족 시 자동')} detail={tr('20% 이하로 떨어지면 절전 모드 자동 켜짐')} checked={preferences.powerSavingAuto} onChange={value => update({ powerSavingAuto: value })} />
     <Toggle label={tr('항상 켜기')} detail={tr('배터리 상태와 무관하게 모든 절전 옵션 활성화')} checked={preferences.powerSavingAlwaysOn} onChange={value => update({ powerSavingAlwaysOn: value })} />
     <div className="section-label">{tr('미디어')}</div>
-    {option('compressMediaUploads', tr('업로드 자동 압축'), tr('사진을 보낼 때 자동으로 압축'))}
+    {option('compressMediaUploads', tr('업로드 자동 압축'), desktop.value?.platform === 'macOS' ? tr('사진과 동영상을 보낼 때 자동으로 압축') : tr('사진을 보낼 때 자동으로 압축'))}
+    {/* Review 12-02 19:0x (D26): tdesktop «Stickers in chats» (settings_power_saving.cpp:148). */}
+    {option('pauseChatStickers', tr('대화 스티커 멈추기'), tr('대화의 움직이는 스티커를 첫 장면에 멈춰 둠'))}
     <div className="section-label">{tr('인터페이스')}</div>
     {option('reduceMessageAnimations', tr('메시지 애니메이션 줄이기'), tr('스크롤, 등장 효과 단순화'))}
     {option('disableTypingIndicators', tr('입력 중 표시 끄기'), tr('상대방의 입력 중 표시 안 받음'))}
@@ -443,10 +530,11 @@ function PowerSavingPage({ preferences }: { preferences: Preferences }) {
 }
 
 // AccountSecurityView «프로필·Morse ID»: private mode keeps the Morse ID out of search.
-function AccountPrivacySection({ accountUid }: { accountUid: string }) {
+export function AccountPrivacySection({ accountUid }: { accountUid: string }) {
   const [value, setValue] = useState<AccountPrivacy | null>(null), [busy, setBusy] = useState(false), isPrivate = privateMode.use(accountUid)
   useEffect(() => { void privateMode.load(accountUid) }, [accountUid])
-  useEffect(() => { if (serverDoes.inviteAddBack) void window.morse.accountPrivacy(accountUid).then(setValue).catch(() => setValue(null)) }, [accountUid])
+  // Read for the «새 대화» row too, which is there while the invite row is not (serverDoes): without it that row stayed greyed for good.
+  useEffect(() => { void window.morse.accountPrivacy(accountUid).then(setValue).catch(() => setValue(null)) }, [accountUid])
   async function changeAddBack(next: boolean): Promise<void> {
     if (!value || busy) return
     const current = value
@@ -454,7 +542,18 @@ function AccountPrivacySection({ accountUid }: { accountUid: string }) {
     try {
       const answer = await window.morse.setInviteAddBack(accountUid, next)
       if (answer === 'unsupported') { setValue({ ...current, inviteAddBack: !next }); controller.toast(tr('서버가 아직 이 설정을 받지 않아요. 나중에 다시 바꿔 주세요.')) }
-    } catch (reason) { setValue({ ...current, inviteAddBack: !next }); controller.toast(errorText(reason, tr('초대 연락처 설정을 저장하지 못했습니다.')), 'error') }
+    } catch (reason) { setValue({ ...current, inviteAddBack: !next }); controller.toast(errorText(reason, tr('설정을 저장하지 못했습니다. 다시 시도해 주세요.')), 'error') }
+    finally { setBusy(false) }
+  }
+  // #172 (contracts/archive-unknown.md §4): tdesktop «New chats from unknown users» (settings_privacy_security.cpp:486-524).
+  async function changeArchiveUnknown(next: boolean): Promise<void> {
+    if (!value || busy) return
+    const current = value
+    setBusy(true); setValue({ ...current, archiveAndMuteNewNonContacts: next })
+    try {
+      const answer = await window.morse.setArchiveUnknown(accountUid, next)
+      if (answer === 'unsupported') { setValue({ ...current, archiveAndMuteNewNonContacts: !next }); controller.toast(tr('서버가 아직 이 설정을 받지 않아요. 나중에 다시 바꿔 주세요.')) }
+    } catch (reason) { setValue({ ...current, archiveAndMuteNewNonContacts: !next }); controller.toast(errorText(reason, tr('새 대화 설정을 저장하지 못했습니다.')), 'error') }
     finally { setBusy(false) }
   }
   return <>
@@ -463,9 +562,13 @@ function AccountPrivacySection({ accountUid }: { accountUid: string }) {
     <div className="section-divider" />
     {/* #113 (contracts/invite-mutual-contact.md §4): whether the people who come in by my invite links go into my contacts. */}
     {serverDoes.inviteAddBack && <><div className="section-label">{tr('초대 링크')}</div>
-      <Toggle label={tr('내 초대로 들어온 사람을 내 연락처에 더하기')} detail={tr('내 초대 링크로 친구가 된 사람을 내 연락처에도 넣어요')} checked={value?.inviteAddBack ?? true} disabled={!value || busy}
+      <Toggle label={tr('내 초대로 친구가 된 사람을 연락처에 추가')} detail={tr('내 초대 링크로 나를 추가한 사람을 내 연락처에도 자동으로 추가해요')} checked={value?.inviteAddBack ?? true} disabled={!value || busy}
         onChange={next => { void changeAddBack(next) }} />
       <div className="section-divider" /></>}
+    <div className="section-label">{tr('새 대화')}</div>
+    <Toggle label={tr('연락처가 아닌 사람의 새 대화 보관 · 알림 끄기')} detail={tr('연락처가 아닌 사람이 처음 보낸 대화를 보관함에 넣고 알림을 꺼요')} checked={value?.archiveAndMuteNewNonContacts ?? false} disabled={!value || busy}
+      onChange={next => { void changeArchiveUnknown(next) }} />
+    <div className="section-divider" />
   </>
 }
 
@@ -488,6 +591,14 @@ function AutoDeleteEntry({ accountUid }: { accountUid: string }) {
   return <Entry icon={<Timer size={20} />} label={tr('자동 회원 탈퇴')} detail={months === null ? '' : autoDeleteLabels[months]?.[0] ?? tr('{0}개월', [months])} onClick={open} />
 }
 
+// The new-chat auto-delete default lives with the account, not this device: the row asks for it wherever it stands, and names none until it is there.
+export function NewChatTimerEntry({ accountUid }: { accountUid: string }) {
+  const seconds = autoDeleteDefault.use(accountUid)
+  useEffect(() => { void autoDeleteDefault.load(accountUid) }, [accountUid])
+  return <Entry icon={<Timer size={20} />} label={tr('자동 삭제 메시지')} onClick={() => showAutoDeleteDefaultsBox(accountUid)}
+    detail={seconds === null ? tr('새 채팅 기본값') : tr('새 채팅 기본값 · {0}', [autoDeleteOptions.find(item => item.seconds === seconds)?.label ?? tr('자동 삭제 꺼짐')])} />
+}
+
 // AccountSecurityView DataExportSheet: the server prepares a JSON file and a download address that expires.
 function DataExportBox({ accountUid, close }: { accountUid: string; close(): void }) {
   const [busy, setBusy] = useState(false), [result, setResult] = useState<DataExport | null>(null), [error, setError] = useState('')
@@ -499,9 +610,9 @@ function DataExportBox({ accountUid, close }: { accountUid: string; close(): voi
     finally { setBusy(false) }
   }
   return <Box title={tr('내 데이터 다운로드')} width={400} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
-    <p className="box-text">{tr('Morse가 보유한 내 정보 전체를\nJSON 파일로 다운로드할 수 있어요', [])}</p>
+    <p className="box-text">{tr('아래 정보를\nJSON 파일로 다운로드할 수 있어요', [])}</p>
     <div className="section-label">{tr('포함되는 정보')}</div>
-    <ul className="export-list"><li>{tr('프로필 정보 (사용자 ID, 표시명)')}</li><li>{tr('연락처 목록')}</li><li>{tr('채널 구독 정보')}</li><li>{tr('차단된 사용자 목록')}</li><li>{tr('앱 설정 값')}</li></ul>
+    <ul className="export-list"><li>{tr('프로필 정보 (사용자 ID, 표시명)')}</li><li>{tr('연락처 목록')}</li><li>{tr('채널 구독 정보')}</li><li>{tr('차단된 사용자 목록')}</li><li>{tr('개인정보 설정과 2단계 인증 상태')}</li></ul>
     {result ? <>
       <p className="box-note">{tr('{0} JSON 파일 준비됨 · {1}까지', [bytes(result.fileSizeBytes), new Date(result.expiresAt).toLocaleString(locale())])}</p>
       <button className="button primary block" onClick={() => { void window.morse.openDataExport(result.downloadURL).catch(reason => controller.toast(errorText(reason, tr('내려받지 못했습니다.')), 'error')) }}><Download size={16} />{tr('내려받기')}</button>
@@ -515,6 +626,7 @@ function showDataExportBox(accountUid: string): void { controller.showLayer(clos
 // Settings::Main as a layer with its own back navigation.
 function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; initialPage: Page; close(): void }) {
   const [page, setPage] = useState<Page>(initialPage)
+  const place = usePagePlace(page)
   const preferences = useDesktop(state => state?.preferences ?? null)
   const systemDark = useDesktop(state => state?.systemDark ?? true)
   const dark = preferences?.theme === 'dark' || preferences?.theme === 'black' || (preferences?.theme === 'system' && systemDark)
@@ -524,16 +636,13 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
   const integration = useDesktop(state => state?.platformIntegration ?? null)
   const blocked = useBlockedUids(accountUid)
   const appVersion = useDesktop(state => state?.appVersion ?? '')
-  // The account's new-chat auto-delete default lives with the account, not this device, so the row reads it.
-  const newChatAutoDelete = autoDeleteDefault.use(accountUid)
-  useEffect(() => { if (page === 'privacy') void autoDeleteDefault.load(accountUid) }, [page, accountUid])
   const lockEnabled = useDesktop(value => value?.appLock?.enabled ?? false)
   const otherAccounts = useDesktop(value => (value?.accountStates.length ?? 0) > 1)
   if (!preferences) return null
   const name = profile?.profile?.displayName || account?.displayName || ''
   const userId = profile?.profile?.userId || account?.userId || ''
   async function signOut(): Promise<void> {
-    if (!await confirmBox({ title: tr('로그아웃'), text: tr('이 컴퓨터에서 이 계정을 로그아웃할까요? 이 컴퓨터에 있는 이 계정의 초안과 아직 보내지 못한 메시지는 지워져요. 서버에 있는 대화는 남아요.{0}\n\n다시 로그인하려면 이 계정으로 로그인된 휴대폰(QR 코드 스캔용), 복구 코드, 연결해 둔 Apple이나 Google 계정 중 하나가 필요해요.', [otherAccounts ? tr(' 다른 계정은 계속 연결되어 있어요.') : '']), confirm: tr('로그아웃'), danger: true,
+    if (!await confirmBox({ title: tr('로그아웃'), text: tr('이 컴퓨터에서 이 계정을 로그아웃할까요? 이 컴퓨터에 있는 이 계정의 초안과 아직 보내지 못한 메시지는 지워져요. {1} 서버에 있는 대화는 남아요.{0}\n\n다시 로그인하려면 이 계정으로 로그인된 휴대폰(QR 코드 스캔용), 복구 코드, 연결해 둔 Apple이나 Google 계정 중 하나가 필요해요.', [otherAccounts ? tr(' 다른 계정은 계속 연결되어 있어요.') : '', onlyHereNote()]), confirm: tr('로그아웃'), danger: true,
       other: { label: tr('복구 코드 바꾸기'), run: () => { void changeBackupCode(accountUid) } } })) return
     try { close(); await window.morse.authentication.signOut() }
     catch (reason) { controller.toast(errorText(reason, tr('로그아웃하지 못했습니다.')), 'error') }
@@ -544,7 +653,7 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
       <h2>{titles[page]}</h2>
       <button className="icon-button small" aria-label={tr('닫기')} data-autofocus onClick={close}><X size={18} /></button>
     </header>
-    <div className="settings-body">
+    <div className="settings-body" ref={place.ref} onScroll={place.onScroll}>
       {page === 'main' && <>
         <ReadyUpdateEntry />
         <button type="button" className="settings-profile editable" onClick={() => setPage('profile')}>
@@ -594,7 +703,7 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <Toggle label={tr('메시지 미리보기')} detail={tr('알림에 메시지 내용을 표시합니다')} checked={notifyView(preferences) === 'preview'} disabled={!preferences.notifications}
           onChange={value => update(notifyViewPatch('preview', value))} />
         {/* #113 ②: a section of its own, as Telegram-Android's «Events» (NotificationsSettingsActivity.java:210) holds «Contact joined». */}
-        {serverDoes.contactJoined && <><div className="section-label">{tr('이벤트')}</div>
+        {serverDoes.contactJoined && <><div className="section-label">{tr('그 밖의 알림')}</div>
           <ContactJoinedToggle accountUid={accountUid} /></>}
         <div className="section-label">{tr('앱 사용 중')}</div>
         <Toggle label={tr('앱 사용 중 알림')} detail={tr('Morse를 사용하는 동안 다른 메시지 도착 시 표시')} checked={preferences.inAppNotifications} disabled={!preferences.notifications} onChange={value => update({ inAppNotifications: value })} />
@@ -610,9 +719,13 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
           <label className="settings-radio"><input type="radio" name="badge-mode" checked={preferences.badgeMode === 'chats'} onChange={() => update({ badgeMode: 'chats' })} /><span>{tr('채팅 수')}<small>{tr('안 읽은 채팅방 개수')}</small></span></label>
           {/* F-AC-005: tdesktop «Include muted chats» (settings/sections/settings_notifications.cpp:1340). */}
           <Toggle label={tr('알림 끈 대화 포함')} detail={tr('알림을 끈 대화의 안 읽은 메시지도 셉니다')} checked={preferences.badgeIncludeMuted} onChange={value => update({ badgeIncludeMuted: value })} />
+          {/* D17: tdesktop «Show total unread count» in the window title (settings_advanced.cpp:361) — the badge keeps its number. */}
+          <Toggle label={tr('창 제목에 안 읽은 수 표시')} checked={preferences.titleUnreadCount} onChange={value => update({ titleUnreadCount: value })} />
         </>}
         {/* B374: only Windows has a tray, so the toggle shows what Windows does — the tray until the person chooses. */}
         {integration?.trayAvailable && <Toggle label={tr('창을 닫으면 트레이로 최소화')} checked={closeToTrayEffective(preferences, 'win32')} onChange={value => update({ closeToTrayChoice: value })} />}
+        {/* D19: tdesktop «Show warning before quitting with ⌘Q» (settings_advanced.cpp:571-588) — macOS only, as there. */}
+        {desktop.value?.platform === 'macOS' && <Toggle label={tr('⌘Q로 종료하기 전에 경고 보이기')} checked={preferences.macWarnBeforeQuit} onChange={value => update({ macWarnBeforeQuit: value })} />}
         {/* B378 ③: tdesktop «Launch Telegram when system starts» and «Launch minimized», the second only while the first is on
             and never over a local passcode (settings_advanced.cpp:673-744). Windows only, as there. */}
         {desktop.value?.platform === 'Windows' && <>
@@ -627,7 +740,7 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <ChatThemePicker preferences={preferences} onChoose={chatTheme => update({ chatTheme })} />
         <div className="section-label">{tr('모드')}</div>
         {modeChoices(preferences.chatTheme, preferences.theme).map(mode => <label key={mode} className="settings-radio">
-          <input type="radio" name="theme" checked={preferences.theme === mode} onChange={() => update({ theme: mode })} /><span>{modeLabels[mode]}</span>
+          <input type="radio" name="theme" checked={preferences.theme === mode} onChange={() => update(mode === 'dark' || mode === 'black' ? { theme: mode, nightTheme: mode } : { theme: mode })} /><span>{modeLabels[mode]}</span>
         </label>)}
         {/* Chat theme motion (contract §9 · theme.motion.*): only under a theme that moves («구름» · «오로라»). */}
         {motionKind(preferences.chatTheme, dark) && <label className="settings-select"><span>{tr('배경 움직임')}</span>
@@ -638,39 +751,27 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <Entry icon={<ImageIcon size={20} />} label={tr('기본 채팅 배경')} detail={tr('따로 정하지 않은 대화에 적용')} onClick={() => showChatBackgroundBox(accountUid, null)} />
         <div className="section-divider" />
         <Entry icon={<FolderOpen size={20} />} label={tr('채팅 폴더')} detail={tr('폴더 추가, 편집, 순서 바꾸기')} onClick={() => showFoldersBox(accountUid)} />
-        <Entry icon={<Timer size={20} />} label={tr('자동 삭제 메시지')}
-          detail={tr('새 채팅 기본값 · {0}', [autoDeleteOptions.find(item => item.seconds === newChatAutoDelete)?.label ?? tr('자동 삭제 꺼짐')])}
-          onClick={() => showAutoDeleteDefaultsBox(accountUid)} />
+        <NewChatTimerEntry accountUid={accountUid} />
         <div className="section-divider" />
         <div className="section-label">{tr('메시지 글자 크기 · {0}', [preferences.messageFontSize])}</div>
         <div className="settings-slider"><span>A</span><input type="range" min={13} max={20} step={1} value={preferences.messageFontSize} aria-label={tr('메시지 글자 크기')} onChange={event => update({ messageFontSize: Number(event.target.value) })} /><span className="large">A</span></div>
         <div className="section-divider" />
         <Toggle label={tr('Enter로 보내기')} detail={preferences.enterToSend ? tr('Shift + Enter로 줄을 바꿉니다') : tr('⌘/Ctrl + Enter로 보냅니다')} checked={preferences.enterToSend} onChange={value => update({ enterToSend: value })} />
         <Toggle label={tr('맞춤법 검사')} checked={preferences.spellCheck} onChange={value => update({ spellCheck: value })} />
+        {/* Review 12-02 19:0x (D13): tdesktop «Suggest emoji» (settings_chat.cpp:1480-1490), before «Suggest stickers by emoji» (:1517). */}
+        <Toggle label={tr('이모지 제안')} detail={tr('입력하는 낱말에 맞는 이모지를 입력란 위에 보여 줍니다')} checked={preferences.suggestEmoji} onChange={value => update({ suggestEmoji: value })} />
         <Toggle label={tr('이모지로 스티커 추천')} checked={preferences.suggestStickersByEmoji} onChange={value => update({ suggestStickersByEmoji: value })} />
         {/* P2 gaps-5: tdesktop «Use large emoji» (settings_chat.cpp:1452-1458). */}
+        {/* Review 12-02 19:0x (D13): tdesktop «Loop animated stickers» (settings_chat.cpp:1525-1531). */}
+        <Toggle label={tr('스티커 반복 재생')} detail={tr('끄면 대화의 움직이는 스티커가 한 번만 재생돼요')} checked={preferences.loopAnimatedStickers} onChange={value => update({ loopAnimatedStickers: value })} />
         <Toggle label={tr('큰 이모지')} detail={tr('이모지만 쓴 메시지를 크게 보여 줍니다')} checked={preferences.largeEmoji} onChange={value => update({ largeEmoji: value })} />
-        {/* Telegram Settings > Advanced > Automatic media download (Data::AutoDownload): a size, kept
-            for each kind of peer, under which a photo shows without being asked for. */}
-        <div className="section-label">{tr('사진 자동 내려받기')}</div>
-        <p className="settings-note">{tr('이 크기보다 작은 사진은 말풍선에 바로 보여 줍니다. 더 큰 사진과 «받지 않음»은 사진을 눌러 내려받습니다.')}</p>
-        {(['user', 'group', 'channel'] as const).map(source => <label key={source} className="settings-select">
-          <span>{autoDownloadSourceLabel(source)}</span>
-          <select value={preferences.autoDownloadPhotos[source]} aria-label={tr('{0} 사진 자동 내려받기', [autoDownloadSourceLabel(source)])}
-            onChange={event => update({ autoDownloadPhotos: { ...preferences.autoDownloadPhotos, [source]: Number(event.target.value) } })}>
-            {autoDownloadChoices.map(bytes => <option key={bytes} value={bytes}>{autoDownloadChoiceLabel(bytes)}</option>)}
-          </select>
-        </label>)}
-        {/* #163: videos on screen, fetched ahead and opened at once on a press. */}
-        <div className="section-label">{tr('동영상 자동 내려받기')}</div>
-        <p className="settings-note">{tr('화면에 보이는 동영상이 이 크기보다 작으면 미리 받아 두어 누르면 바로 열립니다.')}</p>
-        {(['user', 'group', 'channel'] as const).map(source => <label key={source} className="settings-select">
-          <span>{autoDownloadSourceLabel(source)}</span>
-          <select value={preferences.autoDownloadVideos[source]} aria-label={tr('{0} 동영상 자동 내려받기', [autoDownloadSourceLabel(source)])}
-            onChange={event => update({ autoDownloadVideos: { ...preferences.autoDownloadVideos, [source]: Number(event.target.value) } })}>
-            {autoDownloadVideoChoices.map(bytes => <option key={bytes} value={bytes}>{autoDownloadChoiceLabel(bytes)}</option>)}
-          </select>
-        </label>)}
+        {/* D12 (contracts/quick-reaction.md): tdesktop's quick action on a double click — reply (default), react, none
+            (history_view_quick_action.h) — and the account's quick reaction (messages.setDefaultReaction). */}
+        <div className="section-divider" />
+        <div className="section-label">{tr('메시지를 두 번 누르면')}</div>
+        {([['reply', tr('답장')], ['react', tr('빠른 반응')], ['none', tr('아무것도 안 함')]] as const).map(([id, label]) => <label key={id} className="settings-radio">
+          <input type="radio" name="double-click" checked={preferences.doubleClickAction === id} onChange={() => update({ doubleClickAction: id })} /><span>{label}</span></label>)}
+        <QuickReactionEntry accountUid={accountUid} />
         <div className="section-divider" />
         <div className="section-label">{tr('프라이버시')}</div>
         <Toggle label={tr('입력 중 표시 보내기')} detail={tr('상대방에게 입력 중인 상태 알리기')} checked={preferences.sendTypingIndicator} onChange={value => update({ sendTypingIndicator: value })} />
@@ -678,7 +779,7 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
       {page === 'privacy' && <>
         <AccountPrivacySection accountUid={accountUid} />
         <div className="section-divider" />
-        <Toggle label={tr('스토리 몰래 보기')} detail={tr('켜면 연락처의 스토리를 볼 때 열람 기록을 남기지 않습니다')} checked={preferences.storyStealth} onChange={value => update({ storyStealth: value })} />
+        <Toggle label={tr('스토리 몰래 보기')} detail={tr('켜면 이 컴퓨터에서 스토리를 볼 때 열람 기록을 남기지 않습니다. 반응을 보내면 스토리를 올린 사람이 내가 본 것을 알 수 있습니다.')} checked={preferences.storyStealth} onChange={value => update({ storyStealth: value })} />
         <div className="section-divider" />
         <PrivacyRows accountUid={accountUid} />
         <Entry icon={<ShieldOff size={20} />} label={tr('차단한 사용자')} detail={blockedRowDetail(blocked?.length ?? null)} onClick={() => showBlockedUsersBox(accountUid)} />
@@ -689,6 +790,8 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <TwoStepEntry accountUid={accountUid} render={(detail, open) => <Entry icon={<ShieldCheck size={20} />} label={tr('2단계 인증')} detail={detail} onClick={open} />} />
         <Entry icon={<KeyRound size={20} />} label={tr('활성 세션')} detail={tr('이 계정으로 로그인한 기기')} onClick={() => showSessionsBox(accountUid)} />
         <Entry icon={<KeyRound size={20} />} label={tr('복구 코드 바꾸기')} detail={tr('새 복구 코드를 만들어요')} onClick={() => { void changeBackupCode(accountUid) }} />
+        {/* #174 D24: tdesktop «File open confirmations» (settings_privacy_security.cpp:1140-1160). */}
+        <Entry icon={<FileText size={20} />} label={tr('파일 열기 확인')} detail={tr('확인 없이 열 파일 종류')} onClick={() => showFileConfirmationsBox()} />
         <div className="section-divider" />
         <div className="section-label">{tr('데이터 관리')}</div>
         <Entry icon={<Download size={20} />} label={tr('내 데이터 다운로드')} detail={tr('내 데이터를 가져가세요')} onClick={() => showDataExportBox(accountUid)} />
@@ -696,7 +799,8 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
         <div className="section-divider" />
         <Entry icon={<Trash2 size={20} />} label={tr('회원 탈퇴')} detail={tr('계정을 영구 삭제')} onClick={() => { void deleteAccount(accountUid, profile?.profile?.userId ?? '', close) }} />
       </>}
-      {page === 'data' && <DataPage preferences={preferences} onPage={setPage} />}
+      {page === 'data' && <DataPage accountUid={accountUid} preferences={preferences} onPage={setPage} />}
+      {(page === 'auto-photo' || page === 'auto-video' || page === 'auto-file') && <AutoDownloadPage kind={page.slice('auto-'.length) as AutoDownloadKind} preferences={preferences} />}
       {page === 'power' && <PowerSavingPage preferences={preferences} />}
       {page === 'language' && <LanguagePage />}
       {page === 'storage' && <StoragePage accountUid={accountUid} onOpenChat={chatId => { close(); controller.openChat(chatId) }} />}
@@ -712,11 +816,112 @@ function SettingsBox({ accountUid, initialPage, close }: { accountUid: string; i
 
 // P2 gaps-5: the privacy rows with their chosen values (tdesktop PrivacyString, settings_privacy_security.cpp:124-145).
 function PrivacyRows({ accountUid }: { accountUid: string }) {
-  const lastSeenRule = usePrivacyRuleText(accountUid, 'lastSeen'), forwardsRule = usePrivacyRuleText(accountUid, 'forwards')
+  const lastSeenRule = usePrivacyRuleText(accountUid, 'lastSeen'), forwardsRule = usePrivacyRuleText(accountUid, 'forwards'), groupAddsRule = usePrivacyRuleText(accountUid, 'groupAdds')
+  // #171: only while the server judges the rule (app_config/group_add_privacy) — an older server would not keep it.
+  const [groupAdds, setGroupAdds] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void window.morse.groupAddPrivacyOn(accountUid).then(on => { if (alive) setGroupAdds(on) }, () => {})
+    return () => { alive = false }
+  }, [accountUid])
+  // #170 B: no row while the server does not keep the picture rule; the rule is the «photo» key (review 12-03 15:3x ★1).
+  const [photoOn, setPhotoOn] = useState(false), photoRuleText = usePrivacyRuleText(accountUid, 'photo')
+  useEffect(() => {
+    let alive = true
+    void window.morse.profilePhotoPrivacyOn(accountUid).then(on => { if (alive) setPhotoOn(on) }, () => {})
+    return () => { alive = false }
+  }, [accountUid])
+  const photoRule = photoOn ? photoRuleText ?? tr('내 프로필 사진을 볼 수 있는 사람') : null
+  // #173: null while the server does not judge the messages rule — no row then.
+  const messageRule = useMessagePrivacyText(accountUid)
   return <>
     <Entry icon={<Clock3 size={20} />} label={tr('마지막 접속')} detail={lastSeenRule ?? tr('내 마지막 접속 시간을 볼 수 있는 사람')} onClick={() => showPrivacyRuleBox(accountUid, 'lastSeen')} />
     {/* B263 §4: tdesktop lists «Forwarded messages» among the privacy keys (lng_settings_forwards_privacy). */}
     <Entry icon={<Forward size={20} />} label={tr('전달된 메시지')} detail={forwardsRule ?? tr('내 메시지를 전달할 때 내 계정을 연결할 수 있는 사람')} onClick={() => showPrivacyRuleBox(accountUid, 'forwards')} />
+    {/* #171: tdesktop's «Groups & Channels» row (settings_privacy_security.cpp:970-978, lng_settings_groups_invite). */}
+    {groupAdds && <Entry icon={<UsersRound size={20} />} label={tr('그룹 초대')} detail={groupAddsRule ?? tr('나를 그룹에 추가할 수 있는 사람')} onClick={() => showPrivacyRuleBox(accountUid, 'groupAdds')} />}
+    {/* #170 B: tdesktop's «Profile Photo» row (settings_privacy_security.cpp:858-861). */}
+    {photoRule && <Entry icon={<ImageIcon size={20} />} label={tr('프로필 사진')} detail={photoRule} onClick={() => showPrivacyRuleBox(accountUid, 'photo')} />}
+    {/* #173: tdesktop's «Messages» row (settings_privacy_security.cpp:912). */}
+    {messageRule && <Entry icon={<MessageSquare size={20} />} label={tr('메시지')} detail={messageRule} onClick={() => showMessagePrivacyBox(accountUid)} />}
+  </>
+}
+// D12: the account's quick reaction — shown, and chosen from the reaction choices, shared by the account's devices. P2 gaps-19 ★3
+// (reactions_settings_box.cpp:698-707, the reaction selector itself): the eight and the recent ones first, then every emoji, as the
+// message's «반응 더 보기» lists them — the server takes any emoji as a reaction.
+function QuickReactionEntry({ accountUid }: { accountUid: string }) {
+  const quick = useQuickReaction(accountUid)
+  return <Entry icon={<Heart size={20} />} label={tr('빠른 반응')} detail={quick} onClick={() => controller.showLayer(close => <QuickReactionBox accountUid={accountUid} current={quick} close={close} />)} />
+}
+function QuickReactionBox({ accountUid, current, close }: { accountUid: string; current: string; close(): void }) {
+  const [busy, setBusy] = useState(false)
+  // Read once, so nothing moves under the pointer while it is open (as ReactionPanel).
+  const [sections] = useState(() => expandedReactions([...reactionFallback, ...readRecentReactions(accountUid)], emojiList as string[]))
+  const button = (emoji: string, key: string) => <button key={key} type="button" aria-label={emoji} aria-pressed={emoji === current} disabled={busy} onClick={() => { void pick(emoji) }}>{emoji}</button>
+  async function pick(emoji: string): Promise<void> {
+    if (busy) return
+    setBusy(true)
+    try { await trackWrite(chooseQuickReaction(accountUid, emoji)); close() }
+    catch (reason) { controller.toast(errorText(reason, tr('빠른 반응을 저장하지 못했습니다.')), 'error'); setBusy(false) }
+  }
+  return <Box title={tr('빠른 반응')} width={360} onClose={close}>
+    <p className="box-note">{tr('메시지를 두 번 누르거나 반응을 고를 때 맨 앞에 와요. 이 계정의 모든 기기에서 같아요.')}</p>
+    <div className="reaction-panel entity-emoji" role="group" aria-label={tr('빠른 반응')}>
+      <div className="entity-emoji-label">{tr('최근 반응')}</div>
+      {sections.recent.map(emoji => button(emoji, `recent-${emoji}`))}
+      <div className="entity-emoji-label">{tr('이모지')}</div>
+      {sections.all.map(emoji => button(emoji, emoji))}
+    </div>
+  </Box>
+}
+// #161 stage 2: each type's bytes with its own «정리», the lines with nothing hidden, «모두 정리» last (the old single
+// clear, asked first) — tdesktop's local storage box (settings_local_storage.cpp:1911-1918). A type is cleared at once:
+// it is only what can be fetched again.
+const cacheTypeNames = (): Record<MediaCacheType | 'profile', string> => ({ photo: tr('사진'), video: tr('영상'), voice: tr('음성 메시지'), file: tr('파일'),
+  sticker: tr('스티커'), channel: tr('채널'), story: tr('스토리'), profile: tr('프로필 사진'), other: tr('기타') })
+const changedFilesKept = (count: number): string => tr('캐시가 정리됐어요. 고친 파일 {0}개는 다운로드 폴더의 Morse 로 옮겼어요.', [count])
+// #817: a type's «정리» and «모두 정리» both clear every account signed in here (main clear-cache · clear-cache-type).
+const cacheOfAll = (): string => tr('로그인된 모든 계정의 캐시가 지워져요.')
+function showCacheTypesBox(clearAll: () => void, changed: () => void): void {
+  controller.showLayer(close => <CacheTypesBox close={close} clearAll={() => { close(); clearAll() }} changed={changed} />)
+}
+function CacheTypesBox({ close, clearAll, changed }: { close(): void; clearAll(): void; changed(): void }) {
+  const [usage, setUsage] = useState<Partial<Record<MediaCacheType | 'profile', number>> | null>(null), [busy, setBusy] = useState<string | null>(null)
+  const read = (): void => { void window.morse.cacheUsageTypes().then(setUsage).catch(() => setUsage({})) }
+  useEffect(read, [])
+  async function clearType(type: MediaCacheType | 'profile'): Promise<void> {
+    if (busy) return
+    setBusy(type)
+    try { const kept = await window.morse.clearCacheType(type); if (kept > 0) controller.toast(changedFilesKept(kept)); changed(); read() }
+    catch (reason) { controller.toast(errorText(reason, tr('캐시를 정리하지 못했습니다.')), 'error') }
+    finally { setBusy(null) }
+  }
+  const names = cacheTypeNames()
+  const rows = usage ? ([...mediaCacheTypes.filter(type => type !== 'other'), 'profile', 'other'] as const).filter(type => (usage[type] ?? 0) > 0) : []
+  return <Box title={tr('캐시 정리')} width={400} onClose={close} buttons={<>
+    <button className="button flat" onClick={close}>{tr('닫기')}</button>
+    <button className="button flat danger" disabled={Boolean(busy)} onClick={clearAll}>{tr('모두 정리')}</button>
+  </>}>
+    {usage === null ? <div className="empty-state"><Spinner size={22} /></div> : !rows.length ? <p className="box-note">{tr('정리할 캐시가 없어요.')}</p>
+      : rows.map(type => <div key={type} className="settings-row cache-type-row">
+        <span className="settings-row-text"><span>{names[type]}</span><small>{bytes(usage[type] ?? 0)}</small></span>
+        <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { void clearType(type) }}>{busy === type ? <Spinner size={14} /> : tr('정리')}</button>
+      </div>)}
+    {rows.length > 0 && <p className="box-note">{cacheOfAll()}</p>}
+  </Box>
+}
+// D16 (tdesktop settings_advanced.cpp BuildDataStorageSection: «Download path», «Ask download path for every file»): where a
+// save goes without asking — chosen only through main's folder picker — and whether a save asks. Not chosen, it follows
+// the app's default (shared/download-path.ts askDownloadDefault).
+function DownloadPathRows({ preferences }: { preferences: Preferences }) {
+  const [folder, setFolder] = useState<{ path: string; custom: boolean } | null>(null)
+  useEffect(() => { void window.morse.downloadFolder().then(setFolder).catch(() => setFolder(null)) }, [])
+  const choose = (): void => { void window.morse.chooseDownloadFolder().then(setFolder).catch(reason => controller.toast(errorText(reason, tr('저장 위치를 바꾸지 못했습니다.')), 'error')) }
+  const reset = (): void => { void window.morse.resetDownloadFolder().then(setFolder).catch(() => {}) }
+  return <>
+    <Entry icon={<FolderOpen size={20} />} label={tr('저장 위치')} detail={folder ? (folder.custom ? folder.path : tr('다운로드 폴더')) : ''} onClick={choose} />
+    {folder?.custom && <button type="button" className="button flat settings-inline-action" onClick={reset}>{tr('다운로드 폴더로 되돌리기')}</button>}
+    <Toggle label={tr('파일마다 저장 위치 묻기')} checked={downloadAsk(preferences.askDownloadPath)} onChange={value => update({ askDownloadPath: value })} />
   </>
 }
 // B179, tdesktop about_box.cpp:127-129 / lng_about_text2: one line — the licence and where the source is, each a link.

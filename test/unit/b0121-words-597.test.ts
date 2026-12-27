@@ -30,7 +30,7 @@ test('#597 signing out says what goes, what stays and what opens the account aga
   const again = '다시 로그인하려면'
   for (const file of ['renderer/src/settings/settings-box.tsx', 'renderer/src/window/lock-screen.tsx']) {
     const source = read(file)
-    assert.match(source, /지워져요\. 서버에 있는 대화는 남아요\.(?:\{0\})?\\n\\n다시 로그인하려면/, file)
+    assert.match(source, /지워져요\. \{[01]\} 서버에 있는 대화는 남아요\.(?:\{0\})?\\n\\n다시 로그인하려면/, file)
     assert.equal(source.split(again).length, 2, file); assert.doesNotMatch(source, /signInAgainNote/, `${file}: the sentence has it`)
   }
   assert.match(read('renderer/src/window/lock-screen.tsx'), /tr\('이 컴퓨터에 저장된 모든 계정에서 로그아웃하고/)

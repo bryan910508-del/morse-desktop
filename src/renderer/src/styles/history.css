@@ -26,6 +26,8 @@
 .history-backdrop { position: absolute; inset: 0; z-index: -1; pointer-events: none }
 .history-background { position: absolute; inset: 0; overflow: hidden; pointer-events: none }
 .history-background-photo { display: block; width: 100%; height: 100%; object-fit: cover }
+/* P2 gaps-20 #4: a blurred photo, a little larger so its edges stay out of sight (tdesktop «Blurred»). */
+.history-background-photo.blurred { filter: blur(18px); transform: scale(1.08) }
 .history-background-shade { position: absolute; inset: 0 }
 .history-scroll { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; outline: none }
 .history-inner { position: relative; width: 100% }
@@ -94,6 +96,10 @@
 .reduce-motion .history-message.highlight .bubble { animation: none !important; box-shadow: 0 0 0 3px var(--accent-border) }
 @keyframes history-highlight { 0%, 40% { box-shadow: 0 0 0 3px var(--accent-border) } 100% { box-shadow: 0 1px 1px rgb(0 0 0 / .06) } }
 .bubble.encrypted { color: var(--text-weak); font-style: italic }
+/* P2 gaps-13 ★9: the owner's name with its badge on the right. */
+.bubble-name-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin-bottom: 2px }
+.bubble-name-row > .bubble-name { min-width: 0; margin-bottom: 0 }
+.bubble-name-badge { margin-left: auto; flex: none; font-size: 12px; color: var(--text-weak) }
 .bubble-name { margin-bottom: 2px; font-size: var(--t-caption); font-weight: 600; color: var(--accent) }
 /* B266: the sender's name and picture open them as a person. */
 button.bubble-name { display: block; max-width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer }
@@ -257,6 +263,13 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .media-grid.count-1 .media-tile.single { max-height: 420px; min-height: 120px }
 .media-grid.count-1 .media-tile.previewed.single img { max-height: 420px; object-fit: contain }
 
+/* #420: a call's line — the words beside the round telephone, the bubble's date line under them at the end. */
+.call-line { display: flex; align-items: center; gap: 10px; min-width: 190px; padding: 2px 0 }
+.call-line strong { align-self: flex-start; padding-top: 3px; font-size: var(--t-body); font-weight: 600 }
+.call-line-icon { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent) }
+.history-message.own .call-line-icon { background: rgb(255 255 255 / .2); color: #fff }
+.call-line.missed .call-line-icon { background: var(--danger-soft); color: var(--danger) }
+.call-line.missed strong { color: var(--danger) }
 .voice-message { display: flex; align-items: center; gap: 10px; min-width: 220px; padding: 2px 0 14px }
 .voice-message-play { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff }
 .history-message.own .voice-message-play { background: #fff; color: var(--accent) }
@@ -409,6 +422,8 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .reaction-strip .reaction-expand:hover { transform: none }
 /* Inside the menu's own width (320px, less the header's 8px sides), its scroll bar too. */
 .reaction-panel { width: 304px; max-height: min(360px, 70vh); padding: 2px 0 }
+/* #983: in a box of a narrow window (380) the box is the narrower one: its content could be pushed sideways. */
+.box .reaction-panel { max-width: 100% }
 .reaction-panel button[aria-pressed=true] { background: var(--accent-soft) }
 
 /* Voice preview (ListenWrap) and kept voice draft. */
@@ -546,6 +561,8 @@ button.service-pill { cursor: pointer }
 /* Telegram TabbedSelector / iOS MorseEntityKeyboard above the composer. */
 .compose-row { position: relative }
 .compose-entities.active { color: var(--accent) }
+/* P2 gaps-22 ★13: the auto-delete period by the field (tdesktop st::historyMessagesTTL). */
+.compose-ttl { width: auto; min-width: 30px; padding: 0 6px; font-size: var(--t-caption); font-weight: 600; color: var(--accent) }
 .entity-panel { position: absolute; right: 8px; bottom: calc(100% + 8px); z-index: 30; display: flex; flex-direction: column; width: 360px; height: 380px; border-radius: 14px; background: var(--card); color: var(--text); box-shadow: var(--shadow-floating); overflow: hidden }
 .entity-tabs { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--divider) }
 .entity-tabs button { flex: 1; height: 30px; border-radius: 8px; font-size: 13px; color: var(--text-weak) }
@@ -563,10 +580,16 @@ button.service-pill { cursor: pointer }
 .entity-emoji button.toned { position: relative }
 .entity-emoji button.toned::after { content: ''; position: absolute; right: 3px; bottom: 3px; border: 3px solid transparent; border-right-color: var(--text-weak); border-bottom-color: var(--text-weak); opacity: .6 }
 .entity-emoji-label, .entity-section-label { grid-column: 1 / -1; padding: 6px 4px 2px; font-size: 12px; font-weight: 600; color: var(--text-weak) }
+.entity-emoji-search { grid-column: 1 / -1; position: sticky; top: -8px; z-index: 1; margin: -8px -8px 4px; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--divider); background: var(--card); color: var(--text); font: inherit; outline: none }
+.entity-emoji-empty { padding: 16px 4px; text-align: center; font-weight: 400 }
 .entity-stickers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px; overflow-y: auto; align-content: start }
 .entity-sticker, .entity-create { aspect-ratio: 1; border-radius: 10px; display: grid; place-items: center; padding: 4px }
 .entity-sticker:hover { background: var(--card-pressed) }
 .entity-sticker img, .entity-sticker video { width: 100%; height: 100%; object-fit: contain }
+/* P2 gaps-14 #3: a held sticker, large over the panel; it takes no pointer, so moving on to the next sticker still reaches the grid. */
+.sticker-hold-preview { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; border-radius: inherit; background: color-mix(in srgb, var(--card) 72%, transparent); pointer-events: none }
+.sticker-hold-preview-item { width: min(72%, 240px); aspect-ratio: 1 }
+.sticker-hold-preview-item img, .sticker-hold-preview-item video { width: 100%; height: 100%; object-fit: contain }
 .entity-create { gap: 2px; background: var(--accent-soft); color: var(--accent); font-size: 11px; text-align: center }
 .entity-empty { grid-column: 1 / -1; margin: 12px 4px; font-size: 13px; color: var(--text-weak); text-align: center }
 /* Telegram sticker pack tabs: favorites (★) then the installed sets, one thumbnail each. */
@@ -661,3 +684,9 @@ button.service-pill { cursor: pointer }
 /* #81 ⓑ: a speed other than 1× is on, as tdesktop draws the speed button active; the menu's unmarked rows keep the icon's room. */
 .playback-bar-rate.active { color: var(--accent) }
 .popup-menu-icon-space { display: inline-block; width: 18px; height: 18px; flex: none }
+
+/* #179: the «not played» dot after a voice or round video message's length (tdesktop chat.style:157-159 — 7 px, 5 px after). */
+.media-unread { display: inline-block; width: 7px; height: 7px; margin-left: 5px; border-radius: 50%; background: currentColor; vertical-align: 1px }
+/* P2 gaps-11 #11 · #17: the words found in a search result; a queued message's whole text when opened. */
+.search-hit-text mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px }
+.deferred-row-text { margin: 0; padding: 4px 16px 8px; white-space: pre-wrap; word-break: break-word; font-size: var(--t-body) }

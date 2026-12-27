@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactElement } from 'react'
 import { ChevronLeft, ChevronRight, Play, Plus, Scissors, X } from 'lucide-react'
 import { controller } from '../app/ui'
+import { pausePlayback } from '../history/playback-bar'
+import { applyStoredLevel } from '../media/viewer-volume'
 import { tr } from '../../../shared/i18n'
 
 // #544 (the user 12-22 «좋다» to the mock, iOS d897e2e69 · 624a2523f, after Instagram's new post): the media picked for
@@ -10,7 +12,7 @@ import { tr } from '../../../shared/i18n'
 // photo editor, so there is no tool row. Closing the step keeps what was picked.
 // #545: a video's page shows its picture once it is made, and how far it is made until then (progress null: made).
 // S4: a video over a minute carries its window until the minute is chosen.
-export interface PostMediaItem { id: string; url: string; video?: { progress: number | null; width?: number; height?: number; window?: { duration: number; start: number; chosen: boolean } } }
+export interface PostMediaItem { id: string; url: string; video?: { progress: number | null; width?: number; height?: number; file?: Uint8Array; window?: { duration: number; start: number; chosen: boolean } } }
 // The mark on a video: a play sign once made; a ring of how far it is made until then; scissors while its minute waits
 // to be chosen.
 export function PostVideoMark({ progress, large, cut }: { progress: number | null; large?: boolean; cut?: boolean }): ReactElement {
@@ -26,6 +28,30 @@ export function PostVideoMark({ progress, large, cut }: { progress: number | nul
   </span>
 }
 export interface PostMediaState { items: PostMediaItem[]; picking: boolean; max: number }
+// #985 (the user 12-26 on the phone: «동영상 재생이 안된다»; iOS and Android the same): a made video plays where it stands — the very file that
+// is sent, with its sound. The picture stays under it, so nothing jumps while its first frame comes; a press holds it and another goes on;
+// at its end the picture and ▶ are back. It is let go when its page is left, the step closed, more are picked or the window is put away.
+export function PostVideoPlayer({ file }: { file: Uint8Array }): ReactElement {
+  const [url, setUrl] = useState<string | null>(null), [running, setRunning] = useState(false), film = useRef<HTMLVideoElement>(null)
+  const stop = (): void => { setUrl(null); setRunning(false) }
+  useEffect(() => {
+    if (!url) return
+    const away = (): void => { if (document.hidden) stop() }
+    document.addEventListener('visibilitychange', away)
+    return () => { document.removeEventListener('visibilitychange', away); URL.revokeObjectURL(url) }
+  }, [url])
+  const press = (): void => {
+    if (!url) setUrl(URL.createObjectURL(new Blob([new Uint8Array(file)], { type: 'video/mp4' })))
+    else if (running) film.current?.pause()
+    else void film.current?.play().catch(() => {})
+  }
+  return <>
+    {url && <video ref={film} className="post-video-film" src={url} autoPlay playsInline disablePictureInPicture
+      onPlay={event => { applyStoredLevel(event.currentTarget); event.currentTarget.muted = false; pausePlayback(); setRunning(true) }}
+      onPause={() => setRunning(false)} onEnded={stop} onError={() => { stop(); controller.toast(tr('이 동영상은 재생할 수 없습니다.'), 'error') }} />}
+    <button type="button" className="post-video-press" aria-label={running ? tr('일시 정지') : tr('재생')} onClick={press}>{!running && <PostVideoMark progress={null} large />}</button>
+  </>
+}
 // The write line owns the media; the step, shown in a layer above the window, reads them live and asks for changes.
 export interface PostMediaSource {
   get(): PostMediaState
@@ -117,7 +143,8 @@ function PostMediaStep({ source, start, close }: { source: PostMediaSource; star
     <div className="post-media-stage">
       <div className="post-media-fit"><span className="post-media-page">
         {item.url ? <img src={item.url} alt={tr('게시물 사진 {0}', [page + 1])} draggable={false} /> : <span className="post-media-making" role="img" aria-label={tr('게시물 사진 {0}', [page + 1])} />}
-        {item.video && <PostVideoMark progress={item.video.progress} large cut={!!item.video.window && !item.video.window.chosen} />}
+        {item.video?.file && !state.picking ? <PostVideoPlayer key={item.id} file={item.video.file} />
+          : item.video && <PostVideoMark progress={item.video.progress} large cut={!!item.video.window && !item.video.window.chosen} />}
         <button type="button" className="post-media-remove" aria-label={tr('사진 빼기')} onClick={() => source.remove(item.id)}><X size={16} /></button></span></div>
       {page > 0 && <button type="button" className="post-media-arrow previous" aria-label={tr('이전 사진')} onClick={() => go(-1)}><ChevronLeft size={26} /></button>}
       {page < state.items.length - 1 && <button type="button" className="post-media-arrow next" aria-label={tr('다음 사진')} onClick={() => go(1)}><ChevronRight size={26} /></button>}

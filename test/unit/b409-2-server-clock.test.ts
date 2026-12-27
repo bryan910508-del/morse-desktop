@@ -76,7 +76,7 @@ test('B409-2: what the server dates is compared with the server\'s time, and a m
   for (const [path, patterns] of uses) for (const pattern of patterns) assert.match(read(path), pattern, path)
   assert.equal((read('src/main/network/firestore-rpc.ts').match(/authorization\.expiresAt - Date\.now\(\)/g) ?? []).length, 0)
   // Every message put on the queue is dated by the worker's server clock.
-  for (const path of ['delivery-worker', 'forward-table', 'forward-media-table', 'forward-batch-table', 'forward-text-batch-table', 'sticker-reference-table', 'story-reply-send-table', 'upload-table']) {
+  for (const path of ['delivery-worker', 'forward-table', 'forward-media-table', 'forward-job-table', 'forward-text-batch-table', 'sticker-reference-table', 'story-reply-send-table', 'upload-table']) {
     const source = read(`src/main/storage/${path}.ts`)
     assert.ok(/storageNow\(\)/.test(source), path)
     for (const insert of source.match(/INSERT INTO intents[^\n]*\n?[^\n]*/g) ?? []) assert.doesNotMatch(insert, /Date\.now\(\)/, path)

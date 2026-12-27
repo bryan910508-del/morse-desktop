@@ -34,7 +34,8 @@ export async function changeProfilePhoto(accountUid: string): Promise<void> {
   const upload = state.photoUpload
   if (upload.busy || upload.status === 'loading') throw new Error(tr('진행 중인 사진 작업을 마친 뒤 다시 시도해 주세요.'))
   if (upload.status === 'error') throw new OwnWords(upload.message || tr('사진 기록을 확인하지 못했습니다. 앱을 다시 열어 주세요.'))
-  if (upload.status === 'committing') throw new Error(tr('이전 사진 적용 결과를 확인하고 있습니다. 앱을 다시 열어 프로필을 확인해 주세요.'))
+  // #861: main reads from the server what became of it, at most half a minute after the connection is there.
+  if (upload.status === 'committing') throw new Error(tr('앞서 바꾼 사진이 아직 적용되지 않았어요. 잠시 후 다시 시도해 주세요.'))
   if (upload.id && (upload.status === 'upload' || upload.status === 'ready')) await window.morse.profilePhotoUploadAction(accountUid, { id: upload.id, action: 'discard', version: profile.version })
   const picked = await window.morse.pickProfilePhoto(accountUid, profile.version)
   if (!picked || !await prepare(picked, tr('프로필 사진'), 'square', bytes => window.morse.queueProfilePhoto(accountUid, profile.version, picked.id, bytes))) return
@@ -44,14 +45,15 @@ export async function changeProfilePhoto(accountUid: string): Promise<void> {
     return now?.id === picked.id && (now.status === 'upload' || now.status === 'ready') ? now.status : null
   }
   const known = (): string => desktop.value?.selfProfile?.profile?.version ?? profile.version
+  let checking = false
   const done = await tryKept(async () => {
     if (await unsent() !== 'ready') await trackWrite(window.morse.profilePhotoUploadAction(accountUid, { id: picked.id, action: 'upload', version: known() }))
     const version = await waitFor(() => { const now = desktop.value?.selfProfile; return now?.status === 'ready' ? now.profile?.version : null }, backAgainMs)
-    await trackWrite(window.morse.profilePhotoUploadAction(accountUid, { id: picked.id, action: 'apply', version }))
-    // An uncertain apply keeps its committing receipt; only an unsent record is tried again or closed.
+    // One whose answer never came is not tried again: main reads what became of it and says it (#861). Only an unsent record is tried again or closed.
+    checking = await trackWrite(window.morse.profilePhotoUploadAction(accountUid, { id: picked.id, action: 'apply', version })) === 'checking'
   }, async () => await unsent() !== null, askAgain, async () => { await window.morse.profilePhotoUploadAction(accountUid, { id: picked.id, action: 'discard', version: known() }).catch(() => {}) })
   if (!done) return
-  controller.toast(tr('프로필 사진을 바꿨습니다.'))
+  controller.toast(checking ? tr('사진이 바뀌었는지 확인하고 있어요.') : tr('프로필 사진을 바꿨습니다.'))
 }
 
 type Stage = 'upload' | 'ready' | 'committing' | 'confirmed' | 'rejected'

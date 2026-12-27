@@ -13,7 +13,8 @@ export class ChannelJoinDecisions {
   private value: ChannelJoinDecisionSnapshot = { status: 'loading', busy: false, canSend: false, pending: null, message: '' }
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void,
     private readonly source: (request: ChannelJoinDecisionRequest) => void, private readonly owner: (channelId: string) => void,
-    private readonly store: <T>(command: ChannelJoinDecisionCommand, validate?: () => void) => Promise<T>, private readonly changed: () => void) {}
+    private readonly store: <T>(command: ChannelJoinDecisionCommand, validate?: () => void) => Promise<T>, private readonly changed: () => void,
+    private readonly reader: () => Pick<FirestoreReader, 'getDocument' | 'close'> = () => new FirestoreReader(auth)) {}
   get snapshot(): ChannelJoinDecisionSnapshot {
     let canSend = false
     if (this.value.status === 'ready' && !this.value.busy && this.value.pending?.state === 'prepared') {
@@ -28,7 +29,7 @@ export class ChannelJoinDecisions {
   private run(operation: (signal: AbortSignal) => Promise<void>): Promise<void> {
     this.validate()
     if (this.job) throw new Error(tr('진행 중인 가입 처리를 마쳐 주세요.'))
-    const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
+    const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''; this.value.observation = null
     const signal = AbortSignal.any([abort.signal, this.auth.signal, AbortSignal.timeout(180000)])
     const task = Promise.resolve().then(() => operation(signal)).catch(error => {
       this.value.status = 'error'; this.value.message = tr('가입 처리 기록을 확인하지 못했습니다. 다시 불러온 뒤 확인해 주세요.'); throw error
@@ -78,7 +79,8 @@ export class ChannelJoinDecisions {
         }
         return
       }
-      const reader = new FirestoreReader(this.auth)
+      const reader = this.reader()
+      let outcome: 'done' | 'other' | 'waiting' | 'unavailable' = 'unavailable'
       try {
         const path = `${documents}/channels/${pending.channelId}`, channel = await reader.getDocument(path, signal)
         validate()
@@ -87,10 +89,14 @@ export class ChannelJoinDecisions {
         const sub = await reader.getDocument(`${path}/subscribers/${pending.userId}`, signal)
         validate()
         const raw = join?.fields.status?.stringValue
+        // Subscribed is let in, whatever stands in the request.
+        const decided = sub || raw === 'approved' ? true : raw === 'denied' ? false : null
+        outcome = decided !== null ? (decided === pending.approved ? 'done' : 'other') : raw === 'pending' ? 'waiting' : 'unavailable'
         const label = !join ? tr('요청 기록 없음') : raw === 'pending' ? tr('승인 대기') : raw === 'denied' ? tr('거절 기록 있음') : raw === 'approved' ? tr('승인 기록 있음') : tr('요청 상태 미확인')
         this.value.message = tr('현재 조회 결과: {0}, 구독 기록 {1}. 각각 조회하는 동안에도 상태가 바뀔 수 있습니다. 이전 요청의 성공 증거로 사용하거나 재전송하지 않습니다.', [label, sub ? tr('있음') : tr('없음')])
       } catch { this.value.message = tr('현재 기록을 읽지 못했습니다. 연결·소유자 권한을 확인해 주세요. 이전 처리는 반복하지 않습니다.') }
       finally { reader.close() }
+      validate(); this.value.observation = { outcome, observedAt: Date.now(), message: this.value.message }
     })
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.job?.catch(() => {}); this.value.pending = null }

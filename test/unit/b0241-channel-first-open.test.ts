@@ -112,3 +112,53 @@ test('left and opened again, or the line gone and back: what was shown stays, an
     session.close()
   }
 })
+
+// A post that came while the channel was closed was shown once the whole channel had been read over again (≈1 s after the posts kept of it).
+// A room asks only for what changed since what is kept of it (kept-histories.ts): ≈0.37 s, whatever the channel holds.
+test('a channel opened again asks for what changed since, and shows it with the posts kept of it', async () => {
+  const { session, stream } = await listed(), shownNow = (): unknown => [session.snapshot.posts?.status, session.snapshot.posts?.posts.map(item => item.id).sort().join()]
+  const open = async (requestId: string, id = 'mine'): Promise<void> => { session.posts.open({ requestId, channelId: id }); await tick() }
+  stream.answer(channels, [channel('theirs', 'ann')])
+  await open('r1'); stream.answer(access('mine'), [channel('mine', uid)]); await tick()
+  assert.equal(stream.asked(posts('mine')).resumeToken, undefined, 'the first time: from nothing')
+  stream.answer(posts('mine'), [post('mine', 'p1'), post('mine', 'p2')])
+  const { targetId } = stream.asked(posts('mine')); session.posts.dismiss('r1'); await open('r2', 'theirs')
+  await open('r3')
+  assert.deepEqual(shownNow(), ['ready', 'p1,p2'], 'what is kept, at once')
+  assert.deepEqual(String(stream.asked(posts('mine')).resumeToken), `t${targetId}`)
+  // One came and one was taken back meanwhile: the server sends the two, and nothing of the rest.
+  const again = stream.asked(posts('mine')).targetId
+  stream.emit('data', { documentDelete: { document: post('mine', 'p1').name, removedTargetIds: [again], readTime: at } })
+  stream.answer(posts('mine'), [post('mine', 'p3')])
+  assert.deepEqual(shownNow(), ['ready', 'p2,p3']); assert.equal(session.snapshot.posts?.kept, undefined)
+  // Kept again from there, also when it was left before the server said anything.
+  session.posts.dismiss('r3'); await open('r4'); session.posts.dismiss('r4'); await open('r5')
+  assert.deepEqual(String(stream.asked(posts('mine')).resumeToken), `t${again}`); assert.deepEqual(shownNow(), ['ready', 'p2,p3'])
+  // Nothing changed: the server's word is still an answer, and what is shown is no longer only what was kept.
+  assert.equal(session.snapshot.posts?.kept, true); stream.answer(posts('mine'), [])
+  assert.deepEqual(shownNow(), ['ready', 'p2,p3']); assert.equal(session.snapshot.posts?.kept, undefined)
+  // What the server will not go on from is read from nothing, and what is on screen stays until then.
+  stream.emit('data', { targetChange: { targetChangeType: 'RESET', targetIds: [stream.asked(posts('mine')).targetId] } })
+  assert.deepEqual(shownNow(), ['ready', 'p2,p3'])
+  stream.answer(posts('mine'), [post('mine', 'p4')])
+  assert.deepEqual(shownNow(), ['ready', 'p4'])
+})
+
+test('posts kept under another reach are asked for from nothing', async () => {
+  const { session, stream } = await listed()
+  const open = async (requestId: string): Promise<void> => { session.posts.open({ requestId, channelId: 'theirs' }); await tick() }
+  const pub = { ...channel('theirs', 'ann'), fields: { ...channel('theirs', 'ann').fields, isPublic: { booleanValue: true } } } as FirestoreDocument
+  stream.answer(channels, [pub])
+  const member = doc(`${channelName('theirs')}/subscribers/${uid}`, { uid: { stringValue: uid } })
+  await open('r1'); stream.answer(access('theirs'), [pub, member]); await tick()
+  stream.answer(posts('theirs'), [post('theirs', 'p1')]); assert.equal(session.snapshot.posts?.scope, 'member')
+  session.posts.dismiss('r1'); await open('r2')
+  assert.ok(stream.asked(posts('theirs')).resumeToken)
+  // No longer a member: only what is public, another query.
+  stream.emit('data', { documentDelete: { document: member.name, removedTargetIds: [stream.asked(access('theirs')).targetId], readTime: at } })
+  stream.answer(access('theirs'), [pub]); await tick()
+  assert.equal(stream.asked(posts('theirs')).resumeToken, undefined)
+  stream.answer(posts('theirs'), [post('theirs', 'p2')])
+  assert.deepEqual([session.snapshot.posts?.scope, session.snapshot.posts?.posts.map(item => item.id)], ['public', ['p2']], 'nothing of what only a member sees')
+  session.posts.dismiss('r2')
+})

@@ -18,17 +18,17 @@ test('the box: the send button\'s menu offers «무음 전송» for a sender tha
   assert.match(box, /if \(sender\.chat\) popupMenu\.open\(pointFor\(event, event\.currentTarget\), attachmentSendRows\(/)
   assert.match(box, /else if \(sender\.silent\) popupMenu\.open\(pointFor\(event, event\.currentTarget\), \[\{ label: tr\('무음 전송'\), icon: <BellOff size=\{18\} \/>, onSelect: \(\) => send\(true\) \}\]\)/)
   // Contract attach-schedule (11-21): the same line now also carries the queue's kind and time (attach-schedule.test.ts).
-  assert.match(box, /how = \{ \.\.\.\(silent \? \{ silent: true as const \} : \{\}\),[\s\S]*await sender\.send\(words, group, video, \{ hd: pick, first: at === 0, \.\.\.how \}\)/)
+  assert.match(box, /how = \{ \.\.\.\(silent \? \{ silent: true as const \} : \{\}\),[\s\S]*await sender\.send\(words, group, video, \{ hd: pick, first: at === 0, more: at < groups\.length - 1, \.\.\.how \}\)/)
   // Review 13:2x P2: not in Saved Messages (silent-saved-messages.test.ts).
   assert.match(box, /\.\.\.\(canSendSilently\(accountUid, chatId\) \? \{ silent: true as const \} : \{\}\),\n\s*highQuality: true, chat: \{ accountUid, chatId \},\n\s*send: async \(caption, itemIds, video, options\) => \{/, 'a chat\'s sender can')
-  assert.match(box, /window\.morse\.sendAttachment\(accountUid, chatId, draft\.id, caption, itemIds, first \? reply\(\) : null, video, options\?\.silent === true, options\?\.later\)/)
+  assert.match(box, /window\.morse\.sendAttachment\(accountUid, chatId, draft\.id, caption, itemIds, reply\(\), video, options\?\.silent === true, options\?\.later, options\?\.more === true\)/)
 })
 
 test('main: IPC, the session, the outbox and the wire carry it', () => {
   // Contract attach-schedule (11-21): the same line now also carries the queue's kind and time (attach-schedule.test.ts).
-  assert.match(index, /handle\('send-attachment', \(uid, chatId, id, caption, itemIds, reply, video, silent, later\) => \{/)
-  assert.match(index, /replyBinding\(reply\), videoFacts\(video\), silent === true, attachmentLater\(later\)\)/)
-  assert.match(session, /this\.delivery\.enqueueAttachment\(chatId, id, trimChatInput\(caption\), itemIds, reply, \(\) => this\.pressedSend\(chatId, reply\), video, false, silent, later \? this\.queuedSend\(chatId, later\) : undefined\)/)
+  assert.match(index, /handle\('send-attachment', \(uid, chatId, id, caption, itemIds, reply, video, silent, later, more\) => \{/)
+  assert.match(index, /replyBinding\(reply\), videoFacts\(video\), silent === true, attachmentLater\(later\), more === true\)/)
+  assert.match(session, /this\.delivery\.enqueueAttachment\(chatId, id, trimChatInput\(caption\), itemIds, reply, \(\) => this\.pressedSend\(chatId, reply\), video, false, silent, later \? this\.queuedSend\(chatId, later\) : undefined, more\)/)
   assert.match(outbox, /this\.staging\.prepare\(this\.uid, chatId, id, caption, itemIds, video, circular, messageId, silent\)/)
   assert.match(staging, /mediaUrl: '', isSilent: silent, isEncrypted: false, protocolVersion: 3,/)
 })

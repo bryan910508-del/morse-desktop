@@ -100,6 +100,7 @@ test('a public post is as before: copies where shared, the card elsewhere, every
 test('the queue: with copies only, a chat with neither copies nor words is refused, never given the card', () => {
   const db = new Database(':memory:')
   db.exec(`CREATE TABLE forward_receipts (operation_id TEXT PRIMARY KEY, request_digest TEXT NOT NULL, content_digest TEXT NOT NULL);
+    CREATE TABLE forward_jobs (operation_id TEXT PRIMARY KEY, content TEXT NOT NULL, targets TEXT NOT NULL, next INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
     CREATE TABLE intents (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, chat_id TEXT NOT NULL, wire TEXT, digest TEXT NOT NULL, created_at REAL NOT NULL,
       state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', upload TEXT, source BLOB, source_digest TEXT, upload_request_digest TEXT, forward_operation_id TEXT);`)
   const copy = { kind: 'image', urls: [answered.resourceURLs[0]], caption: '', metadata: { mediaWidthPx: 800, mediaHeightPx: 600 } }

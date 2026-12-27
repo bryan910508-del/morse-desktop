@@ -115,7 +115,7 @@ messages[total - 2] = { ...messages[total - 2]!, reactions: [{ emoji: '❤️', 
 // effect in the harness instead of being recorded and forgotten.
 // ?manual sets every automatic photo download limit to zero, the way a person can, so the download
 // button a held back picture carries (Telegram historyFileThumbDownload) can be pressed here.
-const preferences = { ...defaultPreferences, ...(new URLSearchParams(location.search).has('manual') ? { autoDownloadPhotos: { user: 0, group: 0, channel: 0 } } : {}) }
+const preferences = { ...defaultPreferences, ...(new URLSearchParams(location.search).has('manual') ? { autoDownload: { ...defaultPreferences.autoDownload, photo: { ...defaultPreferences.autoDownload.photo, on: false } } } : {}) }
 
 let revision = 10, historyRevision = 1
 const listeners = new Set<(event: DesktopEvent) => void>()
@@ -165,6 +165,8 @@ const channelStories: Record<string, { channelId: string; stories: ReturnType<ty
 // #557: a feed card of several pictures — a tall one and a video among them; the last is still being read.
 const feedPages = [[20, 800, 600, false], [140, 600, 900, false], [260, 720, 1280, true], [0, 800, 600, false]].map(([hue, width, height, video], index) =>
   ({ status: index === 3 ? 'loading' : 'ready', url: index === 3 ? null : photo(hue as number, width as number, height as number), width, height, video, blur: '' }))
+// #891, ?feed: a tab of forty posts that come ten at a time; the third page fails once.
+const longFeed = { on: new URLSearchParams(location.search).has('feed'), count: 10, more: 'ready', failed: false }
 function harnessChannelHome(): unknown {
   const channel = (id: string, name: string, subscriberCount: number, listed = true, owned = false) => ({ id, name, description: `${name} 채널 소개`, subscriberCount, avatar: null, listed, owned })
   const mine = channel('ch-mine', '내 채널', 1234, true, true)
@@ -176,8 +178,8 @@ function harnessChannelHome(): unknown {
       // #621: what the viewer opens straight from the feed.
       media: (pages ?? (image ? [image] : [])).map((item, index) => { const { video, width, height } = item as { video: boolean; width: number; height: number }; return { index, kind: video ? 'video' : 'image', available: true, videoAvailable: false, blur: '', width, height } }), likeCount: 12, commentCount: 3, liked: false, visibility: 'public', promoted })
   return {
-    status: 'ready', message: '', mine, subscribed,
-    posts: [
+    status: 'ready', more: longFeed.on ? longFeed.more : 'end', message: '', mine, subscribed,
+    posts: longFeed.on ? Array.from({ length: longFeed.count }, (_, index) => post(`feed-${index}`, 'ch-a', index * 30 + 1, `게시물 ${index + 1}\n${'한 줄\n'.repeat(index % 4)}`, null, 0)) : [
       post('post-p', 'ch-p', 300, '홍보 게시물입니다.', { status: 'ready', url: photo(200), width: 800, height: 600, video: false }, 1, true),
       post('cpost-2', 'ch-a', 5, '새 소식을 전합니다. 이번 주 모임은 토요일 오후 3시에 열립니다.\n많은 참여 부탁드려요!', { status: 'ready', url: photo(20), width: 800, height: 600, video: false }, 4, false, feedPages),
       post('post-2', 'ch-b', 90, '텍스트만 있는 게시물', null, 0),
@@ -333,7 +335,8 @@ function snapshot(): unknown {
     // ?intro previews the sign-in screens as «Add Account» shows them.
     ...(new URLSearchParams(location.search).has('intro') ? { authentication: { available: true, phase: 'signed-out', account: null, message: '' } } : {}),
     appLock: { enabled: false, locked: false, autoLock: 0, systemUnlock: 'none', systemUnlockEnabled: false, systemUnlockAllowed: false },
-    openDialogs: [], postLikers: null, recentStickers: [], stickerPack: null, stickerPacks: [], inquirySends: [], channelOperations: [], personalChannels: { cards: [], owned: null }, unlistedDirects: [],
+    // HR-1: every field the 3월 DesktopSnapshot requires, empty or idle (the screens that use them show their «nothing yet»).
+    openDialogs: [], postLikers: null, recentStickers: null, stickerPack: null, stickerPacks: null, inquirySends: [], channelOperations: [], onDevice: { translation: true, voiceToText: true, backgroundRemoval: true, videoTrim: true }, translationRoute: 'device', swipeBack: false, personalChannels: null, unlistedDirects: [], channelJoinDecisions: null, channelAccess: null, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null, ownStories: null, channelDiscovery: null, channelStories: null, appUpdate: { available: true, status: 'latest', version: null, progress: 0 }, versionGate: { blocked: false, message: null, storeUrl: '' }, peerStoryPhoto: null, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null, storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, noteRemoval: null, storyCaptionSave: null, noteTextSave: null, noteCreation: null, channelCreation: null, postCreation: null, commentCreation: null, canReadCommentDrafts: true, discussionJoin: null,
     accountStates: [], addingAccount: new URLSearchParams(location.search).has('intro'), maxAccounts: 2, presence: {}, chatFolders: liveFolders,
     // Premium limit, so pinning one more message opens the "나에게만 고정 / 모두에게 고정" choice.
     pinnedMessages: { chatId, limit: 10, items: pinnedIds.map(id => {
@@ -542,6 +545,7 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   // #539: the files above are not here yet (their download button shows), except the one this account sent.
   fileState: async (_uid: unknown, _chat: unknown, request: unknown) => (request as { messageId: string }).messageId === messages[total - 19]!.id ? { state: 'ready' } : { state: 'remote' },
   snapshot: async () => snapshot(),
+  storyBar: async () => ({ entries: [], observedAt: 0, partial: false }),
   // The forward box: chats to forward into and the 1:1 inquiry rooms beside them. Saved Messages is
   // deliberately not first here — the box hoists it, as Telegram's peerListPartitionRows(isSelf) does.
   forwardTargets: async () => [
@@ -561,6 +565,12 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     if (channelHomeMedia?.selectionId === (request as { selectionId: string }).selectionId) { channelHomeMedia = { ...channelHomeMedia, status: 'ready', url }; refresh() }
   },
   prefetchChannelHomeMedia: async () => {},
+  moreChannelHome: async () => {
+    if (longFeed.more === 'loading' || longFeed.more === 'end') return
+    longFeed.more = 'loading'; refresh(); await new Promise(done => setTimeout(done, 700))
+    if (longFeed.count === 30 && !longFeed.failed) { longFeed.failed = true; longFeed.more = 'error' } else { longFeed.count += 10; longFeed.more = longFeed.count >= 40 ? 'end' : 'ready' }
+    refresh()
+  },
   closeChannelHomeMedia: async () => { channelHomeMedia = null; refresh() },
   openChannelPostMedia: async (_uid: unknown, request: unknown) => {
     const value = request as { postId: string }
@@ -651,13 +661,16 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   deleteInquiryRoom: async () => 'done',
   // A very tall picture, so the full-size view can be checked for letterboxing rather than cropping.
   openMedia: async (_uid: unknown, _chat: unknown, request: unknown) => messages.find(each => each.id === (request as { messageId: string }).messageId)?.circular
-    ? { requestId: (request as { requestId: string }).requestId, url: await recordedVideo(2), presentation: 'video', name: '원형 영상.webm', size: 1 } : ({
+    ? { requestId: (request as { requestId: string }).requestId, url: await recordedVideo(2), presentation: 'video', name: '원형 영상.webm', size: 1 }
+    // #956: a video message opens as a video, drawn once (nine seconds), so the viewer's controls can be looked at.
+    : messages.find(each => each.id === (request as { messageId: string }).messageId)?.kind === 'video'
+    ? { requestId: (request as { requestId: string }).requestId, url: await drawnVideo(9), presentation: 'video', name: '동영상.mp4', size: 1 } : ({
     requestId: (request as { requestId: string }).requestId, url: await pngDataURL(120, 1600), presentation: 'image', name: '사진.png', size: (await pngBytes(120, 1600)).byteLength
   }),
   // Telegram's automatic media download: the picture arrives without the bubble being pressed.
   // Main answers with nothing when this room's limit holds the picture back; a press asks without one.
   photoPreview: async (_uid: unknown, _chatId: unknown, request: unknown, asked: unknown) => {
-    if (asked !== true && !Object.values(preferences.autoDownloadPhotos).some(limit => limit > 0)) return null
+    if (asked !== true && (!preferences.autoDownload.photo.on || !Object.values(preferences.autoDownload.photo.sources).some(Boolean))) return null
     // #496: «?slowphoto» — a picture that never comes, so the loading circle can be looked at.
     if (new URLSearchParams(location.search).has('slowphoto')) return new Promise<never>(() => {})
     fetchedPhotos.add((request as { messageId: string }).messageId)
@@ -686,7 +699,7 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   createStickerPack: async (_uid: unknown, title: unknown) => ({ id: 'SET-NEW', ownerUid: me, ownerName: '테스트', title: String(title), items: [] }),
   addStickerStill: async () => {},
   addStickerToPack: async (_uid: unknown, setId: unknown) => ({ id: setId, ownerUid: me, ownerName: '테스트', title: '팩', items: [] }),
-  addSticker: async () => 'b'.repeat(64),
+  addSticker: async () => ({ id: 'b'.repeat(64), full: null }),
   channelStoryMedia: async (_uid: unknown, _channelId: unknown, storyId: unknown) => ({ url: photo(String(storyId).length * 40), audioUrl: null }),
   markChannelStoryViewed: async (_uid: unknown, channelId: unknown, storyId: unknown) => {
     const list = channelStories[String(channelId)]

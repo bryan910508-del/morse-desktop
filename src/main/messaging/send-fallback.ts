@@ -9,6 +9,7 @@ import { sendRefusalFinal, suspendedRejection } from './text-identity'
 import { systemNetwork } from '../network/reachability'
 import { answeredFirst } from '../network/quiet-line'
 import { serverClock } from '../network/server-clock'
+import { contentReadAnswer, type ContentReadAnswer } from './content-read'
 
 // A15 (contracts/A15-send-fallback.md §3.2-3.3, user «권장대로» 10-03 17:5x; inbox B95 — in Russia the message server's
 // socket does not carry, while Google's paths do): a message goes over the socket when it can, and otherwise, under
@@ -52,12 +53,14 @@ export interface SocketPath {
   inOrder?(): object | null
   send(wire: SendWire, signal: AbortSignal, after?: string): Promise<SendAcknowledgement>
   markRead(chatId: string, target: MessagePosition, signal: AbortSignal): Promise<ReadAcknowledgement>
+  // #179: «played» over the socket (socket-transport.ts markContentRead).
+  markContentRead?(chatId: string, messageId: string, signal: AbortSignal): Promise<unknown>
 }
-export type CallablePath = (name: 'sendMorseMessage' | 'markMorseRead', data: Record<string, unknown>, signal: AbortSignal) => Promise<Record<string, unknown>>
+export type CallablePath = (name: 'sendMorseMessage' | 'markMorseRead' | 'markMorseContentRead', data: Record<string, unknown>, signal: AbortSignal) => Promise<Record<string, unknown>>
 // Which way a send or a read went when it did not go over the socket, and why — for connection-check.log, which keeps
 // each line once per run: so a run says whether the callable carried anything at all (Railway shows only the socket's).
 // Never an id or a word of the message.
-export type PathNote = (detail: 'send socket-not-ready' | 'send socket-failed' | 'send socket-quiet' | 'read socket-not-ready' | 'read socket-failed' | 'read socket-quiet') => void
+export type PathNote = (detail: 'send socket-not-ready' | 'send socket-failed' | 'send socket-quiet' | 'read socket-not-ready' | 'read socket-failed' | 'read socket-quiet' | 'content-read socket-not-ready' | 'content-read socket-failed' | 'content-read socket-quiet') => void
 
 // The callable answers with the socket's own acknowledgement (§3.3), read by the same committedSendAck/ReadAck: a refusal
 // is the socket's refusal (B88's DIRECT_CHAT_EXISTS with its room included). A request that never left goes again as one
@@ -97,7 +100,7 @@ export function fallbackReason(error: unknown): FallbackReason {
 }
 
 async function socketFirst<T>(socket: SocketPath, signal: AbortSignal, bySocket: () => Promise<T>, byCallable: (reason: FallbackReason) => Promise<T>,
-  what: 'send' | 'read', note?: PathNote, network: NetworkPath = systemNetwork): Promise<T> {
+  what: 'send' | 'read' | 'content-read', note?: PathNote, network: NetworkPath = systemNetwork): Promise<T> {
   let reason: FallbackReason = 'not-registered', waiting: Promise<T> | null = null
   if (!await socketReady(socket, network, signal)) note?.(`${what} socket-not-ready`)
   // In doubt already: this one is not put on the silent line at all.
@@ -169,4 +172,13 @@ export function markReadWithFallback(chatId: string, readerId: string, target: M
   callable: CallablePath, note?: PathNote, network?: NetworkPath): Promise<ReadAcknowledgement> {
   return socketFirst(socket, signal, () => socket.markRead(chatId, target, signal),
     async reason => committedReadAck(await callable('markMorseRead', { chatId, messageId: target.id, fallbackReason: reason }, signal), chatId, readerId, target), 'read', note, network)
+}
+
+// #179 (server plan §3): «played» by the socket, by the callable markMorseContentRead when it cannot — the same rule as a read.
+export function markContentReadWithFallback(chatId: string, messageId: string, signal: AbortSignal, socket: SocketPath, callable: CallablePath,
+  note?: PathNote, network?: NetworkPath): Promise<ContentReadAnswer> {
+  return socketFirst(socket, signal, async () => {
+    if (!socket.markContentRead) throw new NotEmitted(tr('연결을 기다리고 있습니다.'))
+    return contentReadAnswer(await socket.markContentRead(chatId, messageId, signal))
+  }, async reason => contentReadAnswer(await callable('markMorseContentRead', { chatId, messageId, fallbackReason: reason }, signal)), 'content-read', note, network)
 }

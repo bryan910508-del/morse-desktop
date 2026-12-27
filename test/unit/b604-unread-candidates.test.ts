@@ -66,9 +66,10 @@ test('a voice or video message is the first unread like any other (no kind is sk
   }
 })
 
-test('the rule is readEligible alone, in the room and in main\'s read around the first unread', () => {
+// #420: and, of a call's lines, the ones the server counts (b0315-call-line-420.test.ts C-5).
+test('the rule is readEligible, in the room and in main\'s read around the first unread', () => {
   const source = readFileSync('src/shared/unread-entry.ts', 'utf8')
-  assert.match(source, /return Boolean\(message\.senderId\) && message\.senderId !== self && message\.readEligible && !postCovered\(message, postMark\) &&\n\s+!readCovers\(cursor, readCursor\(message\.position\)\)\n/)
+  assert.match(source, /return Boolean\(message\.senderId\) && message\.senderId !== self && message\.readEligible && \(message\.kind !== 'call' \|\| callIsNews\(message\.call\)\) && !postCovered\(message, postMark\) &&\n\s+!readCovers\(cursor, readCursor\(message\.position\)\)\n/)
   assert.match(readFileSync('src/main/accounts/history-reader.ts', 'utf8'), /unreadCandidate\(message, cursor, self, this\.dialog\.summary\.postReadMark\)/, 'unreadTarget picks with the same rule')
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.equal(widget.match(/accountUid, owner\?\.postReadMark(?:, owner)?\)/g)?.length, 3, 'every entry decision passes the post read mark (B610-D kept recheck; the #5-D late window takes main focus, B610 addendum 3)')

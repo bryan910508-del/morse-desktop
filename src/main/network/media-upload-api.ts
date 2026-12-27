@@ -1,13 +1,19 @@
 import type { ReadCredentials } from './firestore-rpc'
-import { callMorseFunction, MorseCallableFailure, transientAnswers } from './morse-callable'
+import { callMorseFunction, MorseCallableFailure, transientAnswers, callableWaitMs } from './morse-callable'
 import type { UploadDescriptor } from '../storage/upload-protocol'
 import { storageBucket } from '../media/media-document'
 import { object } from '../../shared/validation'
-import { recordConnectionStep } from '../platform/connection-diagnostics'
+import { recordConnectionStep, recordRetry } from '../platform/connection-diagnostics'
 import { morseFetch } from './client-agent'
 
+// #835 (server 2-02): prepareMorseChatMedia names its refusal in details.reason with the socket's words, so a refused attachment says what a refused
+// text says (text-identity.ts deliveryReason). A name not here, or none — a server before that —, is 'upload-permission', as it was.
+const namedRefusals = ['MESSAGE_PRIVACY', 'BLOCKED', 'PEER_GONE', 'NOT_PARTICIPANT', 'POSTING_RESTRICTED', 'ACCOUNT_BANNED', 'ACCOUNT_RESTRICTED', 'CHAT_RESTRICTED', 'READ_ONLY_CHAT', 'SUSPENDED'] as const
+type NamedRefusal = typeof namedRefusals[number]
 export class UploadFailure extends Error {
-  constructor(readonly reason: 'upload-network' | 'upload-permission' | 'upload-conflict' | 'upload-expired' | 'upload-metadata') { super(reason) }
+  // waitMs: how long the server said to wait before this upload goes again (a FLOOD_WAIT from the prepare); 0 = the queue's own backoff.
+  constructor(readonly reason: 'upload-network' | 'upload-permission' | 'upload-busy' | 'upload-conflict' | 'upload-expired' | 'upload-metadata' | NamedRefusal,
+    readonly waitMs = 0) { super(reason) }
 }
 async function json(response: Response): Promise<Record<string, unknown>> {
   if (!response.body) throw new UploadFailure('upload-metadata')
@@ -91,7 +97,7 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
         signal: bounded, redirect: 'error', credentials: 'omit', cache: 'no-store',
         headers: { ...init.headers, Authorization: `Firebase ${authorization.idToken}`, 'X-Firebase-AppCheck': authorization.appCheckToken } })
       if (response.status === 401 && attempt === 0) { await response.body?.cancel(); continue }
-      if ([401, 403].includes(response.status)) { await response.body?.cancel(); throw new UploadFailure('upload-permission') }
+      if ([401, 403].includes(response.status)) { await response.body?.cancel(); recordRetry('upload', 'storage', { delivery: 'answered', code: `http/${response.status}` }); throw new UploadFailure('upload-permission') }
       requests++
       return response
     }
@@ -102,7 +108,12 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
   // just expired, the server is busy — transientAnswers, B40); any other answer from the function is a refusal.
   let prepared: Record<string, unknown>
   try { prepared = await callMorseFunction(auth, 'prepareMorseChatMedia', prepareChatMediaRequest(upload.chatId, uid, create), signal, { limit: 2 * 1024 * 1024, refreshUnauthenticated: true }) }
-  catch (error) { throw new UploadFailure(error instanceof MorseCallableFailure && error.delivery === 'answered' && !transientAnswers.has(error.status) ? 'upload-permission' : 'upload-network') }
+  catch (error) {
+    const reason = uploadRefusalOf(error)
+    // The message says only that it was not sent (#906), so what the answer was is written down here: its status, and a name this build does not know.
+    if (reason === 'upload-permission' && error instanceof MorseCallableFailure) recordRetry('upload', 'prepare', { delivery: error.delivery, code: `callable/${error.status}${/^[A-Z][A-Z_]{0,39}$/.test(error.reason) ? `/${error.reason}` : ''}` })
+    throw new UploadFailure(reason, callableWaitMs(error))
+  }
   if (prepared.ok !== true || prepared.chatId !== upload.chatId) throw new UploadFailure('upload-permission')
   lap('prepare')
   const objectURL = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(upload.path)}`
@@ -185,4 +196,18 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
   signal.throwIfAborted()
   recordConnectionStep('upload-timing', uploadTimingLine(steps, upload.size, requests))
   return confirmed
+}
+
+// #173: what a refused prepareMorseChatMedia says — the rule of the person a first media would open a 1:1 with
+// (MESSAGE_PRIVACY, contracts/message-privacy.md §3) by its own name, any other answer as before, no answer a network failure.
+// Review 12-04 16:3x ④ (server #2's pair): a FLOOD_WAIT the queue can wait out (callableWaitMs) is a wait, not a refusal —
+// the upload goes again by itself after that time (UploadFailure.waitMs, outbox.ts uploadRetryAfter), as iOS and Android
+// do. Any other resource-exhausted (no reason, or a wait longer than that) stops as before, as the server being busy.
+export function uploadRefusalOf(error: unknown): UploadFailure['reason'] {
+  if (!(error instanceof MorseCallableFailure) || error.delivery !== 'answered' || callableWaitMs(error) > 0) return 'upload-network'
+  const named = namedRefusals.find(name => name === error.reason)
+  if (named) return named
+  // B40: a token just expired, or the server busy with the same thing — tried again like a lost connection.
+  if (error.status !== 'RESOURCE_EXHAUSTED' && transientAnswers.has(error.status)) return 'upload-network'
+  return error.status === 'RESOURCE_EXHAUSTED' ? 'upload-busy' : 'upload-permission'
 }

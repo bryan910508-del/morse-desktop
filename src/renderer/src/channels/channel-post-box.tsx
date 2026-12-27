@@ -44,7 +44,7 @@ type ComposeVideo = { id: string; kind: 'video'; source: string; url: string; pr
 type ComposePhoto = { id: string; kind: 'image'; bytes: Uint8Array; url: string; width: number; height: number; picked: Blob; edit: PhotoEdit | null }
 type ComposeMedia = ComposePhoto | ComposeVideo
 const stepItem = (item: ComposeMedia): PostMediaItem => item.kind === 'video'
-  ? { id: item.id, url: item.url, video: { progress: item.made ? null : item.progress, ...(item.made ? { width: item.made.width, height: item.made.height } : {}),
+  ? { id: item.id, url: item.url, video: { progress: item.made ? null : item.progress, ...(item.made ? { width: item.made.width, height: item.made.height, file: item.made.video } : {}),
     ...(item.window && !item.made ? { window: { ...item.window } } : {}) } }
   : { id: item.id, url: item.url }
 
@@ -333,7 +333,7 @@ function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountU
         <span>{subscribers ? tr('구독자만 볼 수 있어요') : type === undefined || type === 'public' ? tr('누구나 볼 수 있어요') : tr('이 채널을 볼 수 있는 사람은 모두 볼 수 있어요')}</span>
       </div>
     </Box>
-    {emojis && <div className="post-box-emoji" style={emojis}><EmojiPanel inBox onEmoji={insertText} onClose={() => setEmojis(null)} /></div>}
+    {emojis && <div className="post-box-emoji" style={emojis}><EmojiPanel inBox onEmoji={insertText} onClose={() => setEmojis(null)} focusField={() => field.current?.focus({ preventScroll: true })} /></div>}
   </div>
 }
 

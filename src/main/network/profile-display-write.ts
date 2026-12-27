@@ -30,7 +30,6 @@ export async function writeProfileDisplay(client: DisplayClient, auth: Metadata,
   const edit = change.kind === 'name' ? profileNameEdit(change.edit) : profilePhotoClear(change.edit)
   const field = change.kind === 'name' ? 'displayName' : 'photoURL'
   const value = change.kind === 'photo' ? profileUploadURL(change.url, uid, change.photoId) : 'displayName' in edit ? edit.displayName : ''
-  const action = change.kind === 'name' ? tr('이름 저장') : change.kind === 'photo' ? tr('사진 적용') : tr('사진 제거')
   const userPath = `${documents}/users/${identifier(uid)}`
   let committing = false
   const current = (): void => { signal.throwIfAborted(); validate() }
@@ -97,7 +96,7 @@ export async function writeProfileDisplay(client: DisplayClient, auth: Metadata,
     if (error instanceof ProfileDisplayWriteFailure) throw error
     const code = error && typeof error === 'object' ? (error as { code?: number }).code : undefined
     const uncertain = committing && (code === undefined || !definite.has(code))
-    throw new ProfileDisplayWriteFailure(uncertain, uncertain ? tr('{0} 결과를 확인하지 못했습니다. 자동으로 다시 요청하지 않습니다. 서버 정보를 다시 불러와 주세요.', [action])
+    throw new ProfileDisplayWriteFailure(uncertain, uncertain ? tr('결과를 확인하고 있습니다.')
       : tr('프로필이나 관련 대화가 변경되었거나 저장 권한을 확인하지 못했습니다. 프로필 표시 정보는 변경하지 않았습니다. 최신 정보를 다시 불러와 주세요.'))
   }
 }

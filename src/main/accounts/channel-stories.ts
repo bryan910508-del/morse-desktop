@@ -88,7 +88,8 @@ export class ChannelStories {
   private screen: string | null = null
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => boolean, private readonly changed: () => void,
     private readonly feed: ChannelStoryFeed | null = null, private readonly role: (channelId: string) => ChannelStoryRole = () => null,
-    private readonly ask: (channelId: string, signal: AbortSignal) => Promise<unknown> = (channelId, signal) => callMorseFunction(this.auth, 'getMorseChannelStories', { channelId }, signal)) {}
+    private readonly ask: (channelId: string, signal: AbortSignal) => Promise<unknown> = (channelId, signal) => callMorseFunction(this.auth, 'getMorseChannelStories', { channelId }, signal),
+    private readonly stealth: () => boolean = () => false) {}
 
   // Called where the channel tab or a channel screen shows these channels, never from a snapshot.
   setVisible(channelIds: string[]): void {
@@ -239,7 +240,8 @@ export class ChannelStories {
   }
 
   // B408 S2 (iOS StoryService.markViewed :220-237, tdesktop markAsRead → stories.readStories): the read mark moves to it
-  // at once, and the server gets this account's view record — once, not for the author's own story.
+  // at once, and the server gets this account's view record — once, not for the author's own story. #859: and not while
+  // «스토리 몰래 보기» is on, as a contact's (peer-stories.ts seen).
   async markViewed(channelId: string, storyId: string): Promise<void> {
     const row = this.row(channelId, storyId), id = identifier(channelId)
     if (row.story.authorId === this.uid) return
@@ -250,7 +252,7 @@ export class ChannelStories {
     this.changed()
     this.reader ??= new FirestoreReader(this.auth)
     if (moved) await this.reader.commitStoryWrite(storyReadMarkWrite(this.uid, { ownerType: 'channel', ownerId: id, maxReadCreatedAt: story.createdAt, maxReadStoryId: story.storyId }), this.auth.signal).catch(() => {})
-    if (first && this.feed?.inFeed(row.storyPath) !== false) await this.reader.commitStoryWrite(storyViewedWrite(row.storyPath, this.uid), this.auth.signal).catch(() => {})
+    if (first && !this.stealth() && this.feed?.inFeed(row.storyPath) !== false) await this.reader.commitStoryWrite(storyViewedWrite(row.storyPath, this.uid), this.auth.signal).catch(() => {})
   }
   // StoryService.setReaction: choosing the same reaction again takes it back.
   async react(channelId: string, storyId: string, emoji: string): Promise<string | null> {

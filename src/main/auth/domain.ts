@@ -257,6 +257,8 @@ export class AuthenticationDomain {
   }
   // Another way in stops a QR code on screen first (A13: the code is the first step, not a lock on the screen).
   async signIn(code: unknown): Promise<void> { const entry = this.entry(); await entry.stopQr(); return entry.signIn(code) }
+  // The code of an account being made now (#830), or null.
+  signingUp(): string | null { return this.adding?.signingUp ?? null }
   async createAccount(userId: unknown, displayName: unknown): Promise<AccountCreationResult | null> { const entry = this.entry(); await entry.stopQr(); return entry.createAccount(userId, displayName) }
   async signInWithApple(displayName?: unknown): Promise<void> { const entry = this.entry(); await entry.stopQr(); return entry.signInWithApple(displayName) }
   async signInWithGoogle(displayName?: unknown): Promise<void> { const entry = this.entry(); await entry.stopQr(); return entry.signInWithGoogle(displayName) }

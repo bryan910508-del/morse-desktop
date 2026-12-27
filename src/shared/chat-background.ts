@@ -19,7 +19,8 @@ export const backgroundPresets = [
   { id: 'emerald', label: tr('에메랄드'), group: tr('그라데이션') }
 ] as const
 export type ChatBackground = { preset: typeof backgroundPresets[number]['id']; brightness: number } |
-  { preset: 'photo'; photoId: string; brightness: number; positionX: number; positionY: number }
+  // P2 gaps-20 #4 (tdesktop «Blurred», background_preview_box.cpp:536-552): `blur` — the photo drawn blurred.
+  { preset: 'photo'; photoId: string; brightness: number; positionX: number; positionY: number; blur?: true }
 export type BackgroundPhotoScope = { kind: 'device' } | { kind: 'chat'; accountUid: string; chatId: string }
 export function backgroundPhotoScope(value: unknown): BackgroundPhotoScope {
   const record = object(value)
@@ -45,9 +46,9 @@ export function chatBackground(value: unknown): ChatBackground {
   if (typeof record.brightness !== 'number' ||
     !Number.isInteger(record.brightness) || record.brightness < -100 || record.brightness > 100) throw new Error(tr('배경과 밝기를 다시 선택해 주세요.'))
   if (record.preset === 'photo') {
-    if (Object.keys(record).some(key => !['preset', 'brightness', 'photoId', 'positionX', 'positionY'].includes(key)) ||
+    if (Object.keys(record).some(key => !['preset', 'brightness', 'photoId', 'positionX', 'positionY', 'blur'].includes(key)) || (record.blur !== undefined && record.blur !== true) ||
       ![record.positionX, record.positionY].every(position => typeof position === 'number' && Number.isInteger(position) && position >= 0 && position <= 100)) throw new Error(tr('사진 위치를 다시 선택해 주세요.'))
-    return { preset: 'photo', brightness: record.brightness, photoId: backgroundPhotoId(record.photoId), positionX: record.positionX as number, positionY: record.positionY as number }
+    return { preset: 'photo', brightness: record.brightness, photoId: backgroundPhotoId(record.photoId), positionX: record.positionX as number, positionY: record.positionY as number, ...(record.blur === true ? { blur: true as const } : {}) }
   }
   if (Object.keys(record).some(key => !['preset', 'brightness'].includes(key)) || !backgroundPresets.some(preset => preset.id === record.preset)) throw new Error(tr('배경을 다시 선택해 주세요.'))
   return { preset: record.preset as typeof backgroundPresets[number]['id'], brightness: record.brightness }
@@ -67,5 +68,5 @@ export function dragPosition(start: { x: number; y: number }, dx: number, dy: nu
 }
 export function sameBackground(a: ChatBackground | null, b: ChatBackground | null): boolean {
   return a === null || b === null ? a === b : a.preset === b.preset && a.brightness === b.brightness &&
-    (a.preset !== 'photo' || (b.preset === 'photo' && a.photoId === b.photoId && a.positionX === b.positionX && a.positionY === b.positionY))
+    (a.preset !== 'photo' || (b.preset === 'photo' && a.photoId === b.photoId && a.positionX === b.positionX && a.positionY === b.positionY && Boolean(a.blur) === Boolean(b.blur)))
 }

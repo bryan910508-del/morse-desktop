@@ -2,7 +2,7 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { object, identifier } from '../../shared/validation'
 import type { AccountProfile } from '../../shared/model'
-import { sendAgain } from '../network/resend'
+import { sendAgain, unsentReason } from '../network/resend'
 import { recordConnectionStep } from '../platform/connection-diagnostics'
 import { AuthenticationFailure, type AppCheckProof, type AuthTokens, type DesktopAuthConfiguration, PasswordNeeded } from './contracts'
 import type { ReadAuthorization } from '../network/firestore-rpc'
@@ -38,8 +38,12 @@ export function failureFromBody(value: Record<string, unknown>, status: number, 
   if (kind === 'qr' && (details.reason === 'qr-login-disabled' || error.message === 'qr-login-disabled')) return new AuthenticationFailure('qr-disabled')
   if (kind === 'qr' && ['attempt-missing', 'attempt-closed', 'expired', 'approval-cancelled', 'approver-signed-out', 'account-unavailable', 'binding-malformed']
     .some(reason => details.reason === reason || error.message === reason)) return new AuthenticationFailure('qr-expired')
+  // #835 (server 2-02): the two limits of making accounts on one device, by name; without one, as before below.
+  if (kind === 'creation' && details.reason === 'DEVICE_ACCOUNTS_USED_UP') return new AuthenticationFailure('device-used-up')
+  if (kind === 'creation' && details.reason === 'DEVICE_ACCOUNTS_TODAY') return new AuthenticationFailure('accounts-today')
   if (status === 429 || error.status === 'RESOURCE_EXHAUSTED' || code === 'TOO_MANY_ATTEMPTS_TRY_LATER') return new AuthenticationFailure('rate-limited')
-  if (['TOKEN_EXPIRED', 'USER_NOT_FOUND', 'INVALID_REFRESH_TOKEN', 'INVALID_ID_TOKEN'].includes(String(code))) return new AuthenticationFailure('invalid-credential')
+  if (code === 'USER_NOT_FOUND') return new AuthenticationFailure('account-gone')
+  if (['TOKEN_EXPIRED', 'INVALID_REFRESH_TOKEN', 'INVALID_ID_TOKEN'].includes(String(code))) return new AuthenticationFailure('invalid-credential')
   if (kind === 'backup' && error.status === 'PERMISSION_DENIED') return new AuthenticationFailure('invalid-code')
   if (kind === 'creation' && error.status === 'ALREADY_EXISTS') return new AuthenticationFailure('id-taken')
   // backlog #66: the name is the official account's (HttpsError invalid-argument {reason: 'reserved-name'}).
@@ -49,8 +53,7 @@ export function failureFromBody(value: Record<string, unknown>, status: number, 
   if ((kind === 'apple' || kind === 'google') && status === 400) return new AuthenticationFailure(kind)
   // Callable 401 can mean App Check failure, not a revoked user credential.
   // Only explicit credential errors or session-revoked may erase the vault.
-  if (error.status === 'UNAUTHENTICATED' || status === 401) return new AuthenticationFailure('unavailable')
-  if (status === 403) return new AuthenticationFailure('unavailable')
+  if (error.status === 'UNAUTHENTICATED' || status === 401 || status === 403) return new AuthenticationFailure('not-accepted')
   if (status >= 500) return new AuthenticationFailure('network')
   return new AuthenticationFailure('protocol')
 }
@@ -87,9 +90,15 @@ export class FirebaseAuthenticationAPI {
   }
   private async request(url: string, headers: Record<string, string>, body: string, signal: AbortSignal, kind: RequestKind = 'plain'): Promise<Record<string, unknown>> {
     const combined = AbortSignal.any([signal, AbortSignal.timeout(35000)])
+    // Whether the server may have it without having said what became of it (a 5xx is its own word that it does not know).
+    let left = false
     try {
-      const response = await sendAgain(combined, () => morseFetch(url, { method: 'POST', headers, body, signal: combined, redirect: 'error', credentials: 'omit', cache: 'no-store' }),
+      const response = await sendAgain(combined, async () => {
+        try { return await morseFetch(url, { method: 'POST', headers, body, signal: combined, redirect: 'error', credentials: 'omit', cache: 'no-store' }) }
+        catch (error) { left = !unsentReason(error); throw error }
+      },
         (code, attempt) => { reachability.lost(); recordConnectionStep('token-resend', `${code} ${attempt}`) })
+      left = true
       reachability.reached('https')
       // Bound the decoded response, including chunked responses with no length.
       if (!response.body) throw new AuthenticationFailure('protocol')
@@ -106,12 +115,12 @@ export class FirebaseAuthenticationAPI {
         }
       } finally { reader.releaseLock() }
       const result = object(JSON.parse(Buffer.concat(parts).toString('utf8')))
-      if (!response.ok || result.error !== undefined) throw failureFromBody(result, response.status, kind)
+      if (!response.ok || result.error !== undefined) { left = response.status >= 500; throw failureFromBody(result, response.status, kind) }
       return result
     } catch (error) {
-      if (signal.aborted) throw new AuthenticationFailure('cancelled')
-      if (error instanceof AuthenticationFailure) throw error
-      throw new AuthenticationFailure('network')
+      const failure = signal.aborted ? new AuthenticationFailure('cancelled') : error instanceof AuthenticationFailure ? error : new AuthenticationFailure('network')
+      failure.unanswered = left
+      throw failure
     }
   }
   private async callable(name: 'verifyBackupCode' | 'createAccountWithCustomToken' | 'completeTalkyProfile' | 'startMorseDeviceSession' | 'revokeMorseDeviceSession' | 'exportMorseLoginToken' | 'redeemMorseLoginToken', data: Record<string, unknown>, signal: AbortSignal, idToken?: string): Promise<Record<string, unknown>> {
@@ -169,7 +178,9 @@ export class FirebaseAuthenticationAPI {
   async createAccount(input: { userId: string; displayName: string; backupCode: string; publicKey: string; deviceVendorId: string }, signal: AbortSignal, creatorIdToken: string | null = null): Promise<{ uid: string; customToken: string }> {
     const result = await this.callable('createAccountWithCustomToken', { userId: input.userId, displayName: input.displayName, backupCode: input.backupCode,
       publicKey: input.publicKey, deviceVendorId: input.deviceVendorId }, signal, creatorIdToken ?? undefined)
-    return { uid: identifier(result.uid), customToken: string(result.token) }
+    // An answer without its account's sign-in: the account is there all the same.
+    try { return { uid: identifier(result.uid), customToken: string(result.token) } }
+    catch { const failure = new AuthenticationFailure('protocol'); failure.unanswered = true; throw failure }
   }
   // iOS AuthService.completeMorseProfile: the Morse profile of a Firebase user made by Sign in with Apple.
   // The name as createAccount's (completeTalkyProfile, index.js:2296-2299): the one typed, or the ID when none was asked.

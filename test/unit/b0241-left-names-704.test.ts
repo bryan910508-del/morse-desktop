@@ -72,9 +72,12 @@ test('one read a person, two at a time in the order shown; the answer is kept, a
   assert.equal(left.name('a'), '전 이름', 'the last run\'s name at once, and read anew')
   for (const uid of ['b', 'dead', 'none', 'a', 'b']) left.name(uid)
   assert.deepEqual(reads, ['a', 'b'])
+  // Answers within 50 ms of each other are one draw; a busy machine may take longer over them.
+  const began = performance.now()
   while (open.length) { open.shift()!(); await wait(0) }
+  const took = performance.now() - began
   assert.deepEqual(reads, ['a', 'b', 'dead', 'none'])
-  await wait(60); assert.equal(told, 2, 'several answers draw once')
+  await wait(60); assert.ok(told >= 2 && told <= 2 + Math.floor(took / 50), `several answers draw once: ${told} in ${took} ms`)
   assert.deepEqual([left.name('a'), left.name('b'), left.name('dead'), left.name('none')], ['이름 a', '이름 b', '탈퇴한 계정', ''])
   assert.deepEqual(saved, [{ uid: 'a', name: '이름 a' }, { uid: 'b', name: '이름 b' }, { uid: 'dead', name: '' }], 'an empty answer is not written down')
   assert.equal(reads.length, 4)

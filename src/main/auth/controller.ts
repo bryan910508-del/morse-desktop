@@ -1,6 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { generateKeyPairSync, randomInt } from 'node:crypto'
+import { generateKeyPairSync, randomInt, randomUUID } from 'node:crypto'
 import type { AuthenticationSnapshot, PasswordStep, QrSignIn } from '../../shared/auth'
 import { morseUserId, morseUserIdAlphabet, normalizeBackupCode, qrLoginLink, type AccountCreationResult } from '../../shared/auth'
 import type { AccountProfile, ConnectionState } from '../../shared/model'
@@ -13,9 +13,9 @@ import { documents, ReadFailure, stringField } from '../network/firestore-values
 import { SocketMessageTransport } from '../network/socket-transport'
 import { watchSignIn } from './sign-in-watch'
 import { callMorseFunction } from '../network/morse-callable'
-import { markReadWithFallback, RoomTurns, sendWithFallback, type CallablePath, type PathNote, type SocketPath } from '../messaging/send-fallback'
+import { markReadWithFallback, RoomTurns, sendWithFallback, type CallablePath, type PathNote, type SocketPath, markContentReadWithFallback } from '../messaging/send-fallback'
 import { purgesAccountData, registrationOutcome, rejectionFailure } from '../network/registration-outcome'
-import { AuthenticationFailure, PasswordNeeded, asAuthFailure, tokenFailureEffect, type AuthFailureCode, type AuthTokens, type DesktopAuthConfiguration, type SavedCredential, earlierScopesOf, storageScopeOf } from './contracts'
+import { AuthenticationFailure, PasswordNeeded, asAuthFailure, signInGone, signInGoneText, tokenFailureEffect, type AuthFailureCode, type AuthTokens, type DesktopAuthConfiguration, type SavedCredential, earlierScopesOf, storageScopeOf } from './contracts'
 import { CredentialVault } from './credential-vault'
 import { DeviceIdentity } from './device-identity'
 import { generateBackupCode } from './backup-code'
@@ -69,6 +69,7 @@ export interface AuthenticatedAccountHooks {
   // Release security pass 12-01 (C ⓒ): a sign-out, or forgetting a deleted account, that found no open session — what the
   // account kept on this device (its folder) goes all the same. Only those two say it (review of b9bc550f: a restore that
   // failed or was cancelled before the account opened closes with purge too, and must keep the folder).
+  // #842: and a restore the server answered with the sign-in's end, once its credential is off this device.
   forgetStored?(uid: string): void
   notificationHint(uid: string, hint: NotificationHint): void
   // B467: a person's message arrived live over the socket, at `at` ms — their activity then.
@@ -113,6 +114,8 @@ export class AuthenticationController {
   // A sign-in of an account this device did not have, on its way: cancelled, its record goes again. One over a saved account
   // (#715) leaves the account saved, as it was before — and so its store.
   private newlySavedOperation: AbortController | null = null
+  // #830: the recovery code of an account being made: kept already, and its box is this request's to open.
+  signingUp: string | null = null
   private logoutTask: Promise<void> | null = null
   private logoutAbort: AbortController | null = null
   private failure: AuthFailureCode | null = null
@@ -177,6 +180,8 @@ export class AuthenticationController {
     if (this.loggingOut) throw new AuthenticationFailure('signing-out')
     if (this.operation || this.owner) throw new AuthenticationFailure('busy')
     const controller = new AbortController()
+    // What this device kept for the account goes with its saved sign-in (#842): only an account it had already can lose any.
+    const had = this.boundUid !== null
     this.operation = controller
     this.failure = null
     this.known = null
@@ -190,16 +195,18 @@ export class AuthenticationController {
         const failure = controller.signal.aborted ? new AuthenticationFailure('cancelled') : asAuthFailure(error)
         if (this.owner?.controller === controller) this.detach()
         if (this.operation === controller && !this.closed) {
-          if (failure.code === 'revoked' || failure.code === 'invalid-credential') noteSignOut(`${restoring ? 'restore' : 'sign-in'} ${failure.code}`)
-          if (failure.code === 'revoked' || failure.code === 'invalid-credential' ||
-              (failure.code === 'cancelled' && this.newlySavedOperation === controller)) {
+          const gone = signInGone(failure.code)
+          if (gone) noteSignOut(`${restoring ? 'restore' : 'sign-in'} ${failure.code}`)
+          if (gone || (failure.code === 'cancelled' && this.newlySavedOperation === controller)) {
             try { if (this.boundUid) await this.vault.remove(this.boundUid, failure.code === 'cancelled') }
-            catch { this.set('error', new AuthenticationFailure('storage').message); return }
+            catch { this.set('error', new AuthenticationFailure('sign-out-left').message); return }
+            // Its folder too: without the sign-in that is gone, the next one would only clear it (delivery-worker.ts keepsStore).
+            if (gone && this.boundUid) this.accounts.forgetStored?.(this.boundUid)
           }
           this.failure = failure.code
           // A QR code stopped because the screen went away is not «cancelled» for the person: the screen is as before.
           const quiet = failure.code === 'cancelled' && this.quietStop === controller
-          this.set(failure.code === 'cancelled' ? 'signed-out' : 'error', quiet ? tr('복구 코드로 기존 계정을 연결하세요.') : failure.message)
+          this.set(failure.code === 'cancelled' ? 'signed-out' : 'error', quiet ? tr('복구 코드로 기존 계정을 연결하세요.') : gone && had ? signInGoneText(failure.code) : failure.message)
         }
       } finally {
         if (this.operation === controller) this.operation = null
@@ -220,7 +227,7 @@ export class AuthenticationController {
       const verified = await api.verifyBackupCode(code, controller.signal)
       this.assertCurrent(controller)
       // A saved account reconnects only as itself; a new one must fit the device's account limit.
-      if (stored && stored.profile.uid !== verified.profile.uid) throw new AuthenticationFailure('unavailable')
+      if (stored && stored.profile.uid !== verified.profile.uid) throw new AuthenticationFailure('other-account')
       this.known = verified.profile
       if (!this.boundUid) this.admission?.admit(verified.profile.uid)
       // Signing in again to a saved account keeps its device session ID.
@@ -285,7 +292,7 @@ export class AuthenticationController {
         this.showQr(null)
         // Whose account came in is said by name (08 §3.5): a third party who scanned this screen is seen at once.
         this.set('verifying', tr('@{0} 계정으로 연결하고 있습니다.', [profile.userId]))
-        if (stored && stored.profile.uid !== profile.uid) throw new AuthenticationFailure('unavailable')
+        if (stored && stored.profile.uid !== profile.uid) throw new AuthenticationFailure('other-account')
         this.known = profile
         if (!this.boundUid) this.admission?.admit(profile.uid)
         let tokens = await api.exchange(customToken, profile.uid, controller.signal)
@@ -377,12 +384,23 @@ export class AuthenticationController {
       // A signed-in account's token lets the server apply that account's premium slots (iOS additionalAccount).
       const creator = await this.admission?.creationToken(controller.signal).catch(() => null) ?? null
       this.assertCurrent(controller)
-      const account = await api.createAccount({ userId, displayName, backupCode, publicKey: pair.publicKey, deviceVendorId }, controller.signal, creator)
+      // #830: this code is the only way into the account, and it is made here — so it is kept before the server is asked. An answer that does not come
+      // leaves it, to be tried; one that says no, or a request that never left, takes it away again.
+      const waiting = `signup-${randomUUID()}`
+      this.signingUp = backupCode
+      await this.vault.keepShown({ uid: waiting, code: backupCode, userId, unsure: true })
+      const forget = (): Promise<void> => this.vault.dropShown(entry => entry.uid === waiting)
+      const ask = async () => { this.assertCurrent(controller); return api.createAccount({ userId, displayName, backupCode, publicKey: pair.publicKey, deviceVendorId }, controller.signal, creator) }
+      const account = await ask().catch(async (error: unknown) => {
+        if (error instanceof AuthenticationFailure && error.unanswered) created = { userId, backupCode, connected: false, unsure: true }
+        else await forget().catch(() => {})
+        throw error
+      })
       // From here the account exists: the recovery code must reach the user even if connecting fails.
       const result: AccountCreationResult = { userId, backupCode, connected: false }
       created = result
       // #579: and stay until the person says it is written down.
-      await this.vault.keepShown({ uid: account.uid, code: backupCode, userId }).catch(() => {})
+      await this.vault.keepShown({ uid: account.uid, code: backupCode, userId }).then(forget).catch(() => {})
       await this.identity.saveKeypair(account.uid, pair).catch(() => {})
       this.assertCurrent(controller)
       const tokens = await api.exchange(account.customToken, account.uid, controller.signal)
@@ -395,7 +413,7 @@ export class AuthenticationController {
       this.assertCurrent(controller)
       await this.establish(api, controller, record, tokens)
       result.connected = true
-    }, tr('Morse 계정을 만들고 있습니다.'))
+    }, tr('Morse 계정을 만들고 있습니다.')).finally(() => { this.signingUp = null })
     return created
   }
   // A name comes from «새 계정»'s buttons only; it is used when the sign-in makes a new account (complete()).
@@ -665,7 +683,8 @@ export class AuthenticationController {
       silent: () => owner.transport.silent(),
       inOrder: () => owner.transport.inOrder(),
       send: (wire, signal, after) => owner.transport.send(wire, signal, after),
-      markRead: (chatId, target, signal) => owner.transport.markRead(chatId, record.profile.uid, target, signal)
+      markRead: (chatId, target, signal) => owner.transport.markRead(chatId, record.profile.uid, target, signal),
+      markContentRead: (chatId, messageId, signal) => owner.transport.markContentRead(chatId, messageId, signal)
     }
     // Which way a send or read went past the socket, once per run (send-fallback.ts PathNote).
     const pathNote: PathNote = detail => recordConnectionStep('send-fallback', detail)
@@ -684,6 +703,11 @@ export class AuthenticationController {
         markRead: (chatId, target, signal) => {
           if (!isCurrent()) throw new NotEmitted(tr('계정 연결이 변경되었습니다.'))
           return markReadWithFallback(chatId, record.profile.uid, target, AbortSignal.any([signal, controller.signal]), socket, callable, pathNote)
+        },
+        // #179: «played», by the socket or the callable (send-fallback.ts markContentReadWithFallback).
+        markContentRead: (chatId, messageId, signal) => {
+          if (!isCurrent()) throw new NotEmitted(tr('계정 연결이 변경되었습니다.'))
+          return markContentReadWithFallback(chatId, messageId, AbortSignal.any([signal, controller.signal]), socket, callable, pathNote)
         },
         // #418: a reaction is not put on a line that has fallen silent. One already out there waits for its answer or the line's end
         // and never goes both ways at once as a message does: the server remembers an account's last revision only
@@ -728,9 +752,9 @@ export class AuthenticationController {
       // on 401 alone).
       this.detach(purgesAccountData(outcome))
       this.failure = error.code
-      this.set('error', error.message)
+      this.set('error', revoked ? signInGoneText('revoked') : error.message)
       if (revoked) void this.vault.remove(owner.record.profile.uid).catch(() => {
-        if (!this.closed && !this.owner && !this.operation) this.set('error', new AuthenticationFailure('storage').message)
+        if (!this.closed && !this.owner && !this.operation) this.set('error', new AuthenticationFailure('sign-out-left').message)
       })
     }
     // A15-5: any other state of the socket leaves an open account as it is — it is shown as «연결 중…» (registry →
@@ -786,7 +810,7 @@ export class AuthenticationController {
       const failure = asAuthFailure(error), effect = tokenFailureEffect(failure.code)
       if (this.owner === owner && effect !== 'none') {
         if (effect === 'sign-out') noteSignOut(`token refresh ${failure.code}`)
-        this.detach(effect === 'sign-out'); this.failure = failure.code; this.set('error', failure.message)
+        this.detach(effect === 'sign-out'); this.failure = failure.code; this.set('error', effect === 'sign-out' ? signInGoneText(failure.code) : failure.message)
         if (effect === 'sign-out') await this.vault.remove(owner.record.profile.uid)
       }
       throw failure
@@ -935,7 +959,7 @@ export class AuthenticationController {
         this.accounts.endSessionsNow?.()
       }
       if (!this.closed && remoteFailed) this.set('signed-out', tr('이 기기에서 로그아웃했습니다. 서버의 로그인 해제는 확인하지 못했습니다.'))
-    } catch { if (!this.closed) this.set('error', new AuthenticationFailure('storage').message) }
+    } catch { if (!this.closed) this.set('error', new AuthenticationFailure('sign-out-left').message) }
     finally { this.logoutAbort = null }
   }
   // The server already deleted the account; only this device's credential is left to forget.
@@ -944,7 +968,7 @@ export class AuthenticationController {
     await this.operationTask
     const owner = this.detach()
     if (!owner && this.boundUid) { this.accounts.closed(this.boundUid, true); this.accounts.forgetStored?.(this.boundUid) }
-    try { if (this.boundUid) await this.vault.remove(this.boundUid) } catch { if (!this.closed) this.set('error', new AuthenticationFailure('storage').message); return }
+    try { if (this.boundUid) await this.vault.remove(this.boundUid) } catch { if (!this.closed) this.set('error', new AuthenticationFailure('sign-out-left').message); return }
     if (!this.closed) this.set(this.api ? 'signed-out' : 'unavailable', tr('계정을 삭제했습니다.'))
   }
   suspend(): void {

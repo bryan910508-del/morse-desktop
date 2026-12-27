@@ -8,7 +8,7 @@ import { DeliveryCommandFailure } from '../storage/delivery-client'
 import type { InquirySendCommand, InquirySendMedia, StoredInquirySend } from '../storage/inquiry-send-table'
 import { mediaOfFields, type SendingMedia } from '../messaging/sending-media'
 import { tr } from '../../shared/i18n'
-import { stickerReferenceRefusals, suspendedNotice, suspendedRejection } from '../messaging/text-identity'
+import { deliveryReason, stickerReferenceRefusals, suspendedNotice, suspendedRejection } from '../messaging/text-identity'
 import type { SendSuspension } from '../messaging/send-suspension'
 import { stickerSidePx } from '../../shared/stickers'
 import { recordRetry } from '../platform/connection-diagnostics'
@@ -341,7 +341,12 @@ export class InquirySends {
       // stored nothing, so the message stays queued and every inquiry room waits for the end and a second more.
       if (suspended) { this.holdUntil = Date.now() + (this.suspension?.resumeDelay() ?? 2000); return }
       await this.store({ kind: 'inquiry-send-state', id: row.id, state: 'failed',
-        reason: error instanceof UploadRefused ? error.message : tr('문의방이 이 메시지를 받지 않았습니다. 채널 구독 상태를 확인해 주세요.') })
+        // #835: the server does not look at the subscription; it refuses a room one is out of, or a person who blocked — not told apart.
+        reason: error instanceof UploadRefused ? error.message
+          : stage !== 'send' || !(error instanceof MorseCallableFailure) ? tr('보내지 못했어요')
+            // Whatever its status, a refusal the server names (a private channel's forward, a banned account) says that. One it does not
+            // name may be a person who blocked (before 2-02): nothing more is said of it (#906).
+            : /^[A-Z]/.test(error.reason) ? deliveryReason(error.reason) : tr('보내지 못했어요') })
       return
     }
     // O3: the callable's FLOOD_WAIT names its wait; that wait is used and not counted as a failed try.

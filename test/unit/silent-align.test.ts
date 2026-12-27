@@ -25,7 +25,7 @@ test('N1: no forward path takes the original\'s silence', () => {
   assert.doesNotMatch(readFileSync('src/main/media/forward-batch.ts', 'utf8'), /message\.silent/)
   const media = readFileSync('src/main/media/forward-media.ts', 'utf8')
   assert.doesNotMatch(media, /message\.silent/)
-  assert.match(media, /share\?: ShareStep, silent = false\): Promise<PreparedForwardMedia> \{/)
+  assert.match(media, /share\?: ShareStep, silent = false,\n(?:\s*\/\/[^\n]*\n)*\s*copies = targetCount\): Promise<PreparedForwardMedia> \{/)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.doesNotMatch(session, /isSilent: Boolean\((source\.)?message\.silent\)/, 'the share box\'s text forwards')
   assert.doesNotMatch(session, /draftSourcesSent/)

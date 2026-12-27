@@ -1,13 +1,14 @@
 import { groupPhotoFields } from './group-photo'
 import type { ParticipantsSnapshot } from '../../shared/participants'
-import { boolField, displayField, documentVersion, mapField, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { boolField, displayField, documentVersion, mapField, memberRightsOf, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { canChangeGroupInfo } from '../../shared/group-member-rights'
 import type { ContactCreateFields } from '../network/participant-contact-write'
 import { tr } from '../../shared/i18n'
 
 // Only the currently authorized chat document supplies identity labels.
 // User docs, contact aliases and profile-photo URLs never enter this snapshot.
 export function participantSnapshot(requestId: string, doc: FirestoreDocument, dialog: ReadDialog,
-  hasContact: (uid: string) => boolean, contactsReady = false): ParticipantsSnapshot {
+  hasContact: (uid: string) => boolean, contactsReady = false, strictPublic = false): ParticipantsSnapshot {
   const { summary, accountUid } = dialog, fields = doc.fields
   const discussion = boolField(fields, 'isChannelDiscussion') || Boolean(stringField(fields, 'channelId', 160)) || summary.id.startsWith('channel_discuss_')
   const info = mapField(fields, 'participantInfo'), owner = stringField(fields, 'createdBy', 160)
@@ -31,10 +32,16 @@ export function participantSnapshot(requestId: string, doc: FirestoreDocument, d
   const groupName = !discussion && summary.kind === 'group' && typeof rawName === 'string' && rawName.length <= 10000 ? rawName : null
   const rawAnnouncement = fields.announcement === undefined ? '' : fields.announcement.stringValue
   const groupAnnouncement = !discussion && summary.kind === 'group' && typeof rawAnnouncement === 'string' && rawAnnouncement.length <= 30000 ? rawAnnouncement : null
-  const canEditGroupAnnouncement = groupAnnouncement !== null && members.some(member => member.self && member.owner && !member.withdrawn)
+  // #100 ③ (review 23:28 정함 4): name · announcement go by canChangeGroupInfo — the creator, or anyone while memberRights.changeInfo
+  // is open; a public group's announcement stays the creator's, its name everyone's until the switch's release (strictPublic).
+  const present = members.some(member => member.self && !member.withdrawn), publicGroup = boolField(fields, 'isPublic')
+  const rights = !discussion && summary.kind === 'group' && !publicGroup ? memberRightsOf(fields) : null
+  const infoRoom = { kind: summary.kind, discussion, publicGroup, createdBy: owner, ...(rights ? { memberRights: rights } : {}) }
+  const canEditGroupAnnouncement = groupAnnouncement !== null && present && canChangeGroupInfo(infoRoom, accountUid, true)
+  const canChangeGroupName = groupName !== null && present && canChangeGroupInfo(infoRoom, accountUid, strictPublic)
   const hasPhoto = groupPhotoFields(doc).hasPhoto
   const groupPhoto = !discussion && summary.kind === 'group' ? { status: 'idle' as const, url: null, message: '', hasPhoto, canClear: hasPhoto && members.some(member => member.self && member.owner && !member.withdrawn) } : null
-  return { groupPhoto, requestId, chatId: summary.id, version: documentVersion(doc), status: 'ready', discussion, groupName, groupAnnouncement, canEditGroupAnnouncement, members, message: '' }
+  return { groupPhoto, requestId, chatId: summary.id, version: documentVersion(doc), status: 'ready', discussion, groupName, groupAnnouncement, canEditGroupAnnouncement, canChangeGroupName, memberRights: rights, members, message: '' }
 }
 
 // «연락처에 추가» for somebody met in a group: their name, Morse ID and picture as the room keeps them. The name is

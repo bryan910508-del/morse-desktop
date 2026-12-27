@@ -3,7 +3,7 @@ import { decodeMessage, senderNameOf, documents, expiry, historyLimit, pageSize,
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { serverNow } from '../network/server-clock'
 import { tr } from '../../shared/i18n'
-import { messageKindLabel } from '../../shared/message-kinds'
+import { messageKindLabel, messageLineLabel } from '../../shared/message-kinds'
 
 interface Original {
   position: MessagePosition
@@ -26,7 +26,7 @@ export function replyOriginal(doc: FirestoreDocument, dialog: ReadDialog): Origi
   const message = decodeMessage(doc, dialog)
   const storedChatId = stringField(doc.fields, 'chatId', 160)
   if (!message || message.encrypted || (storedChatId && storedChatId !== dialog.summary.id)) return null
-  const label = message.kind === 'image' && (message.attachments?.length ?? 0) > 1 ? tr('사진 {0}장', [message.attachments!.length]) : messageKindLabel(message.kind, message.circular)
+  const label = message.kind === 'image' && (message.attachments?.length ?? 0) > 1 ? tr('사진 {0}장', [message.attachments!.length]) : message.kind === 'call' ? messageLineLabel(message) : messageKindLabel(message.kind, message.circular)
   const detail = message.kind === 'file' ? message.attachments?.[0]?.name : message.caption
   const text = message.system ? tr('시스템 메시지') : message.kind === 'text' ? message.text : detail ? `${label} · ${detail}` : label
   return { position: message.position, senderId: message.senderId, system: message.system, kind: message.kind,

@@ -4,7 +4,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { ChannelInquiriesSnapshot, InquiryAttachmentMode, InquiryAttachmentRequest, InquiryAutoDeleteRequest, InquiryVoiceRequest, InquiryListRequest, InquiryListSnapshot, InquiryMessageItem, InquiryMessageKind, InquiryPhotoRequest, InquiryReactionRequest, InquiryRole, InquirySummary,
   InquiryScheduleRequest, InquiryTargetRequest, InquiryTextRequest, InquiryThreadRequest, InquiryThreadSnapshot, InquiryReadView } from '../../shared/channel-inquiries'
 import { inquiryChatMessage, inquiryPreviewText, inquiryQueueChatId, inquiryText, maxInquiryPhotoBytes } from '../../shared/channel-inquiries'
-import type { HistoryClearRequest } from '../../shared/history-clears'
+import { millisDown, type HistoryClearRequest } from '../../shared/history-clears'
+import type { InquiryRoomNow } from './history-clears'
 import type { ForwardMediaSource } from '../media/forward-media'
 import type { PreparedForwardMedia } from '../storage/forward-media-protocol'
 import { maxScheduleAheadMs } from '../../shared/deferred-send'
@@ -12,11 +13,11 @@ import { compareReadCursor, readCovers, readCursor, type ReadCursor } from '../.
 import { DeferredMessages, deferredCollections, deferredFields, type DeferredWireValue } from './deferred-messages'
 import { ExpiredMessages, nextExpiry } from './expired-messages'
 import type { MediaRequest } from '../../shared/media'
-import { positionAt, positionMilliseconds, wholeMilliseconds, type ReplyPreview } from '../../shared/model'
+import { comparePosition, positionAt, positionMilliseconds, wholeMilliseconds, type ReplyPreview } from '../../shared/model'
 import { mediaResources, type MediaResource } from '../media/media-document'
 import { messageMediaMetadata } from '../media/message-media-metadata'
 import { DocumentWriteFailure, FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
-import { autoDeleteLineText, autoDeleteNoticeFields, boolField, documents, documentVersion, mapField, messageForward, messageReactions, numberField, pageQuery, pageSize, pinnedMessageIds, ReadFailure, stringField, timestamp, type FirestoreDocument, type ReadDialog, type WireObject } from '../network/firestore-values'
+import { autoDeleteLineText, autoDeleteNoticeFields, boolField, documents, documentVersion, mapField, messageForward, messageReactions, numberField, pageQuery, pageSize, pinnedMessageIds, positionValue, ReadFailure, stringField, timestamp, type FirestoreDocument, type ReadDialog, type WireObject } from '../network/firestore-values'
 import { serverNow } from '../network/server-clock'
 import { autoDeleteNoticeText, autoDeleteWirePrefix } from '../../shared/auto-delete-notice'
 import { setMessageReaction } from '../network/message-reaction-api'
@@ -31,12 +32,13 @@ import { mediaType } from '../media/media-type'
 import { maxVoiceCaptureBytes } from '../../shared/voice-capture'
 import { stickerSidePx } from '../../shared/stickers'
 import type { AttachmentDraft, VideoFacts } from '../../shared/uploads'
-import { callMorseFunction, MorseCallableFailure } from '../network/morse-callable'
+import { callMorseFunction } from '../network/morse-callable'
 import type { PeoplePhotoResolver } from './channel-people-photos'
 import type { ContactCreateFields } from '../network/participant-contact-write'
 import { ReactionUpdates } from './reaction-updates'
-import { InquiryHistory, inquiryRowPosition, type KeptInquiry } from './inquiry-history'
+import { InquiryHistory, inquiryLiveLimit, inquiryRowPosition, type KeptInquiry } from './inquiry-history'
 import { keptHistoryLimit } from './kept-histories'
+import { AheadQueue, latestPage } from './rooms-ahead'
 import { MessageSearch, type SearchSpace } from './message-search'
 import type { SearchSnapshot } from '../../shared/search'
 import { tr } from '../../shared/i18n'
@@ -114,6 +116,37 @@ function inquiryPeerRecord(doc: FirestoreDocument, uid: string): { photo: string
 }
 // `mine`: B327 — this account's own boundary for the room (users/{uid}/historyClears), in milliseconds. The room's is
 // historyRevokedAt; the later of the two is the one a message is held against.
+// When the room was made: every room has it (firestore.rules channelInquiries create), and a room made again under the same id has its own.
+export function inquiryMadeAt(doc: FirestoreDocument): { seconds: number; nanoseconds: number } {
+  const at = timestamp(doc.fields.createdAt?.timestampValue, '')
+  if (at.seconds <= 0) throw new ReadFailure('data')
+  return { seconds: at.seconds, nanoseconds: at.nanoseconds }
+}
+// #867: the room's last message when its deletion is pressed — the line of its document, or a later one the open room already shows. A room whose line was
+// emptied keeps that line's time without an id: the message is looked for then (history-clears.ts deleteInquiry).
+export function inquiryLast(doc: FirestoreDocument, shown: readonly Pick<InquiryMessageItem, 'id' | 'createdAt'>[]): Pick<HistoryClearRequest, 'upTo' | 'last'> {
+  const raw = doc.fields.lastMessageAt?.timestampValue, line = raw ? timestamp(raw, '') : null, id = stringField(doc.fields, 'lastMessageId', 160)
+  const lineAt = line && line.seconds > 0 ? millisDown(line) : null
+  const newest = shown.reduce<{ id: string; at: number } | null>((last, item) => item.createdAt !== null && (!last || item.createdAt > last.at) ? { id: item.id, at: Math.floor(item.createdAt) } : last, null)
+  if (newest && (lineAt === null || newest.at > lineAt)) return { upTo: { messageId: newest.id, createdAtMillis: newest.at } }
+  if (!line || lineAt === null) return { upTo: null }
+  return id ? { upTo: { messageId: id, createdAtMillis: lineAt } } : { upTo: null, last: { seconds: line.seconds, nanoseconds: line.nanoseconds } }
+}
+// The room as its deletion reads it, and the look for what came after its boundary: a message whose own time is up but which the server has not swept yet is
+// not one. A page full of those tells nothing, so the room stays.
+export function inquiryRoomNow(doc: FirestoreDocument): InquiryRoomNow {
+  if (!doc.updateTime) throw new ReadFailure('data')
+  const raw = doc.fields.historyRevokedAt?.timestampValue, cleared = raw ? timestamp(raw, '') : null
+  return { made: inquiryMadeAt(doc), clearedTo: cleared ? { seconds: cleared.seconds, nanoseconds: cleared.nanoseconds } : null, version: doc.updateTime }
+}
+const laterPage = 20
+export function inquiryLaterQuery(clearedTo: { seconds: number; nanoseconds: number } | null): WireObject {
+  return { from: [{ collectionId: 'messages' }], ...(clearedTo ? { where: { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'GREATER_THAN', value: positionValue({ ...clearedTo, id: '' }) } } } : {}),
+    orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }], limit: { value: laterPage } }
+}
+export function inquiryHasLater(docs: readonly FirestoreDocument[], now: number): boolean {
+  return docs.length >= laterPage || docs.some(doc => { const ends = time(doc.fields, 'deleteAt'); return ends === null || ends > now })
+}
 export function decodeInquiry(doc: FirestoreDocument, uid: string, mine: number | null = null): Inquiry {
   const prefix = `${documents}/channelInquiries/`, id = doc.name.slice(prefix.length), f = doc.fields
   if (!doc.name.startsWith(prefix) || id.includes('/')) throw new ReadFailure('data')
@@ -448,6 +481,7 @@ export class ChannelInquiries {
 
   openThread(request: InquiryThreadRequest): void {
     this.closeThread()
+    this.ahead.forget(request.inquiryId)
     const state: ThreadState = { request, stop: null, roomStop: null, inquiry: null, marked: null, sending: null, view: null, rows: new Map(), reactionUpdates: new ReactionUpdates(),
       peer: { photo: '', deleted: false },
       value: { ...request, channelId: '', role: 'subscriber', title: '', channelName: '', peerUid: '', status: 'loading', items: [], message: '', pinnedIds: [], autoDeleteSeconds: 0, autoDeleteMyOnly: false, scheduled: [], outboxRead: null, unread: 0, readTill: null, hasMore: false, newerAvailable: false } }
@@ -934,6 +968,7 @@ export class ChannelInquiries {
   latest(request: InquiryThreadRequest): void { const state = this.requireThread(request); state.history?.latest(); this.releaseHeld(state) }
   // The microphone is granted to a recording only while its room is open, as a chat's is to its chat.
   requireOpenThread(request: InquiryThreadRequest): void { this.requireThread(request); this.allowed() }
+  requireOpenRoom(inquiryId: string): void { this.requireOpenThread({ requestId: this.thread?.request.requestId ?? '', inquiryId }) }
   private requireThread(request: InquiryThreadRequest): ThreadState {
     const state = this.thread
     if (!state || state.request.requestId !== request.requestId || state.request.inquiryId !== request.inquiryId || !state.inquiry || state.value.status !== 'ready') throw new Error(tr('문의를 다시 열어 주세요.'))
@@ -1235,7 +1270,7 @@ export class ChannelInquiries {
   // B263 §2-1: a forward into a room says so and names its original, as a chat's does (sendMorseInquiryMessage builds
   // the room message's forwardInfo from it).
   async deliverForward(inquiryId: string, content: { kind: 'text'; text: string } | { kind: 'media'; media: PreparedForwardMedia }, validate: () => void,
-    original: import('../../shared/model').ForwardWireSource): Promise<void> {
+    original: import('../../shared/model').ForwardWireSource, copyId: (part: number) => string = () => randomUUID().toUpperCase()): Promise<void> {
     const forwarded = { isForwarded: true as const, forwardSource: original }
     this.allowed(); validate()
     const doc = await this.source.getDocument(`${documents}/channelInquiries/${inquiryId}`, this.signal())
@@ -1246,7 +1281,7 @@ export class ChannelInquiries {
     // from it does (sendHere).
     const sentHere = (): void => { const state = this.thread; if (state && state.request.inquiryId === inquiryId) { this.sentWaiting(state); this.releaseHeld(state) } }
     if (content.kind === 'text') {
-      await this.enqueue({ id: randomUUID().toUpperCase(), inquiryId, message: { senderType: inquiry.role, type: 'text', text: content.text, ...forwarded }, preview: { kind: 'text', text: content.text } })
+      await this.enqueue({ id: copyId(0), inquiryId, message: { senderType: inquiry.role, type: 'text', text: content.text, ...forwarded }, preview: { kind: 'text', text: content.text } })
       sentHere()
       return
     }
@@ -1255,7 +1290,7 @@ export class ChannelInquiries {
     const noun = media.kind === 'video' ? tr('동영상') : media.kind === 'voice' ? tr('음성 메시지') : media.kind === 'file' ? tr('파일') : tr('사진')
     for (const [index, part] of media.parts.entries()) {
       validate()
-      const messageId = randomUUID().toUpperCase(), extension = inquiryAttachmentExtension(part.extension)
+      const messageId = copyId(index), extension = inquiryAttachmentExtension(part.extension)
       if (!part.bytes.byteLength || part.bytes.byteLength >= maxInquiryAttachmentBytes) throw new Error(tr('50 MB 미만의 {0}만 보낼 수 있습니다.', [noun]))
       // Only the first message of an album carries the caption, as one message carried it before.
       const caption = index === 0 ? media.caption : ''
@@ -1358,30 +1393,31 @@ export class ChannelInquiries {
   // iOS ChannelInquiryService.deleteInquiry: the room is one document both sides read, so removing it
   // removes the conversation for the other person as well. Its messages go through the same server call
   // «대화 기록 모두 삭제» uses — it pages through them and leaves a cleanup job behind — and then the
-  // room itself. A room already gone is not an error.
+  // room itself. A room already gone is not an error. #840: the device queue does both (history-clears.ts deleteInquiry),
+  // connected or not, until the room is gone, as a private chat's deletion goes; an answer lost used to leave the room.
   async deleteRoom(inquiryId: string): Promise<'done' | 'unconfirmed'> {
-    this.allowed()
-    const reader = this.source
-    const doc = await reader.getDocument(`${documents}/channelInquiries/${inquiryId}`, this.signal())
-      .catch(() => { throw new Error(tr('문의를 불러오지 못했습니다. 연결을 확인해 주세요.')) })
+    let doc = this.listedRoom(inquiryId)
+    if (!doc) {
+      this.allowed()
+      doc = await this.source.getDocument(`${documents}/channelInquiries/${inquiryId}`, this.signal())
+        .catch(() => { throw new Error(tr('문의를 불러오지 못했습니다. 연결을 확인해 주세요.')) })
+    }
     if (!doc) return 'done'
     decodeInquiry(doc, this.uid)
-    try { await callMorseFunction(this.auth, 'clearMorseInquiryHistory', { inquiryId }, AbortSignal.timeout(65000)) }
-    catch (error) {
-      if (error instanceof MorseCallableFailure && error.uncertain) return 'unconfirmed'
-      throw new Error(tr('문의를 삭제하지 못했습니다.'))
-    }
-    try { await reader.deleteInquiryRoom(inquiryId, this.signal()) } catch { return 'unconfirmed' }
-    if (this.thread?.request.inquiryId === inquiryId) this.closeThread()
+    // #867: what is on screen now is what goes; it may go hours later.
+    const last = inquiryLast(doc, this.thread?.request.inquiryId === inquiryId ? this.thread.value.items : [])
+    // What still waits here to be sent to the room goes with it at once (tdesktop History::clear drops what is being sent).
     await this.forgetRoom(inquiryId).catch(() => {})
-    return 'done'
+    const result = await this.clearHistory({ id: randomUUID(), kind: 'inquiry-delete', targetId: inquiryId, seen: inquiryMadeAt(doc), ...last })
+    if (result === 'done' && this.thread?.request.inquiryId === inquiryId) this.closeThread()
+    return result
   }
 
   setLocked(locked: boolean): void {
     if (this.locked === locked) return
     this.locked = locked
     if (locked) {
-      this.scheduled.clear(); this.keptRooms.clear()
+      this.scheduled.clear(); this.forgetKept()
       if (this.list) { this.list.stop?.(); this.list.stop = null }
       if (this.thread) {
         const thread = this.thread
@@ -1401,11 +1437,46 @@ export class ChannelInquiries {
     this.closed = true
     clearTimeout(this.thread?.expiryTimer); this.thread?.expired?.close(); this.thread?.reopen?.()
     this.list?.stop?.(); this.thread?.stop?.(); this.thread?.roomStop?.(); this.list = null; this.thread = null
-    this.attachments.clear(); this.scheduled.clear(); this.keptRooms.clear()
+    this.attachments.clear(); this.scheduled.clear(); this.forgetKept()
     this.reader?.close(); this.reader = null
   }
   // #479: the account left the window — what it kept goes, as its chats' kept histories do (AccountSession.leaveWindow).
-  forgetKept(): void { this.keptRooms.clear() }
+  forgetKept(): void { this.ahead.clear(); this.aheadFor.clear(); this.keptRooms.clear() }
+  // #989: what comes to a room while it is closed is read as the list tells of it, onto what is kept of it (rooms-ahead.ts) — of
+  // the account in the window only; no room is read by it. `aheadReader`: the one whose history stream is already open.
+  inWindow: () => boolean = () => true
+  aheadReader: () => FirestoreReader | null = () => null
+  private readonly aheadFor = new Map<string, string>()
+  private readonly ahead = new AheadQueue({ wants: inquiryId => this.wantsAhead(inquiryId) !== null, read: (inquiryId, signal) => this.readRoomAhead(inquiryId, signal) })
+  // The rooms as the list has them now, newest first.
+  roomsListed(rooms: readonly FirestoreDocument[]): void {
+    for (const room of rooms.slice(0, 10)) this.ahead.ask(room.name.slice(room.name.lastIndexOf('/') + 1))
+  }
+  // The room's newest line, when what is kept of the room does not end with it.
+  private wantsAhead(inquiryId: string): string | null {
+    const room = this.closed || this.locked || !this.inWindow() || this.thread?.request.inquiryId === inquiryId ? null : this.listedRoom(inquiryId)
+    if (!room?.fields.lastMessageAt?.timestampValue) return null
+    const lastId = stringField(room.fields, 'lastMessageId', 160), at = timestamp(room.fields.lastMessageAt.timestampValue, lastId), line = `${at.seconds}.${at.nanoseconds}.${lastId}`
+    const kept = this.keptRooms.get(inquiryId), newest = kept?.documents[0] ? inquiryRowPosition(kept.documents[0]) : null
+    if (newest && (lastId ? newest.id === lastId : comparePosition({ ...at, id: newest.id }, newest) === 0)) { this.aheadFor.delete(inquiryId); return null }
+    if (this.aheadFor.get(inquiryId) === line) return null
+    const unread = numberField(room.fields, stringField(room.fields, 'channelOwnerId', 160) === this.uid ? 'unreadForOwner' : 'unreadForSubscriber')
+    return kept || unread > 0 ? line : null
+  }
+  private async readRoomAhead(inquiryId: string, signal: AbortSignal): Promise<void> {
+    const line = this.wantsAhead(inquiryId)
+    if (!line) return
+    this.allowed()
+    const parent = `${documents}/channelInquiries/${inquiryId}`, kept = this.keptRooms.get(inquiryId) ?? null
+    const page = await latestPage(this.aheadReader() ?? this.source, { parent, structuredQuery: pageQuery(parent, null, 'older', null, inquiryLiveLimit) }, inquiryLiveLimit, kept, inquiryRowPosition, signal)
+    if (signal.aborted) return
+    this.aheadFor.set(inquiryId, line)
+    const room = this.listedRoom(inquiryId)
+    if (!page || !room) return
+    if (!page.documents.length) { this.keptRooms.delete(inquiryId); return }
+    this.keepRoom(inquiryId, { documents: page.documents, token: page.token, room })
+    recordHistoryStep('inquiry-ahead', kept ? 'kept' : 'first')
+  }
   private keepRoom(inquiryId: string, kept: KeptInquiry): void {
     this.keptRooms.delete(inquiryId); this.keptRooms.set(inquiryId, kept)
     while (this.keptRooms.size > keptHistoryLimit) this.keptRooms.delete(this.keptRooms.keys().next().value!)

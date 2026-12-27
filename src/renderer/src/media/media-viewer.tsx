@@ -16,7 +16,9 @@ import { letterKey } from '../../../shared/shortcuts'
 import { bytes, errorText, fullTime } from '../app/format'
 import { Spinner } from '../ui/controls'
 import { copyImage } from '../app/copy-image'
-import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, setVideoFilled, useVideoFilled, toggleViewerPlayback, videoFullScreenKey, viewerPlayKey, useViewerKeyboard, viewerCopyKey, HeldCopy } from './viewer-keys'
+import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, setVideoFilled, useVideoFilled, toggleViewerPlayback, videoFullScreenKey, viewerPlayKey, useViewerKeyboard, viewerCopyKey, HeldCopy, useSpaceHold, useVideoKeys } from './viewer-keys'
+import { chatVideoPlace, restoreVideoPosition, saveVideoPosition } from './viewer-position'
+import { applyStoredVolume, keepVideoVolume } from './viewer-volume'
 import { ZoomImage, type ZoomImageHandle } from './zoom-image'
 import { ViewerVideo, sentVideoSize } from './viewer-video'
 import { useVideoFrame } from '../history/video-frame'
@@ -25,20 +27,24 @@ import { rotatedLeft } from './viewer-zoom'
 import { RotateCcw } from 'lucide-react'
 import { tr } from '../../../shared/i18n'
 import { canForwardMessage } from '../../../shared/forward'
-import { showShareBox } from '../boxes/share-box'
+import { showShareBox, type ShareOrigin } from '../boxes/share-box'
+import { LinkedText } from '../history/linked-text'
 // 1-21 review ④: a video with sound pauses the voice player, as tdesktop's viewer does.
 import { pausePlayback } from '../history/playback-bar'
 import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
 import { fileReady } from '../history/file-states'
-import { savedToast, showSavedMedia } from './saved-toast'
 import { viewerMenuItems, viewerMenuLabel, type ViewerMenuItem } from './viewer-menu'
 import { MediaStripFeed, stripAfterDelete, type StripEntry } from '../../../shared/media-strip'
 import { useRoomStrip } from './room-strip'
+import { useControlsRest } from './viewer-idle'
+import { savedToast, showSavedFile } from '../app/saved-toast'
 
-// A viewer opened with no list (a secret chat, an inquiry room) pages only through its own message.
+// A viewer opened with no list (a secret chat) pages only through its own message.
 const noStrip = new MediaStripFeed()
 // #481: the room's «삭제» in the viewer menu, for whichever message is on screen as the viewer pages.
 export interface ViewerRemoval { removable(message: ChatMessage): boolean; remove(message: ChatMessage): void }
+// A room that is not a chat of the list (a channel's 1:1 inquiry): where «대화에서 보기» goes, and what a forward says it comes from.
+export interface ViewerRoom { show(message: ChatMessage): void; origin: ShareOrigin }
 
 // Media::View::OverlayWidget: full-window viewer with save, paging through the chat's photos and videos the window holds
 // (#59 (가), shared/media-strip.ts — tdesktop's PhotoVideo shared media, media_view_overlay_widget.cpp:1638-1648).
@@ -48,7 +54,7 @@ function ChatVideo({ accountUid, chatId, message, index, ...rest }: { accountUid
   return <ViewerVideo {...rest} size={index === 0 ? sentVideoSize(message.mediaMetadata) : null} pictures={[frame, inlineJpegSrc(albumPlaceholder(message.mediaMetadata, index))]} />
 }
 
-function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, strip, removal, close }: { accountUid: string; chatId: string; opened: ChatMessage; initialIndex: number; senderName: string; strip?: MediaStripFeed; removal?: ViewerRemoval; close(): void }) {
+function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, strip, removal, room, close }: { accountUid: string; chatId: string; opened: ChatMessage; initialIndex: number; senderName: string; strip?: MediaStripFeed; removal?: ViewerRemoval; room?: ViewerRoom; close(): void }) {
   const feed = strip ?? noStrip
   const [place, setPlace] = useState<{ entry: StripEntry; index: number }>(() => ({ entry: { message: opened, sender: senderName }, index: initialIndex }))
   const shown = place.entry, index = place.index
@@ -80,6 +86,12 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
   const root = useRef<HTMLDivElement>(null)
   useFocusAfterFullScreen(root)
   useViewerKeyboard(root)
+  // P2 gaps-6 #8: tdesktop's video keys (K · J/L; in full screen 0–9 · ←/→).
+  const videoKeys = useVideoKeys(player, filled || (!viewerWindow.toggleFullScreen && viewerWindow.fullScreen))
+  // Review 12-05 13:28 ①: Space held plays 2× (viewer-keys.ts SpaceHold); a video a minute or longer opens where it was
+  // left (viewer-position.ts) — the video this item showed is kept as it is left, closed or another item shown.
+  const spaceHold = useSpaceHold(player)
+  const played = useRef<HTMLMediaElement | null>(null)
   // The newest copy of the message on screen (an edited caption); its attachment is read as it was when it was chosen.
   const message = slots[position]?.entry.message ?? shown.message
   const album = slots.filter(slot => slot.entry.message.id === shown.message.id), inAlbum = album.findIndex(slot => slot.index === index)
@@ -94,7 +106,10 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
     setReady(null); setError(''); setUnplayable(false); setProgress({ loaded: 0, total: null })
     void window.morse.openMedia(accountUid, chatId, { requestId, messageId: shown.message.id, version: shown.message.version, index }).then(value => { if (current) setReady(value) })
       .catch(reason => { if (current) setError(errorText(reason, tr('첨부를 불러오지 못했습니다.'))) })
-    return () => { current = false; player.current?.pause(); void window.morse.closeMedia(accountUid, requestId).catch(() => {}) }
+    return () => {
+      current = false; saveVideoPosition(played.current, accountUid, chatVideoPlace(chatId, shown.message.id, shown.message.version, index)); played.current = null
+      player.current?.pause(); void window.morse.closeMedia(accountUid, requestId).catch(() => {})
+    }
   }, [accountUid, chatId, shown.message.id, shown.message.version, index, requestId])
   useEffect(() => {
     const pause = (): void => player.current?.pause()
@@ -121,18 +136,19 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
   // Review 12-19 08:2x ②: main forwards what the open chat holds; one read past it (room-strip.ts) is read again there first, and
   // refused when it is gone or changed since.
   const forwarding = useRef(false)
+  const showInChat = (): void => { close(); if (room) room.show(message); else controller.openChatAt(accountUid, chatId, message.id) }
   const forward = async (): Promise<void> => {
     if (forwarding.current) return
     forwarding.current = true
     try { if (!inWindow) await window.morse.holdRoomMedia(accountUid, chatId, message.id, message.version) }
     catch (reason) { controller.toast(errorText(reason, tr('전달할 최신 메시지를 다시 선택해 주세요.')), 'error'); return }
     finally { forwarding.current = false }
-    close(); showShareBox(accountUid, [message])
+    close(); showShareBox(accountUid, [message], room?.origin)
   }
   async function save(): Promise<void> {
     if (!ready || saving || copyProtected) return
     setSaving(true)
-    try { if (await window.morse.saveMedia(accountUid, requestId)) { setSaved(value => ({ ...value, [savedKey]: requestId })); savedToast(accountUid, requestId) } }
+    try { const token = await window.morse.saveMedia(accountUid, requestId); if (token) { setSaved(value => ({ ...value, [savedKey]: token })); savedToast(token) } }
     catch (reason) { controller.toast(errorText(reason, tr('파일을 저장하지 못했습니다.')), 'error') }
     finally { setSaving(false) }
   }
@@ -160,6 +176,8 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
   const coming = <div className="media-viewer-loading" role="status"><Spinner size={34} /><span>{percent !== null ? `${percent}%` : progress.loaded ? bytes(progress.loaded) : tr('불러오는 중')}</span></div>
   // #636: a video stands at its size from the first moment (viewer-video.tsx); what main says it is, once it does (a file it cannot play).
   const arrived = ready?.requestId === requestId ? ready : null, film = !error && (arrived ? arrived.presentation : attachment?.kind) === 'video'
+  // P2 gaps-11 #10 · #956: the bar, the arrows and a video's own controls rest as one (viewer-idle.ts).
+  const resting = useControlsRest(root, film ? 'film' : error || (arrived && arrived.presentation !== 'image') ? 'other' : 'picture', player)
   // The photos beside the one shown are read ahead, one after the other, once it is here (preloadData, :7950-7978) — within the automatic
   // download's limit, and none while power is saved.
   const saver = usePowerSaving().active, photoHere = Boolean(still)
@@ -186,8 +204,8 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
     const items = viewerMenuItems({ confirmed: message.serverConfirmed === true, presentation, ready: Boolean(loaded), copyProtected,
       forwardable: canForwardMessage(message, copyProtected), removable: removal?.removable(message) === true, fileHere: message.kind === 'file' && fileReady(chatId, message.id, index), savedHere: Boolean(saved[savedKey]), overview })
     const act: Record<ViewerMenuItem, () => void> = {
-      chat: () => { close(); controller.openChatAt(accountUid, chatId, message.id) },
-      folder: () => { if (saved[savedKey]) { showSavedMedia(accountUid, saved[savedKey]); return }
+      chat: () => showInChat(),
+      folder: () => { if (saved[savedKey]) { showSavedFile(saved[savedKey]); return }
         void window.morse.showFileInFolder(accountUid, chatId, { requestId: crypto.randomUUID(), messageId: message.id, version: message.version, index })
         .catch(reason => controller.toast(errorText(reason, tr('파일을 열지 못했습니다.')), 'error')) },
       copy: () => copy(),
@@ -200,13 +218,15 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
     const entries: MenuEntry[] = items.map(item => ({ label: viewerMenuLabel(item, shownAs), icon: icons[item], danger: item === 'delete', onSelect: act[item] }))
     popupMenu.open(point, entries)
   }
-  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}${filled ? ' video-fill' : ''}`} data-own-window={viewerWindow.toggleFullScreen ? '' : undefined} data-copy-protected={copyProtected || undefined} role="dialog" aria-modal="true" aria-label={tr('첨부 보기')} tabIndex={-1} data-autofocus
+  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}${filled ? ' video-fill' : ''}${resting ? ' resting' : ''}`} data-own-window={viewerWindow.toggleFullScreen ? '' : undefined} data-copy-protected={copyProtected || undefined} role="dialog" aria-modal="true" aria-label={tr('첨부 보기')} tabIndex={-1} data-autofocus
     onContextMenu={event => { event.preventDefault(); showMenu(pointFor(event)) }}
+    onKeyUp={event => { if (spaceHold.release(event)) { event.preventDefault(); event.stopPropagation() } }}
     onKeyDown={event => {
       if (leaveFullScreenOnEscape(event.key)) { event.preventDefault(); event.stopPropagation(); return }
       if (zoom.current?.key(event)) return
       if (ready?.presentation === 'video' && videoFullScreenKey(event)) { event.preventDefault(); event.stopPropagation(); toggleVideoFullScreen(player.current, undefined, viewerWindow); return }
-      if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); toggleViewerPlayback(player.current); return }
+      if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); if (!spaceHold.press(event)) toggleViewerPlayback(player.current); return }
+      if (ready?.presentation === 'video' && videoKeys(event)) return
       // P2 gaps-4 #8: tdesktop's H and V flip the photo (media_view_overlay_widget.cpp:7432-7452).
       const plain = ready?.presentation === 'image' && !event.metaKey && !event.ctrlKey && !event.altKey
       if (plain && (event.key === 'h' || event.key === 'H')) { setTurn(value => ({ ...value, flipX: !value.flipX })); return }
@@ -220,7 +240,7 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
     <header className="media-viewer-top">
       {/* P2 gaps-4 #5: tdesktop's «Show in chat» (media_view_overlay_widget.cpp:2255-2259) — the sender and time open the chat at the message. */}
       <button type="button" className="media-viewer-meta" disabled={!message.serverConfirmed} title={tr('대화에서 보기')} aria-label={tr('대화에서 보기')}
-        onClick={() => { close(); controller.openChatAt(accountUid, chatId, message.id) }}><strong className="ellipsis">{shown.sender}</strong><span>{fullTime(positionMilliseconds(message.position))}{count.of > 1 && count.at >= 0 ? ` · ${count.at + 1} / ${count.of}` : ''}</span></button>
+        onClick={() => showInChat()}><strong className="ellipsis">{shown.sender}</strong><span>{fullTime(positionMilliseconds(message.position))}{count.of > 1 && count.at >= 0 ? ` · ${count.at + 1} / ${count.of}` : ''}</span></button>
       {copyable && <button className="media-viewer-button" aria-label={ready?.presentation === 'video' ? tr('프레임 복사') : tr('복사')} title={ready?.presentation === 'video' ? tr('프레임 복사') : tr('복사')} onClick={copy}><Copy size={20} /></button>}
       {/* P2 gaps-4 #9: tdesktop's viewer «Forward» (media_view_overlay_widget.cpp:2326-2330) — the chat's share box, the chat's rule
           (a copy-protected chat's message is not forwarded, as its menu: history-widget canForwardMessage(message, copyProtected)). */}
@@ -240,25 +260,28 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
       {/* P2 gaps-4 #8: tdesktop's rotate button among its lower controls, a quarter to the left a press (playbackControlsRotate :5493-5500). */}
       {still && <button className="media-viewer-button media-viewer-rotate" aria-label={tr('왼쪽으로 돌리기')} title={tr('왼쪽으로 돌리기')}
         onClick={() => setTurn(value => ({ ...value, rotation: rotatedLeft(value.rotation) }))}><RotateCcw size={20} /></button>}
-      {film && <ChatVideo key={requestId} accountUid={accountUid} chatId={chatId} message={message} index={index} player={player} src={arrived?.url ?? null} coming={coming} controlsList={viewerWindow.toggleFullScreen ? 'nodownload noremoteplayback nofullscreen' : 'nodownload noremoteplayback'} disablePictureInPicture
+      {film && <ChatVideo key={requestId} accountUid={accountUid} chatId={chatId} message={message} index={index} player={player} mounted={element => { played.current = element; applyStoredVolume(element) }} onVolumeChange={event => keepVideoVolume(event.currentTarget)} src={arrived?.url ?? null} coming={coming} controlsList={viewerWindow.toggleFullScreen ? 'nodownload noremoteplayback nofullscreen' : 'nodownload noremoteplayback'} disablePictureInPicture
         onDoubleClick={event => { event.preventDefault(); toggleVideoFullScreen(player.current, undefined, viewerWindow) }} onPlay={event => { if (!event.currentTarget.muted) pausePlayback() }} 
-        onLoadedMetadata={event => { const kept = stood.current; stood.current = null; if (kept?.key === savedKey && kept.at < event.currentTarget.duration) event.currentTarget.currentTime = kept.at }}
+        onLoadedMetadata={event => { const kept = stood.current; stood.current = null; if (kept?.key === savedKey && kept.at < event.currentTarget.duration) event.currentTarget.currentTime = kept.at
+          else restoreVideoPosition(event.currentTarget, accountUid, chatVideoPlace(chatId, shown.message.id, shown.message.version, index)) }}
         onError={event => {
           const element = event.currentTarget
           if (videoLineLost(element.error?.code, lineReady)) { stood.current = { key: savedKey, at: element.currentTime }; setError(tr('연결이 끊겨 동영상을 이어 받지 못했습니다. 다시 시도하면 멈춘 곳부터 이어집니다.')) }
           else { setUnplayable(true); setError(tr('이 동영상 형식은 재생할 수 없습니다. 저장해서 확인해 주세요.')) }
         }} />}
+      {spaceHold.boosted && <div className="media-viewer-boost" aria-hidden="true">2×</div>}
       {ready?.url && ready.presentation === 'audio' && <audio ref={element => { player.current = element }} src={ready.url} controls autoPlay controlsList="nodownload noremoteplayback" />}
       {ready?.presentation === 'file' && <div className="media-viewer-file"><FileIcon size={48} /><strong>{ready.name}</strong><span>{bytes(ready.size)}</span>{!copyProtected && <button className="button primary" disabled={saving} onClick={() => { void save() }}>{tr('저장')}</button>}</div>}
     </div>
     {(position > 0 || more.older) && <button className="media-viewer-nav previous" aria-label={tr('이전')} aria-busy={waiting === 'older' || undefined} onClick={() => go(-1)}>{waiting === 'older' ? <Spinner size={28} /> : <ChevronLeft size={32} />}</button>}
     {((position >= 0 && position < slots.length - 1) || more.newer) && <button className="media-viewer-nav next" aria-label={tr('다음')} aria-busy={waiting === 'newer' || undefined} onClick={() => go(1)}>{waiting === 'newer' ? <Spinner size={28} /> : <ChevronRight size={32} />}</button>}
-    {message.caption && <p className="media-viewer-caption selectable">{message.caption}</p>}
+    {/* P2 gaps-6 #11 (tdesktop refreshCaption, media_view_overlay_widget.cpp:4252-4275): the caption's links as the chat's. */}
+    {message.caption && <p className="media-viewer-caption selectable"><LinkedText accountUid={accountUid} text={message.caption} /></p>}
   </div>
 }
 
 // strip: the list the viewer pages through while it is open (the history's or the shared media panel's); none, the message's own.
 // remove: the room's own «삭제» for the message on screen (#481), when that message may be removed there (removable).
-export function showMediaViewer(accountUid: string, chatId: string, message: ChatMessage, index: number, senderName: string, strip?: MediaStripFeed, removal?: ViewerRemoval): void {
-  controller.showLayer(close => <InViewerWindow close={close}><MediaViewer accountUid={accountUid} chatId={chatId} opened={message} initialIndex={index} senderName={senderName} strip={strip} removal={removal} close={close} /></InViewerWindow>)
+export function showMediaViewer(accountUid: string, chatId: string, message: ChatMessage, index: number, senderName: string, strip?: MediaStripFeed, removal?: ViewerRemoval, room?: ViewerRoom): void {
+  controller.showLayer(close => <InViewerWindow close={close}><MediaViewer accountUid={accountUid} chatId={chatId} opened={message} initialIndex={index} senderName={senderName} strip={strip} removal={removal} room={room} close={close} /></InViewerWindow>)
 }

@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { desktop, dialogById, useDesktop } from '../app/store'
+import { desktop, dialogById, useDesktop, useDesktopEvent } from '../app/store'
 import { usePowerSavingReport, useReducedMotion } from '../app/power-saving'
 import { useContentProtection } from '../app/content-protection'
-import { controller, ui, useUi } from '../app/ui'
+import { controller, setThreeColumns, ui, useUi } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
 import { LayerHost, ToastHost } from '../ui/layers'
 import { MenuHost } from '../ui/popup-menu'
@@ -66,23 +66,25 @@ export function MainWindow() {
   // 1-07 release review P1: the layers open when the app locks (a media or story viewer, a forward box, the photo box) close
   // before the lock screen is drawn, as tdesktop's lockByPasscode hides every layer and closes the media viewer
   // (core/application.cpp:1350-1359, mainwindow.cpp:182-188). The lock screen's own boxes open after it and stay.
-  useLayoutEffect(() => { if (locked) controller.closeAllLayers() }, [locked])
+  // Review 12-03 18:1x ⓐ: and none opens while locked but the lock screen's own (ui.ts setLocked · showLayer).
+  useLayoutEffect(() => { controller.setLocked(locked) }, [locked])
   if (blocked) return <><UpdateRequiredScreen /><ToastHost /></>
   if (locked) return <><LockScreen /><LayerHost /><ToastHost /></>
   if (!accountUid || adding) return <><Intro /><IntroUpdate /><LayerHost /><MenuHost /><ToastHost /></>
   return <SessionWindow key={accountUid} accountUid={accountUid} />
 }
 
-function ColumnResizer({ left }: { left: number }) {
+// A column's edge to drag: `grows` 1 for a column left of it (the list), -1 for one right of it (the third, P2 gaps-14 #7).
+function ColumnResizer({ width, grows, label, onWidth }: { width: number; grows: 1 | -1; label: string; onWidth(width: number): void }) {
   const start = (event: ReactPointerEvent<HTMLDivElement>): void => {
     event.preventDefault()
-    const target = event.currentTarget, origin = event.clientX, base = left
+    const target = event.currentTarget, origin = event.clientX, base = width
     target.setPointerCapture(event.pointerId)
-    const move = (next: PointerEvent): void => controller.setDialogsWidth(base + next.clientX - origin)
+    const move = (next: PointerEvent): void => onWidth(base + grows * (next.clientX - origin))
     const end = (): void => { target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', end); target.removeEventListener('pointercancel', end) }
     target.addEventListener('pointermove', move); target.addEventListener('pointerup', end); target.addEventListener('pointercancel', end)
   }
-  return <div className="column-resizer" role="separator" aria-orientation="vertical" aria-label={tr('대화 목록 너비 조절')} onPointerDown={start} />
+  return <div className="column-resizer" role="separator" aria-orientation="vertical" aria-label={label} onPointerDown={start} />
 }
 
 function focusRegion(step: 1 | -1): void {
@@ -96,7 +98,7 @@ function focusRegion(step: 1 | -1): void {
 
 function SessionWindow({ accountUid }: { accountUid: string }) {
   const width = useWindowWidth()
-  const stored = useUi(state => state.dialogsWidth)
+  const stored = useUi(state => state.dialogsWidth), storedThird = useUi(state => state.thirdWidth)
   const section = useUi(state => state.section)
   const chatId = useUi(state => state.chatId)
   const channelId = useUi(state => state.channelId)
@@ -144,7 +146,9 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
       // The person on the other side of a room, beside the room itself, as a chat's peer is.
       : inquiryMain && inquiry.thread ? right === 'search' ? <InquirySearchPanel key={inquiry.thread} accountUid={accountUid} inquiryId={inquiry.thread} />
         : <InquiryPeerPanel key={inquiry.thread} accountUid={accountUid} inquiryId={inquiry.thread} /> : null
-  const third = !oneColumn && hasMain && right !== null && panel && thirdSpace >= thirdMin ? Math.min(thirdMax, thirdSpace) : 0
+  const third = !oneColumn && hasMain && right !== null && panel && thirdSpace >= thirdMin ? Math.max(thirdMin, Math.min(thirdMax, thirdSpace, storedThird || thirdMax)) : 0
+  // P2 gaps-14 ★4: the info panel kept open comes back with a chat only while there is room for it beside the chat (ui.ts).
+  useEffect(() => { setThreeColumns(!oneColumn && thirdSpace >= thirdMin) }, [oneColumn, thirdSpace])
   const showLeft = !oneColumn || !hasMain, showMain = !oneColumn || hasMain
   // #294 (나): in one column a room hides the list rather than unmounting it, as tdesktop's MainWidget hides its dialogs
   // widget and shows the same one again (mainwidget.cpp:1700-1718) — its rows, photos and scroll stay, so coming back
@@ -154,6 +158,8 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
   const dialogs = useDesktop(snapshot => snapshot?.dialogs)
   const lockEnabled = useDesktop(snapshot => snapshot?.appLock?.enabled ?? false)
 
+  // P2 gaps-17 #10: the app menu's «Morse 정보» — Settings › about (index.ts showAbout).
+  useDesktopEvent(event => { if (event.type === 'show-about') showSettingsBox(accountUid, 'about') })
   useShortcut(0, command => {
     const state = ui()
     switch (command) {
@@ -163,7 +169,9 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
         if (state.chatId || state.channelId) { controller.closeChat(); return true }
         if (state.section === 'notes') { if (state.noteId || state.chatId) controller.showNotes(); else controller.showChats(); return true }
         if (state.section === 'channels') { controller.showChats(); return true }
+        // P2 gaps-8 #7 (Dialogs::Widget::escape, dialogs_widget.cpp:3030-3039): with nothing else open, back to the first tab.
         if (state.archived) { controller.setArchived(false); return true }
+        if (state.section === 'chats' && state.folder !== 'all') { controller.setFolder('all'); return true }
         return false
       case 'find-dialog': if (oneColumn && (state.chatId || state.channelId)) controller.closeChat(); controller.focusSearch(); return true
       // tdesktop Command::Search (core/shortcuts.cpp:496, ctrl+f): in a chat its own search (history_widget.cpp:2708-2711);
@@ -193,6 +201,13 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
         controller.openChat(list[next]!.id)
         return true
       }
+      // Review 12-05 14:03: tdesktop ChatFirst / ChatLast (core/shortcuts.cpp:516-517) — the list's first and last chat.
+      case 'first-dialog': case 'last-dialog': {
+        const list = (dialogs ?? []).filter(dialog => dialog.archived === state.archived)
+        if (!list.length) return true
+        controller.openChat(list[command === 'first-dialog' ? 0 : list.length - 1]!.id)
+        return true
+      }
       default: return false
     }
   })
@@ -205,7 +220,7 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
         {notes ? <NotesWidget accountUid={accountUid} /> : channels ? <ChannelsWidget accountUid={accountUid} /> : <DialogsWidget accountUid={accountUid} />}
         <UpdateBar />
       </aside>}
-      {showLeft && showMain && <ColumnResizer left={left} />}
+      {showLeft && showMain && <ColumnResizer width={left} grows={1} label={tr('대화 목록 너비 조절')} onWidth={width => controller.setDialogsWidth(width)} />}
       {showMain && <main className="column-main" data-region>
         {chatId ? <HistoryWidget key={chatId} accountUid={accountUid} chatId={chatId} oneColumn={oneColumn} leftmost={!showLeft} />
           : inquiryMain ? <ChannelInquiryPanel key={inquiry.channelId} accountUid={accountUid} channelId={inquiry.channelId} thread={inquiry.thread} fromList={inquiry.fromList} oneColumn={oneColumn} />
@@ -213,9 +228,10 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
             : notes && noteId ? <NoteEditor key={noteId} accountUid={accountUid} noteId={noteId} oneColumn={oneColumn} leftmost={!showLeft} />
               : <div className="empty-main"><span className="service-pill">{notes ? tr('노트를 선택해 주세요') : tr('대화를 선택해 주세요')}</span></div>}
       </main>}
+      {third > 0 && panel && <ColumnResizer width={third} grows={-1} label={tr('정보 칸 너비 조절')} onWidth={width => controller.setThirdWidth(width)} />}
       {third > 0 && panel && <aside className="column-third" data-region style={{ width: third }}>{panel}</aside>}
     </div>
-    {right && panel && third === 0 && showMain && <div className="third-layer" onMouseDown={event => { if (event.target === event.currentTarget) controller.setRight(null) }}>
+    {right && panel && third === 0 && showMain && <div className={`third-layer${oneColumn ? ' one-column' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) controller.setRight(null) }}>
       <aside className="third-layer-panel" data-region>{panel}</aside>
     </div>}
     {mainMenu && <MainMenu accountUid={accountUid} />}

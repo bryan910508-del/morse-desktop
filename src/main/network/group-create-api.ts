@@ -2,7 +2,8 @@ import type { GroupCreateRequest } from '../../shared/group-create'
 import { identifier, object } from '../../shared/validation'
 import type { ReadCredentials } from './firestore-rpc'
 import { callMorseFunction, MorseCallableFailure } from './morse-callable'
-import { groupFullOf, missingOf } from './group-members-api'
+import { groupFullOf } from './group-members-api'
+import { groupLeftOut, type GroupLeftOut } from '../../shared/group-add-privacy'
 import { tr } from '../../shared/i18n'
 // full: as GroupMembersFailure — createMorseGroup answers resource-exhausted 'members-full' past the cap (B581 §7-2).
 export class GroupCreateFailure extends Error {
@@ -16,7 +17,7 @@ export function groupCreatePayload(uid: string, request: GroupCreateRequest, fal
     ...(seconds > 0 ? { autoDeleteSeconds: seconds, autoDeleteMyOnly: false } : {}) }
 }
 export async function createGroup(auth: ReadCredentials, uid: string, request: GroupCreateRequest, signal: AbortSignal, validate: () => void,
-  autoDelete: { seconds: number } = { seconds: 0 }): Promise<string[]> {
+  autoDelete: { seconds: number } = { seconds: 0 }): Promise<GroupLeftOut> {
   let result: Record<string, unknown>
   // Only an outcome the request may have caused is uncertain: one that never left, or that the server refused, is not.
   try {
@@ -24,13 +25,14 @@ export async function createGroup(auth: ReadCredentials, uid: string, request: G
   } catch (error) { throw new GroupCreateFailure(error instanceof MorseCallableFailure && error.uncertain, groupFullOf(error)) }
   try {
     // Review 11-30 19:3x ③: checked against those asked minus the ones the server left out (missingUids).
-    const missing = missingOf(result.missingUids, request.participantUids)
+    // #171: and of those, the ones left out by their own rule (privacyUids).
+    const left = groupLeftOut(result.missingUids, result.privacyUids, request.participantUids), missing = left.missing
     const expected = [uid, ...request.participantUids.filter(id => !missing.includes(id))].sort()
     if (result.chatId !== request.chatId || !Array.isArray(result.participantUids) || result.participantUids.length !== expected.length) throw new Error('Invalid answer')
     const members = result.participantUids.map(identifier).sort()
     if (members.some((id, index) => id !== expected[index])) throw new Error('Invalid answer')
     const info = object(result.participantInfo)
     for (const id of members) object(info[id])
-    return missing
+    return left
   } catch { throw new GroupCreateFailure(true) }
 }

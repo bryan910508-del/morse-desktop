@@ -6,6 +6,7 @@ import type { NotificationCommand } from '../storage/notification-protocol'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { decodeMessage, documents, historyReadable, mapField, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import { cleanNotice, messageWords, type NotificationHost } from './notifications'
+import { decodePeerProfile, publicProfilePath } from '../accounts/peer-profiles'
 import { tr } from '../../shared/i18n'
 import { notifyView, type NotifyView } from '../../shared/notify-view'
 import { defaultReactionSettings, type ReactionSettings } from '../../shared/reaction-settings'
@@ -79,7 +80,8 @@ interface Shown { hint: ReactionHint; position: MessagePosition; read: ReadCurso
 // hidden: a message this account deleted for itself only («나에게만 삭제», session hiddenMessages) — the room still holds it
 // for the other person, who may react to it; tdesktop destroys such a message with its notifications
 // (History::destroyMessage → notifications().clearFromItem, history/history.cpp:740-743), so it is never announced.
-interface Context { ready: boolean; reader: FirestoreReader | null; dialogs: Map<string, ReadDialog>; reactions: ReactionSettings; hidden?(chatId: string, messageId: string): boolean }
+// name: the name this device knows for a person — the one this account saved, else the public profile it holds ('' when neither).
+interface Context { ready: boolean; reader: FirestoreReader | null; dialogs: Map<string, ReadDialog>; reactions: ReactionSettings; name?(uid: string): string; hidden?(chatId: string, messageId: string): boolean }
 const hour = 60 * 60 * 1000
 
 // One shown reaction a room (the server keeps one unseen reaction a room); the same person's reaction to the same message
@@ -119,15 +121,22 @@ export class ReactionNotifications {
   }
   private async confirm(hint: ReactionHint, signal: AbortSignal): Promise<void> {
     const context = this.context(), reader = context.reader, settings = context.reactions
-    if (!reader || !this.active(signal) || typeof this.room(hint) === 'string' || settings.messages === 'nobody') return
+    const opened = this.room(hint)
+    if (!reader || !this.active(signal) || typeof opened === 'string' || settings.messages === 'nobody') return
     const pair = `${hint.chatId}|${hint.messageId}|${hint.actorUid}`, last = this.sent.get(pair)
     if (last !== undefined && this.now() - last < hour) return
     const name = `${documents}/chats/${hint.chatId}/messages/${hint.messageId}`
     const rows = await reader.query(`${documents}/chats/${hint.chatId}`, { from: [{ collectionId: 'messages' }],
       where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }, limit: { value: 1 } }, signal)
-    const [blocked, contact] = await Promise.all([
+    // Review 12-05 09:28 ② (#187): tdesktop names the reacting user always — the user comes with the update and its name is
+    // the saved one or their own (history_item_helpers.cpp:1323-1338, window/notifications_manager.cpp:1584-1587). The room's
+    // names list only its members; for one who has left, and whom this device does not know, the public profile is read
+    // once. A failed read only leaves the name out.
+    const known = (dialog: ReadDialog): string => dialog.participantNames[hint.actorUid] || this.context().name?.(hint.actorUid) || ''
+    const [blocked, contact, profile] = await Promise.all([
       reader.getDocument(`${documents}/users/${this.uid}/blocked/${hint.actorUid}`, signal),
-      settings.messages === 'contacts' ? reader.getDocument(`${documents}/users/${this.uid}/contacts/${hint.actorUid}`, signal) : Promise.resolve(null)])
+      settings.messages === 'contacts' ? reader.getDocument(`${documents}/users/${this.uid}/contacts/${hint.actorUid}`, signal) : Promise.resolve(null),
+      known(opened) ? Promise.resolve(null) : reader.getDocument(publicProfilePath(hint.actorUid), signal).catch(() => null)])
     if (!this.active(signal) || rows.length !== 1 || rows[0]!.name !== name || blocked || (settings.messages === 'contacts' && !contact)) return
     const doc = rows[0]!, room = this.room(hint)
     if (typeof room === 'string') return
@@ -144,7 +153,7 @@ export class ReactionNotifications {
     this.sent.set(pair, this.now())
     // The reaction settings' «show sender» off shows nothing of the reaction, as before.
     const view = settings.showSender ? notifyView(this.host.preferences(), this.host.hidden?.() === true) : 'nothing'
-    const text = reactionNoticeText(again.summary.title, again.participantNames[hint.actorUid] ?? '', hint.emoji, messageWords(message), view)
+    const text = reactionNoticeText(again.summary.title, known(again) || decodePeerProfile(profile ?? undefined, false)?.name || '', hint.emoji, messageWords(message), view)
     const silent = settings.sound === 'none' || (settings.sound === null && !this.host.preferences().notificationSound)
     const entry: Shown = { hint, position: message.position, read: again.summary.readPositions[this.uid], detailed: view !== 'nothing', close: () => {}, stop: () => {} }
     this.shown.set(hint.chatId, entry)

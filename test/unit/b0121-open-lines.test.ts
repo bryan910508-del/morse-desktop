@@ -15,7 +15,7 @@ import { chatListDraft } from '../../src/shared/chat-list-preview'
 test('G63-P2 a pasted picture with text keeps the text: in the field, the caption of the box, and back if closed unsent', async () => {
   const { readFileSync } = await import('node:fs')
   const compose = readFileSync('src/renderer/src/history/compose.tsx', 'utf8')
-  assert.match(compose, /event\.preventDefault\(\)\n\s*\/\/ P2 gaps-63 P2[^\n]*\n\s*const pastedText = textBesideFiles\(event\.clipboardData\?\.getData\('text\/plain'\) \?\? '', [^\n]*\n\s*if \(pastedText\) insertEmoji\(pastedText\)\n\s*void pasteFiles\(accountUid, chatId, files\.slice\(0, maxAlbumPhotos\)/)
+  assert.match(compose, /event\.preventDefault\(\)\n\s*\/\/ P2 gaps-63 P2[^\n]*\n\s*const pastedText = textBesideFiles\(event\.clipboardData\?\.getData\('text\/plain'\) \?\? '', [^\n]*\n\s*if \(pastedText\) insertEmoji\(pastedText\)\n\s*void pasteFiles\(accountUid, chatId, files\.slice\(0, maxPhotoSelection\)/)
 })
 
 // 460128de
@@ -39,12 +39,12 @@ test('G41-2 a preview reaching its grant\'s end is kept, not lost: saved the «�
 // 보기» out. (iOS's in-app viewer for documents waits for its own plan: Chromium's PDF viewer saves and prints.)
 test('D86-F1 a protected chat\'s file is neither opened outside nor shown in its folder', () => {
   const files = readFileSync('src/main/media/opened-files.ts', 'utf8')
-  assert.match(files, /private readonly openable: \(chatId: string\) => boolean = \(\) => true\) \{\}/)
+  assert.match(files, /private readonly openable: \(chatId: string\) => boolean = \(\) => true,/)
   assert.match(files, /async open\(chatId: string, request: MediaRequest\): Promise<OpenOutcome> \{\n\s+this\.requireOpenable\(chatId\)\n\s+const file = await this\.write/)
   assert.match(files, /async show\(chatId: string, request: MediaRequest\): Promise<void> \{\n\s+this\.requireOpenable\(chatId\)\n/)
   assert.match(files, /private requireOpenable\(chatId: string\): void \{\n\s+if \(!this\.openable\(chatId\)\) throw new MediaFailure\(tr\('이 대화에서는 이 형식의 파일을 열 수 없어요'\)\)\n\s+\}/)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /events\.files,\n\s+chatId => \{ const dialog = this\.index\.get\(chatId\)\?\.summary; return !dialog \|\| !this\.roomContentProtected\(dialog\) \}\)/)
+  assert.match(session, /events\.files,\n\s+chatId => \{ const dialog = this\.index\.get\(chatId\)\?\.summary; return !dialog \|\| !this\.roomContentProtected\(dialog\) \},/)
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(widget, /savable && !copyProtected \? showInFolderItem\(accountUid, chatId, message, savable\.index\) : null,/)
   const shared = readFileSync('src/renderer/src/info/shared-media.tsx', 'utf8')
@@ -109,7 +109,7 @@ test('G36-1 locked, a notification pressed brings the window to its lock screen 
   const index = readFileSync('src/main/index.ts', 'utf8')
   const locked = /if \(screenLocked && shutdown === 'running'\) \{ showWindow\(\); for \(const session of accounts\.all\) session\.clearNotifications\(\); return \}/g
   assert.equal((index.match(locked) ?? []).length, 3, 'a chat\'s, an inquiry room\'s and a channel\'s')
-  assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /clearNotifications\(\): void \{ this\.notifications\.clearShown\(\); this\.inquiryNotifications\.clearShown\(\) \}/)
+  assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /clearNotifications\(\): void \{ this\.notifications\.clearShown\(\); this\.inquiryNotifications\.clearShown\(\); this\.channelNewPosts\.clearShown\(\) \}/)
   assert.match(readFileSync('src/main/messaging/notifications.ts', 'utf8'), /clearShown\(\): void \{ for \(const key of \[\.\.\.this\.displayed\.keys\(\)\]\) this\.remove\(key, 'cleared'\) \}/)
   assert.match(readFileSync('src/main/accounts/inquiry-notifications.ts', 'utf8'), /clearShown\(\): void \{ for \(const id of \[\.\.\.this\.shown\.keys\(\)\]\) this\.withdraw\(id\) \}/)
 })

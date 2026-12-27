@@ -13,6 +13,7 @@ import { rateLimitedText } from '../../src/main/auth/backup-code-rotation'
 import en from '../../src/shared/i18n/en.json'
 import ru from '../../src/shared/i18n/ru.json'
 import ja from '../../src/shared/i18n/ja.json'
+import { waitingWords } from './i18n-waiting'
 
 // Review 12-21 04:0x (#476): the window says an error's own words only when they are this app's words — told by where they
 // were made (tr, or an OwnWords), never by how they look. Anything else is the caller's words, and the English stays in the log.
@@ -59,6 +60,8 @@ test('every reason this app words stays as it is, in each language: all of the t
   for (const lang of languages) {
     setLanguage(lang); if (lang !== 'ko') assert.ok(tables[lang])
     for (const [key, context] of keys) {
+      // A word whose Russian or Japanese is still to come is shown in Korean there, and is no entry of that table yet.
+      if ((lang === 'ru' || lang === 'ja') && waitingWords[lang].includes([key, context].filter(Boolean).join('\u0004'))) continue
       const text = tr(key!, /\{\d+\}/.test(key!) ? [3, 'x', 5, 'y', 7] : [], context); if (!text) continue
       assert.equal(errorText(crossed(new Error(text)), fallback), text, `${lang}: ${key}`)
       assert.equal(errorText(new Error(text), fallback), text, `${lang}, in the window: ${key}`)

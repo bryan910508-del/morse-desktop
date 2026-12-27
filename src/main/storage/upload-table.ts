@@ -151,7 +151,8 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
     // Consume only the reply bound to this enqueue; a separately typed text
     // draft remains intact. Rollback preserves both reply and original parts.
     if(request.voiceDraftRevision)consumeVoiceDraft(db,wire.chatId,request.voiceDraftRevision)
-    if (request.reply) db.prepare('DELETE FROM reply_drafts WHERE chat_id=? AND selection_id=?').run(wire.chatId, request.reply.selectionId)
+    // backlog #219: the last message of a send that answers with every one spends it.
+    if (request.reply && !request.keepReply) db.prepare('DELETE FROM reply_drafts WHERE chat_id=? AND selection_id=?').run(wire.chatId, request.reply.selectionId)
   })()
   return db.transaction(() => {
     const row = db.prepare('SELECT wire,state FROM intents WHERE id=?').get(identifier(command.id)) as { wire: string | null; state: string } | undefined

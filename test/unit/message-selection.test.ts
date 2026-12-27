@@ -15,7 +15,9 @@ test('sent text messages: copy, forward, delete and clear, in Telegram\'s order'
 test('a row leaves when one chosen message does not allow it; clearing stays', () => {
   assert.deepEqual(selectionMenuRows(selectionActions([text('a'), text('b', { serverConfirmed: false })])), ['copy', 'delete', 'clear'], 'not forwardable until confirmed')
   assert.deepEqual(selectionMenuRows(selectionActions([text('a'), text('b', { version: '' })])), ['copy', 'clear'], 'one without a version can be neither forwarded nor deleted')
-  assert.deepEqual(selectionMenuRows(selectionActions(Array.from({ length: 11 }, (_, n) => text(`m${n}`)))), ['copy', 'delete', 'clear'], 'over the forward limit of 10')
+  // #53 ⑤ (12-01 11:0x ③): the forward limit is a hundred now (was ten).
+  assert.deepEqual(selectionMenuRows(selectionActions(Array.from({ length: 100 }, (_, n) => text(`m${n}`)))), ['copy', 'forward', 'delete', 'clear'], 'at the forward limit of 100')
+  assert.deepEqual(selectionMenuRows(selectionActions(Array.from({ length: 101 }, (_, n) => text(`m${n}`)))), ['copy', 'clear'], 'over the forward limit of 100 (and over delete\'s hundred too)')
   assert.deepEqual(selectionMenuRows(selectionActions([text('e', { encrypted: true })])), ['delete', 'clear'], 'nothing to copy or forward')
   assert.deepEqual(selectionMenuRows(selectionActions([])), ['clear'])
 })

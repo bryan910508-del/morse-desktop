@@ -16,6 +16,7 @@ import { Box } from '../ui/layers'
 import { RoundCheck, Spinner } from '../ui/controls'
 import { ContactAvatar, DialogAvatar } from '../ui/user-avatar'
 import { PeerRowName } from '../ui/official-mark'
+import { clearsSearch, pickClearsSearch } from '../ui/search-keys'
 
 // Review 11-24 19:2x (B585 (다), step 1): a channel post's «전달» — up to maxChannelForwardTargets chats (a hundred), each sent the post's share card as its own
 // text, as iOS ChannelChatForwardView (ChannelShareSheet.swift:532-544 @8dffa83c) and Android forwardShare
@@ -53,10 +54,10 @@ function ChannelForwardBox({ accountUid, share, close }: { accountUid: string; s
   const contacts = useMemo(() => (contactItems ?? []).filter(contact => contact.uid !== accountUid && !listedPeers.has(contact.uid) && !blockedUids?.includes(contact.uid) &&
     contactMatches(contact, query)), [contactItems, blockedUids, listedPeers, accountUid, query])
   const chosen = selected.length + selectedContacts.length
-  const toggle = (chatId: string): void => setSelected(current => current.includes(chatId) ? current.filter(id => id !== chatId)
-    : chosen < maxChannelForwardTargets ? [...current, chatId] : current)
-  const toggleContact = (uid: string): void => setSelectedContacts(current => current.includes(uid) ? current.filter(id => id !== uid)
-    : chosen < maxChannelForwardTargets ? [...current, uid] : current)
+  const toggle = (chatId: string, keep = false): void => { if (pickClearsSearch(!selected.includes(chatId), keep)) setQuery(''); setSelected(current => current.includes(chatId) ? current.filter(id => id !== chatId)
+    : chosen < maxChannelForwardTargets ? [...current, chatId] : current) }
+  const toggleContact = (uid: string, keep = false): void => { if (pickClearsSearch(!selectedContacts.includes(uid), keep)) setQuery(''); setSelectedContacts(current => current.includes(uid) ? current.filter(id => id !== uid)
+    : chosen < maxChannelForwardTargets ? [...current, uid] : current) }
   // As the share box (contract Y1): a 1:1 with a person this account blocked is refused before anything is written.
   const refuseBlocked = async (): Promise<boolean> => {
     const kindOf = (chatId: string) => targets?.find(target => target.chatId === chatId)?.kind ?? 'group'
@@ -97,17 +98,17 @@ function ChannelForwardBox({ accountUid, share, close }: { accountUid: string; s
     <button className="button flat" onClick={close}>{tr('취소')}</button>
     <button className="button flat" disabled={busy || !chosen} onClick={() => { void submit() }}>{busy && <Spinner size={14} />}{chosen ? tr('전달 ({0})', [chosen]) : tr('전달')}</button>
   </>}>
-    <label className="search-field"><Search size={16} /><input value={query} placeholder={tr('대화 검색')} data-autofocus onChange={event => setQuery(event.target.value)} /></label>
+    <label className="search-field"><Search size={16} /><input value={query} placeholder={tr('대화 검색')} data-autofocus onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (clearsSearch(event.key, query)) { event.preventDefault(); event.stopPropagation(); setQuery('') } }} /></label>
     <div className="peer-list" aria-busy={targets === null}>
       {targets === null ? <div className="empty-state"><Spinner size={22} /></div> : !shown.length && !contacts.length ? <div className="empty-state">{query ? tr('검색 결과가 없습니다.') : tr('전달할 수 있는 대화가 없습니다.')}</div>
-        : <>{saved && <button type="button" className="peer-row" aria-pressed={selected.includes(saved.chatId)} disabled={busy || (!selected.includes(saved.chatId) && chosen >= maxChannelForwardTargets)} onClick={() => toggle(saved.chatId)}>
+        : <>{saved && <button type="button" className="peer-row" aria-pressed={selected.includes(saved.chatId)} disabled={busy || (!selected.includes(saved.chatId) && chosen >= maxChannelForwardTargets)} onClick={event => toggle(saved.chatId, event.shiftKey)}>
           <span className="avatar avatar-saved" style={{ width: 42, height: 42 }} aria-hidden="true"><Bookmark size={20} /></span>
           <span className="peer-row-text"><strong className="ellipsis">{saved.title}</strong><small>{tr('나만 볼 수 있어요')}</small></span>
           <RoundCheck checked={selected.includes(saved.chatId)} />
         </button>}
         {others.map(target => {
           const checked = selected.includes(target.chatId)
-          return <button key={target.chatId} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxChannelForwardTargets)} onClick={() => toggle(target.chatId)}>
+          return <button key={target.chatId} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxChannelForwardTargets)} onClick={event => toggle(target.chatId, event.shiftKey)}>
             <DialogAvatar chatId={target.chatId} name={target.title} size={42} />
             <span className="peer-row-text"><PeerRowName name={target.title} official={target.official} /><small>{target.kind === 'group' ? tr('그룹', [], 'kind') : tr('개인 대화')}</small></span>
             <RoundCheck checked={checked} />
@@ -116,7 +117,7 @@ function ChannelForwardBox({ accountUid, share, close }: { accountUid: string; s
         {contacts.length > 0 && <div className="section-label">{tr('연락처')}</div>}
         {contacts.map(contact => {
           const checked = selectedContacts.includes(contact.uid)
-          return <button key={`contact:${contact.uid}`} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxChannelForwardTargets)} onClick={() => toggleContact(contact.uid)}>
+          return <button key={`contact:${contact.uid}`} type="button" className="peer-row" aria-pressed={checked} disabled={busy || (!checked && chosen >= maxChannelForwardTargets)} onClick={event => toggleContact(contact.uid, event.shiftKey)}>
             <ContactAvatar contact={contact} size={42} />
             <span className="peer-row-text"><PeerRowName name={contact.displayName} official={contact.official} /><small>{tr('연락처')}</small></span>
             <RoundCheck checked={checked} />

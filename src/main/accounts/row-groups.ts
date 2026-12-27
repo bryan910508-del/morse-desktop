@@ -23,6 +23,8 @@ export interface RowGroupHost {
   active(): boolean
   publish(): void
   fail(error: ReadFailure): void
+  // Review 12-02 15:3x ①: the rows whose documents a watch found gone (deleted), before they leave (deleted-photo-cache.ts).
+  gone?(docs: FirestoreDocument[]): void
 }
 
 // B546: the older rows' document watches, each over the names it was started with; `owner` says which group answers
@@ -92,13 +94,14 @@ export class RowGroups {
         if (!host.active() || !group.alive) return
         current = true
         host.stamp(entries.values(), readTime)
-        const rows = host.rows()
+        const rows = host.rows(), removed: FirestoreDocument[] = []
         for (const name of names) {
           if (!group.owned.has(name)) continue
           if (entries.has(name)) rows.set(name, entries.get(name)!)
-          else rows.delete(name)
+          else { const gone = rows.get(name); rows.delete(name); if (gone) removed.push(gone) }
         }
         host.publish()
+        if (removed.length) host.gone?.(removed)
       },
       // A stream renewal or network retry re-reads the same documents; the rows stay until then.
       reconnecting: () => { if (host.active() && group.alive && current) recordHistoryStep('rows-reconnecting') },

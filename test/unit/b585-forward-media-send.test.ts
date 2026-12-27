@@ -42,7 +42,8 @@ test('share: once per target room for the batch, 100 at most a call, its answer 
     [['shareMorseForwardMedia', 't1', 100, 'src'], ['shareMorseForwardMedia', 't1', 30, 'src'], ['shareMorseForwardMedia', 't2', 100, 'src'], ['shareMorseForwardMedia', 't2', 30, 'src']].sort() as never,
     'sorted for the check: per target, chunks of 100')
   assert.ok(calls.every(call => call.timeout === shareLimitMs) && shareLimitMs === 10_000)
-  assert.deepEqual(objects.get('t1')?.get('m0'), [gs('chat_media/src/m0.jpg')], 'only this bucket\'s gs:// addresses — never a token address')
+  // #151: an answer without pairs (an older server) keeps the shared originals as the message's urls.
+  assert.deepEqual(objects.get('t1')?.get('m0'), { urls: [gs('chat_media/src/m0.jpg')] }, 'only this bucket\'s gs:// addresses — never a token address')
   assert.equal(objects.get('t1')?.has('m1'), false, 'refused')
   let asked = 0
   const off = await new ForwardMediaShare(auth, async () => false, async () => { asked++; return {} }).plan('src', ['t1']).objects(['m0'], auth.signal)
@@ -102,7 +103,7 @@ test('a sticker, an inquiry object, or a forward with no share step asks nothing
   assert.equal(asked, 0)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.equal((session.match(/this\.forwardStickerReference, this\.forwardShare\(/g) ?? []).length, 3, 'the three chat → chat paths share: one, a batch, the field\'s forward')
-  assert.match(session, /prepareForwardMedia\(this\.credentials, resolve, request\.targets\.length, signal, progress, 0, this\.forwardStickerReference\), validate,/, 'an inquiry message into chats: as now')
+  assert.match(session, /prepareForwardMedia\(this\.credentials, resolve, request\.targets\.length, signal, progress, 0, this\.forwardStickerReference, undefined, false, 1\), validate,/, 'an inquiry message into chats: as now (its bytes kept once, a forward job — #53 step 4-b)')
   assert.match(session, /prepareForwardMedia\(this\.credentials, resolve, request\.inquiryIds\.length, signal, progress\)/, 'into inquiry rooms: as now')
   assert.match(session, /prepareForwardBatch\(this\.credentials, \(\) => this\.inquiryForwardBatchSources\(request\), request\.targets\.length, signal, progress\)/, 'from an inquiry room: as now')
 })

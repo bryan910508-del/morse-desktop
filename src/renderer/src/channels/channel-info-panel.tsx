@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useEffect, useRef, useState } from 'react'
-import { Camera, Copy, FileText, Hash, Image as ImageIcon, Link, LogOut, MessageCircle, Pencil, Shield, SlidersHorizontal, Trash2, UserPlus, Users, X, Inbox, MessageSquare, Flag } from 'lucide-react'
+import { Camera, Copy, FileText, Hash, Image as ImageIcon, Link, LogOut, MessageCircle, Pencil, Shield, SlidersHorizontal, Trash2, UserPlus, Users, X, Inbox, MessageSquare, Flag, QrCode } from 'lucide-react'
 import type { RightPanel } from '../app/ui'
 import { channelIntroductionLimit } from '../../../shared/channel-introduction'
 import { channelShareURL } from '../../../shared/channel-share'
@@ -9,12 +9,16 @@ import { normalizeChannelTag } from '../../../shared/channel-tags'
 import { desktop, useDesktop } from '../app/store'
 import { controller, ui } from '../app/ui'
 import { errorText } from '../app/format'
+import { deleteOutcome, pressed } from '../app/channel-outcome'
 import { trackWrite } from '../app/drafts'
 import { waitFor } from '../app/contacts'
 import { runJournal } from '../app/channel-publish'
 import { changeChannelPhoto } from '../app/photos'
 import { showTextEditBox } from '../boxes/text-edit-box'
 import { ActionRow, InfoRow } from '../info/info-panel'
+import { showLinkQrBox } from '../boxes/profile-share-box'
+import { popupMenu, pointFor } from '../ui/popup-menu'
+import { LinkedText } from '../history/linked-text'
 import { showReportBox } from '../boxes/report-box'
 import { AvatarScope, PeerAvatar } from '../ui/avatar'
 import { showPhotoViewer } from '../ui/photo-viewer'
@@ -37,6 +41,7 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
   const channel = useDesktop(state => state?.channels?.items.find(item => item.id === channelId) ?? null)
   const discussionId = channel?.discussion?.status === 'known' ? channel.discussion.chatId : null
   const discussionListed = useDesktop(state => discussionId ? Boolean(state?.dialogs.some(dialog => dialog.id === discussionId)) : false)
+  // P2 gaps-12 #12 (info_content_widget.cpp:596-614): fingers right over the panel close it, as the chat's and the person's (B58).
   const panel = useRef<HTMLElement>(null), swipe = useSwipeBack(panel, () => controller.setRight(null))
   const [shareRequestId] = useState(() => crypto.randomUUID())
   const [photoBusy, setPhotoBusy] = useState<'avatar' | 'cover' | null>(null)
@@ -130,7 +135,8 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
       }, {
         waiting: tr('이전 토론방 참여 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
         denied: tr('지금은 이 토론방에 참여할 수 없습니다.'),
-        rejected: tr('토론방에 참여하지 못했습니다.')
+        rejected: tr('토론방에 참여하지 못했습니다.'),
+        unknown: { accountUid, same: old => old.chatId === discussionId, meaning: outcome => outcome === 'joined' ? 'done' : outcome === 'absent' ? 'not' : null, done: tr('토론방에 참여했습니다.'), not: tr('토론방에 참여하지 못했습니다.') }
       })
       if (result !== 'done') { controller.toast(tr('참여 결과를 확인하고 있습니다. 잠시 후 대화 목록을 확인해 주세요.')); return }
       controller.toast(tr('토론방에 참여했습니다.'))
@@ -163,17 +169,15 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
   // it, behind a confirm box in the attention style; the wording is the iOS alert's (channel.delete / deleteNote).
   const deleteChannel = async (): Promise<void> => {
     if (!ready?.owned || deleting) return
-    if (!await confirmBox({ title: tr('채널 삭제'), text: tr('이 채널이 영구 삭제됩니다. 되돌릴 수 없어요.'), confirm: tr('삭제'), danger: true })) return
+    if (!await confirmBox({ title: tr('채널 삭제'), text: tr('채널과 게시물, 댓글, 토론방, 문의 대화가 모두에게서 영구 삭제돼요. 되돌릴 수 없어요.'), confirm: tr('삭제'), danger: true })) return
     setDeleting(true)
+    const unknown = pressed(accountUid, channelId)
+    // tdesktop closeChatFromWindows(channel): the deleted channel, or its discussion, leaves the screen for the list.
+    const leave = (): void => { const shown = ui(); if (shown.channelId === channelId || (discussionId && shown.chatId === discussionId)) controller.closeChat() }
     try {
       const result = await trackWrite(window.morse.deleteChannel(accountUid, channelId))
-      if (result === 'done') {
-        controller.toast(tr('채널을 삭제했습니다.'))
-        // tdesktop closeChatFromWindows(channel): the deleted channel, or its discussion, leaves the screen for the list.
-        const shown = ui()
-        if (shown.channelId === channelId || (discussionId && shown.chatId === discussionId)) controller.closeChat()
-      }
-      else controller.toast(tr('삭제 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.'))
+      if (result === 'done') { controller.toast(tr('채널을 삭제했습니다.')); leave() }
+      else { controller.toast(tr('삭제 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.')); void unknown(deleteOutcome(accountUid, channelId, leave)) }
     } catch (reason) { controller.toast(errorText(reason, tr('채널을 삭제하지 못했습니다.')), 'error') }
     finally { setDeleting(false) }
   }
@@ -195,8 +199,12 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
           <span>{channelSubtitle(ready)}</span>
         </div>
         <div className="info-section">
-          {ready.description && <InfoRow icon={<FileText size={20} />} value={ready.description} label={tr('소개')} />}
-          {link && <InfoRow icon={<Link size={20} />} value={link} label={tr('링크 · 눌러서 복사')} onClick={copyLink} />}
+          {/* P2 gaps-7 #4 (tdesktop AboutWithEntities keeps a broadcast channel's links, info_profile_values.cpp:241-262). */}
+          {ready.description && <InfoRow icon={<FileText size={20} />} value={<LinkedText accountUid={accountUid} text={ready.description} />} label={tr('소개')} />}
+          {link && <InfoRow icon={<Link size={20} />} value={link} label={tr('링크 · 눌러서 복사')} onClick={copyLink} onMenu={event => { event.preventDefault(); popupMenu.open(pointFor(event, event.currentTarget), [
+            // P2 gaps-12 #9 (info_profile_actions.cpp:1841-1854): the link's QR code beside its copy.
+            { label: tr('링크 복사'), icon: <Copy size={18} />, onSelect: copyLink },
+            { label: tr('QR 코드'), icon: <QrCode size={18} />, onSelect: () => showLinkQrBox(ready.name, link, ready.avatar?.status === 'ready' ? ready.avatar.url : null) }]) }} />}
           {link && <ActionRow icon={<Copy size={20} />} label={tr('공유 문구 복사')} onClick={copyShareText} />}
           {ready.tags && ready.tags.length > 0 && <InfoRow icon={<Hash size={20} />} value={ready.tags.map(tag => `#${tag}`).join(' ')} label={tr('태그')} />}
           {ready.postCount !== null && <InfoRow icon={<MessageCircle size={20} />} value={tr('{0}개', [ready.postCount.toLocaleString(locale())])} label={tr('게시물')} />}

@@ -8,7 +8,7 @@ import { tr } from '../../../shared/i18n'
 import { setChatFlag } from '../app/chat-flags'
 import { controller } from '../app/ui'
 import { showChatAutoDeleteBox } from '../boxes/auto-delete-box'
-import { chatMuteMenu } from '../dialogs/chat-flag-menu'
+import { muteMenu } from '../dialogs/chat-flag-menu'
 import { pointFor, popupMenu, type MenuEntry } from '../ui/popup-menu'
 
 // This account's chat with one person, as the phones find it (iOS ProfileView.directChatId); null before the first message.
@@ -19,7 +19,7 @@ export function directDialog(dialogs: readonly DialogSummary[], accountUid: stri
 // The room's auto-delete with what it is set to, in «더보기»; who may not change it still reads it there. A secret chat and the notice chat have none.
 export function autoDeleteEntry(accountUid: string, dialog: DialogSummary | null): MenuEntry {
   if (!dialog || dialog.service || dialog.kind === 'secret') return null
-  return { label: tr('자동 삭제'), value: autoDeleteShort(dialog.autoDeleteSeconds ?? 0), icon: <Timer size={18} />, disabled: !canChangeAutoDelete(dialog, accountUid), onSelect: () => showChatAutoDeleteBox(accountUid, dialog) }
+  return { label: tr('자동 삭제'), detail: autoDeleteShort(dialog.autoDeleteSeconds ?? 0), icon: <Timer size={18} />, disabled: !canChangeAutoDelete(dialog, accountUid), onSelect: () => showChatAutoDeleteBox(accountUid, dialog) }
 }
 
 function ActionButton({ icon, label, disabled, weak, open, onDown, onPress, onContext }: { icon: ReactNode; label: string; disabled?: boolean; weak?: boolean; open?: boolean; onDown?(): void; onPress(element: HTMLElement): void; onContext?(event: MouseEvent<HTMLElement>): void }) {
@@ -35,7 +35,7 @@ export function ProfileActions({ accountUid, dialog, chat, invite, more }: { acc
   // The menu goes with what it is about: another account, another chat, or the panel closed.
   useEffect(() => () => { if (ours.current) popupMenu.close() }, [accountUid, dialog?.id])
   // What an open «더보기» says follows what is read meanwhile (whether the person is blocked, the picture, the period).
-  const says = more.map(entry => entry && entry !== 'separator' ? `${entry.label}\t${entry.value ?? ''}\t${entry.disabled === true}` : '').join('\n')
+  const says = more.map(entry => entry && entry !== 'separator' ? `${entry.label}\t${entry.detail ?? ''}\t${entry.disabled === true}` : '').join('\n')
   useEffect(() => { if (menu && ours.current === 'more') popupMenu.renew(more) }, [says])
   function show(point: { x: number; y: number }, entries: MenuEntry[], which: 'more' | 'mute'): void {
     popupMenu.open(point, entries, { button: which === 'more', onClose: () => { ours.current = null; setMenu(false) } })
@@ -46,7 +46,7 @@ export function ProfileActions({ accountUid, dialog, chat, invite, more }: { acc
     {chat && <ActionButton icon={<MessageCircle size={23} />} label={tr('채팅', [], 'profile')} disabled={chat.disabled} onPress={() => chat.open()} />}
     <ActionButton icon={muted ? <BellOff size={23} /> : <Bell size={23} />} label={muted ? tr('알림 꺼짐') : tr('알림')} weak={muted} disabled={!dialog}
       onPress={() => { if (dialog) void setChatFlag(accountUid, dialog.id, { muted: !muted }) }}
-      onContext={event => { if (dialog) show(pointFor(event, event.currentTarget), chatMuteMenu(accountUid, dialog), 'mute') }} />
+      onContext={event => { if (dialog) show(pointFor(event, event.currentTarget), muteMenu(accountUid, dialog), 'mute') }} />
     <ActionButton icon={<Search size={23} />} label={tr('검색')} disabled={!dialog} onPress={() => { if (dialog) controller.openChatSearch(dialog.id) }} />
     {invite && <ActionButton icon={<UserPlus size={23} />} label={tr('초대')} onPress={invite} />}
     {more.some(Boolean) && <ActionButton icon={<Ellipsis size={23} />} label={tr('더보기')} open={menu}

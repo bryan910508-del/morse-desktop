@@ -11,8 +11,8 @@ import { readFileSync } from 'node:fs'
 
 test('G28-1 the delete box words follow the room: the other person by name in a 1:1, every member in a group', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /const oneToOne = dialogRef\.current\?\.kind === 'direct' \|\| dialogRef\.current\?\.kind === 'secret'/)
-  assert.match(widget, /chooseDeletion\(messages\.length, forEveryone, oneToOne, forMe, oneToOne \? dialogRef\.current\?\.title : undefined\)/)
+  assert.match(widget, /const oneToOne = dialog\.kind === 'direct' \|\| dialog\.kind === 'secret'/)
+  assert.match(widget, /chooseDeletion\(messages\.length, forEveryone, oneToOne, forMe, oneToOne \? dialog\.title : undefined\)/)
   assert.match(widget, /detail: direct \? \(name \? tr\('\{0\} 화면에서도 삭제돼요', \[name\]\) : tr\('상대방 화면에서도 삭제돼요'\)\) : tr\('모든 참여자의 화면에서 삭제돼요'\)/)
   for (const lang of ['en', 'ru']) assert.ok(JSON.parse(readFileSync(`src/shared/i18n/${lang}.json`, 'utf8'))['{0} 화면에서도 삭제돼요'], lang)
 })

@@ -36,7 +36,7 @@
 .history-widget[data-chat-picture] :is(.bubble-link, .bubble-forward, .bubble-quote strong) { color: var(--theme-accent-text) }
 
 /* A fill in the accent carries the theme's icon colour on it (onAccent: dark on the bright accents). */
-.history-widget[data-chat-picture] :is(.voice-message-play, .file-message-icon, .bubble-reactions button.selected, .selection-bar-button) { color: var(--theme-on-accent) }
+.history-widget[data-chat-picture] :is(.voice-message-play, .file-message-icon, .bubble-reactions button.selected) { color: var(--theme-on-accent) }
 .history-widget[data-chat-picture] .history-message.peer .voice-message-play { background: var(--theme-accent) }
 
 /* The «맨 아래로» button keeps its neutral base (the mode's card, history.css) in every theme; only its unread count is the

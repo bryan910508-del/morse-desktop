@@ -16,14 +16,18 @@ import { ack, bucket, fakeClock, flood, message, online, rig, row, runQueue } fr
 // goes first. A room's order (holdsBack), a forward's own order (earlierForward) and the same id again stay as they are.
 
 test('(1) told to wait, the send hands the wait back at once — one ask, nothing waited inside, not a refusal', async t => {
-  // Review 12-14 04:3x: «did not wait» is shown by timers that never run, not by this Mac's clock (a loaded run took
-  // 146 ms here, -37 단위 1). A send that waited inside on a timer could not settle while no time passes.
+  // Review 12-06 20:4x ②: by a fake clock, as :48 goes since 6b7be0a5 — a real `Date.now() - started < 30` took 65 ms
+  // under the full suite's load on 12-06 (-114, run a). Here no timer runs unless the test moves the clock, and it never
+  // does: a send that waited inside (socket-transport.ts ask, the timer of `wait`) would still be pending after the turns
+  // below, however busy the machine is.
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { transport, emits } = rig((wire, emits) => emits.length ? ack(wire) : flood(40))
-  let outcome: unknown = 'pending'
+  const pending = Symbol('pending')
+  let outcome: unknown = pending
   void transport.send(message('m1'), new AbortController().signal).then(() => { outcome = 'answered' }, (error: unknown) => { outcome = error })
-  for (let turn = 0; turn < 20 && outcome === 'pending'; turn++) await new Promise(resolve => setImmediate(resolve))
-  assert.ok(outcome instanceof FloodWaited, 'it did not wait: settled with no time passing')
+  for (let turn = 0; turn < 50 && outcome === pending; turn++) await new Promise(resolve => setImmediate(resolve))
+  assert.notEqual(outcome, pending, 'it did not wait')
+  assert.ok(outcome instanceof FloodWaited)
   assert.equal(outcome.waitMs, 50, '40 ms and tdesktop\'s 10 more (floodWaitDelay)')
   assert.equal(emits.length, 1)
 })

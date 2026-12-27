@@ -21,6 +21,8 @@ test('2: the full-window screens are a drag region on mac, their controls not', 
 // 3 · 4: the traffic lights' room is kept by every bar that can sit under them — the inquiry room alone in one column and
 // the media viewer's top — and by none in full screen, where the lights are hidden (data-full-screen, main.tsx).
 test('3 · 4: the lights\' room for the inquiry room in one column and the viewer top, and none in full screen', () => {
-  assert.match(css, /:root\[data-platform="macOS"\]:not\(\[data-full-screen="true"\]\) :is\(\.column-left \.top-bar, \.top-bar\.leftmost, \.window\.one-column \.column-main \.inquiry-panel > \.top-bar, \.media-viewer-top\) \{ padding-left: 80px \}/)
+  assert.match(css, /:root\[data-platform="macOS"\]:not\(\[data-full-screen="true"\]\) \.media-viewer-top \{ padding-left: 80px \}/)
+  // #981 · #1153: a bar's room for them is above its line, not beside it (b0113-narrow-top-bar-981.test.ts).
+  assert.match(css, /:root\[data-platform="macOS"\]:not\(\[data-full-screen="true"\]\) :is\(\.window, \.third-layer\) \.top-bar \{/)
   assert.match(readFileSync('src/renderer/src/main.tsx', 'utf8'), /event\.type === 'full-screen'\) document\.documentElement\.dataset\.fullScreen = String\(event\.value\)/)
 })

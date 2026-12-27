@@ -9,14 +9,17 @@ import { controller } from '../app/ui'
 import { errorText, fullTime, sessionActiveTime } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { loadBlockedUsers, setBlocked, useBlockedUsers } from '../app/blocked-users'
+import { openContactChat } from '../app/contacts'
+import { useGroupInviteLinks } from '../boxes/group-invite-switch'
 import { shallowEqual, useDesktop } from '../app/store'
 import { showBackupCode as showNewCode } from '../boxes/shown-codes'
 import { ListButton, Spinner, TextField } from '../ui/controls'
 import { PeerPicker } from '../boxes/peer-picker'
-import { Box, confirmBox } from '../ui/layers'
+import { Box, confirmBox, informBox } from '../ui/layers'
 import { UserAvatar } from '../ui/user-avatar'
 import { tr } from '../../../shared/i18n'
 import { privacyRuleText, type AccountPrivacy } from '../../../shared/account-tools'
+import { messagePrivacyChoices, type MessagePrivacy } from '../../../shared/account-tools'
 import { serverDoes } from '../../../shared/server-parts'
 import { Toggle } from './settings-box'
 import { noBackupCodeText } from '../../../shared/backup-code-text'
@@ -28,11 +31,23 @@ import type { DeleteAccountOutcome } from '../../../shared/two-step'
 // P2 gaps 3 #7: the exceptions are edited here too, with iOS's words (PrivacyLastSeenSettingsView 8dffa83c :63-76).
 const privacyWords: Record<PrivacyKey, { title: string; header: string; saved: string; warning?: string; always: string; never: string }> = {
   // PrivacyLastSeenSettingsView.
-  lastSeen: { title: tr('마지막 접속'), header: tr('내 마지막 접속 시간을 볼 수 있는 사람'), saved: tr('마지막 접속 공개 범위를 저장했습니다.'), always: tr('항상 공유'), never: tr('절대 공유하지 않음') },
+  // #78 (contracts/last-seen-reciprocity.md §4): a line under the options, where tdesktop puts its last seen warning
+  // (LastSeenPrivacyController::warning, settings_privacy_controllers.cpp:649-651) — Morse's words, not Telegram's.
+  lastSeen: { title: tr('마지막 접속'), header: tr('내 마지막 접속 시간을 볼 수 있는 사람'), saved: tr('마지막 접속 공개 범위를 저장했습니다.'), warning: tr('마지막 접속을 숨기면 다른 사람의 마지막 접속도 볼 수 없어요.'), always: tr('항상 공유'), never: tr('절대 공유하지 않음') },
   // B263 §4, ForwardsPrivacyController (settings_privacy_controllers.cpp:977-988; lng_edit_privacy_forwards_title,
   // _header, _warning — the warning sits under the options whatever is chosen, edit_privacy_box.cpp:888).
   forwards: { title: tr('전달된 메시지'), header: tr('내 메시지를 전달할 때 내 계정을 연결할 수 있는 사람'), saved: tr('전달된 메시지 설정을 저장했습니다.'),
-    warning: tr('다른 사람이 내 메시지를 전달해도 내 계정으로 연결되지 않아요.'), always: tr('항상 허용'), never: tr('절대 허용 안 함') }
+    warning: tr('여기서 허용한 사람이 내 메시지를 전달하면 내 계정으로 연결돼요. 다른 사람이 전달하면 내 이름만 보여요.'), always: tr('항상 허용'), never: tr('절대 허용 안 함') },
+  // #171, GroupsInvitePrivacyController (settings_privacy_controllers.cpp:790-840; lng_edit_privacy_groups_title, _header):
+  // whoever is not allowed cannot put this account into a group straight away — they may send it the group's link.
+  groupAdds: { title: tr('그룹 초대'), header: tr('나를 그룹에 추가할 수 있는 사람'), saved: tr('그룹 초대 설정을 저장했습니다.'),
+    // The link is told of only while a group's owner can make one (group_invite_links; groupAddsWithLinks below).
+    warning: tr('허용하지 않은 사람은 나를 그룹에 추가할 수 없어요.'), always: tr('항상 허용'), never: tr('절대 허용 안 함') },
+  // #170 B (tdesktop settings_privacy_security.cpp:858-861, lng_settings_profile_photo_privacy; review 12-03 15:3x ★1): the
+  // rule with its exceptions, as Android · iOS (privacy_photo_strings · Translations-ko :828-834) — the row shows only while
+  // the server keeps it (profile_photo_privacy).
+  photo: { title: tr('프로필 사진'), header: tr('내 프로필 사진을 볼 수 있는 사람'), saved: tr('프로필 사진 공개 범위를 저장했습니다.'),
+    warning: tr('내 연락처는 서로 연락처인 사람이에요. 허용하지 않은 사람에게는 사진 대신 이름 첫 글자가 보여요.'), always: tr('항상 허용'), never: tr('절대 허용 안 함') }
 }
 // P2 gaps-5: a privacy row shows the chosen value, as tdesktop's (PrivacyString, settings_privacy_security.cpp:124-145, the
 // row :466-467), read when the row shows and again after its box saves.
@@ -68,8 +83,63 @@ function HideReadTime({ accountUid }: { accountUid: string }) {
     checked={value?.hideReadTime ?? false} disabled={!value || busy} onChange={next => { void change(next) }} />
 }
 
+// #173 (tdesktop settings_privacy_security.cpp:912 → boxes/edit_privacy_box.cpp EditMessagesPrivacyBox, the paid branch
+// left out; contracts/message-privacy.md): who may start a 1:1 with me — two choices, no exceptions. The row is shown, and
+// its text read, only while the server keeps the rule (message_privacy); saved through syncPrivacySettings messagesPrivacy.
+const messagePrivacyLabels: Record<MessagePrivacy, string> = { everybody: tr('모든 사람'), contacts: tr('내 연락처') }
+export function useMessagePrivacyText(accountUid: string): string | null {
+  const [text, setText] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    const read = (): void => {
+      void window.morse.messagePrivacyOn(accountUid).then(async on => {
+        const value = on ? await window.morse.messagePrivacy(accountUid) : null
+        if (alive) setText(value ? messagePrivacyLabels[value] : null)
+      }).catch(() => {})
+    }
+    read()
+    privacySaved.addEventListener('messages', read)
+    return () => { alive = false; privacySaved.removeEventListener('messages', read) }
+  }, [accountUid])
+  return text
+}
+function MessagePrivacyBox({ accountUid, close }: { accountUid: string; close(): void }) {
+  const [value, setValue] = useState<MessagePrivacy | null>(null), [draft, setDraft] = useState<MessagePrivacy | null>(null)
+  const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  useEffect(() => {
+    let alive = true
+    void window.morse.messagePrivacy(accountUid).then(next => { if (alive) { setValue(next); setDraft(next) } })
+      .catch(reason => { if (alive) setError(errorText(reason, tr('공개 범위를 불러오지 못했습니다.'))) })
+    return () => { alive = false }
+  }, [accountUid])
+  async function save(): Promise<void> {
+    if (!draft || busy) return
+    setBusy(true); setError('')
+    try { await trackWrite(window.morse.setMessagePrivacy(accountUid, draft)); privacySaved.dispatchEvent(new Event('messages')); controller.toast(tr('메시지 설정을 저장했습니다.')); close() }
+    catch (reason) { setError(errorText(reason, tr('공개 범위를 저장하지 못했습니다.'))); setBusy(false) }
+  }
+  return <Box title={tr('메시지')} width={400} className="settings-list-box" buttons={<>
+    <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
+    <button className="button flat" disabled={!draft || busy || draft === value} onClick={() => { void save() }}>{busy && <Spinner size={14} />}{tr('저장')}</button>
+  </>}>
+    {!value || !draft ? !error && <div className="empty-state"><Spinner size={22} /></div> : <>
+      <div className="section-label">{tr('나에게 새 메시지를 보낼 수 있는 사람')}</div>
+      {messagePrivacyChoices.map(key => <label key={key} className="settings-radio">
+        <input type="radio" name="privacy-messages" checked={draft === key} disabled={busy} onChange={() => setDraft(key)} /><span>{messagePrivacyLabels[key]}</span>
+      </label>)}
+      <p className="box-note">{tr('내 연락처로 고르면 내 연락처에 없는 사람은 나와 새 대화를 시작할 수 없어요. 이미 하던 대화는 그대로예요.')}</p>
+    </>}
+    {error && <p className="box-error" role="alert">{error}</p>}
+  </Box>
+}
+export function showMessagePrivacyBox(accountUid: string): void {
+  controller.showLayer(close => <MessagePrivacyBox accountUid={accountUid} close={close} />)
+}
+
+const groupAddsWithLinks = tr('허용하지 않은 사람은 나를 그룹에 바로 추가할 수 없고, 초대 링크를 보낼 수 있어요.')
+
 function PrivacyRuleBox({ accountUid, privacyKey, close }: { accountUid: string; privacyKey: PrivacyKey; close(): void }) {
-  const words = privacyWords[privacyKey]
+  const words = privacyWords[privacyKey], links = useGroupInviteLinks(accountUid, privacyKey === 'groupAdds'), warning = links ? groupAddsWithLinks : words.warning
   const [value, setValue] = useState<PrivacyRule | null>(null), [draft, setDraft] = useState<PrivacyRule | null>(null)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   useEffect(() => {
@@ -93,7 +163,7 @@ function PrivacyRuleBox({ accountUid, privacyKey, close }: { accountUid: string;
       {(Object.keys(privacyModes) as PrivacyMode[]).map(key => <label key={key} className="settings-radio">
         <input type="radio" name={`privacy-${privacyKey}`} checked={draft.mode === key} disabled={busy} onChange={() => setDraft({ ...draft, mode: key })} /><span>{privacyModes[key]}</span>
       </label>)}
-      {words.warning && <p className="box-note">{words.warning}</p>}
+      {warning && <p className="box-note">{warning}</p>}
       {serverDoes.readTimes && privacyKey === 'lastSeen' && <HideReadTime accountUid={accountUid} />}
       {/* tdesktop EditPrivacyBox's two exception rows (edit_privacy_box.cpp:905-907); a list picked takes its people off the other (:668-680). */}
       <div className="section-label">{tr('예외')}</div>
@@ -137,8 +207,12 @@ function BlockedUsersBox({ accountUid, close }: { accountUid: string; close(): v
     {!users ? <div className="empty-state">{error || <Spinner size={22} />}</div>
       : !users.length ? <div className="empty-state">{tr('차단한 사용자가 없습니다.')}</div>
         : <div className="peer-list tall">{users.map(user => <div key={user.uid} className="peer-row">
-          <UserAvatar uid={user.uid} name={user.displayName} size={42} />
-          <span className="peer-row-text"><PeerRowName name={user.displayName} official={marks[user.uid]} /><small>{!marks[user.uid] && user.userId && idShown.includes(user.uid) ? `@${user.userId}` : ''}</small></span>
+          {/* backlog #190 (settings_privacy_controllers.cpp:382-388 rowClicked → showPeerHistory): the row opens the person's chat,
+              whose field is then «차단 해제» (history_widget.cpp:4299-4300); a new 1:1 stays on this device until a message goes. */}
+          <button type="button" className="peer-row-open" onClick={() => { close(); controller.closeAllLayers(); void openContactChat(accountUid, user.uid) }}>
+            <UserAvatar uid={user.uid} name={user.displayName} size={42} />
+            <span className="peer-row-text"><PeerRowName name={user.displayName} official={marks[user.uid]} /><small>{!marks[user.uid] && user.userId && idShown.includes(user.uid) ? `@${user.userId}` : ''}</small></span>
+          </button>
           <button className="button flat" disabled={busy !== null} onClick={() => { void unblock(user) }}>{busy === user.uid ? <Spinner size={14} /> : tr('해제', [], 'unblock')}</button>
         </div>)}</div>}
   </Box>
@@ -236,8 +310,8 @@ function SessionsBox({ accountUid, close }: { accountUid: string; close(): void 
   // SessionsContent::terminateOne / terminateAll: asked once, then gone from the list.
   async function terminate(target: SignInSession | null): Promise<void> {
     if (busy) return
-    if (!await confirmBox(target ? { text: tr('이 세션을 종료할까요?'), confirm: tr('세션 종료'), danger: true }
-      : { text: tr('다른 모든 세션을 종료할까요?'), confirm: tr('세션 종료'), danger: true })) return
+    if (!await confirmBox(target ? { title: tr('이 세션을 종료할까요?'), text: tr('그 기기에서 로그아웃돼요. 그 기기에만 있는 비밀 대화와 보내지 못한 메시지는 지워지고 되살릴 수 없어요.'), confirm: tr('세션 종료'), danger: true }
+      : { title: tr('다른 모든 세션을 종료할까요?'), text: tr('다른 기기에서 모두 로그아웃돼요. 그 기기에만 있는 비밀 대화와 보내지 못한 메시지는 지워지고 되살릴 수 없어요.'), confirm: tr('세션 종료'), danger: true })) return
     setBusy(true)
     try {
       const { gone } = await trackWrite(window.morse.revokeSignInSessions(accountUid, target?.id ?? null))
@@ -271,7 +345,7 @@ function SessionsBox({ accountUid, close }: { accountUid: string; close(): void 
           <span className="list-button-text"><span>{tr('비활성 기간')}</span></span>
           <span className="list-button-value">{ttlLabel(value.ttlDays)}</span>
         </button>
-      </> : <p className="settings-note">{tr('같은 계정으로 다른 휴대폰, 태블릿, 컴퓨터에서 로그인할 수 있어요. 모든 데이터가 곧바로 동기화돼요.')}</p>}
+      </> : <p className="settings-note">{tr('같은 계정으로 다른 휴대폰, 태블릿, 컴퓨터에서 로그인할 수 있어요. 비밀 대화를 뺀 대화와 연락처가 곧바로 동기화돼요.')}</p>}
     </>}
   </Box>
 }
@@ -396,7 +470,7 @@ function askDeletionPassword(accountUid: string, hint: string, note: string): Pr
 }
 
 export async function deleteAccount(accountUid: string, userId: string, closeSettings: () => void): Promise<void> {
-  if (!await confirmBox({ title: tr('회원 탈퇴'), text: tr('@{0} 계정을 삭제하면 프로필·연락처·채널 구독 목록과 내가 만든 채널이 영구 삭제돼요. 보낸 메시지는 상대 채팅방에 남고 이름·사진은 가려져요. 되돌릴 수 없어요.', [userId]), confirm: tr('다음'), danger: true })) return
+  if (!await confirmBox({ title: tr('회원 탈퇴'), text: tr('@{0} 계정을 삭제하면 프로필·연락처·저장한 메시지·채널 구독 목록과 내가 만든 채널이 영구 삭제돼요. 보낸 메시지는 상대 채팅방에 남고 이름·사진은 가려져요. 되돌릴 수 없어요.', [userId]), confirm: tr('다음'), danger: true })) return
   // Whether the account has a password, read as the two-step row reads it. Unreadable, the deletion goes without one and
   // the server answers password-needed when it has one.
   const state = await window.morse.twoStepSettings(accountUid).catch(() => null)
@@ -412,6 +486,7 @@ export async function deleteAccount(accountUid: string, userId: string, closeSet
     try { outcome = await trackWrite(window.morse.deleteAccount(accountUid, password)) }
     catch (reason) { controller.toast(errorText(reason, tr('계정을 삭제하지 못했습니다.')), 'error'); return }
     if (outcome.ok) { closeSettings(); controller.toast(tr('계정을 삭제했습니다.')); return }
+    if (outcome.reason === 'unsure') { informBox({ title: tr('회원 탈퇴'), text: outcome.message }); return }
     // Asked for the password (turned on meanwhile), a wrong one or a lock: back to the password step with its words.
     asking = true; note = outcome.message
     if (outcome.reason === 'password-needed') hint = (await window.morse.twoStepSettings(accountUid).catch(() => null))?.hint ?? hint

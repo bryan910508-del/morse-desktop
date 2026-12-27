@@ -1,3 +1,4 @@
+import { callIsNews } from './call-line'
 import { compareTop, wholeMilliseconds, type ChatMessage, type DialogSummary } from './model'
 import { readCovers, readCursor, type PostReadMark, type ReadCursor } from './read-receipts'
 
@@ -15,8 +16,9 @@ export type UnreadEntry = { kind: 'message'; id: string } | { kind: 'bottom' } |
 // B604 덧 (reports/server/2026-11-12-b602-b604-apps-crosscheck.md §4, review 12:2x): #5 a message with no sender is not
 // counted (talky-shared morse-read-marker.js isUnreadForReader), and #1 in a channel's discussion room a post copy the
 // channel post read mark covers was read in the channel (postCovered).
+// #420: a call's line is counted only when the one called missed it (the same isUnreadForReader); one answered, declined or failed is read past.
 export function unreadCandidate(message: ChatMessage, cursor: ReadCursor | null | undefined, self: string, postMark?: PostReadMark | null): boolean {
-  return Boolean(message.senderId) && message.senderId !== self && message.readEligible && !postCovered(message, postMark) &&
+  return Boolean(message.senderId) && message.senderId !== self && message.readEligible && (message.kind !== 'call' || callIsNews(message.call)) && !postCovered(message, postMark) &&
     !readCovers(cursor, readCursor(message.position))
 }
 
@@ -26,11 +28,12 @@ export function unreadCandidate(message: ChatMessage, cursor: ReadCursor | null 
 export function postCovered(message: ChatMessage, mark: PostReadMark | null | undefined): boolean {
   if (!mark || message.kind !== 'channelPost') return false
   const postId = message.channelPost?.postId || (message.id.startsWith('chpost_') ? message.id.slice('chpost_'.length) : '')
-  if (!postId) return false
-  if (postId === mark.postId) return true
   // B623 pair (review 10:0x): in whole milliseconds, as isChannelPostCovered (toMillis).
-  const at = wholeMilliseconds(message.position)
-  return at < mark.at || (at === mark.at && postId < mark.postId)
+  return Boolean(postId) && markCovers(mark, postId, wholeMilliseconds(message.position))
+}
+// The same, of the post itself (#818: a banner told from the channel, main/accounts/channel-new-posts.ts).
+export function markCovers(mark: PostReadMark, postId: string, at: number): boolean {
+  return postId === mark.postId || at < mark.at || (at === mark.at && postId < mark.postId)
 }
 
 export function unreadEntry(page: { messages: ChatMessage[]; hasMore: boolean }, unreadCount: number, cursor: ReadCursor | null | undefined, self: string,

@@ -68,7 +68,8 @@ export interface AuthenticationBridge {
 export interface AccountAuthState { uid: string; userId: string; displayName: string; phase: AuthPhase; message: string; connected: boolean; active: boolean; unread: number; unreadMuted: boolean; photo: string | null; banned?: boolean; updateRequired?: boolean; vaultUnreadable?: boolean }
 
 // The recovery code is shown once; `connected` is false when the account exists but this device could not finish connecting.
-export interface AccountCreationResult { userId: string; backupCode: string; connected: boolean }
+// `unsure` (#830): no answer came to making it, so there may be no account.
+export interface AccountCreationResult { userId: string; backupCode: string; connected: boolean; unsure?: boolean }
 
 // Morse IDs are eight characters from the server's unambiguous alphabet.
 export const morseUserIdAlphabet = 'abcdefghjkmnpqrstuvwxyz23456789'

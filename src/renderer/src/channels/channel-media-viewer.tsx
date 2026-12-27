@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { InViewerWindow, useViewerWindow } from '../media/viewer-surface'
 import { ViewerFullScreenButton } from '../media/viewer-full-screen-button'
-import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, setVideoFilled, useVideoFilled, toggleViewerPlayback, videoFullScreenKey, viewerPlayKey, useViewerKeyboard, viewerCopyKey, HeldCopy } from '../media/viewer-keys'
+import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, setVideoFilled, useVideoFilled, toggleViewerPlayback, videoFullScreenKey, viewerPlayKey, useViewerKeyboard, viewerCopyKey, HeldCopy, useSpaceHold, useVideoKeys } from '../media/viewer-keys'
+import { channelVideoPlace, restoreVideoPosition, saveVideoPosition } from '../media/viewer-position'
+import { LinkedText } from '../history/linked-text'
+import { applyStoredLevel, keepVideoLevel } from '../media/viewer-volume'
 import { ZoomImage, type ZoomImageHandle } from '../media/zoom-image'
 import { ViewerVideo } from '../media/viewer-video'
 import { ChevronLeft, ChevronRight, Copy, Heart, MessageCircle, MoreHorizontal, X } from 'lucide-react'
@@ -31,6 +34,7 @@ import { copyText } from '../app/clipboard'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { postSafetyItems } from './post-menu'
 import { channelSound, channelVideoStops, stopAfterRemoval, videoStep, WheelSteps, type VideoStop } from './channel-video-steps'
+import { useControlsRest } from '../media/viewer-idle'
 
 // A channel feed the user reads as a member, or the read-only public preview.
 export type ChannelSurface = 'channel' | 'public-preview'
@@ -73,6 +77,7 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
   const stops = useMemo(() => listed ? channelVideoStops(listed) : [], [listed])
   const shownStops = useRef<VideoStop[]>(stops)
   const wheel = useRef(new WheelSteps())
+  // §3-4 · #454 (the user 12-20): sound turned off stays off for the videos after it while the app runs; how loud is kept after it too (viewer-volume.ts).
   const items = post.media.filter(item => item.available)
   // Backlog #80: a channel that is not public has its post's words not copied here either; the public preview is public.
   const copyProtected = useDesktop(state => surface !== 'public-preview' && post.from?.listed !== false && channelContentProtected(state?.channels?.items.find(item => item.id === channelId)?.type))
@@ -92,6 +97,11 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
   const root = useRef<HTMLDivElement>(null)
   useFocusAfterFullScreen(root)
   useViewerKeyboard(root)
+  // P2 gaps-6 #8: tdesktop's video keys (K · J/L; in full screen 0–9 · ←/→).
+  const videoKeys = useVideoKeys(player, filled || (!viewerWindow.toggleFullScreen && viewerWindow.fullScreen))
+  // Review 12-05 13:28 ①: Space held plays 2× · a video a minute or longer opens where it was left (as media-viewer.tsx).
+  const spaceHold = useSpaceHold(player)
+  const played = useRef<HTMLVideoElement | null>(null)
   const position = items.findIndex(item => item.index === index), item = items[position]
   // #535: a reel (≤ 0.57, iOS 1.0.34) is set down on the block below, black only above it; any other shape is centred.
   const tall = Boolean(item?.width && item.height && item.width / item.height <= 0.57)
@@ -102,6 +112,15 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
     const element = stage.current
     if (!element) return
     const observer = new ResizeObserver(([entry]) => { if (entry) setStageSize([entry.contentRect.width, entry.contentRect.height]) })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  // A reel's words lie over its foot: as high as they are, its video's own controls stand higher (info.css --post-over).
+  const over = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const element = over.current
+    if (!element) return
+    const observer = new ResizeObserver(() => root.current?.style.setProperty('--post-over', `${element.offsetHeight}px`))
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
@@ -127,6 +146,7 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
     void (surface === 'feed' ? window.morse.openChannelHomeMedia(accountUid, request) : surface === 'public-preview' ? window.morse.openPublicPreviewMedia(accountUid, request) : window.morse.openChannelPostMedia(accountUid, request))
       .catch(reason => setError(errorText(reason, tr('미디어를 열지 못했습니다.'))))
     return () => {
+      saveVideoPosition(played.current, accountUid, channelVideoPlace(channelId, post.id, post.revision, index)); played.current = null
       player.current?.pause()
       void (surface === 'feed' ? window.morse.closeChannelHomeMedia(accountUid, selectionId) : surface === 'public-preview' ? window.morse.closePublicPreviewMedia(accountUid, selectionId) : window.morse.closeChannelPostMedia(accountUid, selectionId)).catch(() => {})
     }
@@ -209,6 +229,8 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
     else void copyImage(url)
   }
   const problem = error || (media?.status === 'error' ? media.message : '') || (failed ? tr('미디어를 표시하지 못했습니다. 다시 열어 주세요.') : '')
+  // P2 gaps-11 #10 · #956: the bar, the arrows and a video's own controls rest as one (viewer-idle.ts).
+  const resting = useControlsRest(root, problem ? 'other' : presentation === 'video' ? 'film' : 'picture', player)
   // #619 S10 · S22: asked for again when the line is back, and a video goes on from where it stood.
   const lineReady = useLineBack(Boolean(problem), () => setSelectionId(crypto.randomUUID()))
   const percent = media?.total ? Math.round(100 * media.loaded / Math.max(1, media.total)) : null
@@ -220,12 +242,14 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
   const early = [{ src: drawn, blurred: false }, { src: presentation === 'image' ? small : null, blurred: true }].flatMap(each => each.src && each.src !== noEarly
     ? [{ src: each.src, blurred: each.blurred, size: item?.width && item.height ? { width: item.width, height: item.height } : null }] : [])[0] ?? null
   const coming = <div className="media-viewer-loading" role="status"><Spinner size={34} /><span>{percent !== null ? `${percent}%` : media?.loaded ? bytes(media.loaded) : tr('불러오는 중')}</span></div>
-  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}${filled ? ' video-fill' : ''}`} data-own-window={viewerWindow.toggleFullScreen ? '' : undefined} data-copy-protected={copyProtected || undefined} data-tall={tall || undefined} role="dialog" aria-modal="true" aria-label={tr('게시물 미디어')} tabIndex={-1} data-autofocus
+  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}${filled ? ' video-fill' : ''}${resting ? ' resting' : ''}`} data-own-window={viewerWindow.toggleFullScreen ? '' : undefined} data-copy-protected={copyProtected || undefined} data-tall={tall || undefined} role="dialog" aria-modal="true" aria-label={tr('게시물 미디어')} tabIndex={-1} data-autofocus
+    onKeyUp={event => { if (spaceHold.release(event)) { event.preventDefault(); event.stopPropagation() } }}
     onKeyDown={event => {
       if (leaveFullScreenOnEscape(event.key)) { event.preventDefault(); event.stopPropagation(); return }
       if (zoom.current?.key(event)) return
       if (media?.presentation === 'video' && videoFullScreenKey(event)) { event.preventDefault(); event.stopPropagation(); toggleVideoFullScreen(player.current, undefined, viewerWindow); return }
-      if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); toggleViewerPlayback(player.current); return }
+      if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); if (!spaceHold.press(event)) toggleViewerPlayback(player.current); return }
+      if (media?.presentation === 'video' && videoKeys(event)) return
       if (viewerCopyKey(event, root.current)) { event.preventDefault(); event.stopPropagation(); copy(); return }
       if (event.key === 'ArrowLeft') go(-1); else if (event.key === 'ArrowRight') go(1)
       else if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && presentation === 'video') { event.preventDefault(); event.stopPropagation(); stepVideo(event.key === 'ArrowDown' ? 1 : -1) }
@@ -247,12 +271,14 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
       {problem && <div className="media-viewer-loading" role="alert"><p>{problem}</p><button className="button secondary" onClick={() => setSelectionId(crypto.randomUUID())}>{tr('다시 시도')}</button></div>}
       {(still || (early && !url && !problem)) && <ZoomImage ref={zoom} key={selectionId} reel={tall} src={still} early={early} onEarlyError={() => setNoEarly(early?.src ?? '')} alt={tr('게시물 사진 {0}', [index + 1])} onError={() => setFailed(true)} onBackground={close}>{!still && coming}</ZoomImage>}
       {/* #636: the film stands from the first moment, at the size the post says (viewer-video.tsx). */}
-      {presentation === 'video' && !problem && <ViewerVideo key={selectionId} player={player} mounted={element => { element.muted = channelSound.muted }} src={url} size={item?.width && item.height ? { width: item.width, height: item.height } : null}
+      {presentation === 'video' && !problem && <ViewerVideo key={selectionId} player={player} mounted={element => { played.current = element; applyStoredLevel(element); element.muted = channelSound.muted }} src={url} size={item?.width && item.height ? { width: item.width, height: item.height } : null}
         pictures={[picture, small]} coming={coming} loop playsInline
-        onVolumeChange={event => { channelSound.muted = event.currentTarget.muted; if (!event.currentTarget.muted && !event.currentTarget.paused) pausePlayback() }} controlsList={viewerWindow.toggleFullScreen ? 'nodownload noremoteplayback nofullscreen' : 'nodownload noremoteplayback'} disablePictureInPicture
-        onDoubleClick={event => { event.preventDefault(); toggleVideoFullScreen(player.current, undefined, viewerWindow) }} onPlay={event => { if (!event.currentTarget.muted) pausePlayback() }} 
-        onLoadedMetadata={event => { const kept = stood.current; stood.current = null; if (kept?.key === `${post.id}:${index}` && kept.at < event.currentTarget.duration) event.currentTarget.currentTime = kept.at }}
+        onVolumeChange={event => { channelSound.muted = event.currentTarget.muted; keepVideoLevel(event.currentTarget); if (!event.currentTarget.muted && !event.currentTarget.paused) pausePlayback() }} controlsList={viewerWindow.toggleFullScreen ? 'nodownload noremoteplayback nofullscreen' : 'nodownload noremoteplayback'} disablePictureInPicture
+        onDoubleClick={event => { event.preventDefault(); toggleVideoFullScreen(player.current, undefined, viewerWindow) }} onPlay={event => { if (!event.currentTarget.muted) pausePlayback() }}
+        onLoadedMetadata={event => { const kept = stood.current; stood.current = null; if (kept?.key === `${post.id}:${index}` && kept.at < event.currentTarget.duration) event.currentTarget.currentTime = kept.at
+          else restoreVideoPosition(event.currentTarget, accountUid, channelVideoPlace(channelId, post.id, post.revision, index)) }}
         onError={event => { if (videoLineLost(event.currentTarget.error?.code, lineReady)) stood.current = { key: `${post.id}:${index}`, at: event.currentTarget.currentTime }; setFailed(true) }} />}
+      {spaceHold.boosted && <div className="media-viewer-boost" aria-hidden="true">2×</div>}
     </div>
     {position > 0 && <button className="media-viewer-nav previous" aria-label={tr('이전')} onClick={() => go(-1)}><ChevronLeft size={32} /></button>}
     {position >= 0 && position < items.length - 1 && <button className="media-viewer-nav next" aria-label={tr('다음')} onClick={() => go(1)}><ChevronRight size={32} /></button>}
@@ -260,12 +286,13 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
         a block of fixed place at the bottom; the public preview has no heart or comments of its own here. */}
     {/* A reel (review 12-22 20:0x, iOS 2a804d786) ends on the ♥ row: the channel and the words stand over its lower part. */}
     <footer className="media-viewer-post" style={reelWidth ? { width: reelWidth } : undefined}>
-      <div className="media-viewer-post-over">
+      <div className="media-viewer-post-over" ref={over}>
         <div className="media-viewer-post-author">
           <ChannelAvatar channel={{ id: channelId, name: title, avatar: channelAvatar }} size={36} />
           <span><strong className="ellipsis">{title}</strong><small title={fullTime(positionMilliseconds(post.position))}>{relativeTime(positionMilliseconds(post.position))}</small></span>
         </div>
-        {post.text && <p className="media-viewer-post-text selectable">{post.text}</p>}
+        {/* P2 gaps-6 #11 (tdesktop refreshCaption, media_view_overlay_widget.cpp:4252-4275): the caption's links as the post's. */}
+        {post.text && <p className="media-viewer-post-text selectable"><LinkedText accountUid={accountUid} text={post.text} /></p>}
       </div>
       {surface !== 'public-preview' && <div className="media-viewer-post-actions">
         <button type="button" className={`media-viewer-post-action${likes.selected ? ' liked' : ''}`} onClick={like} aria-label={likes.selected ? tr('좋아요 취소') : tr('좋아요')} aria-pressed={likes.selected === true}>

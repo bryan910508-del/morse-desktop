@@ -8,6 +8,12 @@ import type { FirestoreDocument } from '../../src/main/network/firestore-values'
 import type { ReadCredentials } from '../../src/main/network/firestore-rpc'
 import type { MediaResource } from '../../src/main/media/media-document'
 import type { MediaRequest } from '../../src/shared/media'
+import { autoDownloadSettingsDefaults, type AutoDownloadSettings } from '../../src/shared/auto-download'
+
+// #163 (review 12-02 16:2x): the registry carries the whole automatic download setting; a photo's bytes are its limit
+// while photos come from that kind of room, zero when they do not. The limit is set here to check the weighing.
+const photos = (channel: boolean, limit = 8 << 20): AutoDownloadSettings =>
+  ({ ...autoDownloadSettingsDefaults, photo: { on: true, sources: { user: true, group: true, channel }, limit } })
 
 // B360 (reports/desktop/2026-10-14-b359-b360-plan.md, review 10-14 02:0x): automatic download weighs what it knows before
 // asking (tdesktop Data::AutoDownload::Should, data_auto_download.cpp:406-424 — the photo's own byte size), and a
@@ -49,10 +55,10 @@ test('a photo over the room\'s limit by its own size is not asked for at all; un
 
 test('the registry gives a loader the person\'s limit now; none registered keeps the loader\'s own', () => {
   const auth = {}, other = {}
-  let channel = 0
-  registerAutoDownload(auth, () => ({ user: 8 << 20, group: 8 << 20, channel }))
+  let setting = photos(false)
+  registerAutoDownload(auth, () => setting)
   assert.equal(autoDownloadFor(auth, 'channel', 4 << 20), 0)
-  channel = 1 << 20
+  setting = photos(true, 1 << 20)
   assert.equal(autoDownloadFor(auth, 'channel', 4 << 20), 1 << 20, 'read as it is now')
   assert.equal(autoDownloadFor(other, 'channel', 4 << 20), 4 << 20)
 })
@@ -68,16 +74,16 @@ test('a channel\'s pictures: «채널» off asks nothing (the picture stays its 
     return new Response(JSON.stringify({ bucket: storageBucket, name: path, size: String(2 * 1024 * 1024), generation: '1', metageneration: '1', md5Hash: 'AAAAAAAAAAAAAAAAAAAAAA==', metadata: { postId: 'post1' } }), { status: 200 })
   }) as typeof fetch
   try {
-    let channel = 0
+    let setting = photos(false)
     const auth = credentials()
-    registerAutoDownload(auth, () => ({ user: 8 << 20, group: 8 << 20, channel }))
+    registerAutoDownload(auth, () => setting)
     const off = new ChannelPostPictures(auth, () => ({ path, video: false, postId: 'post1' }), () => {}, '__channel-post-picture')
     off.setWanted(['ch1/post1/0'])
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.deepEqual(asked, [], 'nothing asked of the server')
     assert.equal(off.snapshot('ch1/post1/0')?.status, 'held', 'its placeholder under an arrow (#616), not an error')
     off.close()
-    channel = 1 << 20
+    setting = photos(true, 1 << 20)
     const limited = new ChannelPostPictures(auth, () => ({ path, video: false, postId: 'post1' }), () => {}, '__channel-post-picture')
     limited.setWanted(['ch1/post1/0'])
     await new Promise(resolve => setTimeout(resolve, 50))

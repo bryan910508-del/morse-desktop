@@ -44,7 +44,7 @@ export function usePageHidden(): boolean {
 export function useRoundLoop(place: RefObject<Element | null>, accountUid: string, chatId: string, message: { id: string; version: string }, enabled: boolean, held: boolean): RoundLoop {
   const onScreen = useOnScreen(place), hidden = usePageHidden(), covered = useUi(state => state.layers.length > 0), saving = usePowerSaving().active
   const locked = useDesktop(snapshot => Boolean(snapshot?.appLock.locked)), lineReady = useDesktop(snapshot => snapshot?.link === 'ready')
-  const limits = useDesktop(snapshot => { const each = snapshot?.preferences.autoDownloadVideos; return each ? `${each.user}/${each.group}` : '' })
+  const limits = useDesktop(snapshot => { const each = snapshot?.preferences.autoDownload.video; return each ? `${each.on}/${each.sources.user}/${each.sources.group}/${each.sources.channel}/${each.limit}` : '' })
   const [answer, setAnswer] = useState<{ url: string | null; state: RoundLoopState }>({ url: null, state: 'off' }), [again, setAgain] = useState(0)
   // A reaction or an edit makes a new version of the message, not another video: it plays on.
   const version = useRef(message.version); version.current = message.version

@@ -17,10 +17,10 @@ export class ServerTranslator {
 
   // A chat's key is as before (its results stay found); an inquiry room's begins with its kind, so the same id in the two
   // kinds of room never shares a result (B343b).
-  private key(room: string, item: ServerTranslationItem): string {
+  private key(room: string, item: ServerTranslationItem, target: string = translationTarget()): string {
     const { kind, roomId } = translationRoom(room), hash = createHash('sha256')
     if (kind !== 'chat') hash.update(kind).update('\0')
-    return hash.update(translationTarget()).update('\0').update(roomId).update('\0').update(item.id).update('\0').update(item.text).digest('hex')
+    return hash.update(target).update('\0').update(roomId).update('\0').update(item.id).update('\0').update(item.text).digest('hex')
   }
   private remember(key: string, result: TranslationResult): void {
     this.results.delete(key); this.results.set(key, result)
@@ -28,15 +28,15 @@ export class ServerTranslator {
   }
 
   // Each message's result. Kept: a translation and «same language» (asked again only when the text changes); a failure
-  // is asked again next time. A refusal for the account's rate (RATE_LIMITED) answers every message still waiting so.
+  // is asked again next time. A refusal for the account's rate (RATE_LIMITED, the day's DAILY_LIMIT) answers every message still waiting so.
   // `room` is a translation key: a chat's id or a 1:1 inquiry room's (translationRoom).
-  async translate(room: string, items: readonly ServerTranslationItem[]): Promise<Map<string, TranslationResult>> {
+  async translate(room: string, items: readonly ServerTranslationItem[], target: string = translationTarget()): Promise<Map<string, TranslationResult>> {
     const { kind, roomId } = translationRoom(room)
     const out = new Map<string, TranslationResult>(), waiting: ServerTranslationItem[] = []
     for (const item of items) {
       if (!item.text.trim()) { out.set(item.id, { status: 'same-language' }); continue }
-      if (item.text.length > maxTranslationText) { out.set(item.id, { status: 'failed' }); continue }
-      const known = this.results.get(this.key(room, item))
+      if (item.text.length > maxTranslationText) { out.set(item.id, { status: 'too-long' }); continue }
+      const known = this.results.get(this.key(room, item, target))
       if (known) out.set(item.id, known)
       else if (!waiting.some(other => other.id === item.id)) waiting.push(item)
     }
@@ -44,18 +44,19 @@ export class ServerTranslator {
       const batch = waiting.slice(start, start + serverTranslationBatch)
       let answer: Record<string, unknown>
       try {
-        answer = await this.call('translateMorseMessages', { kind, roomId, messageIds: batch.map(item => item.id), target: translationTarget(), expectedUid: this.uid })
+        answer = await this.call('translateMorseMessages', { kind, roomId, messageIds: batch.map(item => item.id), target, expectedUid: this.uid })
       } catch (error) {
         const limited = error instanceof MorseCallableFailure && (error.reason === 'RATE_LIMITED' || error.status === 'RESOURCE_EXHAUSTED')
-        for (const item of waiting.slice(start)) out.set(item.id, { status: limited ? 'rate-limited' : 'failed' })
+        const status = !limited ? 'failed' : error.reason === 'DAILY_LIMIT' ? 'day-limit' : 'rate-limited'
+        for (const item of waiting.slice(start)) out.set(item.id, { status })
         return out
       }
       const results = Array.isArray(answer.results) ? answer.results as Record<string, unknown>[] : []
       for (const item of batch) {
         const raw = results.find(value => value && value.messageId === item.id)
         const result: TranslationResult = raw?.status === 'translated' && typeof raw.text === 'string' && raw.text.length > 0 && raw.text.length <= maxTranslationText * 4
-          ? { status: 'translated', text: raw.text } : raw?.status === 'same-language' ? { status: 'same-language' } : { status: 'failed' }
-        if (result.status !== 'failed') this.remember(this.key(room, item), result)
+          ? { status: 'translated', text: raw.text } : raw?.status === 'same-language' ? { status: 'same-language' } : { status: raw?.reason === 'REFUSED' ? 'refused' : 'failed' }
+        if (result.status === 'translated' || result.status === 'same-language') this.remember(this.key(room, item, target), result)
         out.set(item.id, result)
       }
     }

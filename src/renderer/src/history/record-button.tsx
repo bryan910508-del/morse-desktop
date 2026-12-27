@@ -3,6 +3,8 @@
 import { useEffect, useRef } from 'react'
 import { Mic, Video } from 'lucide-react'
 import { controller } from '../app/ui'
+import { confirmBox } from '../ui/layers'
+import { useShortcut } from '../app/shortcuts'
 import { desktop, useDesktop } from '../app/store'
 import { errorText } from '../app/format'
 import { tr } from '../../../shared/i18n'
@@ -22,10 +24,19 @@ export function takeHold(held: HeldRef, api: HeldRecording): () => void {
   if (held.pending === 'lock') api.lock(); else if (held.pending !== null) api.release(held.pending)
   return () => { held.api = null }
 }
-// #754 (the user, 12-24): a recording goes on while its window is left, as tdesktop's does. At the longest length one made with the
-// window in front is sent, as before; with the window left it is stopped to be listened to and sent by hand (tdesktop
-// history_view_voice_record_bar.cpp:2652-2658, StopType::Listen): what was said meanwhile never goes by itself.
-export const atLongest = (): 'send' | 'review' => document.hasFocus() ? 'send' : 'review'
+export const longestVoice = (): string => tr('음성 메시지는 1분까지 녹음할 수 있어요. 듣고 나서 보내 주세요.')
+export const longestVideo = (): string => tr('영상 메시지는 1분까지 찍을 수 있어요. 보고 나서 보내 주세요.')
+// #854 (47): one that is finished and being listened to is asked about before Escape throws it away (tdesktop VoiceRecordBar::showDiscardBox); one still
+// recording goes at once, as its bar says.
+export function useRecordEscape(finished: boolean, busy: boolean, question: string, drop: () => void): void {
+  const latest = useRef(drop); latest.current = drop
+  useShortcut(40, command => {
+    if (command !== 'back' || busy) return false
+    if (finished) void confirmBox({ text: question, confirm: tr('버리기'), danger: true }).then(yes => { if (yes) latest.current() })
+    else drop()
+    return true
+  })
+}
 export type { RecordMode } from './record-availability'
 
 const holdMs = 250, lockDistance = 70
@@ -34,7 +45,10 @@ const holdMs = 250, lockDistance = 70
 export const recordTips = {
   voice: tr('길게 눌러 음성을 녹음하세요. 한 번 누르면 영상 메시지로 바뀝니다.'),
   video: tr('길게 눌러 영상을 녹화하세요. 한 번 누르면 음성 메시지로 바뀝니다.'),
+  // #865: without a camera a click does not turn the button into a video one, and a video message let go of too soon has words of its own.
+  voiceOnly: tr('길게 눌러 음성을 녹음하세요.'),
   hold: tr('음성 메시지를 녹음하려면 마우스 버튼을 누르고 있으세요.'),
+  holdVideo: tr('영상 메시지를 녹화하려면 마우스 버튼을 누르고 있으세요.'),
   held: tr('놓으면 보내기 · 위로 밀면 잠금 · 이 영역 밖에서 놓으면 취소')
 }
 
@@ -98,9 +112,12 @@ export function RecordButton({ choice, disabled, area, onHold }: { choice: Recor
     window.addEventListener('pointercancel', interrupted); window.addEventListener('blur', left)
     press.current = { finish, holding: () => holding }
   }
+  // #899: from the keyboard it records what its name says, locked from the start, as tdesktop's own key does (startRecordingAndLock,
+  // history_view_voice_record_bar.cpp:2578; there a press of the button that is not the mouse's changes nothing, history_widget.cpp sendButtonClicked). It changed voice to video.
+  const record = (): void => onHold({ api: null, pending: 'lock' })
   const label = mode === 'video' ? tr('영상 메시지') : tr('음성 메시지')
-  return <button type="button" className="icon-button compose-mic" aria-label={tr('{0} 녹음', [label])} title={mode === 'video' ? recordTips.video : recordTips.voice} disabled={disabled}
-    onPointerDown={down} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void switchRecordMode(choice.recordVideoMessages, choice.availability) } }}>
+  return <button type="button" className="icon-button compose-mic" aria-label={tr('{0} 녹음', [label])} title={mode === 'video' ? recordTips.video : choice.availability === 'videoAndAudio' ? recordTips.voice : recordTips.voiceOnly} disabled={disabled}
+    onPointerDown={down} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (!disabled && !event.repeat && !press.current) record() } }}>
     {mode === 'video' ? <Video size={22} /> : <Mic size={22} />}
   </button>
 }

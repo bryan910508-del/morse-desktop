@@ -190,7 +190,7 @@ test('09:5x ③ (D2): a past time is refused before the share, in the box and in
 // (chats or rooms), its scheduled and online rows are gone, so those copies are not queued a second time.
 test('09:5x ④ (D3): after a send now began, the box offers no schedule', () => {
   assert.match(box, /async function forwardToChats\(silent: boolean\): Promise<void> \{\n\s*await savedReady\(\)\n\s*setSentNow\(true\)/)
-  assert.match(box, /if \(selectedRooms\.length\) \{\n\s*setSentNow\(true\)/)
+  assert.match(box, /if \(selectedRooms\.length\) setSentNow\(true\)\n\s*const \{ missed, why \} = await forwardToRooms\(/)
   assert.match(box, /rows\.online && !sentNow && \{ label: tr\('온라인시 보내기'\)/)
   assert.match(box, /rows\.schedule && !sentNow && \{ label,/)
   assert.match(box, /async function scheduleSheet\([^)]*\): Promise<void> \{\n\s*if \(busy \|\| !selected\.length \|\| sentNow\) return/)

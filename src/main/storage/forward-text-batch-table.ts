@@ -2,11 +2,9 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { createHash } from 'node:crypto'
 import { textForwardBatchRequest, type TextForwardBatchRequest } from '../../shared/forward-text-batch'
 import { outgoingText } from '../../shared/validation'
-import { maxForwardCopies } from '../../shared/forward-batch'
-import { copiesQueued } from './queued-counts'
-import type { TextSendWire } from '../../shared/model'
-import { textDigest } from '../messaging/text-identity'
 import { storageNow } from './storage-clock'
+import { feedForwardJobs } from './forward-job-table'
+import { forwardWireSource } from '../../shared/channel-inquiries'
 
 export type ForwardTextBatchCommand =
   | { kind: 'forward-texts-known'; request: TextForwardBatchRequest }
@@ -23,17 +21,14 @@ export function executeForwardTexts(db: Database.Database, uid: string, command:
     for (const source of command.content) { outgoingText(source.text); if (typeof source.isSilent !== 'boolean') throw new Error('Invalid forward source') }
     const contentDigest = hash(command.content)
     if (old) { if (old.content_digest !== contentDigest) throw conflict(); return }
-    if (copiesQueued(db) + request.sources.length * request.targets.length > maxForwardCopies) throw Object.assign(new Error('Forward batch capacity'), { deliveryCode: 'capacity' })
     for (const target of request.targets) for (const id of target.messageIds) if (db.prepare('SELECT 1 FROM intents WHERE id=?').get(id)) throw conflict()
-    const insert = db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,forward_operation_id) VALUES(?,?,?,?,?,'queued',?)")
-    const now = storageNow()
-    for (const target of request.targets) for (const [index, source] of command.content.entries()) {
-      const wire: TextSendWire = { id: target.messageIds[index]!, chatId: target.chatId, senderId: uid, type: 'text',
-        text: source.text, isSilent: source.isSilent, isEncrypted: false, protocolVersion: 3 }
-      insert.run(wire.id, wire.chatId, JSON.stringify(wire), textDigest(wire), now, request.id)
-    }
     db.prepare('INSERT INTO forward_receipts(operation_id,request_digest,content_digest) VALUES(?,?,?)').run(request.id, requestDigest, contentDigest)
-    // Source order is preserved by insertion sequence. Drafts/replies belong to
-    // the individual composers and are never consumed by this batch.
+    // Backlog #53 step 2: the copies go as a forward job (forward-job-table.ts), chat by chat as the queue has room; each
+    // chat's messages in the sources' order, each the person's own text (no header), as this batch always sent them.
+    db.prepare('INSERT INTO forward_jobs(operation_id,content,targets,next,created_at) VALUES(?,?,?,0,?)')
+      .run(request.id, JSON.stringify({ kind: 'texts', items: command.content.map(source => ({ text: source.text, isSilent: source.isSilent })), origin: request.sources.map(forwardWireSource) }),
+        JSON.stringify(request.targets.map(target => ({ chatId: target.chatId, messageIds: target.messageIds }))), storageNow())
+    feedForwardJobs(db, uid)
+    // Drafts/replies belong to the individual composers and are never consumed by this batch.
   })()
 }

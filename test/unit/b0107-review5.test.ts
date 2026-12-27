@@ -32,17 +32,9 @@ const count = (db: Database.Database): number => (db.prepare('SELECT COUNT(*) AS
 const written = (db: Database.Database, n: number): void => { for (let i = 0; i < n; i++) db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state) VALUES(?,?,?,?,?,'queued')").run(`w${i}`, 'c0', '{}', '', 1) }
 const texts = (n: number) => many(n, i => ({ kind: 'text' as const, text: `t${i}`, isSilent: false }))
 
-test('1: everything that can be chosen fits an empty queue — ten messages into as many chats as can be chosen', () => {
-  const db = store(); executeForwardBatch(db, me, { kind: 'enqueue-forward-batch', request: batch('op', maxForwardMessages, maxForwardTargets), content: texts(maxForwardMessages) } as never)
-  assert.equal(count(db), maxForwardMessages * maxForwardTargets)
-  assert.throws(() => executeForwardBatch(db, me, { kind: 'enqueue-forward-batch', request: batch('op2', 1, 1), content: texts(1) } as never), (error: { deliveryCode?: string }) => error.deliveryCode === 'capacity', 'no more than that at once')
-  const plain = store(); executeForwardTexts(plain, me, { kind: 'enqueue-forward-texts', request: batch('op', maxForwardMessages, maxForwardTargets), content: many(10, i => ({ text: `t${i}`, isSilent: false })) } as never)
-  assert.equal(count(plain), maxForwardMessages * maxForwardTargets)
-})
-
-test('1: messages written by hand do not take a forward\'s places, nor copies theirs', () => {
-  const db = store(); written(db, 100); executeForward(db, me, { kind: 'enqueue-forward', request: { id: 'op', source: source(0), targets: many(20, i => ({ chatId: `c${i}`, messageId: `n${i}` })) }, text: 'x', isSilent: false } as never)
-  executeShareText(db, me, { kind: 'enqueue-share-text', request: { id: 'op2', targets: many(20, i => ({ chatId: `c${i}`, messageId: `p${i}` })) }, text: 'x' } as never); assert.equal(count(db), 140)
+// The March merge (review 12-23 ①): a forward is a job that feeds the queue as it empties (#53, forward-job*.test.ts), so what can
+// be chosen always fits; written messages still have their own hundred.
+test('1: messages written by hand are counted on their own', () => {
   for (const path of ['delivery-worker.ts', 'upload-table.ts', 'sticker-reference-table.ts', 'story-reply-send-table.ts', 'notice-reply-table.ts']) assert.match(read(`src/main/storage/${path}`), /writtenQueued\(db\)/, path)
   assert.match(read('src/main/messaging/outbox.ts'), /rows\.filter\(row => !row\.forwardOperationId\)\.length >= maxQueuedMessages/)
 })
@@ -120,13 +112,15 @@ test('4: a page above that fails keeps what is on screen, and the next reading o
   assert.match(view, /performance\.now\(\) < pageRetryAt\.current/); assert.match(view, /void loadOlder\(bottom\.current, true\)/)
 })
 
-test('5: files dropped on «파일» are as many as the picker takes; pictures stay ten', () => {
-  for (const path of ['src/preload/index.ts', 'src/main/index.ts']) assert.match(read(path), /\(mode === 'media' && (files|paths)\.length > maxAlbumPhotos\)/, path)
+test('5: files dropped on «파일» are as many as the picker takes; pictures a hundred, as albums of ten (gaps-11 #18)', () => {
+  for (const path of ['src/preload/index.ts', 'src/main/index.ts']) assert.match(read(path), /\(mode === 'media' && (files|paths)\.length > maxPhotoSelection\)/, path)
 })
 
 test('1: a forward that does not fit names the forwards\' own number', () => {
   const outbox = read('src/main/messaging/outbox.ts'), from = outbox.indexOf('  async enqueueForward('), part = outbox.slice(from, outbox.indexOf('  pickAttachment(', from))
   assert.ok(from > 0); const told = part.split('\n').filter(line => line.includes("=== 'capacity'")); assert.equal(told.length, 5)
-  for (const line of told) { assert.match(line, /, \[maxForwardCopies\]\)\)$/); const key = /tr\('([^']+)'/.exec(line)![1]!; assert.match(key, /\{0\}개/)
+  // The two that carry originals say what is full: 250 MB, the forward jobs' and the uploads' together (#53 step 4-b).
+  assert.equal(told.filter(line => /250 MB/.test(line)).length, 2)
+  for (const line of told.filter(line => !/250 MB/.test(line))) { assert.match(line, /, \[maxQueuedMessages\]\)\)$/); const key = /tr\('([^']+)'/.exec(line)![1]!; assert.match(key, /\{0\}개/)
     for (const language of ['en', 'ru', 'ja']) assert.match((JSON.parse(read(`src/shared/i18n/${language}.json`)) as Record<string, string>)[key] ?? '', /\{0\}/, `${language} ${key}`) }
 })

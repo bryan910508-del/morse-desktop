@@ -75,5 +75,5 @@ export type TwoStepRequest =
 // password goes back to asking for it), and its words.
 export type TwoStepOutcome = { ok: true; settings: TwoStepSettings } | { ok: false; reason: string; message: string }
 // B525: the account's own deletion — done, or refused for its two-step password (asked for, wrong, locked) with its words,
-// which sends the screen back to the password step.
+// which sends the screen back to the password step; 'unsure' (#829): no clear answer came, and it may have begun.
 export type DeleteAccountOutcome = { ok: true } | { ok: false; reason: string; message: string }

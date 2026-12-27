@@ -15,6 +15,8 @@ export interface UploadRequest {
   reply: ReplyBinding | null
   // Self-review #3: where the press sends it — now (absent) or into the queue — is part of the press's receipt.
   queued?: QueuedSend
+  // backlog #219: more messages of this send follow with the same reply — the draft stays for them (not in the receipt).
+  keepReply?: true
 }
 
 export interface UploadDescriptor extends Omit<AttachmentFile, 'kind'> {

@@ -20,6 +20,9 @@ export interface ParticipantsSnapshot {
   groupPhoto: GroupPhotoSnapshot | null
   groupAnnouncement: string | null
   canEditGroupAnnouncement: boolean
+  // #100 ③: the name · photo · announcement right (canChangeGroupInfo) and, for a plain private group, its memberRights.
+  canChangeGroupName: boolean
+  memberRights: import('./group-member-rights').MemberRights | null
   members: ParticipantSummary[]
   message: string
 }

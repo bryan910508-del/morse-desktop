@@ -140,8 +140,9 @@ test('an edit starts from the picture as picked, and «원래대로» puts it ba
   } finally { staging.clear(); await done() }
 })
 
-test('at most ten; one item is picked as before', async () => {
-  const many = await files(Array.from({ length: 11 }, () => 'image' as const))
+// P2 gaps-11 #18 takes the condition: photos alone go past ten as albums of ten (b0315-gaps11i); with a video among them, ten.
+test('at most ten with a video among them; one item is picked as before', async () => {
+  const many = await files([...Array.from({ length: 10 }, () => 'image' as const), 'video'])
   const staging = new AttachmentStaging()
   try {
     await assert.rejects(staging.pick('chat1', 'media', () => true, async () => many.paths), /최대 10개/)
@@ -156,12 +157,13 @@ test('the box: a tile opens its editor, the round mark chooses, a mixed send goe
   assert.match(box, /groups = draft\.kind === 'media' \|\| draft\.kind === 'file' \? sendGroups\(going\)/)
   // Review 11:4x S3: «무음 전송» goes with every message of the selection.
   // Contract attach-schedule (11-21): the same line now also carries the queue's kind and time (attach-schedule.test.ts).
-  assert.match(box, /how = \{ \.\.\.\(silent \? \{ silent: true as const \} : \{\}\),[\s\S]*await sender\.send\(words, group, video, \{ hd: pick, first: at === 0, \.\.\.how \}\)/)
+  assert.match(box, /how = \{ \.\.\.\(silent \? \{ silent: true as const \} : \{\}\),[\s\S]*await sender\.send\(words, group, video, \{ hd: pick, first: at === 0, more: at < groups\.length - 1, \.\.\.how \}\)/)
   assert.match(box, /const left = steps\.slice\(at\); [\s\S]*itemIds: left\.flatMap\(step => step\.group \?\? \[\]\)/) // #653
   assert.match(box, /className=\{`send-files-check/)
   assert.match(box, /showPhotoEditor\(item\.originalUrl \?\? urls\[item\.id\] \?\? item\.previewUrl!, photoEdits\[item\.id\] \?\? null/)
   assert.match(box, /if \(first\) await window\.morse\.pressAttachment/)
-  assert.match(box, /first \? reply\(\) : null/)
+  // backlog #219: the reply goes with every message of the send (tdesktop one SendAction for every group).
+  assert.match(box, /caption, itemIds, reply\(\), video, /)
   // An item's editor in a box of several leaves the quality to the box (the three apps alike); a single video keeps it.
   assert.match(box, /\}, \{ quality: !grid \}\)/)
   assert.match(readFileSync('src/renderer/src/media/video-editor.tsx', 'utf8'), /\{quality && <span className="video-editor-qualities"/)

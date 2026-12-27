@@ -3,13 +3,15 @@
 .side-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--card) }
 .side-panel .top-bar { gap: 4px; padding: 0 8px 0 12px }
 .side-title { flex: 1; min-width: 0; padding-left: 6px; font-size: var(--t-body); font-weight: 600 }
-.side-search { flex: 1 }
+.side-search { flex: 1; min-width: 0 }
 .side-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 16px }
 .side-note { margin: 0; padding: 10px 16px; font-size: var(--t-caption); color: var(--text-weak) }
 .search-hit { display: grid; gap: 3px; width: 100%; padding: 10px 16px; border-bottom: 1px solid var(--divider); text-align: left }
 .search-hit:hover:not(:disabled) { background: var(--card-pressed) }
 /* ⑤: the result now gone to (tdesktop's search list marks the current one). */
 .search-hit.current { background: var(--card-pressed); box-shadow: inset 3px 0 0 var(--accent) }
+.search-hit.with-face { grid-template-columns: 36px minmax(0, 1fr); column-gap: 10px; align-items: center }
+.search-hit-body { display: grid; gap: 3px; min-width: 0 }
 .search-hit-line { display: flex; align-items: center; gap: 8px; min-width: 0 }
 .search-hit-line strong { flex: 1; min-width: 0; font-size: var(--t-body); font-weight: 600 }
 .search-hit-line time { font-size: 12px; color: var(--text-weak) }
@@ -47,6 +49,11 @@ button.info-row:hover { background: var(--card-pressed) }
 .member-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 6px 16px; text-align: left }
 .member-row:hover:not(:disabled) { background: var(--card-pressed) }
 .member-row:disabled { opacity: 1 }
+.member-line { position: relative }
+.member-remove { position: absolute; right: 10px; top: 50%; padding: 5px 10px; border-radius: 8px; color: var(--danger); font-size: var(--t-caption); opacity: 0; transform: translateY(-50%) }
+.member-line:hover .member-remove, .member-remove:focus-visible { opacity: 1 }
+.member-remove:hover { background: var(--danger-soft) }
+.member-line:has(.member-remove):hover .member-row { padding-right: 92px; background: var(--card-pressed) }
 .member-row-text { flex: 1; min-width: 0; display: grid; gap: 2px }
 .member-row-text strong { font-size: var(--t-body); font-weight: 500 }
 .member-row-text small { font-size: var(--t-caption); color: var(--text-weak) }
@@ -171,7 +178,7 @@ button.info-row:hover { background: var(--card-pressed) }
 /* P2 gaps-4 #8: the rotate button at the stage's lower right, as tdesktop's among its lower controls. */
 .media-viewer-rotate { position: absolute; right: 16px; bottom: 16px; z-index: 2 }
 .media-viewer-stage:has(> .media-viewer-rotate) { position: relative }
-.media-viewer-meta span { font-size: 12px; opacity: .7 }
+.media-viewer-meta span { font-size: 12px; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 /* P2 gaps-4 #5: the meta is the «Show in chat» button. */
 button.media-viewer-meta { padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer }
 button.media-viewer-meta:hover:not(:disabled) strong { text-decoration: underline }
@@ -184,6 +191,8 @@ button.media-viewer-meta:disabled { cursor: default }
 .media-viewer-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 72px 24px; overflow: hidden }
 .media-viewer-stage img, .media-viewer-stage video { max-width: 100%; max-height: 100%; width: auto; height: auto; min-width: 0; min-height: 0; object-fit: contain; border-radius: 4px }
 .media-viewer-stage audio { width: min(420px, 90%) }
+/* Review 12-05 13:28 ①: Space held — the video at 2× (tdesktop paintSpeedBoost). */
+.media-viewer-boost { position: absolute; top: 72px; left: 50%; transform: translateX(-50%); padding: 4px 12px; border-radius: 14px; background: rgb(0 0 0 / .6); color: #fff; font-size: var(--t-caption); font-weight: 600; pointer-events: none }
 /* #636: a video before its first frame (viewer-video.tsx) — its last box already, the picture there is of it in it, the ring in its middle. */
 .media-viewer-stage video.waiting { background: rgb(255 255 255 / .06) center / cover no-repeat }
 .media-viewer-stage video.waiting.blurred { filter: blur(12px); clip-path: inset(0 round 4px) }
@@ -206,6 +215,15 @@ button.media-viewer-meta:disabled { cursor: default }
 .media-viewer-file strong { font-size: var(--t-body) }
 .media-viewer-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 56px; height: 96px; display: grid; place-items: center; color: #fff; opacity: .6 }
 .media-viewer-nav:hover { opacity: 1 }
+/* P2 gaps-11 #10: the bar and arrows rest after 1.1 s still (OverlayWidget hideControls). Unseen they are still pressed, as there (handleMousePress asks what is
+   under the pointer): «next» pressed again without moving goes on — it would be a press beside the picture, which closes it. */
+.media-viewer-top, .media-viewer-nav, .media-viewer-rotate { transition: opacity .2s }
+.media-viewer.resting .media-viewer-top, .media-viewer.resting .media-viewer-nav, .media-viewer.resting .media-viewer-rotate { opacity: 0 }
+/* #956 (the user, 12-25; contracts/956): a video's own controls come and go with the bar, not by Chromium's own clock, and so do the words. */
+.media-viewer video::-webkit-media-controls-panel { transition: opacity .2s }
+.media-viewer.resting video::-webkit-media-controls-panel { opacity: 0 !important }
+.media-viewer-caption { transition: opacity .2s }
+.media-viewer.resting:has(.media-viewer-stage > video) .media-viewer-caption { opacity: 0 }
 .media-viewer-nav.previous { left: 8px }
 .media-viewer-nav.next { right: 8px }
 .media-viewer-caption { max-height: 25vh; margin: 0; padding: 12px 24px 24px; overflow: auto; font-size: var(--t-body); line-height: 1.5; text-align: center }
@@ -221,6 +239,11 @@ button.media-viewer-meta:disabled { cursor: default }
 .media-viewer[data-tall] .media-viewer-post-over { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 1; display: grid; gap: 6px; padding: 0 20px 8px }
 .media-viewer[data-tall] .media-viewer-post-over::before { content: ''; position: absolute; z-index: -1; left: 0; right: 0; top: -88px; bottom: 0; pointer-events: none;
   background: linear-gradient(to bottom, rgb(0 0 0 / 0) 0, rgb(0 0 0 / .094) 29px, rgb(0 0 0 / .3) 58px, rgb(0 0 0 / .506) 87px, rgb(0 0 0 / .6) 116px) }
+/* A reel that is a video: Chromium's bar stands on the words (their height from the viewer), not under them; filled or full screen
+   the words are not over it. */
+.media-viewer[data-tall]:not(.video-fill) .media-viewer-stage video:not(:fullscreen)::-webkit-media-controls-panel { transform: translateY(calc(-1 * var(--post-over, 0px))) }
+.media-viewer[data-tall] .media-viewer-post-over::after { content: ''; position: absolute; z-index: -1; inset: 0; background: rgb(0 0 0 / .8); opacity: 0; transition: opacity .2s; pointer-events: none }
+.media-viewer[data-tall]:not(.resting):has(.media-viewer-stage > video) .media-viewer-post-over::after { opacity: 1 }
 .media-viewer-post-over { display: grid; gap: 6px; min-width: 0 }
 .media-viewer-post { flex: none; display: grid; gap: 6px; width: min(720px, 100%); margin: 0 auto; padding: 10px 20px 14px }
 .media-viewer-post-author { display: flex; align-items: center; gap: 10px; height: 44px; min-width: 0 }
@@ -336,6 +359,17 @@ button.media-viewer-meta:disabled { cursor: default }
 .invite-link-card, .invite-open { display: flex; align-items: center; gap: 8px }
 .invite-link-card { padding: 10px 12px; border-radius: var(--r-control); background: var(--card-pressed) }
 .invite-link-card span { flex: 1; min-width: 0 }
+/* #118: a group's invite links and the box a link opens. */
+.group-invite-box .box-content { display: grid; gap: 8px }
+.group-invite-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end }
+.group-invite-form input { grid-column: 1 / -1 }
+.group-invite-form label { display: grid; gap: 4px; font-size: var(--t-caption); color: var(--text-weak) }
+.group-invite-form .button { grid-column: 1 / -1 }
+.group-invite-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--r-control); background: var(--card-pressed) }
+.group-invite-text { display: grid; flex: 1; min-width: 0 }
+.group-invite-text small { color: var(--text-weak) }
+.group-invite-preview { display: grid; justify-items: center; gap: 6px; padding: 8px 0; text-align: center }
+.group-invite-preview span { display: inline-flex; align-items: center; gap: 4px; color: var(--text-weak) }
 .invite-input { flex: 1; min-width: 0; height: 38px; padding: 0 12px; border: 1px solid var(--composer-border); border-radius: var(--r-control); background: var(--composer-fill); color: var(--text); font: inherit }
 .invite-creator { display: grid; justify-items: center; gap: 6px; padding: 12px; border-radius: var(--r-control); background: var(--card-pressed); text-align: center }
 .invite-creator span { font-size: var(--t-caption); color: var(--text-weak) }
@@ -352,10 +386,11 @@ button.media-viewer-meta:disabled { cursor: default }
 .auto-delete-text small { font-size: var(--t-caption); color: var(--text-medium) }
 .auto-delete-check { flex: none; color: var(--accent) }
 .auto-delete-box .settings-toggle { padding-inline: 0 }
-.info-switch-row .info-row-text { flex: 1 }
 /* Telegram Shared Media / iOS ProfileView media tabs. */
 /* P2 gaps-5: a grid tile's own box for its menu; the grid lays the tile out as before. */
 .shared-media-cell { display: contents }
+/* P2 gaps-12 ★3: the list's end the next page waits for (shared-media.tsx). */
+.shared-media-end { height: 1px }
 .shared-media-tabs { display: flex; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--divider) }
 .shared-media-tabs button { flex: 1; height: 32px; border-radius: 8px; font-size: 14px; color: var(--text-weak) }
 .shared-media-tabs button.active { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px var(--accent) }
@@ -366,6 +401,10 @@ button.media-viewer-meta:disabled { cursor: default }
 .shared-media-grid .media-tile { overflow: hidden; aspect-ratio: 1; min-height: 0; border-radius: 0 }
 .shared-media-grid .media-tile > span:last-child:empty { display: none }
 .shared-media-list { display: grid; padding: 4px 0 }
+/* P2 gaps-7 ★3: a month (links: a day) over its part of the list, as tdesktop's section titles. */
+/* P2 gaps-7 ★2: the member search over 20 members. */
+.info-member-search { margin: 4px 14px 8px }
+.shared-media-section { padding: 12px 14px 6px; font-size: var(--t-caption); font-weight: 600; color: var(--text-weak) }
 .shared-media-row { display: flex; align-items: center; gap: 12px; padding: 8px 14px; text-align: left; color: var(--text) }
 .shared-media-row:hover:not(:disabled) { background: var(--card-pressed) }
 .shared-media-icon { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 10px; background: var(--accent-soft); color: var(--accent) }
@@ -422,3 +461,10 @@ button.media-viewer-meta:disabled { cursor: default }
 .common-groups { display: grid; padding: 0 0 4px }
 .common-group-row { display: flex; align-items: center; gap: 12px; padding: 6px 14px 6px 18px; text-align: left; color: var(--text) }
 .common-group-row:hover { background: var(--card-pressed) }
+/* #119: the room's «번역할 말». */
+.translate-target-list { display: grid; max-height: 420px; overflow-y: auto }
+.translate-target-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-radius: var(--r-control); text-align: left }
+.translate-target-row:hover, .translate-target-row[aria-pressed="true"] { background: var(--card-pressed) }
+/* P2 gaps-10 #11: «링크로 초대» over the people to add. */
+.invite-link-row { color: var(--accent) }
+.invite-link-icon { width: 42px; height: 42px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--card-pressed); color: var(--accent) }

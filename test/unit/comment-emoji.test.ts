@@ -21,14 +21,14 @@ test('an emoji goes in at the caret, over a selection, and not past the field’
 test('the comment field: an emoji button opening the emoji panel, its choice written into the stored draft', () => {
   const comments = readFileSync('src/renderer/src/channels/channel-comments-panel.tsx', 'utf8')
   assert.match(comments, /<button type="button" className=\{`icon-button compose-entities\$\{emojis \? ' active' : ''\}`\} data-entity-toggle aria-label=\{tr\('이모지'\)\} aria-expanded=\{emojis\}/)
-  assert.match(comments, /\{emojis && <EmojiPanel onEmoji=\{insertEmoji\} onClose=\{\(\) => setEmojis\(false\)\} \/>\}/)
+  assert.match(comments, /\{emojis && <EmojiPanel onEmoji=\{insertEmoji\} onClose=\{\(\) => setEmojis\(false\)\} focusField=\{\(\) => field\.current\?\.focus\(\)\} \/>\}/)
   assert.match(comments, /const placed = insertAtCaret\(latest\.current, element\?\.selectionStart \?\? latest\.current\.length, element\?\.selectionEnd \?\? latest\.current\.length, emoji, maxCommentText\)/)
   assert.match(comments, /change\(placed\.text\)/)
   assert.match(comments, /maxLength=\{maxCommentText\}/)
   const panel = readFileSync('src/renderer/src/history/entity-panel.tsx', 'utf8')
-  assert.match(panel, /export function EmojiPanel\(\{ onEmoji, onClose, inBox = false \}: \{ onEmoji\(emoji: string\): void; onClose\(\): void; inBox\?: boolean \}\)/)
+  assert.match(panel, /export function EmojiPanel\(\{ onEmoji, onClose, focusField, inBox = false \}: \{ onEmoji\(emoji: string\): void; onClose\(\): void; focusField\(\): void; inBox\?: boolean \}\)/)
   // The chat's panel keeps its emoji half and its stickers.
   // Merged with #70 (25eb271): the chat's panel keeps its skin-tone grid in place; the comment field's EmojiPanel draws EmojiGrid.
-  assert.match(panel, /<EmojiGrid pick=\{pick\} recent=\{recent\} \/>/)
+  assert.match(panel, /<EmojiGrid pick=\{pick\} recent=\{recent\} search=\{search\} \/>/)
   assert.match(readFileSync('src/renderer/src/styles/channels.css', 'utf8'), /\.comment-compose \.entity-panel \{ left: 8px; right: 8px; width: auto; max-width: 360px \}/)
 })

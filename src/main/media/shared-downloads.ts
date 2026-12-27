@@ -1,3 +1,4 @@
+import type { MediaCacheType } from '../../shared/cache-types'
 // B560: one download per stored object at a time, for each account — tdesktop keeps one loader per file
 // (data/data_cloud_file.cpp:248-262: a second ask finds `file.loader` and only widens it) and one PhotoData per photo
 // (data/data_session.cpp:3735-3743), so a bubble, a grid cell and the viewer never fetch the same file twice at once.
@@ -107,11 +108,11 @@ export function downloading(account: object, key: string): boolean {
 }
 
 // The disk cache keeps a downloaded object once, however many callers were given a copy of it.
-export function writeOnce(cache: { write(path: string, bytes: Buffer): void } | null | undefined, path: string, bytes: Buffer): void {
+export function writeOnce(cache: { write(path: string, bytes: Buffer, type?: MediaCacheType): void } | null | undefined, path: string, bytes: Buffer, type?: MediaCacheType): void {
   const running = sources.get(bytes)
   if (running) {
     if (running.written) return
     running.written = true
   }
-  cache?.write(path, bytes)
+  cache?.write(path, bytes, type)
 }

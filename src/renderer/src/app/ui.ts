@@ -1,6 +1,7 @@
 import { useCallback, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { entryNoteFor, entryNoteKept, type EntryNote } from './entry-note'
 import type { SharedMediaFilter } from '../../../shared/search'
+import { nextInfoWanted, readInfoWanted, writeInfoWanted } from './info-kept'
 
 // The left column shows chats (with folder tabs), the Morse note list, or the channels.
 // Telegram keeps a channel out of the folder strip - «All chats» and the folders a person made are
@@ -9,7 +10,8 @@ import type { SharedMediaFilter } from '../../../shared/search'
 export type Section = 'chats' | 'notes' | 'channels'
 export type Folder = 'all' | 'personal' | 'groups' | 'unread' | `folder:${string}`
 // keepOnOutsideClick: Esc still closes it, a click on the shade does not (Ui::BoxContent::setCloseByOutsideClick(false)).
-export interface LayerEntry { id: string; render(close: () => void): ReactNode; dismissible: boolean; keepOnOutsideClick?: boolean; onClose?: () => void }
+// onBack: what Esc does in a layer that asks something before it goes.
+export interface LayerEntry { id: string; render(close: () => void): ReactNode; dismissible: boolean; keepOnOutsideClick?: boolean; onBack?: () => void; onClose?: () => void }
 export interface ToastEntry { id: string; text: string; tone: 'default' | 'error'; action?: { label: string; run(): void } }
 export type RightPanel = null | 'info' | 'search' | 'comments' | 'inquiry' | 'person'
 // B266: the person the 'person' panel shows, with the name the screen that opened them shows (for when no public profile
@@ -48,8 +50,16 @@ export interface UiState {
   dialogsWidth: number
   // #481: the info panel is asked to open on a chat's shared media, on one tab (taken once by the panel).
   sharedMediaAsk: { chatId: string; filter: SharedMediaFilter; n: number } | null
+  // P2 gaps-14 #7: the third column's width the person dragged (0 = its widest), kept on this device.
+  thirdWidth: number
 }
 
+function storedThirdWidth(): number {
+  try {
+    const value = Number(localStorage.getItem('morse.thirdWidth'))
+    return Number.isFinite(value) && value >= 292 && value <= 392 ? value : 0
+  } catch { return 0 }
+}
 function storedWidth(): number {
   try {
     const value = Number(localStorage.getItem('morse.dialogsWidth'))
@@ -57,11 +67,22 @@ function storedWidth(): number {
   } catch { return 0 }
 }
 
+// P2 gaps-14 ★4 (mainwidget.cpp:2704 · :3008-3009 · :3044-3047): the info panel kept open comes back with each chat while the window
+// has three columns (main-window.tsx tells it); kept on this device (info-kept.ts).
+let infoWanted = readInfoWanted()
+let threeColumns = false
+export function setThreeColumns(value: boolean): void { threeColumns = value }
+function keepInfo(value: boolean): void { if (value !== infoWanted) { infoWanted = value; writeInfoWanted(undefined, value) } }
 let state: UiState = {
   section: 'chats', folder: 'all', archived: false, chatId: null, channelId: null, channelPostId: null, channelPostMedia: null, channelExplore: false, noteId: null, right: null, person: null, inquiry: null,
-  dialogsQuery: '', mainMenu: false, layers: [], toasts: [], composerFocus: 0, entryMessage: null, searchFocus: 0, dialogsWidth: storedWidth(), sharedMediaAsk: null
+  dialogsQuery: '', mainMenu: false, layers: [], toasts: [], composerFocus: 0, entryMessage: null, searchFocus: 0, dialogsWidth: storedWidth(), sharedMediaAsk: null, thirdWidth: storedThirdWidth()
 }
 const listeners = new Set<() => void>()
+// Review 12-03 18:1x ⓐ: whether the app is locked now (main-window.tsx tells it).
+let lockedNow = false
+// Boxes asked for while locked that must not be lost (afterUnlock) — opened once unlocked, never over the lock screen.
+let heldLayers: { render: LayerEntry['render']; options: LayerOptions }[] = []
+interface LayerOptions { dismissible?: boolean; keepOnOutsideClick?: boolean; onBack?: () => void; onClose?: () => void; overLock?: boolean; afterUnlock?: boolean }
 function set(patch: Partial<UiState>): void {
   state = { ...state, ...patch }
   const note = entryNoteKept(state.entryMessage, state)
@@ -100,7 +121,7 @@ export const controller = {
     // B493 (tdesktop MainWidget::showHistory, mainwidget.cpp:1508-1538, :1578-1631): the chat already shown is not opened
     // again — nothing beside it closes, the composer takes the focus.
     if (state.section === 'chats' && state.chatId === chatId && state.inquiry === null) { set({ mainMenu: false, composerFocus: state.composerFocus + 1 }); return }
-    set({ section: 'chats', chatId, channelId: null, noteId: null, inquiry: null, mainMenu: false, right: state.right === 'info' ? 'info' : null, composerFocus: state.composerFocus + 1 })
+    set({ section: 'chats', chatId, channelId: null, noteId: null, inquiry: null, mainMenu: false, right: state.right === 'info' || (infoWanted && threeColumns) ? 'info' : null, composerFocus: state.composerFocus + 1 })
   },
   // #810: a chat with its search open, from the profile of whom it is with. The chat already shown stays as it is; one opened for this leaves the caret
   // to the search field (composerFocus 0: its composer takes none as it loads).
@@ -156,7 +177,7 @@ export const controller = {
     if (state.inquiry?.channelId === channelId && state.inquiry.thread === thread && state.channelId === null && state.chatId === null) { set({ right: 'search' }); return }
     set({ section: 'chats', inquiry: { channelId, thread, fromList: false }, chatId: null, channelId: null, noteId: null, mainMenu: false, right: 'search' })
   },
-  setRight(right: RightPanel): void { set({ right }) },
+  setRight(right: RightPanel): void { keepInfo(nextInfoWanted(infoWanted, state.right, right, threeColumns)); set({ right }) },
   // B266 — tdesktop showPeerInfo: a person, from wherever they are met (a forward's header, a sender's name, a member,
   // a comment's author…), in the third column beside what is open; back returns to the panel it opened over.
   openPersonInfo(uid: string, hint = ''): void {
@@ -177,7 +198,8 @@ export const controller = {
     const right: RightPanel = !roomPanel ? state.right : inquiry.fromList && !main ? 'inquiry' : null
     set({ inquiry: inquiry.fromList ? { ...inquiry, thread: null } : null, right, person: right === 'person' ? state.person : null })
   },
-  toggleRight(panel: Exclude<RightPanel, null>): void { set({ right: state.right === panel ? null : panel }) },
+  // P2 gaps-14 ★4: through setRight, so the header's info button keeps the choice too.
+  toggleRight(panel: Exclude<RightPanel, null>): void { controller.setRight(state.right === panel ? null : panel) },
   setQuery(dialogsQuery: string): void { set({ dialogsQuery }) },
   focusSearch(): void { set({ section: 'chats', mainMenu: false, searchFocus: state.searchFocus + 1 }) },
   setFolder(folder: Folder): void { set({ folder, archived: false, channelExplore: false }) },
@@ -188,6 +210,12 @@ export const controller = {
   openArchive(): void { set({ section: 'chats', folder: 'all', archived: true, channelExplore: false, channelId: null, noteId: null, inquiry: null, mainMenu: false, dialogsQuery: '' }) },
   setMainMenu(mainMenu: boolean): void { set({ mainMenu }) },
   focusComposer(): void { set({ composerFocus: state.composerFocus + 1 }) },
+  // P2 gaps-14 #7 (mainwidget.cpp:2917-2932): the third column's width, between its narrowest and widest, kept as the list's is.
+  setThirdWidth(width: number): void {
+    const thirdWidth = Math.round(Math.min(392, Math.max(292, width)))
+    set({ thirdWidth })
+    try { localStorage.setItem('morse.thirdWidth', String(thirdWidth)) } catch { /* per-viewer convenience only */ }
+  },
   setDialogsWidth(width: number): void {
     const dialogsWidth = Math.round(Math.min(540, Math.max(260, width)))
     set({ dialogsWidth })
@@ -195,11 +223,37 @@ export const controller = {
   },
   resetAccount(): void {
     for (const layer of state.layers) layer.onClose?.()
+    // A box waiting behind the lock was this account's: it goes with it, told as closed.
+    const held = heldLayers; heldLayers = []
+    for (const layer of held) layer.options.onClose?.()
     set({ section: 'chats', folder: 'all', archived: false, chatId: null, channelId: null, noteId: null, inquiry: null, right: null, dialogsQuery: '', layers: [], mainMenu: false })
   },
-  showLayer(render: LayerEntry['render'], options: { dismissible?: boolean; keepOnOutsideClick?: boolean; onClose?: () => void } = {}): string {
+  // Review 12-03 18:1x ⓐ (0.241.55 delta3 P3): while the app is locked no layer opens but the lock screen's own (overLock) —
+  // tdesktop's lock hides every layer and shows only its own (core/application.cpp:1350-1359). Locking closes what is open
+  // and drops the toasts' buttons: pressed behind the lock, one would open its box over it.
+  setLocked(next: boolean): void {
+    if (lockedNow === next) return
+    lockedNow = next
+    if (!next) {
+      // Review 12-04 09:1x P2: what waited behind the lock opens now, in the order it was asked for.
+      const held = heldLayers; heldLayers = []
+      for (const layer of held) controller.showLayer(layer.render, layer.options)
+      return
+    }
+    controller.closeAllLayers()
+    set({ toasts: state.toasts.filter(toast => !toast.action) })
+  },
+  // A layer asked for while locked is refused and told (onClose), so a confirm box answers «no»; '' is no layer. One that
+  // must not be lost — an answer the person has to see, as a new recovery code (review 12-04 09:1x P2) — says afterUnlock:
+  // it waits behind the lock, not over it, and opens once unlocked.
+  showLayer(render: LayerEntry['render'], options: LayerOptions = {}): string {
+    if (lockedNow && !options.overLock) {
+      if (options.afterUnlock) heldLayers.push({ render, options })
+      else options.onClose?.()
+      return ''
+    }
     const id = crypto.randomUUID()
-    set({ layers: [...state.layers, { id, render, dismissible: options.dismissible ?? true, keepOnOutsideClick: options.keepOnOutsideClick, onClose: options.onClose }], mainMenu: false })
+    set({ layers: [...state.layers, { id, render, dismissible: options.dismissible ?? true, keepOnOutsideClick: options.keepOnOutsideClick, onBack: options.onBack, onClose: options.onClose }], mainMenu: false })
     return id
   },
   closeLayer(id: string): void {
@@ -216,11 +270,15 @@ export const controller = {
   closeTopLayer(): boolean {
     const top = state.layers[state.layers.length - 1]
     if (!top) return false
-    if (top.dismissible) controller.closeLayer(top.id)
+    if (top.onBack) top.onBack()
+    else if (top.dismissible) controller.closeLayer(top.id)
     return true
   },
   toast(text: string, tone: ToastEntry['tone'] = 'default', action?: ToastEntry['action']): void {
     if (!text) return
+    // Locked, a toast comes without its button (review 12-04 09:1x P3): the lock screen draws toasts, and a button pressed
+    // there would act behind the lock — locking drops the buttons already shown (setLocked).
+    if (lockedNow) action = undefined
     const id = crypto.randomUUID()
     set({ toasts: [...state.toasts.slice(-2), { id, text, tone, action }] })
     setTimeout(() => set({ toasts: state.toasts.filter(toast => toast.id !== id) }), action ? 5000 : 3500)

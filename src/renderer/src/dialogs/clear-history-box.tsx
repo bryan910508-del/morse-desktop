@@ -5,26 +5,34 @@ import { trackWrite } from '../app/drafts'
 import { Box, confirmBox } from '../ui/layers'
 import { DeleteChoice } from '../ui/delete-choice'
 import { tr } from '../../../shared/i18n'
+import { canChangeAutoDelete } from '../../../shared/chat-auto-delete'
+import { showChatAutoDeleteBox } from '../boxes/auto-delete-box'
 
 // B327 «대화 기록 삭제»: Telegram's «Clear history» (ClearHistoryHandler, window/window_peer_menu.cpp:862-880), whose box
 // clears it for me unless «also for everyone» is ticked (boxes/delete_messages_box.cpp:157-163). Here the two are the
 // box's two buttons, as «대화 삭제» has them. For me: every device of this account (clearMorseHistoryForMe), and the
 // row stays without its messages. For everyone: clearMorseChatHistory, as before. The official notice chat has only its
 // own clear, for this account (B154 §2-2).
-export function showClearHistoryBox(accountUid: string, dialog: Pick<DialogSummary, 'id' | 'service' | 'kind' | 'createdBy'>): void {
+export function showClearHistoryBox(accountUid: string, dialog: DialogSummary): void {
   if (dialog.service) { void clearForEveryone(accountUid, dialog, true); return }
   // #301 (March gaps-34 #9): in a group only its creator may clear it for everyone — the server refuses the rest (clearMorseChatHistory,
   // reports/server/2026-12-14-group-clear-history-perm.md), iOS · Android show it to the creator only, and tdesktop offers it
   // only when it can be done (canRevokeFullHistory, delete_messages_box.cpp:348-349).
   const forEveryone = dialog.kind !== 'group' || dialog.createdBy === accountUid
+  // P2 gaps-22 ★9 (DeleteMessagesBox, delete_messages_box.cpp:246-262): one who may change it is offered auto-delete instead.
+  const autoDelete = dialog.kind !== 'secret' && canChangeAutoDelete(dialog, accountUid)
+  // P2 gaps-22 #10 (delete_messages_box.cpp:115-150): the box asks with whose chat it is.
+  const question = dialog.kind === 'group' ? tr('«{0}»의 메시지를 모두 지울까요?', [dialog.title]) : tr('{0}님과의 대화 기록을 모두 지울까요?', [dialog.title])
   controller.showLayer(close => {
     const choose = (everyone: boolean): void => { close(); void (everyone ? clearForEveryone(accountUid, dialog, false) : clearForMe(accountUid, dialog.id)) }
     return <Box title={tr('대화 기록 삭제')} width={360} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('취소')}</button>}>
+      <p className="box-text"><strong>{question}</strong></p>
       <p className="box-text">{forEveryone ? tr('나에게만 지우면 내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 모두에게서 지우면 참여자 모두의 기록에서 지워져요. 어느 쪽이든 되돌릴 수 없어요.') : tr('내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 되돌릴 수 없어요.')}</p>
       <DeleteChoice rows={[
         { label: tr('나에게만 삭제'), choose: () => choose(false) },
         forEveryone && { label: tr('모두에게 삭제'), detail: dialog.kind === 'direct' ? tr('상대방 화면에서도 삭제돼요') : tr('모든 참여자의 화면에서 삭제돼요'), danger: true, choose: () => choose(true) }
       ]} />
+      {autoDelete && <button type="button" className="link-button box-link" onClick={() => { close(); showChatAutoDeleteBox(accountUid, dialog) }}>{dialog.autoDeleteSeconds ? tr('자동 삭제 설정 바꾸기') : tr('자동 삭제 켜기')}</button>}
     </Box>
   })
 }

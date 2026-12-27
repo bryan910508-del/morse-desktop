@@ -21,9 +21,8 @@ export function channelShareRequest(raw: unknown): ChannelShareRequest {
 // Review 11-25 11:4x (three apps alike) set twenty. #2 상한 풂 (handoff/analysis-forward-limit-1126.md §4 · §7): a hundred — the
 // server's repeat window for a post's share (100 a minute per post) — while Telegram picks with no bound and lets the
 // server's FLOOD_WAIT slow the sends (tdesktop share_box.cpp:1593-1600 @42f8a36d4). A message forward is bound only by the
-// device queue (forward.ts maxForwardTargets). Review 12-23 (1-21 rejoin): twenty again on 1-21, as 33accb04 set it — the
-// hundred waits for the server's pacing in production (backlog #2, the March line).
-export const maxChannelForwardTargets = 20
+// forward job's (forward.ts maxForwardTargets, #53 ⑤).
+export const maxChannelForwardTargets = 100
 export interface ChannelPostForwardRequest { id: string; share: ChannelShareRequest & { post: { id: string; revision: string } }; targets: { chatId: string; messageId: string }[]; contacts: { uid: string; messageId: string }[] }
 export function channelPostForwardRequest(raw: unknown): ChannelPostForwardRequest {
   const v = object(raw), rawContacts = v.contacts === undefined ? [] : v.contacts

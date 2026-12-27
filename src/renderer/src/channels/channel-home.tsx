@@ -3,6 +3,7 @@ import { inlineJpegSrc } from '../../../shared/media-metadata'
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { usePostReads } from './post-reads'
+import { useFeedMore } from './feed-more'
 import { ArrowLeft, ChevronRight, CircleDashed, Compass, Copy, Download, Film, Heart, Image as ImageIcon, Megaphone, MessageCircle, MoreHorizontal, PenSquare, Play, Plus, Search } from 'lucide-react'
 import { channelCategories, type ChannelCategoryId, type ChannelHomeChannel, type ChannelHomePost, type ChannelHomeSnapshot } from '../../../shared/channel-home'
 import { channelDiscoveryRequest, type ChannelDiscoveryRow } from '../../../shared/channel-discovery'
@@ -54,7 +55,7 @@ export function ChannelAvatar({ channel, size }: { channel: Pick<ChannelHomeChan
 
 function PostCard({ accountUid, post, channel }: { accountUid: string; post: ChannelHomePost; channel: ChannelHomeChannel }) {
   const time = positionMilliseconds(post.position)
-  const open = (): void => openChannel(accountUid, post.channelId, channel.listed, post.id)
+  const open = (): void => { void window.morse.openedChannelHomePost(accountUid, post.channelId, post.id).catch(() => {}); openChannel(accountUid, post.channelId, channel.listed, post.id) }
   // #621: a picture or video opens over the feed, at the one shown; its name opens the channel, its words the post. One this app cannot show opens the post.
   const view = (page: number): void => {
     const shown = feedMediaPosts({ posts: [post], channels: [channel] })[0], item = shown?.media[page]
@@ -149,6 +150,7 @@ function Feed({ accountUid, home }: { accountUid: string; home: ChannelHomeSnaps
   const empty = !mine && !home.subscribed.length && !posts.length
   const feedPosts = useRef<HTMLDivElement>(null)
   usePostReads(accountUid, feedPosts, posts.length > 0)
+  useFeedMore(accountUid, feedPosts, home.more, posts.length)
   // #638: the tab left and opened again is where it was, its pictures in the first frame.
   useLayoutEffect(() => {
     const page = (): HTMLElement | null => feedPosts.current?.closest<HTMLElement>('.channel-home') ?? null, shown = page(), kept = keptFeed(accountUid)
@@ -193,6 +195,12 @@ function Feed({ accountUid, home }: { accountUid: string; home: ChannelHomeSnaps
         {/* MorseChannelFeedReadTracker: a post of the feed on screen is read in its channel. */}
         <div ref={feedPosts} style={{ display: 'contents' }}>
           {posts.map(post => { const channel = byId.get(post.channelId); return channel ? <PostCard key={`${post.promoted ? 'p' : 'f'}:${post.id}`} accountUid={accountUid} post={post} channel={channel} /> : null })}
+          {home.more === 'loading' && <div className="channel-home-more" role="status"><Spinner size={20} /></div>}
+          {home.more === 'error' && <div className="channel-home-more" role="alert">
+            <span>{tr('게시물을 불러오지 못했습니다.')}</span>
+            <button type="button" className="button secondary" onClick={() => { void window.morse.moreChannelHome(accountUid).catch(() => {}) }}>{tr('다시 시도')}</button>
+          </div>}
+          <div data-feed-end="" />
         </div>
       </>}
   </>
@@ -257,7 +265,7 @@ function Explore({ accountUid, home, query }: { accountUid: string; home: Channe
   const promoted = home?.discover.promoted ?? noChannels
   const rail = [...promoted, ...base.filter(channel => !promoted.some(item => item.id === channel.id))].slice(0, 12)
   return <div className="channel-home-explore">
-    <button type="button" className="channel-home-back" onClick={back}><ArrowLeft size={16} />{tr('채널')}</button>
+    <button type="button" className="channel-home-back" onClick={back}><ArrowLeft size={16} />{tr('채널', [], 'folder')}</button>
     <span className="channel-home-section-title">{tr('카테고리')}</span>
     <div className="channel-home-categories">
       {channelCategories.map(item => <button key={item.id} type="button" className="channel-home-category" onClick={() => { void window.morse.openChannelCategory(accountUid, item.id satisfies ChannelCategoryId).catch(() => {}) }}>

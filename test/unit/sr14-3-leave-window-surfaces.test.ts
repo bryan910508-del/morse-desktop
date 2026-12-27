@@ -81,7 +81,8 @@ const closes: Record<string, RegExp> = {
   'close-profile-photos': /this\.peerPhotos\.close\(\)/,
 }
 // Not a surface's close: the «친한 친구» list is read through it (closeFriendsApi.list).
-const notCloses = new Set(['close-friend-list'])
+// Not a surface: an action whose name starts so — P2 gaps-11 #3 «close-poll» ends a poll on the server (session.closePoll).
+const notCloses = new Set(['close-friend-list', 'close-poll'])
 
 test('every close the window sends has its place in the leaving account\'s leaveWindow', () => {
   const handled = [...index.matchAll(/handle\('(close-[a-z-]+)'/g)].map(match => match[1]).filter(name => !notCloses.has(name))

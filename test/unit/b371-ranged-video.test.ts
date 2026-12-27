@@ -101,12 +101,18 @@ test('closed half-way, the next opening fetches only what is missing (and the fi
   await body(video.response(new Request('morse://app/__media/x', { headers: { Range: `bytes=0-${10 * partBytes - 1}` } })))
   await settle(first)
   video.close()
-  const fetched = new Set(first.asked.map(([start]) => start / partBytes))
+  // What the first opening kept is what its meta names (written with the slices at close). A read-ahead part still on
+  // its way when the viewer closed was cut off (close aborts it) and is rightly asked again — under load the 60 ms above
+  // does not always cover the read-ahead, so «asked» is not «kept» (review 12-01 10:4x ①: 22 of 1,280 loaded runs asked 12–16 again,
+  // none of them had arrived).
+  const kept = new Set((JSON.parse(store.kept.get(`${path}#b371/meta`)!.toString('utf8')) as { parts: number[] }).parts)
+  for (let index = 0; index < 10; index++) assert.ok(kept.has(index), `the part played is kept (${index})`)
+  assert.ok([...kept].every(index => first.asked.some(([start]) => start === index * partBytes)), 'only what was fetched is kept')
   const again = server(bytes), next = new RangedVideo({}, path, again.fetch, store, () => {})
   await next.start()
   assert.ok((await next.finish()).equals(bytes))
   const refetched = again.asked.map(([start]) => start / partBytes).filter(index => index !== 0)
-  assert.deepEqual(refetched.filter(index => fetched.has(index)), [], 'nothing kept is asked for again')
+  assert.deepEqual(refetched.filter(index => kept.has(index)), [], 'nothing kept is asked for again')
   next.close()
 })
 

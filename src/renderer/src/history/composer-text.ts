@@ -29,9 +29,17 @@ async function saveWhenEmpty(accountUid: string, chatId: string, text: string): 
 export function takeComposerText(accountUid: string, chatId: string, kind: AttachmentDraft['kind'],
   saveDraft: (accountUid: string, chatId: string, text: string) => Promise<void> = saveWhenEmpty): TakenText | null {
   if (kind === 'file') return null
+  const text = fields.get(key(accountUid, chatId))?.text() ?? ''
+  if (text.length > captionLimit) return null
+  return takeFieldText(accountUid, chatId, saveDraft)
+}
+// P2 gaps-6 #5: tdesktop's sendTextAsFile empties the field — its words are in the file — and the box's cancel sets them
+// back (history_widget.cpp:1617). No caption: the words are taken only to come back.
+export function takeFieldText(accountUid: string, chatId: string,
+  saveDraft: (accountUid: string, chatId: string, text: string) => Promise<void> = saveWhenEmpty): TakenText | null {
   const at = key(accountUid, chatId), field = fields.get(at)
   const text = field?.text() ?? ''
-  if (!field || !text.trim() || text.length > captionLimit) return null
+  if (!field || !text.trim()) return null
   field.clear()
   return {
     text,

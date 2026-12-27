@@ -1,6 +1,7 @@
 import { isChatThemeId } from './chat-themes'
 import { motionStrengths } from './chat-motion'
-import { autoDownloadLimits, autoDownloadVideoLimits } from './auto-download'
+import { autoDownloadFromPhotos, autoDownloadSettings } from './auto-download'
+import { cacheLimits } from './cache-limits'
 import { autoDeleteSecondsValue } from './chat-auto-delete'
 import type { MessagePosition, Preferences } from './model'
 import { chatBackground } from './chat-background'
@@ -14,8 +15,10 @@ export function identifier(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(value)) throw new Error(tr('잘못된 식별자입니다.'))
   return value
 }
+// What one message carries and the field holds (P2 gaps-6 #5: a paste past it goes as a file).
+export const draftTextLimit = 30000
 export function draftText(value: unknown): string {
-  if (typeof value !== 'string' || value.length > 30000) throw new Error(tr('메시지는 30,000자까지 입력할 수 있습니다.'))
+  if (typeof value !== 'string' || value.length > draftTextLimit) throw new Error(tr('메시지는 30,000자까지 입력할 수 있습니다.'))
   return value
 }
 // B177: what goes out loses the blank at both ends — Telegram's trimChatInputText takes " ", "\t", "\n" and U+200C
@@ -48,9 +51,23 @@ export function historyPosition(value: unknown): MessagePosition | undefined {
   return { seconds, nanoseconds, id: identifier(record.id) }
 }
 type BooleanPreference = { [K in keyof Preferences]: Preferences[K] extends boolean ? K : never }[keyof Preferences]
-const booleanPreferences = new Set<BooleanPreference>(['storyStealth', 'enterToSend', 'notifications', 'showNotificationPreview', 'showNotificationName', 'showUnreadBadge', 'badgeIncludeMuted',
+const booleanPreferences = new Set<BooleanPreference>(['storyStealth', 'enterToSend', 'notifications', 'showNotificationPreview', 'showNotificationName', 'showUnreadBadge', 'titleUnreadCount', 'ipRevealWarning', 'translateButton', 'macWarnBeforeQuit', 'badgeIncludeMuted',
   'autoTranslateChats', 'recordVideoMessages', 'sendTypingIndicator', 'disableTypingIndicators',
   'notifyPersonal', 'notifyGroup', 'notifyChannel', 'notificationSound', 'inAppNotifications', 'notifyAllAccounts', 'flashOnNotification', 'autoStart', 'startMinimized', 'spellCheck', 'powerSavingAuto', 'powerSavingAlwaysOn', 'compressMediaUploads', 'reduceMessageAnimations', 'mainMenuAccountsShown'])
+// #174 D24 (tdesktop OpenFileConfirmationsBox, settings_privacy_security.cpp:1140-1160): the kinds of file opened without
+// asking — the box's words split on spaces (the first 10240 letters, 1024 kinds at most), each a lower-case extension
+// without its dot, once.
+export const noWarningExtensionsMax = 1024
+const extensionPattern = /^[a-z0-9][a-z0-9_+-]{0,31}$/
+export function extensionList(text: string): string[] {
+  const found: string[] = []
+  for (const word of text.slice(0, 10240).split(/\s+/)) {
+    const kind = word.replace(/^\.+/, '').toLowerCase()
+    if (extensionPattern.test(kind) && !found.includes(kind)) found.push(kind)
+    if (found.length === noWarningExtensionsMax) break
+  }
+  return found
+}
 export function preferencePatch(value: unknown): Partial<Preferences> {
   const record = object(value)
   const result: Partial<Preferences> = {}
@@ -67,6 +84,9 @@ export function preferencePatch(value: unknown): Partial<Preferences> {
     } else if (key === 'chatTheme') {
       if (!isChatThemeId(record.chatTheme)) throw new Error(tr('지원하지 않는 테마입니다.'))
       result.chatTheme = record.chatTheme
+    } else if (key === 'nightTheme') {
+      if (record.nightTheme !== 'dark' && record.nightTheme !== 'black') throw new Error(tr('지원하지 않는 테마입니다.'))
+      result.nightTheme = record.nightTheme
     } else if (key === 'chatBackground') {
       result.chatBackground = chatBackground(record.chatBackground)
     } else if (key === 'messageFontSize') {
@@ -75,10 +95,16 @@ export function preferencePatch(value: unknown): Partial<Preferences> {
     } else if (key === 'autoDeleteDefaultSeconds') {
       if (typeof record.autoDeleteDefaultSeconds !== 'number' || autoDeleteSecondsValue(record.autoDeleteDefaultSeconds) !== record.autoDeleteDefaultSeconds) throw new Error(tr('자동 삭제 시간을 다시 선택해 주세요.'))
       result.autoDeleteDefaultSeconds = record.autoDeleteDefaultSeconds
+    } else if (key === 'cacheLimits') {
+      try { result.cacheLimits = cacheLimits(record.cacheLimits) } catch { throw new Error(tr('캐시 설정을 다시 선택해 주세요.')) }
+    } else if (key === 'autoDownload') {
+      result.autoDownload = autoDownloadSettings(record.autoDownload)
     } else if (key === 'autoDownloadPhotos') {
-      result.autoDownloadPhotos = autoDownloadLimits(record.autoDownloadPhotos)
+      // #163 ⓒ: the photo setting kept before (a size per source) becomes the switches it meant; once the new one is
+      // written it wins, and the old key is not kept. The video sizes 2-18 kept beside it go the same way.
+      if (record.autoDownload === undefined) result.autoDownload = autoDownloadFromPhotos(record.autoDownloadPhotos, record.autoDownloadVideos)
     } else if (key === 'autoDownloadVideos') {
-      result.autoDownloadVideos = autoDownloadVideoLimits(record.autoDownloadVideos)
+      if (record.autoDownload === undefined && record.autoDownloadPhotos === undefined) result.autoDownload = autoDownloadFromPhotos(undefined, record.autoDownloadVideos)
     } else if (key === 'closeToTrayChoice') {
       if (record.closeToTrayChoice !== null && typeof record.closeToTrayChoice !== 'boolean') throw new Error(tr('잘못된 설정입니다.'))
       result.closeToTrayChoice = record.closeToTrayChoice
@@ -91,6 +117,17 @@ export function preferencePatch(value: unknown): Partial<Preferences> {
     } else if (key === 'videoSendQuality') {
       if (record.videoSendQuality !== 'auto' && record.videoSendQuality !== 'original' && record.videoSendQuality !== 'compressed') throw new Error(tr('영상 화질을 다시 선택해 주세요.'))
       result.videoSendQuality = record.videoSendQuality
+    } else if (key === 'doubleClickAction') {
+      if (record.doubleClickAction !== 'reply' && record.doubleClickAction !== 'react' && record.doubleClickAction !== 'none') throw new Error(tr('설정을 다시 선택해 주세요.'))
+      result.doubleClickAction = record.doubleClickAction
+    } else if (key === 'askDownloadPath') {
+      if (record.askDownloadPath !== null && typeof record.askDownloadPath !== 'boolean') throw new Error(tr('잘못된 설정입니다.'))
+      result.askDownloadPath = record.askDownloadPath
+    } else if (key === 'noWarningExtensions') {
+      const list: unknown = record.noWarningExtensions
+      if (!Array.isArray(list) || list.length > noWarningExtensionsMax || new Set(list).size !== list.length ||
+        list.some(kind => typeof kind !== 'string' || !extensionPattern.test(kind))) throw new Error(tr('파일 종류를 다시 적어 주세요.'))
+      result.noWarningExtensions = [...list] as string[]
     } else if (key === 'badgeMode') {
       if (record.badgeMode !== 'messages' && record.badgeMode !== 'chats') throw new Error(tr('배지 기준을 다시 선택해 주세요.'))
       result.badgeMode = record.badgeMode
@@ -103,4 +140,8 @@ export function preferencePatch(value: unknown): Partial<Preferences> {
 }
 // Review 11-28 15:2x ③ (tdesktop suggestStickersByEmoji): added here rather than in the list above, whose lines other branches change.
 booleanPreferences.add('suggestStickersByEmoji')
+booleanPreferences.add('suggestEmoji')
+booleanPreferences.add('loopAnimatedStickers')
 booleanPreferences.add('largeEmoji')
+booleanPreferences.add('hardwareAcceleration')
+booleanPreferences.add('pauseChatStickers')

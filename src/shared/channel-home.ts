@@ -50,6 +50,8 @@ export interface ChannelHomePost {
 }
 export interface ChannelHomeSnapshot {
   status: 'loading' | 'ready' | 'error'; message: string
+  // #891: whether older posts follow the ones here — they are asked for near the end of the list; «error» shows a «다시 시도» there.
+  more: 'end' | 'ready' | 'loading' | 'error'
   // ChannelFeedState: my channel row, the «구독 중» strip, boosted then recent posts.
   mine: ChannelHomeChannel | null
   subscribed: ChannelHomeChannel[]

@@ -179,3 +179,14 @@ test('#659 pages a room asks for by itself never push its newest messages out; t
   assert.match(widget, /!value\.hasMore \|\| !value\.before \|\| \(itself && value\.full\)\) return/)
   assert.match(widget, /if \(event\.deltaY < 0 && element\.scrollTop <= 0\) void loadOlder\(\)\n\s+else if \(event\.deltaY > 0 && element\.scrollHeight - element\.scrollTop - element\.clientHeight <= 1\) void loadNewer\(\)/)
 })
+
+test('messages that new ones push out of the newest page are not deleted: their pictures stay on this device', () => {
+  const r = room(range(1, 200)), gone: number[] = []
+  ;(r.history as unknown as { photosGone(docs: FirestoreDocument[]): void }).photosGone = docs => { gone.push(...docs.map(row => Number(row.name.slice(-3)))) }
+  r.answer(); r.set(range(1, 201)); r.answer()
+  assert.deepEqual(gone, [], 'one more came')
+  r.set(range(1, 260)); r.answer()
+  assert.deepEqual(gone, [], 'more came than the page holds')
+  r.set(range(1, 260).filter(n => n !== 250)); r.answer()
+  assert.deepEqual(gone, [250], 'a deleted one is')
+})

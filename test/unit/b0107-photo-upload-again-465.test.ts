@@ -88,7 +88,7 @@ for (const [name, make] of [['profile', profile], ['group', group], ['channel', 
     const server = storage(() => 'ok'), real = globalThis.fetch
     globalThis.fetch = (async (url: string, init: { method: string }) => init.method === 'POST' ? new Response('', { status: 403 }) : real(url, init as never)) as typeof fetch
     const photo = await make(() => {}), began = Date.now()
-    await assert.rejects(photo.send(), /권한/); assert.ok(Date.now() - began < 800); assert.equal(photo.stage(), 'upload'); assert.equal(server.files.size, 0)
+    await assert.rejects(photo.send(), name === 'profile' ? /사진을 올리지 못했어요\. 잠시 후/ : /권한/); assert.ok(Date.now() - began < 800); assert.equal(photo.stage(), 'upload'); assert.equal(server.files.size, 0)
   })
 }
 // Words of the app's own, as main gives them (#476: nothing else is shown).

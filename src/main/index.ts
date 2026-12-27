@@ -1,6 +1,12 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { autoDeleteMonthOptions, blockTarget, inviteToken, privacyKey, privacyRule, sessionTtlDays, signInSessionId } from '../shared/account-tools'
+import { autoDeleteMonthOptions, blockTarget, inviteToken, messagePrivacyChoices, privacyKey, privacyRule, sessionTtlDays, signInSessionId, type MessagePrivacy } from '../shared/account-tools'
+import { groupInviteRequest, groupInviteToken } from '../shared/group-invite'
+import { groupInviteSendRequest } from '../shared/group-add-privacy'
+import { downloadAsk, uniqueDownloadName } from '../shared/download-path'
+import { DownloadFolder } from './platform/download-folder'
+import { quickReactionInput } from '../shared/reaction-settings'
+import { isMediaCacheType } from '../shared/cache-types'
 import { roundVideoFacts, roundVideoSendRequest, roundVideoSide } from '../shared/round-video'
 import type { CaptureMedia } from './platform/voice-captures'
 import { deviceAccess } from './platform/device-access'
@@ -26,10 +32,11 @@ import { VoiceQueuePreviews } from './platform/voice-queue-previews'
 import { voiceSendRequest } from '../shared/voice-send'
 import { speakerSample, transcribeWithCandidates, transcriptCandidates, transcriptLanguageNames, transcriptLocale } from '../shared/voice-transcript-locale'
 import { VoiceCaptures } from './platform/voice-captures'
-import { voiceCaptureTarget } from '../shared/voice-capture'
+import { voiceCaptureTarget, voiceKeepRequest } from '../shared/voice-capture'
 import { storyVideoSource, storyVideoPosterRequest } from '../shared/story-composer-video'
 import { StoryVideoInputs } from './platform/story-video-inputs'
 import { ChannelPostVideoInputs } from './platform/channel-post-video-inputs'
+import { QuitPanel } from './platform/quit-panel'
 import { storyReplySendRequest } from '../shared/story-reply-send'
 import { storyReplyTextWrite } from '../shared/story-reply-text'
 import { storyReplyDraftPrepare, storyReplyDraftAction } from '../shared/story-reply-draft'
@@ -122,15 +129,17 @@ import { visibleDialogPhotos } from '../shared/dialog-avatars'
 import { channelPostsRequest } from '../shared/channel-posts'
 import { groupAnnouncementEdit } from '../shared/group-announcement'
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences, utilityProcess } from 'electron'
+import { memberRightsEdit } from '../shared/group-member-rights'
 import { mkdir, readFile, rm, stat as fileStat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { release } from 'node:os'
 import { execFile } from 'node:child_process'
-import { onDeviceFeatures, translationRoute } from '../shared/translation'
+import { onDeviceFeatures, translationRoute, translationTarget } from '../shared/translation'
+import { normalizeTranslateTarget, translateLanguages, translateTargets } from '../shared/translate-target'
 import { operatorMailURL } from '../shared/sanctions'
 import { randomUUID } from 'node:crypto'
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron'
-import { extname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { SettingsStore } from './platform/settings'
 import { resetPatternDeviceBackground } from './platform/pattern-background'
 import type { OpenedFileSystem } from './media/opened-files'
@@ -150,7 +159,8 @@ import { AuthenticationFailure } from './auth/contracts'
 import { generateBackupCode } from './auth/backup-code'
 import { productionAuthentication } from './auth/production'
 import type { DesktopEvent, DesktopSnapshot, Preferences, ShownBackupCode } from '../shared/model'
-import { draftText, historyPosition, identifier, preferencePatch } from '../shared/validation'
+import { draftText, historyPosition, identifier, noWarningExtensionsMax, preferencePatch } from '../shared/validation'
+import { launcherWouldWarn, rememberedKind } from './media/file-types'
 import { actionRequest } from '../shared/message-actions'
 import { forwardDrop, forwardRequest, forwardSource, maxForwardTargets } from '../shared/forward'
 import { forwardBatchRequest } from '../shared/forward-batch'
@@ -158,7 +168,7 @@ import { participantAddRequest, chatContactRequest } from '../shared/participant
 import { dialogPinOrderRequest, dialogPinRequest } from '../shared/dialog-pins'
 import { manualUnreadRequest } from '../shared/manual-unread'
 import { maxVideoFrameBytes, mediaRequest } from '../shared/media'
-import { maxAlbumPhotos, videoFacts } from '../shared/uploads'
+import { maxAlbumPhotos, maxPhotoSelection, videoFacts } from '../shared/uploads'
 import { NativeNotifications } from './platform/notifications'
 import { searchQuery, sharedMediaFilter, sharedMediaQuery } from '../shared/search'
 import { maxForumCategoryName } from '../shared/forum'
@@ -167,6 +177,7 @@ import { reportRequest } from '../shared/reports'
 import { maxStickerBytes, stickerSidePx, stickerVideoPart } from '../shared/stickers'
 import { bioEdit } from '../shared/profile'
 import { profileNameEdit } from '../shared/profile-name'
+import { renameProblem, signupNameMessage } from '../shared/signup-name'
 import { withTargetAccount } from '../shared/notification-account'
 import { profilePhotoClear } from '../shared/profile-photo-clear'
 import { profilePhotoBytes, profilePhotoHistoryAction, profilePhotoUploadAction } from '../shared/profile-photo-upload'
@@ -178,19 +189,20 @@ import { replyBinding } from '../shared/reply-draft'
 import { fullscreenAllowed } from './platform/fullscreen-permission'
 import { crashStepsWritten, markCleanExit, startCrashRecording, takeCrashNotice } from './platform/crash-diagnostics'
 import { buildProblemReport, deviceModel, noteSent, readProblems, readSentTimes, recordProblem, reportsPerDay, sentToday, writeOutgoingReport, type BuiltReport } from './platform/problem-report'
-import { applicationMenuShown, composingKey, shortcutAccelerator, shortcutFor, shortcuts, viewerZoomKey, windowShortcutFor, type ShortcutCommand, type WindowCommand } from '../shared/shortcuts'
+import { applicationMenuShown, composingKey, ConfirmQuit, quitKey, quitPanelMs, shortcutAccelerator, shortcutFor, shortcuts, viewerZoomKey, windowShortcutFor, type QuitStep, type ShortcutCommand, type WindowCommand } from '../shared/shortcuts'
 import { NativeContextMenus, type ContextMenuItem } from './platform/context-menus'
+import { SavedFiles } from './media/saved-files'
 import { WindowState } from './platform/window-state'
 import { activeForTrayClick, DesktopShell } from './platform/desktop-shell'
 import { NotificationState } from './platform/notification-state'
 import { autostartSkipped, launchedAtLogin, startHidden, toggleAutostart, type LaunchState } from './platform/autostart'
 import { toggledNotifications, type NotificationsMenu } from '../shared/notification-alerts'
 import { AppUpdates } from './platform/app-updates'
-import { forgetInstallAsked, givesWayToInstall, helperAtWork, installAsked, leaveReopener, noteInstallAsked } from './platform/install-hold'
+import { forgetInstallAsked, givesWayToInstall, helperAtWork, installAsked, installFailed, leaveReopener, noteInstallAsked } from './platform/install-hold'
 import { AppVersionGate } from './platform/app-version-gate'
 import { BackgroundPhotos, type BackgroundPhotoOwner } from './platform/background-photos'
 import { DataPublisher } from './data/publisher'
-import { AppLock, changeBoth, unlockBoth } from './platform/app-lock'
+import { AppLock, changeBoth, createBoth, unlockBoth } from './platform/app-lock'
 import { LocalDataKey } from './platform/local-data-key'
 import { setLocalDataKey } from './storage/delivery-client'
 import { recordAvatarStep } from './platform/avatar-diagnostics'
@@ -238,17 +250,27 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'morse', privileges: {
 
 // F2: tdesktop File::Launch and File::ShowInFolder, and its ConfirmDontWarnBox before a file it would warn about
 // (data_document_resolver.cpp:78-150; lng_launch_exe_warning, lng_launch_svg_warning, lng_launch_other_warning).
+const savedFiles = new SavedFiles()
 const openedFileSystem: OpenedFileSystem = {
   keepIn: () => join(app.getPath('downloads'), 'Morse'),
   open: path => shell.openPath(path),
   show: path => shell.showItemInFolder(path),
   confirm: async (warning, extension) => {
     if (!mainWindow || mainWindow.isDestroyed() || screenLocked) return false
+    // #174 D24: a trusted kind, or a file that may reveal the address with that warning off, opens without asking.
+    if (!launcherWouldWarn(warning, extension, settings.preferences)) return true
     const message = warning === 'program' ? tr('이 파일의 확장자는 .{0} 입니다.\n컴퓨터에 해를 끼칠 수 있습니다.\n실행할까요?', [extension])
       : warning === 'address' ? tr('이 파일을 열면 파일을 만든 사람에게 내 IP 주소가 드러날 수 있습니다. 계속할까요?')
         : tr('이 파일의 확장자는 .{0} 입니다.\n열까요?', [extension])
+    // Security pass 12-04 (SB-1): only the kind the box names is kept; a name whose extension is not one kind offers no box.
+    const kind = rememberedKind(extension), remember = warning === 'address' || kind !== null
     const result = await dialog.showMessageBox(mainWindow, { type: 'warning', message, noLink: true, defaultId: 1, cancelId: 1,
-      buttons: [warning === 'program' ? tr('실행') : tr('열기'), tr('취소')] })
+      buttons: [warning === 'program' ? tr('실행') : tr('열기'), tr('취소')],
+      // tdesktop ConfirmDontWarnBox (:108-143): «Don't ask me again» / «Remember for this file type», kept only when it opens.
+      ...(remember ? { checkboxLabel: warning === 'address' ? tr('다시 묻지 않기') : tr('이 파일 종류는 다시 묻지 않기'), checkboxChecked: false } : {}) })
+    if (result.response === 0 && result.checkboxChecked) void changePreferences(warning === 'address' ? { ipRevealWarning: false }
+      : kind ? { noWarningExtensions: [...new Set([...(settings.preferences.noWarningExtensions ?? []), kind])].slice(0, noWarningExtensionsMax) } : {})
+      .then(() => publish()).catch(() => {})
     return result.response === 0
   },
 }
@@ -259,6 +281,7 @@ const accounts = new AccountRegistry(uid => {
   return {
   storyStealth: () => settings.preferences.storyStealth,
   canRead: () => accountMayRead(canReadWindow(), accounts.active?.profile.uid, uid),
+  inWindow: () => accounts.active?.profile.uid === uid,
   windowAway: () => !accountMayRead(windowInFront(), accounts.active?.profile.uid, uid),
   notifications: {
     preferences: () => settings.preferences,
@@ -292,6 +315,10 @@ const accounts = new AccountRegistry(uid => {
   actions: (chatId, actions) => emit({ type: 'actions-changed', accountUid: uid, chatId, actions }),
   changed: () => { contextMenus.prune(); void publish() },
   storeStartedAnew: () => sayWhenShown(tr('이 기기의 계정 저장소가 망가져 새로 만들었어요. 서버에 있는 대화는 그대로예요. 보내지 못한 메시지와 초안은 남아 있지 않아요.')),
+  // #841: a room this account was taken out of, or one deleted, with messages still waiting to go. Its name stays off the lock screen.
+  droppedWithChat: (title, count) => sayWhenShown(title && !appLock?.locked ? tr('«{0}» 대화가 없어져, 보내지 못한 메시지 {1}개를 지웠어요.', [title, count])
+    : tr('대화가 없어져, 보내지 못한 메시지 {0}개를 지웠어요.', [count])),
+  profileAnswered: (saved, message) => emit({ type: 'profile-answered', accountUid: uid, saved, message }),
   history: (chatId, history) => { contextMenus.prune(); emit({ type: 'history-changed', accountUid: uid, chatId, history }) },
   search: (chatId, search) => emit({ type: 'search-changed', accountUid: uid, chatId, search }),
   roomMedia: (chatId, media) => emit({ type: 'room-media-changed', accountUid: uid, chatId, media }),
@@ -301,6 +328,10 @@ const accounts = new AccountRegistry(uid => {
   }
 })
 let settings: SettingsStore
+// D16: the folder saves go to without asking (main's own small file — platform/download-folder.ts), made on first use.
+let downloadFolderStore: DownloadFolder | null = null
+const downloadFolder = { get: () => downloadFolderOf().get(), set: (path: string) => downloadFolderOf().set(path), reset: () => downloadFolderOf().reset() }
+function downloadFolderOf(): DownloadFolder { return downloadFolderStore ??= new DownloadFolder(join(app.getPath('userData'), 'download-folder.json'), () => app.getPath('downloads')) }
 let authentication: AuthenticationDomain
 let credentialVault: CredentialVault
 let backupRotations: BackupCodeRotations | null = null
@@ -360,6 +391,7 @@ let windowBlurredAt = 0
 // B378 ③: this run was started by Windows with «start minimized», so the window waits in the tray (startHidden).
 let startedHidden = false
 const appUpdates = new AppUpdates(() => { void publish() })
+let updateNotInstalled = false
 // app_config/desktop: below its minimum this version may not run (platform/app-version-gate.ts); a newer current version
 // only has the updater check now.
 const versionGate = new AppVersionGate(app.getVersion(), () => { void publish() }, () => appUpdates.check())
@@ -443,7 +475,13 @@ const storySavedAudio = new StorySavedAudio()
 const voiceQueuePreviews=new VoiceQueuePreviews(requestId=>emit({type:'queued-voice-revoked',requestId}))
 const voiceCaptures=new VoiceCaptures(id=>emit({type:'voice-capture-revoked',id}),error=>recordVoiceStep('grant-ended',error instanceof Error && error.message==='expired'?'expired':voiceErrorCode(error)),
   // #754: a hidden page is not drawn, and a video message is recorded from what is drawn.
-  on=>{if(mainWindow)keepDrawing(mainWindow,'record',on)})
+  on=>{if(mainWindow)keepDrawing(mainWindow,'record',on)},
+  (id,expiresAt)=>emit(expiresAt===null?{type:'voice-capture-locked',id}:{type:'voice-capture-back',id,expiresAt}))
+// #854: said once the screen is back, not to an empty chair.
+let voiceKeptUnsaid=false
+// Whether the app's own passcode was on at any time in the last lock: then it is that lock which is named, also when the computer's came with it.
+let appWasLocked=false
+const sayVoiceKept=():void=>{if(screenLocked){voiceKeptUnsaid=true;return}voiceKeptUnsaid=false;sayWhenShown(appWasLocked?tr('앱이 잠겨 녹음을 멈췄어요. 녹음한 음성은 이 대화에 보관했어요.'):tr('컴퓨터가 잠겨 녹음을 멈췄어요. 녹음한 음성은 이 대화에 보관했어요.'))}
 const backgroundPhotos = new BackgroundPhotos()
 const localPreviews = new LocalPreviews()
 const publisher = new DataPublisher()
@@ -516,7 +554,9 @@ function sayWhenShown(message: string): void {
 async function snapshot(): Promise<DesktopSnapshot> {
   updateDesktopShell()
   const active = accounts.active
-  const dialogs = active?.dialogs() ?? []
+  // #811: a list whose inquiry rows are a moment behind is still being read, as far as the window knows.
+  const held = active?.firstListHeld ?? false
+  const dialogs = held ? [] : active?.dialogs() ?? []
   const selfProfile = active?.selfProfile.snapshot ?? null
   // While the passcode lock is shown the renderer receives no chats, contacts or profile.
   const appLocked = Boolean(appLock?.locked)
@@ -566,17 +606,17 @@ async function snapshot(): Promise<DesktopSnapshot> {
     canReadCommentDrafts: !screenLocked && Boolean(active),
     discussionJoin: screenLocked ? null : active?.discussionJoin.snapshot ?? null,
     channelInquiries: screenLocked ? null : active?.channelInquiries.snapshot ?? null,
-    inquiryRows: appLocked || !active ? [] : active.inquiryRowList(),
+    inquiryRows: appLocked || held || !active ? [] : active.inquiryRowList(),
     inquirySends: appLocked || !active ? [] : active.inquirySendItems(),
     channelOperations: appLocked || !active ? [] : active.channelOperations.items(),
     chatFolders: appLocked || !active ? null : active.chatFolderList(),
-    connection: active?.state ?? 'offline', link: active?.link ?? 'ready', dialogs: appLocked ? [] : dialogs, openDialogs: appLocked || !active ? [] : active.openDialogs(),
-    dialogStatus: active?.readStatus ?? 'ready', dialogMessage: active?.readMessage ?? '',
+    connection: active?.state ?? 'offline', link: active?.link ?? 'ready', linkRetryAt: appLocked || !active ? null : active.linkRetryAt, dialogs: appLocked ? [] : dialogs, openDialogs: appLocked || !active ? [] : active.openDialogs(),
+    dialogStatus: held ? 'loading' : active?.readStatus ?? 'ready', dialogMessage: active?.readMessage ?? '',
     dialogPin: screenLocked ? null : active?.dialogPins.snapshot ?? null,
     manualUnread: screenLocked ? null : active?.manualUnread.snapshot ?? null,
-    dialogActionsAvailable: !screenLocked && active?.state === 'ready' && active.readStatus === 'ready',
+    dialogActionsAvailable: !screenLocked && active?.state === 'ready' && active.readStatus === 'ready' && !held,
     signInAvailable: authentication.available, authentication: authentication.entrySnapshot, appLock: appLockSnapshot(),
-    presence: appLocked || !active ? {} : active.presence.snapshot(), groupOnlineCounted: appLocked || !active ? false : active.presence.groupOnlineCounted(), pinnedMessages: appLocked || !active ? null : active.pinnedMessages(), deferredMessages: appLocked || !active ? null : active.deferredMessages(), typing: appLocked || !active ? null : active.typingState(), listTyping: appLocked || !active ? {} : active.listTypingState(), postLikers: appLocked || !active ? null : active.postLikers(), stickers: appLocked || !active ? null : active.stickers(), recentStickers: appLocked || !active ? null : active.recentStickers(), stickerPack: appLocked || !active ? null : active.stickerPackSnapshot(), stickerPacks: appLocked || !active ? null : active.installedStickerPacks(), accountStates: appLocked ? [] : accountStates(), addingAccount: authentication.addingRequested, maxAccounts: maxAccounts()
+    presence: appLocked || !active ? {} : active.presence.snapshot(), groupOnlineCounted: appLocked || !active ? false : active.presence.groupOnlineCounted(), groupServerOnline: appLocked || !active ? null : active.presence.groupServerOnline(), voiceListened: appLocked || !active ? null : active.voiceListenedSnapshot(), pinnedMessages: appLocked || !active ? null : active.pinnedMessages(), deferredMessages: appLocked || !active ? null : active.deferredMessages(), typing: appLocked || !active ? null : active.typingState(), listTyping: appLocked || !active ? {} : active.listTypingState(), postLikers: appLocked || !active ? null : active.postLikers(), stickers: appLocked || !active ? null : active.stickers(), recentStickers: appLocked || !active ? null : active.recentStickers(), stickerPack: appLocked || !active ? null : active.stickerPackSnapshot(), stickerPacks: appLocked || !active ? null : active.installedStickerPacks(), accountStates: appLocked ? [] : accountStates(), addingAccount: authentication.addingRequested, maxAccounts: maxAccounts()
   }
 }
 // The renderer's full read establishes the baseline for later change batches.
@@ -627,6 +667,8 @@ function registerIPC(): void {
   handle('take-open-link', () => { const next = takeHeldLink(pendingSchemeLink, Boolean(appLock?.locked)); pendingSchemeLink = next.held; return next.taken })
   handle('take-forgotten-accounts', () => forgottenAccounts?.take() ?? [])
   handle('take-crash-notice', () => takeCrashNotice())
+  // #865: said once, of the start this window belongs to.
+  handle('take-update-not-installed', () => { const value = updateNotInstalled; updateNotInstalled = false; return value })
   // F-ST-004 B (contract §7): the «문제 보고» box. The preview builds the file once and keeps it under a token; the send
   // takes only that token, so the bytes sent are the bytes shown. Three a day, counted on this device.
   handle('problem-report-preview', async (uid, includeAccount) => {
@@ -703,7 +745,7 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     const session = accounts.requireActive(identifier(uid)), request = groupCreateRequest(raw)
     // Review 11-30 19:3x ③: and who the server left out.
-    return session.groups.create(request).then(async outcome => ({ result: await created(Promise.resolve(outcome.result), () => session.whenListed(request.chatId)), missing: outcome.missing }))
+    return session.groups.create(request).then(async outcome => ({ result: await created(Promise.resolve(outcome.result), () => session.whenListed(request.chatId)), missing: outcome.missing, privacy: outcome.privacy }))
   })
   handle('add-group-members', (uid, raw) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -740,6 +782,7 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).channelMembershipApi.leave(identifier(channelId))
   })
+  handle('channel-standing', async (uid, channelId) => screenLocked ? null : accounts.requireActive(identifier(uid)).channelMembershipApi.standing(identifier(channelId)))
   // B105: tdesktop's «Delete channel» in the owner's edit box (channel-deletion.ts).
   handle('delete-channel', (uid, channelId) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -832,6 +875,11 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).accountTools.setBlocked(blockTarget(raw), blocked === true)
   })
+  // backlog #192: the chat list's row menu blocks or unblocks the person of a 1:1.
+  handle('block-chat-peer', (uid, chatId, blocked) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).blockChatPeer(identifier(chatId), blocked === true)
+  })
   // B178: people shown on rows of their own, read for their official mark while shown.
   handle('show-people', (uid, surface, uids) => {
     if (!peopleSurfaces.includes(surface as PeopleSurface) || !Array.isArray(uids) || uids.length > 200) throw new Error(tr('잘못된 요청입니다.'))
@@ -882,12 +930,13 @@ function registerIPC(): void {
   handle('shown-backup-codes', async (): Promise<ShownBackupCode[]> => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     // An account that is not on this device keeps only the code it was made with.
-    const states = authentication.states(), codes = (await credentialVault.shownCodes()).filter(entry => entry.userId !== undefined || states.some(item => item.uid === entry.uid))
+    const states = authentication.states(), making = authentication.signingUp()
+    const codes = (await credentialVault.shownCodes()).filter(entry => entry.code !== making && (entry.userId !== undefined || states.some(item => item.uid === entry.uid)))
     return Promise.all(codes.map(async entry => {
       const state = states.find(item => item.uid === entry.uid), waiting = await credentialVault.pendingRotation(entry.uid).catch(() => null)
       const unconfirmed = entry.expired !== true && waiting?.next === entry.code
       return { backupCode: entry.code, userId: entry.userId ?? state?.userId ?? '', confirmed: !unconfirmed && !entry.expired, connected: state !== undefined,
-        ...(entry.expired ? { expired: true } : {}), ...(entry.previous ? { previous: entry.previous } : {}),
+        ...(entry.unsure ? { unsure: true } : {}), ...(entry.expired ? { expired: true } : {}), ...(entry.previous ? { previous: entry.previous } : {}),
         ...(unconfirmed && await backupRotations?.needsProof(entry.uid) ? { needsProof: true } : {}) }
     }))
   })
@@ -959,6 +1008,40 @@ function registerIPC(): void {
     if (typeof value !== 'boolean') throw new Error(tr('설정을 다시 선택해 주세요.'))
     return accounts.requireActive(identifier(uid)).accountTools.setInviteAddBack(value)
   })
+  // #172: new chats from strangers archived and muted (contracts/archive-unknown.md).
+  handle('set-archive-unknown', (uid, value) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    if (typeof value !== 'boolean') throw new Error(tr('설정을 다시 선택해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.setArchiveUnknown(value)
+  })
+  // #170 B: the server's switch for the picture row (the rule itself is the «photo» privacy key, privacy-rule above).
+  handle('profile-photo-privacy-on', uid => accounts.requireActive(identifier(uid)).profilePhotoPrivacyOn())
+  // #173: my messages rule (users privacy.messages, through syncPrivacySettings) and the server's switch for its row.
+  handle('message-privacy', uid => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.messagePrivacy()
+  })
+  // D12: the account's quick reaction (chatSettings.quickReaction).
+  handle('quick-reaction', uid => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.quickReaction()
+  })
+  handle('set-quick-reaction', (uid, emoji) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.setQuickReaction(quickReactionInput(emoji))
+  })
+  handle('set-message-privacy', (uid, value) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    if (!messagePrivacyChoices.includes(value as MessagePrivacy)) throw new Error(tr('설정을 다시 선택해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.setMessagePrivacy(value as MessagePrivacy)
+  })
+  handle('message-privacy-on', uid => accounts.requireActive(identifier(uid)).messagePrivacyOn())
+  // #173 preview lock: may this account start the 1:1 not made yet in this room (open · refused · unknown).
+  // Rehearsal -5 security pass P3: nothing is asked of the server while the screen is locked.
+  // #179: a received voice or round video message played in the open chat — nothing while the screen is locked.
+  handle('mark-content-read', (uid, chatId, messageId) => screenLocked ? false
+    : accounts.requireActive(identifier(uid)).markContentRead(identifier(chatId), identifier(messageId)))
+  handle('direct-start', (uid, chatId) => screenLocked ? 'unknown' : accounts.requireActive(identifier(uid)).directStart(identifier(chatId)))
   handle('set-hide-read-time', (uid, value) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     if (typeof value !== 'boolean') throw new Error(tr('설정을 다시 선택해 주세요.'))
@@ -1109,9 +1192,11 @@ function registerIPC(): void {
     const capture = { id: target.captureId, chatId: target.inquiryId }
     const validate = (): void => {
       if (screenLocked || shutdown !== 'running' || accounts.active !== account) throw new Error(tr('계정이 변경되었습니다.'))
-      account.channelInquiries.requireOpenThread(target)
+      // #869: the room, not this showing of it: the app's lock ends one, and the recording goes on in the next.
+      account.channelInquiries.requireOpenRoom(target.inquiryId)
     }
-    const grant = voiceCaptures.reserve({ validate }, capture, voiceCaptures.generationToken(), media)
+    const same = (): void => { if (shutdown !== 'running' || accounts.active !== account) throw new Error(tr('계정이 변경되었습니다.')) }
+    const grant = voiceCaptures.reserve({ validate, same }, capture, voiceCaptures.generationToken(), media)
     try {
       await askForRecording(media)
       validate(); voiceCaptures.permissionReady(capture); return grant
@@ -1137,7 +1222,8 @@ function registerIPC(): void {
   handle('finish-inquiry-voice', (uid, raw, bytes) => {
     try {
       const account = accounts.requireActive(identifier(uid)), target = inquiryVoiceTarget(raw)
-      account.channelInquiries.requireOpenThread(target)
+      // #854: one a lock came upon is handed over while its room is closed.
+      if (!voiceCaptures.isHeld({ id: target.captureId, chatId: target.inquiryId })) account.channelInquiries.requireOpenThread(target)
       const preview = voiceCaptures.finish({ id: target.captureId, chatId: target.inquiryId }, bytes)
       recordVoiceStep('inquiry-finish', 'ok'); return preview
     } catch (error) { recordVoiceStep('inquiry-finish', voiceErrorCode(error)); throw error }
@@ -1217,6 +1303,34 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).addInviteContact(inviteToken(raw))
   })
+  // #118: a group's invite links (account-tools groupInvite*). The chat id and the token are checked here.
+  handle('create-group-invite', (uid, raw) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.createGroupInvite(groupInviteRequest(raw))
+  })
+  // #171: those a create or an add left out by their own rule, sent the group's link one by one (the owner only).
+  handle('send-group-invite-links', (uid, raw) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).sendGroupInviteLinks(groupInviteSendRequest(raw))
+  })
+  handle('group-add-privacy-on', uid => accounts.requireActive(identifier(uid)).groupAddPrivacyOn())
+  handle('group-invite-links-on', uid => accounts.requireActive(identifier(uid)).groupInviteLinksOn())
+  handle('list-group-invites', (uid, chatId) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.listGroupInvites(identifier(chatId))
+  })
+  handle('revoke-group-invite', (uid, raw) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.revokeGroupInvite(groupInviteToken(String(raw)))
+  })
+  handle('check-group-invite', (uid, raw) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.checkGroupInvite(groupInviteToken(String(raw)))
+  })
+  handle('join-group-invite', (uid, raw) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).accountTools.joinGroupInvite(groupInviteToken(String(raw)))
+  })
   handle('resolve-voice-draft-navigation',async(uid,raw)=>{
     if(screenLocked)throw new Error(tr('화면 잠금을 해제해 주세요.'))
     const account=accounts.requireActive(identifier(uid)),request=voiceDraftStorageNavigation(raw),result=await account.resolveVoiceDraftNavigation(request)
@@ -1266,7 +1380,7 @@ function registerIPC(): void {
   handle('release-queued-voice',requestId=>voiceQueuePreviews.clear(backgroundPhotoId(requestId)),true)
   handle('begin-voice-capture',async(uid,raw)=>{try{const grant=await beginChatVoice(uid,raw,'audio');recordVoiceStep('chat-begin','ok');return grant}catch(error){recordVoiceStep('chat-begin',voiceErrorCode(error));throw error}})
   handle('begin-round-video',async(uid,raw)=>{try{const grant=await beginChatVoice(uid,raw,'video');recordVoiceStep('chat-video-begin','ok');return grant}catch(error){recordVoiceStep('chat-video-begin',voiceErrorCode(error));throw error}})
-  // #754: the recording ended at its longest length with the window left. Its grant ends here, and it may be sent as one refused once is.
+  // #754: the recording ended at its longest length. Its grant ends here, and it may be sent as one refused once is.
   handle('rest-round-video',(uid,raw)=>{
     try{accounts.requireActive(identifier(uid));const target=voiceCaptureTarget(raw);if(voiceCaptures.mediaOf(target)!=='video')throw new Error(tr('녹음 상태를 다시 확인해 주세요.'));voiceCaptures.complete(target);recordVoiceStep('video-rest','ok')}
     catch(error){recordVoiceStep('video-rest',voiceErrorCode(error));throw error}
@@ -1289,9 +1403,10 @@ function registerIPC(): void {
     if(!mainWindow?.isFocused() || screenLocked)throw new Error(tr('현재 대화 창에서 녹음을 시작해 주세요.'))
     const account=accounts.requireActive(identifier(uid)),target=voiceCaptureTarget(raw)
     const validate=():void=>{if(screenLocked || shutdown!=='running' || accounts.active!==account)throw new Error(tr('계정이 변경되었습니다.'));account.voiceCaptureAccess(target.chatId)}
+    const same=():void=>{if(shutdown!=='running' || accounts.active!==account)throw new Error(tr('계정이 변경되었습니다.'))}
     const generation=voiceCaptures.generationToken(),saved=await account.voiceDraftState<VoiceDraftRecord>({kind:'voice-draft-read',chatId:target.chatId});validate()
     if(saved.voice && media==='audio')throw new Error(tr('보관한 음성을 다시 열거나 정리한 뒤 새로 녹음해 주세요.'))
-    const grant=voiceCaptures.reserve({validate},target,generation,media)
+    const grant=voiceCaptures.reserve({validate,same,drafts:media==='audio'},target,generation,media)
     try{await askForRecording(media);validate();voiceCaptures.permissionReady(target);return grant}catch(error){voiceCaptures.clear(target.id);throw error}
   }
   handle('activate-voice-capture',(uid,raw)=>{const account=accounts.requireActive(identifier(uid)),target=voiceCaptureTarget(raw);account.voiceCaptureAccess(target.chatId);return voiceCaptures.activate(target)})
@@ -1304,8 +1419,16 @@ function registerIPC(): void {
     let answer:'queued'|'already'
     try{answer=await account.sendVoice(request,source,later);recordVoiceStep('chat-send',answer)}catch(error){recordVoiceStep('chat-send',voiceErrorCode(error));throw error}
     voiceCaptures.clear(request.id)
-    if(screenLocked || accounts.active!==account)throw new Error(tr('계정이 변경되었습니다.'))
+    // #854: a lock since then changes nothing of what is queued.
+    if(accounts.active!==account)throw new Error(tr('계정이 변경되었습니다.'))
     return answer
+  })
+  handle('keep-voice-capture',async(uid,raw,rawRequest,bytes)=>{
+    try{
+      const account=accounts.requireActive(identifier(uid)),target=voiceCaptureTarget(raw)
+      const record=await account.keepVoice(target.chatId,{id:target.id,...voiceCaptures.keep(target,bytes instanceof Uint8Array?bytes:null,voiceKeepRequest(rawRequest))})
+      recordVoiceStep('chat-keep','ok');voiceCaptures.clear(target.id);sayVoiceKept();return record
+    }catch(error){recordVoiceStep('chat-keep',voiceErrorCode(error));throw error}finally{if(bytes instanceof Uint8Array)bytes.fill(0)}
   })
   handle('release-voice-capture',id=>voiceCaptures.clear(backgroundPhotoId(id)),true)
   handle('refresh-discussion-join', uid => {
@@ -1526,11 +1649,11 @@ function registerIPC(): void {
     if (lock.locked || !lock.enabled) throw new Error(tr('로컬 암호 상태를 다시 확인해 주세요.'))
     return lock.check(passcodeInput(raw))
   })
+  handle('app-lock-wait', () => requireAppLock().waitLeft)
   handle('app-lock-create', async raw => {
     const lock = requireAppLock(), passcode = passcodeInput(raw)
     if (lock.locked || !passcode) throw new Error(tr('암호를 입력해 주세요.'))
-    await lock.create(passcode, touchIdAvailable)
-    await requireLocalKey().protect(passcode)
+    await createBoth(lock, requireLocalKey(), passcode, touchIdAvailable)
     void publish(); checkAutoLock()
   })
   handle('app-lock-change', async raw => {
@@ -2316,6 +2439,13 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     accounts.requireActive(identifier(uid)).channelHome.refresh()
   })
+  handle('more-channel-home', uid => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    accounts.requireActive(identifier(uid)).channelHome.more()
+  })
+  handle('opened-channel-home-post', (uid, channelId, postId) => {
+    if (!screenLocked && accounts.active?.profile.uid === identifier(uid)) accounts.active.channelHome.refreshPost(identifier(channelId), identifier(postId))
+  })
   handle('open-channel-category', (uid, category) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).channelHome.openCategory(category)
@@ -2357,9 +2487,9 @@ function registerIPC(): void {
     if (!cropped && process.platform === 'darwin') throw new Error(tr('처리하지 못했습니다. 다시 시도해 주세요.'))
     return stickerToSend(cropped ?? bytes) // #622
   })
-  // MorseVoiceTranscriptService: the voice message's audio, recognized in the app's language. backlog #228 (the three apps'
-  // rule): in the language its sender writes in this chat, read by translation's recognizer, when this Mac recognizes it — else
-  // the app's.
+  // MorseVoiceTranscriptService: the voice message's audio, recognized in the app's language (Japanese too — macOS speech
+  // recognition takes ja-JP; #105 glossary 덧 22:4x). backlog #228 (the three apps' rule): in the language its sender writes in
+  // this chat, read by translation's recognizer, when this Mac recognizes it — else the app's.
   // backlog #228 v3 (review 12-07 09:48 ②): the candidates in turn, the first over 0.5 or the most confident; `chosen`, a language
   // the person picked from the transcript's menu, is written out alone.
   handle('transcribe-voice', async (uid, bytes, chatId, messageId, chosen) => {
@@ -2811,6 +2941,12 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 그룹 소개를 저장해 주세요.'))
     return accounts.requireActive(identifier(uid)).saveGroupAnnouncement(groupAnnouncementEdit(request))
   })
+  // #100 ③: the creator's «멤버 권한» (contracts/group-member-rights.md §5).
+  handle('group-member-rights-on', uid => screenLocked ? false : accounts.requireActive(identifier(uid)).groupMemberRightsOn())
+  handle('save-member-rights', (uid, request) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 멤버 권한을 저장해 주세요.'))
+    return accounts.requireActive(identifier(uid)).saveMemberRights(memberRightsEdit(request))
+  })
   handle('save-group-name', (uid, request) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 그룹 이름을 저장해 주세요.'))
     return accounts.requireActive(identifier(uid)).saveGroupName(groupNameEdit(request))
@@ -2831,7 +2967,10 @@ function registerIPC(): void {
   handle('gone-inquiries', (uid, raw) => {
     if (screenLocked) return { answered: false, gone: [] }
     if (!Array.isArray(raw) || raw.length > goneCheckLimit) throw new Error(tr('문의 목록을 다시 확인해 주세요.'))
-    return accounts.requireActive(identifier(uid)).inquiryRows.gone(raw.map(inquiryIdentifier))
+    // #840: `waiting`, those whose deletion this device is still carrying out (history-clears.ts). #867: `stayed`, those it left for what came after it.
+    const account = accounts.requireActive(identifier(uid))
+    return account.inquiryRows.gone(raw.map(inquiryIdentifier)).then(answer => ({ ...answer, waiting: raw.map(inquiryIdentifier).filter(id => account.historyClears.waits('inquiry-delete', id)),
+      stayed: raw.map(inquiryIdentifier).filter(id => account.historyClears.stayed(id)) }))
   })
   // B521: «읽음으로 표시» on an inquiry row with unread messages reads them (InquiryRows.readRow).
   // B545 §5: the account's reaction notice settings (users/{uid}/settings/notify.reactions).
@@ -2880,7 +3019,10 @@ function registerIPC(): void {
   })
   handle('save-profile-name', (uid, edit) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 이름을 저장해 주세요.'))
-    return accounts.requireActive(identifier(uid)).selfProfile.saveName(profileNameEdit(edit))
+    const account = accounts.requireActive(identifier(uid)), next = profileNameEdit(edit)
+    const problem = renameProblem(next.displayName, { name: account.profile.displayName, official: Boolean(account.contacts.personOfficial(account.profile.uid)) })
+    if (problem) throw new Error(signupNameMessage(problem))
+    return account.selfProfile.saveName(next)
   })
   handle('clear-profile-photo', (uid, edit) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 사진을 제거해 주세요.'))
@@ -3001,6 +3143,7 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).selfProfile.photoUpload.action(profilePhotoUploadAction(action))
   })
+  handle('profile-photo-history-check', uid => screenLocked ? undefined : accounts.requireActive(identifier(uid)).selfProfile.photoUpload.checkHistory())
   handle('profile-photo-history-action', (uid, action) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).selfProfile.photoUpload.historyAction(profilePhotoHistoryAction(action))
@@ -3090,11 +3233,18 @@ function registerIPC(): void {
     const accountUid = identifier(uid), id = identifier(chatId)
     if (accounts.active?.profile.uid === accountUid) accounts.active.closeHistory(id, leftPlaceOf(place))
   })
+  // #1167: the pointer is on a room's row.
+  handle('near-room', (uid, chatId) => { if (accounts.active?.profile.uid === identifier(uid)) accounts.active.nearRoom(identifier(chatId)) })
   handle('left-place', (uid, chatId) => {
     const accountUid = identifier(uid), id = identifier(chatId)
     return accounts.active?.profile.uid === accountUid ? accounts.active.leftPlace(id) : null
   })
   handle('refresh-dialogs', uid => accounts.requireActive(identifier(uid)).refresh())
+  // P2 gaps-20 #12: «지금 시도» — one listen now, while the list waits to listen again.
+  handle('retry-link-now', uid => {
+    if (screenLocked) return
+    accounts.requireActive(identifier(uid)).retryListNow()
+  })
   handle('open-media', (uid, chatId, request) => accounts.requireActive(identifier(uid)).openMedia(identifier(chatId), mediaRequest(request)))
   // F2: a file bubble fetches its file, stops it, and hands it to the system (tdesktop HistoryView::Document).
   handle('file-state', (uid, chatId, request) => accounts.requireActive(identifier(uid)).files.state(identifier(chatId), mediaRequest(request)))
@@ -3118,7 +3268,7 @@ function registerIPC(): void {
   handle('photo-preview', (uid, chatId, request, asked) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     if (typeof asked !== 'boolean') throw new Error(tr('사진을 다시 선택해 주세요.'))
-    return accounts.requireActive(identifier(uid)).photoPreview(identifier(chatId), mediaRequest(request), asked ? null : settings.preferences.autoDownloadPhotos)
+    return accounts.requireActive(identifier(uid)).photoPreview(identifier(chatId), mediaRequest(request), asked ? null : settings.preferences.autoDownload)
   })
   // The placeholder for a photo whose message carried none: fetched once, kept as a few hundred
   // bytes, and drawn blurred. Telegram fetches the small size here whatever the preference says.
@@ -3140,7 +3290,7 @@ function registerIPC(): void {
   })
   handle('video-frame', (uid, chatId, request, read) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    return accounts.requireActive(identifier(uid)).videoFrame(identifier(chatId), mediaRequest(request), read === true ? settings.preferences.autoDownloadPhotos : null)
+    return accounts.requireActive(identifier(uid)).videoFrame(identifier(chatId), mediaRequest(request), read === true ? settings.preferences.autoDownload : null)
   })
   handle('open-round-loop', (uid, chatId, request, whole) => {
     if (screenLocked) return null
@@ -3153,7 +3303,7 @@ function registerIPC(): void {
     return accounts.requireActive(identifier(uid)).videoFrames.keep(identifier(token), bytes)
   })
   handle('pick-attachment', (uid, chatId, mode) => {
-    if (mode !== 'media' && mode !== 'file' && mode !== 'album') throw new Error(tr('첨부 종류를 확인해 주세요.'))
+    if (mode !== 'media' && mode !== 'file' && mode !== 'album' && mode !== 'any') throw new Error(tr('첨부 종류를 확인해 주세요.'))
     return accounts.requireActive(identifier(uid)).pickAttachment(identifier(chatId), mode, async () => {
       if (!mainWindow || mainWindow.isDestroyed()) return null
       const result = await dialog.showOpenDialog(mainWindow, { title: mode === 'album' ? tr('사진 선택 (최대 10장)') : mode === 'media' ? tr('사진·동영상 선택') : tr('파일 선택'),
@@ -3182,6 +3332,26 @@ function registerIPC(): void {
     const pictures = await Promise.all(accounts.all.map(session => session.userpics.usage()))
     const media = await Promise.all(accounts.all.map(session => session.mediaFiles.usage()))
     return browser + [...pictures, ...media].reduce((sum, bytes) => sum + bytes, 0)
+  })
+  // #161 stage 2 (tdesktop settings_local_storage.cpp:1911-1918): what the cache keeps of each type, every account's
+  // added up, with people's pictures as one more line; and one type cleared alone.
+  handle('cache-usage-types', async () => {
+    const types: Record<string, number> = {}
+    for (const usage of await Promise.all(accounts.all.map(session => session.mediaFiles.usageByType())))
+      for (const [type, bytes] of Object.entries(usage)) types[type] = (types[type] ?? 0) + (bytes ?? 0)
+    const pictures = (await Promise.all(accounts.all.map(session => session.userpics.usage()))).reduce((sum, bytes) => sum + bytes, 0)
+    return { ...types, ...(pictures > 0 ? { profile: pictures } : {}) }
+  })
+  handle('clear-cache-type', async type => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    if (type === 'profile') { await Promise.all(accounts.all.map(session => session.userpics.clear())); return 0 }
+    if (!isMediaCacheType(type)) throw new Error(tr('지울 캐시를 다시 선택해 주세요.'))
+    await Promise.all(accounts.all.map(session => session.mediaFiles.clearType(type)))
+    // Rehearsal -5 security pass P3: what «모두 정리» also takes, for that type — the plain copies the system opened go with
+    // «파일» (opened-files), and the pictures held in memory with a type they draw from.
+    const kept = type === 'file' ? (await Promise.all(accounts.all.map(session => session.files.clear()))).reduce((sum, count) => sum + count, 0) : 0
+    if (type === 'photo' || type === 'video' || type === 'channel' || type === 'story' || type === 'other') for (const session of accounts.all) session.clearMediaCaches()
+    return kept
   })
   handle('clear-cache', async () => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -3219,7 +3389,8 @@ function registerIPC(): void {
   handle('discard-attachment', (uid, id) => { if (accounts.active?.profile.uid === identifier(uid)) accounts.active.discardAttachment(identifier(id)) })
   handle('drop-attachments', (uid, chatId, paths, mode) => {
     if (mode !== 'media' && mode !== 'file') throw new Error(tr('첨부 종류를 확인해 주세요.'))
-    if (!Array.isArray(paths) || !paths.length || (mode === 'media' && paths.length > maxAlbumPhotos) ||
+    // P2 gaps-11 #18: photos past ten go as albums of ten (attachment-staging); files have no album at all, and no cap (D1).
+    if (!Array.isArray(paths) || !paths.length || (mode === 'media' && paths.length > maxPhotoSelection) ||
         paths.some(path => typeof path !== 'string' || path.length > 32768 || path.includes('\0') || !isAbsolute(path))) throw new Error(tr('컴퓨터에 저장된 파일을 끌어 놓아 주세요.'))
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 다시 놓아 주세요.'))
     return accounts.requireActive(identifier(uid)).dropAttachments(identifier(chatId), paths, mode)
@@ -3227,7 +3398,7 @@ function registerIPC(): void {
   // A picture on the clipboard has no file to point at, so its bytes come through (HistoryWidget::canSendFiles).
   handle('paste-attachments', (uid, chatId, items) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 다시 붙여넣어 주세요.'))
-    if (!Array.isArray(items) || !items.length || items.length > maxAlbumPhotos) throw new Error(tr('첨부 목록을 확인해 주세요.'))
+    if (!Array.isArray(items) || !items.length || items.length > maxPhotoSelection) throw new Error(tr('첨부 목록을 확인해 주세요.'))
     const entries = items.map(item => {
       const value = item as { name?: unknown; bytes?: unknown }
       if (typeof value.name !== 'string' || value.name.length > 260 || !(value.bytes instanceof Uint8Array) || !value.bytes.byteLength || value.bytes.byteLength >= 50 * 1024 * 1024) {
@@ -3237,23 +3408,58 @@ function registerIPC(): void {
     })
     return accounts.requireActive(identifier(uid)).pasteAttachments(identifier(chatId), entries)
   })
-  handle('send-attachment', (uid, chatId, id, caption, itemIds, reply, video, silent, later) => {
+  // P2 gaps-6 #5 (tdesktop sendTextAsFile): a paste past one message becomes a «message.txt» selection, never text sent.
+  handle('paste-text-file', (uid, chatId, text) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 다시 붙여넣어 주세요.'))
+    if (typeof text !== 'string' || !text.length || text.length > 50 * 1024 * 1024) throw new Error(tr('첨부 목록을 확인해 주세요.'))
+    return accounts.requireActive(identifier(uid)).pasteTextFile(identifier(chatId), text)
+  })
+  handle('send-attachment', (uid, chatId, id, caption, itemIds, reply, video, silent, later, more) => {
     if (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > maxAlbumPhotos || new Set(itemIds).size !== itemIds.length) throw new Error(tr('첨부 목록을 확인해 주세요.'))
-    return accounts.requireActive(identifier(uid)).sendAttachment(identifier(chatId), identifier(id), draftText(caption), itemIds.map(identifier), replyBinding(reply), videoFacts(video), silent === true, attachmentLater(later))
+    return accounts.requireActive(identifier(uid)).sendAttachment(identifier(chatId), identifier(id), draftText(caption), itemIds.map(identifier), replyBinding(reply), videoFacts(video), silent === true, attachmentLater(later), more === true)
   })
   handle('close-media', (uid, requestId) => {
     if (accounts.active?.profile.uid === identifier(uid)) accounts.active.closeMedia(identifier(requestId))
   })
-  handle('save-media', (uid, requestId) => accounts.requireActive(identifier(uid)).media.save(identifier(requestId), async name => {
-    if (!mainWindow || mainWindow.isDestroyed()) return null
-    // Over the viewer when it is there: a sheet of the chat window would lie under it (#516).
-    const result = await dialog.showSaveDialog(viewerSurface?.window ?? mainWindow, { title: tr('첨부 저장'), defaultPath: join(app.getPath('downloads'), name), buttonLabel: tr('저장'), properties: ['showOverwriteConfirmation'] })
-    return result.canceled ? null : result.filePath ?? null
-  }))
-  // #509: the file just saved, picked out in Finder or Explorer.
-  handle('show-saved-media', async (uid, requestId) => {
+  // D16: asked where (the save dialog, opening in the chosen folder) or saved straight into that folder under a name not
+  // taken there — tdesktop's «Ask download path for every file» (core_settings.h _askDownloadPath).
+  // Review 12-04 09:1x P3: refused while locked — asked then, and again when the place is chosen (a video still being
+  // completed when the app locked) — as choosing the folder is; a straight save never replaces a file (placeNew).
+  // P2 gaps-21 ★13: a save answers a one-time token for the file it wrote (its toast shows it in its folder), or false.
+  handle('save-media', async (uid, requestId) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    shell.showItemInFolder(await accounts.requireActive(identifier(uid)).media.savedFile(identifier(requestId)))
+    let chosen = null as string | null
+    const saved = await accounts.requireActive(identifier(uid)).media.save(identifier(requestId), async name => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    if (!mainWindow || mainWindow.isDestroyed()) return null
+    const folder = downloadFolder.get().path, file = basename(name)
+    if (downloadAsk(settings.preferences.askDownloadPath)) {
+      // Over the viewer when it is there: a sheet of the chat window would lie under it (#516).
+      const result = await dialog.showSaveDialog(viewerSurface?.window ?? mainWindow, { title: tr('첨부 저장'), defaultPath: join(folder, file), buttonLabel: tr('저장'), properties: ['showOverwriteConfirmation'] })
+      chosen = result.canceled ? null : result.filePath ?? null
+      return chosen
+    }
+    chosen = join(folder, uniqueDownloadName(file, candidate => existsSync(join(folder, candidate))))
+    return { path: chosen, exclusive: true }
+    })
+    return saved && chosen ? savedFiles.remember(chosen) : false
+  })
+  handle('show-saved-file', token => {
+    if (screenLocked) return false
+    return savedFiles.show(token, path => shell.showItemInFolder(path))
+  })
+  // D16: the folder a save goes to — shown, chosen only through this picker, or put back to the Downloads folder.
+  handle('download-folder', () => downloadFolder.get())
+  handle('choose-download-folder', async () => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    if (!mainWindow || mainWindow.isDestroyed()) return downloadFolder.get()
+    const result = await dialog.showOpenDialog(mainWindow, { title: tr('저장 위치'), defaultPath: downloadFolder.get().path, properties: ['openDirectory', 'createDirectory'] })
+    if (!result.canceled && result.filePaths[0]) downloadFolder.set(result.filePaths[0])
+    return downloadFolder.get()
+  })
+  handle('reset-download-folder', () => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    downloadFolder.reset(); return downloadFolder.get()
   })
   handle('message-actions', (uid, chatId) => accounts.requireActive(identifier(uid)).messageActions(identifier(chatId)))
   handle('mutate-message', (uid, chatId, request) => accounts.requireActive(identifier(uid)).mutateMessage(identifier(chatId), actionRequest(request)))
@@ -3286,26 +3492,33 @@ function registerIPC(): void {
   handle('reply-draft', (uid, chatId) => accounts.requireActive(identifier(uid)).replyDraft(identifier(chatId)))
   // B343: one route for both (translationRoute): this Mac's helper, the server, or none. On the server's route the menu
   // offers «번역» for any received text — the server judges the language, as Telegram's does.
-  handle('translation-gate', async (uid, chatId, messageId) => {
+  // #119: `target` — the language chosen for the room (renderer app/translate-target.ts), one of the 30 or the app's.
+  handle('translation-gate', async (uid, chatId, messageId, target) => {
     if (screenLocked) return false
     const session = accounts.requireActive(identifier(uid)), route = translationRouteOf(session)
     const text = session.translationSource(identifier(chatId), identifier(messageId))
-    return route === 'device' ? translator.differs(text) : route === 'server'
+    return route === 'device' ? translator.differs(text, translationTarget(normalizeTranslateTarget(target))) : route === 'server'
   })
-  handle('translate-message', async (uid, chatId, messageId) => {
+  handle('translate-message', async (uid, chatId, messageId, target) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     const session = accounts.requireActive(identifier(uid)), route = translationRouteOf(session), id = identifier(messageId)
-    if (route === 'server') return (await session.translateOnServer(identifier(chatId), [id]))[id] ?? { status: 'failed' }
+    if (route === 'server') return (await session.translateOnServer(identifier(chatId), [id], normalizeTranslateTarget(target) ?? undefined))[id] ?? { status: 'failed' }
     if (route === 'none') return { status: 'unavailable' }
-    return translator.translate(session.translationSource(identifier(chatId), id))
+    return translator.translate(session.translationSource(identifier(chatId), id), translationTarget(normalizeTranslateTarget(target)))
   })
   // B343: «전체번역» on the server's route — the messages on screen in one request (up to 20 each, ServerTranslator).
-  handle('translate-messages', async (uid, chatId, messageIds) => {
+  handle('translate-messages', async (uid, chatId, messageIds, target) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     if (!Array.isArray(messageIds) || !messageIds.length || messageIds.length > 100) throw new Error(tr('번역할 수 있는 메시지가 아닙니다.'))
     const session = accounts.requireActive(identifier(uid))
     if (translationRouteOf(session) !== 'server') return {}
-    return session.translateOnServer(identifier(chatId), [...new Set(messageIds.map(id => identifier(id)))])
+    return session.translateOnServer(identifier(chatId), [...new Set(messageIds.map(id => identifier(id)))], normalizeTranslateTarget(target) ?? undefined)
+  })
+  // #119 (review 11-29 23:4x): the languages a room may be translated into on this route — on the Mac's own, those Apple
+  // translates here (ready or to download), asked of the helper once; on the server's, its table; none, nothing.
+  handle('translation-languages', async uid => {
+    const route = translationRouteOf(accounts.requireActive(identifier(uid)))
+    return translateLanguages(route, route === 'device' ? await translator.availability(translateTargets) : null)
   })
   // System Settings › General › Language & Region › Translation Languages
   handle('open-translation-settings', () => openLink('x-apple.systempreferences:com.apple.Localization-Settings.extension'))
@@ -3339,12 +3552,23 @@ function registerIPC(): void {
     if (!['http:', 'https:', 'ftp:', 'mailto:'].includes(url.protocol)) throw new Error(tr('링크를 열 수 없습니다.'))
     return openLink(url.href)
   })
+  // P2 gaps-11 #3: the one who made a poll ends it (session.closePoll).
+  handle('close-poll', (uid, chatId, messageId, version) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    if (typeof version !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(version)) throw new Error(tr('최신 메시지를 다시 선택해 주세요.'))
+    return accounts.requireActive(identifier(uid)).closePoll(identifier(chatId), identifier(messageId), version)
+  })
   handle('select-reply', (uid, chatId, messageId, version) => {
     if (typeof version !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(version)) throw new Error(tr('최신 메시지를 다시 선택해 주세요.'))
     return accounts.requireActive(identifier(uid)).selectReply(identifier(chatId), identifier(messageId), version)
   })
   handle('cancel-reply', (uid, chatId, selectionId) => accounts.requireActive(identifier(uid)).cancelReply(identifier(chatId), identifier(selectionId)))
   handle('save-draft', (uid, chatId, text) => accounts.requireActive(identifier(uid)).saveDraft(identifier(chatId), draftText(text)), true)
+  // #166 G16: every draft of this account, here and on its other devices.
+  handle('clear-all-drafts', uid => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).clearAllDrafts()
+  })
   // #713 · #714: an edit's words and an inquiry room's, on this device (shared/field-drafts.ts).
   handle('save-field-draft', async (uid, field, room, draft) => { await accounts.requireActive(identifier(uid)).saveFieldDraft(fieldDraftKind(field), identifier(room), fieldDraft(draft)) }, true)
   handle('field-draft', (uid, field, room) => accounts.requireActive(identifier(uid)).fieldDraft(fieldDraftKind(field), identifier(room)))
@@ -3506,9 +3730,11 @@ async function toggleNotificationsFromMenu(from: NotificationsMenu): Promise<voi
 async function preferencesApplied(update: Partial<Preferences>): Promise<void> {
   // gaps-3 #4: the name box, on a line of its own so the line below stays as other branches change it.
   if ('showNotificationName' in update) for (const session of accounts.all) session.notificationPreferencesChanged()
+  // #161: every account's cache takes the new size and time at once.
+  if ('cacheLimits' in update) for (const session of accounts.all) session.cacheLimitsChanged()
   // #616: what automatic download held back on screen is asked for once it is allowed (a chat's photos ask by themselves, message.tsx).
-  if ('autoDownloadPhotos' in update) for (const session of accounts.all) { session.channelHome.images.allowedMore(); session.channels.posts.pictures.allowedMore() }
-  if ('notifications' in update || 'flashOnNotification' in update || 'showNotificationPreview' in update || 'notifyPersonal' in update || 'notifyGroup' in update || 'inAppNotifications' in update) for (const session of accounts.all) session.notificationPreferencesChanged()
+  if ('autoDownload' in update) for (const session of accounts.all) { session.channelHome.images.allowedMore(); session.channels.posts.pictures.allowedMore() }
+  if ('notifications' in update || 'flashOnNotification' in update || 'showNotificationPreview' in update || 'notifyPersonal' in update || 'notifyGroup' in update || 'notifyChannel' in update || 'inAppNotifications' in update) for (const session of accounts.all) session.notificationPreferencesChanged()
   // P2 gaps 3 #5: turned off, the accounts not in use take their notices back (tdesktop settings_notifications.cpp:921-931).
   if ('notifyAllAccounts' in update && !settings.preferences.notifyAllAccounts) for (const session of accounts.all) if (session !== accounts.active) session.notificationPreferencesChanged()
   if ('spellCheck' in update && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.session.setSpellCheckerEnabled(settings.preferences.spellCheck)
@@ -3525,7 +3751,8 @@ function updateDesktopShell(): void {
 function updateScreenProtection(): void {
   const wasLocked = screenLocked
   screenLocked = screenIsLocked || systemSuspended || userInactive || Boolean(appLock?.locked)
-  if (screenLocked) { voiceQueuePreviews.clear();voiceCaptures.clear();storySavedAudio.clear(); storyAudioInputs.clear(); storySavedVideos.clear(); storyVideoInputs.clear(); channelPostVideoInputs.releaseAll(); backgroundPhotos.clear() }
+  if (screenLocked) appWasLocked = Boolean(appLock?.locked) || (wasLocked && appWasLocked)
+  if (screenLocked) { voiceQueuePreviews.clear();voiceCaptures.lock();storySavedAudio.clear(); storyAudioInputs.clear(); storySavedVideos.clear(); storyVideoInputs.clear(); channelPostVideoInputs.releaseAll(); backgroundPhotos.clear() }
   emit({ type: 'background-photo-availability', available: !screenLocked })
   if (screenLocked) viewerSurface?.close()
   if (screenLocked) { contextMenus.close(); accounts.active?.cancelSearch() }
@@ -3536,6 +3763,7 @@ function updateScreenProtection(): void {
     session.selfProfile.setLocked(screenLocked); session.contacts.setLocked(screenLocked); session.setLocked(screenLocked, Boolean(appLock?.locked))
     session.notificationLockChanged(); session.readingActivityChanged()
   }
+  if (!screenLocked) { voiceCaptures.unlock(); if (voiceKeptUnsaid) sayVoiceKept() }
   updatePresence()
   // B288: unlocked — the window shows the list once the pictures it was drawing are back from the cache file (a short wait
   // at most), so the list does not come back blank.
@@ -3606,6 +3834,12 @@ function showWindow(): void {
   if (mainWindow.webContents.isCrashed()) mainWindow.webContents.reload()
   windowState.show()
 }
+// P2 gaps-17 #10 (global_menu_mac.mm:350-360 → AboutBox): «Morse 정보» opens the app's own about screen (Settings › about: version,
+// update, licence, notices) in an open account window; at sign-in or under the lock, the system panel as before.
+function showAbout(): void {
+  if (shutdown === 'running' && !screenLocked && accounts.active && mainWindow && !mainWindow.isDestroyed()) { windowState.show(); emit({ type: 'show-about' }); return }
+  app.showAboutPanel()
+}
 // #667: a link or a notification opens something in the chat window, so a viewer over it goes first, as tdesktop's does
 // (window_session_controller.cpp:428, mainwidget.cpp:1482 hideMediaView). The Dock and the tray bring both back as they were.
 function showForTarget(): void { viewerSurface?.close(); showWindow() }
@@ -3661,6 +3895,26 @@ function openNotificationChannel(uid: string, channelId: string): void {
   if (mainWindow?.webContents.isLoadingMainFrame()) mainWindow.webContents.once('did-finish-load', send)
   else send()
 }
+// D19 (#174; tdesktop platform/mac/specific_mac.mm:459-469 PreventsQuit): on macOS a ⌘Q on the keyboard quits only when
+// held or pressed twice, with a panel saying so (shared/shortcuts.ts ConfirmQuit) — unless turned off. The menu clicked,
+// the Dock's «Quit» or an update's restart quit at once, as there (only a key press is asked about).
+const confirmQuit = new ConfirmQuit()
+const quitPanel = new QuitPanel()
+let quitPanelTimer: ReturnType<typeof setTimeout> | undefined
+function quitStep(step: QuitStep, sees: boolean): void {
+  if (!step) return
+  clearTimeout(quitPanelTimer)
+  if (step === 'quit') { quitPanel.close(); app.quit() }
+  else if (step === 'hide') quitPanel.hide()
+  else {
+    quitPanel.show(tr('종료하려면 ⌘Q를 길게 누르거나 한 번 더 누르세요'))
+    // With no release to wait for, the panel goes after tdesktop's kShowDuration.
+    if (!sees) quitPanelTimer = setTimeout(() => quitStep(confirmQuit.cancel(), false), quitPanelMs)
+  }
+}
+function quitKeyPressed(repeat: boolean, sees: boolean): void {
+  quitStep(confirmQuit.press(Date.now(), repeat, settings?.preferences.macWarnBeforeQuit !== false, sees), sees)
+}
 function createMenu(): void {
   const platform = process.platform === 'darwin' ? 'macOS' : 'Windows'
   // B283: no menu bar in the window on Windows and Linux (null also takes the bar off every window there).
@@ -3670,10 +3924,11 @@ function createMenu(): void {
   })
   const template: MenuItemConstructorOptions[] = [
     ...(process.platform === 'darwin' ? [{ label: 'Morse', submenu: [
-      { role: 'about' }, { type: 'separator' },
+      { label: tr('Morse 정보'), click: showAbout }, { type: 'separator' },
       item('show-settings'),
       { type: 'separator' }, { role: 'services' }, { type: 'separator' },
-      { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }
+      { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' },
+      { label: tr('Morse 종료'), accelerator: 'Command+Q', click: (_item, _window, event) => { if (event.triggeredByAccelerator) quitKeyPressed(false, false); else app.quit() } }
     ] } as MenuItemConstructorOptions] : []),
     { label: tr('파일'), submenu: [
       item('show-chats'), item('show-contacts'), item('show-channels'),
@@ -3736,13 +3991,21 @@ function createWindow(): void {
   window.webContents.on('before-input-event', (event, input) => {
     const normalized = { key: input.key, code: input.code, ctrlKey: input.control, metaKey: input.meta,
       altKey: input.alt, shiftKey: input.shift, isComposing: input.isComposing }
+    // D19: on macOS ⌘Q from the keyboard asks first; its release tells how long it was held.
+    if (process.platform === 'darwin' && quitKey(normalized)) {
+      event.preventDefault()
+      if (input.type === 'keyDown') quitKeyPressed(input.isAutoRepeat, true)
+      else quitStep(confirmQuit.release(Date.now()), true)
+      return
+    }
+    if (process.platform === 'darwin' && input.type === 'keyUp') quitStep(confirmQuit.release(Date.now()), true)
     const command = windowShortcutFor(normalized, process.platform === 'darwin' ? 'macOS' : 'Windows', viewerOpen)
     if (command) { event.preventDefault(); if (input.type === 'keyDown' && !input.isAutoRepeat) windowCommand(window, command); return }
     // Keep the DOM key event for focused controls and scoped dispatch. Prevent
     // Electron from invoking the same custom command again via its menu.
     window.webContents.setIgnoreMenuShortcuts(composingKey(normalized) || Boolean(shortcutFor(normalized, process.platform === 'darwin' ? 'macOS' : 'Windows')) || (viewerOpen && Boolean(viewerZoomKey(normalized))))
   })
-  window.on('blur', () => { contextMenus.close(); if (!window.webContents.isDestroyed()) window.webContents.setIgnoreMenuShortcuts(false) })
+  window.on('blur', () => { quitStep(confirmQuit.cancel(), true); contextMenus.close(); if (!window.webContents.isDestroyed()) window.webContents.setIgnoreMenuShortcuts(false) })
   window.on('hide', () => contextMenus.close()); window.on('minimize', () => contextMenus.close())
   // B348d: the title is the shell's («Morse (n)», DesktopShell.updateTitle), not the page's <title>; shown again from the
   // tray, the count's pictures and tooltip go again (tdesktop showFromTray, main_window.cpp:621-628).
@@ -3791,7 +4054,10 @@ function createWindow(): void {
     // Chromium's spell checker offers its suggestions first, as a text field's menu does elsewhere.
     const suggestions: ContextMenuItem[] = params.isEditable && params.misspelledWord ? [
       ...params.dictionarySuggestions.slice(0, 6).map(word => ({ label: word, choose: () => { window.webContents.replaceMisspelling(word); return null } })),
-      ...(params.dictionarySuggestions.length ? [] : [{ label: tr('추천 단어 없음'), enabled: false }]), { type: 'separator' as const }] : []
+      ...(params.dictionarySuggestions.length ? [] : [{ label: tr('추천 단어 없음'), enabled: false }]),
+      // P2 gaps-21 ★1 (tdesktop lng_spellchecker_add, spellchecker_common.cpp:550-553): the word stops being underlined.
+      { label: tr('사전에 추가'), choose: () => { window.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord); return null } },
+      { type: 'separator' as const }] : []
     const items: ContextMenuItem[] = params.isEditable
       ? [...suggestions, { role: 'undo', enabled: flags.canUndo }, { role: 'redo', enabled: flags.canRedo }, { type: 'separator' },
         { role: 'cut', enabled: !password && flags.canCut }, { role: 'copy', enabled: !password && flags.canCopy },
@@ -4116,7 +4382,7 @@ else {
         // B483: what ended a helper or a window while closing reaches crash-check.log before the app is gone (a second at most).
         await Promise.race([crashStepsWritten(), new Promise(resolve => setTimeout(resolve, 1000))]) }
       catch { dialog.showErrorBox('Morse', tr('종료 중 저장소 오류가 발생했습니다. 다음 실행 시 저장 상태를 확인해 주세요.')) }
-      finally { await told; shutdown = 'done'; desktopShell.close(); appUpdates.close(); markCleanExit(); if (appUpdates.requested) { if (process.platform === 'darwin') noteInstallAsked(app.getPath('userData'), app.getVersion()); appUpdates.install() } else app.quit() }
+      finally { await told; shutdown = 'done'; desktopShell.close(); appUpdates.close(); markCleanExit(); if (appUpdates.requested) { noteInstallAsked(app.getPath('userData'), app.getVersion()); appUpdates.install() } else app.quit() }
     })()
   })
   void app.whenReady().then(async () => {
@@ -4124,9 +4390,11 @@ else {
     if (app.isPackaged) for (const scheme of ['morse', 'talky']) app.setAsDefaultProtocolClient(scheme)
     if (!['darwin', 'win32'].includes(process.platform)) throw new Error(tr('macOS와 Windows에서 사용할 수 있습니다.'))
     // #506 ④: opened by hand while its own update is being installed — it says so and goes, and the new version opens by itself.
-    if (process.platform === 'darwin' && app.isPackaged) {
-      if (await givesWayToInstall(installAsked(app.getPath('userData')), app.getVersion(), () => helperAtWork(app.getPath('exe')))) { leaveReopener(app.getPath('exe')); await sayInstalling(); app.exit(0); return }
-      forgetInstallAsked(app.getPath('userData'))
+    if (app.isPackaged) {
+      const asked = installAsked(app.getPath('userData'))
+      if (process.platform === 'darwin' && await givesWayToInstall(asked, app.getVersion(), () => helperAtWork(app.getPath('exe')))) { leaveReopener(app.getPath('exe')); await sayInstalling(); app.exit(0); return }
+      updateNotInstalled = installFailed(asked, app.getVersion(), process.platform)
+      if (updateNotInstalled || asked?.from !== app.getVersion()) forgetInstallAsked(app.getPath('userData'))
     }
     settings = new SettingsStore(app.getPath('userData'))
     await settings.load()

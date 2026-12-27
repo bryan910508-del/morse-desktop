@@ -94,6 +94,8 @@ export class AppLock {
 
   // The wait after the last fifth wrong try (passcodeWait); a clock set back does not shorten it past an hour (load).
   private canTry(): boolean { return performance.now() >= this.waitUntil }
+  // #865: what is left of it, ms, for the window to say.
+  get waitLeft(): number { return Math.max(0, this.waitUntil - performance.now()) }
   // The count and the wait go into the sealed record with each change, so a restart keeps them.
   // wait: a new wait now (ms), 0 for none — a wrong try between fifths keeps the wait that was (it has ended: canTry).
   private async keepTries(badTries: number, wait: number): Promise<void> {
@@ -213,6 +215,13 @@ export async function unlockBoth(lock: AppLock, key: SealedKey, passcode: string
   if (result === 'wrong' && await key.unlock(passcode)) { await lock.adopt(passcode); return 'correct' }
   if (result === 'correct' && !await key.unlock(passcode)) { lock.lock(); return 'sealed' }
   return result
+}
+// #865: the lock stood while the window said the passcode was not saved: a passcode whose key was not sealed is taken back. One that did seal it stays, or
+// nothing would open the data; and where the lock cannot be taken back it seals the key the next time it is entered (index.ts app-lock-unlock).
+export async function createBoth(lock: AppLock, key: SealedKey & { readonly protectedByPasscode: boolean }, passcode: string, systemUnlock: boolean): Promise<void> {
+  await lock.create(passcode, systemUnlock)
+  try { await key.protect(passcode) }
+  catch (error) { if (!key.protectedByPasscode) await lock.remove().catch(() => {}); throw error }
 }
 // 'same' seals the key again too: the same new passcode given once more after an error finishes the change.
 export async function changeBoth(lock: AppLock, key: SealedKey, passcode: string): Promise<'saved' | 'same'> {

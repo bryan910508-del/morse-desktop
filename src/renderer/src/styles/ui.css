@@ -35,6 +35,9 @@
 .box-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; padding: 6px 12px 12px }
 .box-text { margin: 2px 0 6px; font-size: var(--t-body); line-height: 1.55; color: var(--text-medium); white-space: pre-wrap; user-select: text }
 .box-note { margin: 0; font-size: var(--t-caption); line-height: 1.5; color: var(--text-weak) }
+/* P2 gaps-22 ★9: a link under a box's choices (tdesktop st::boxLinkButton). */
+.box-link { align-self: flex-start; margin-top: 10px; padding: 0; border: 0; background: none; font: inherit; font-size: var(--t-body); color: var(--accent); cursor: pointer }
+.box-link:hover { text-decoration: underline }
 .box-error { margin: 0; font-size: var(--t-caption); color: var(--danger) }
 
 .toasts { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 250; display: grid; gap: 8px; justify-items: center; pointer-events: none }
@@ -59,9 +62,9 @@
   text-align: left; font-size: var(--t-body); color: var(--text)
 }
 .popup-menu button[role=menuitem] svg { flex: none; color: var(--icon-muted) }
-.popup-menu button[role=menuitem] small { margin-left: auto; font-size: var(--t-caption); color: var(--text-weak) }
+.popup-menu button[role=menuitem] .menu-detail { margin-left: auto; padding-left: 12px; font-size: var(--t-caption); color: var(--text-weak) }
 /* What cannot be changed is still read. */
-.popup-menu button[role=menuitem]:disabled:has(small) { opacity: 1; color: var(--text-weak) }
+.popup-menu button[role=menuitem]:disabled:has(.menu-detail) { opacity: 1; color: var(--text-weak) }
 .popup-menu button[role=menuitem]:hover:not(:disabled), .popup-menu button[role=menuitem]:focus-visible { background: var(--card-pressed); outline: none }
 .popup-menu button[role=menuitem].danger, .popup-menu button[role=menuitem].danger svg { color: var(--danger) }
 .popup-menu hr { height: 1px; margin: 5px 0; border: 0; background: var(--divider) }

@@ -1,4 +1,4 @@
-import type { AutoDownloadLimits } from '../../../shared/auto-download'
+import type { AutoDownloadKindSetting } from '../../../shared/auto-download-defaults'
 import { photoRetryMs } from '../../../shared/photo-retry'
 
 // B573: where a bubble photo's load stands, as tdesktop keeps it for a photo's large size (data/data_cloud_file.cpp).
@@ -81,8 +81,8 @@ export class LineRounds {
 }
 
 // Whether some kind of chat may load more than before (allowMoreTypes there).
-export function limitsAllowMore(before: AutoDownloadLimits | undefined, now: AutoDownloadLimits | undefined): boolean {
-  return Boolean(before && now) && (['user', 'group', 'channel'] as const).some(source => now![source] > before![source])
+export function limitsAllowMore(before: AutoDownloadKindSetting | undefined, now: AutoDownloadKindSetting | undefined): boolean {
+  return Boolean(before && now) && (['user', 'group', 'channel'] as const).some(source => now!.on && now!.sources[source] && !(before!.on && before!.sources[source]))
 }
 
 // Whether a load should be asked of main now. The automatic one is asked once; after it answered nothing, only a

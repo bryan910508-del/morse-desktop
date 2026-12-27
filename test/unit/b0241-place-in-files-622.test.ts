@@ -108,6 +108,20 @@ test('#622 a video sent as a file: no place in its notes or beside its picture; 
   assert.equal(bytes.indexOf(samples), before.indexOf(samples)); assert.ok(bytes.includes(u32(0, 0x11223344)), 'its day')
 })
 
+// Android's own reader (AOSP MPEG4Extractor, parseQTMetaVal) gives up the whole film over a note called by a number the «keys» do not hold: a film whose
+// place was called «free» opened with no track there (measured 12-25 on Android 16, reports/desktop/2026-12-25-keyed-notes). So such a note stays, emptied.
+test('#622 an iPhone\'s film sent as a file opens on Android too: its notes keep their numbers and their shape, the place says nothing', () => {
+  const kids = (bytes: Buffer, from: number, to: number) => { const list: { type: Buffer; from: number; to: number }[] = []; for (let at = from; at + 8 <= to;) { const size = bytes.readUInt32BE(at); assert.ok(size >= 8 && at + size <= to); list.push({ type: bytes.subarray(at + 4, at + 8), from: at + 8, to: at + size }); at += size } return list }
+  const notesOf = (bytes: Buffer) => {
+    const one = (of: { type: Buffer; from: number; to: number }[], type: string) => of.find(each => each.type.toString('latin1') === type)!, moov = one(kids(bytes, 0, bytes.length), 'moov'), meta = one(kids(bytes, moov.from, moov.to), 'meta')
+    const inside = kids(bytes, meta.from, meta.to), keys = one(inside, 'keys'), list = one(inside, 'ilst'), names = kids(bytes, keys.from + 8, keys.to)
+    return kids(bytes, list.from, list.to).map(item => { const number = item.type.readUInt32BE(0); assert.ok(number >= 1 && number <= names.length, `no name for number ${number}`); const data = kids(bytes, item.from, item.to)[0]!; assert.equal(data.type.toString('latin1'), 'data')
+      return [bytes.toString('latin1', names[number - 1]!.from, names[number - 1]!.to), bytes.toString('latin1', data.from + 8, data.to)] })
+  }
+  const { bytes } = film(); assert.equal(notesOf(bytes)[0]![1], place); leaveOutPlace(bytes)
+  assert.deepEqual(notesOf(bytes), [['-'.repeat('com.apple.quicktime.location.ISO6709'.length), ' '.repeat(place.length)], ['com.apple.quicktime.model', 'TESTPHONE']])
+})
+
 test('#666 a title that says «GPS» keeps the title, the artist and the cover; a comment that says where goes alone', () => {
   const said = (value: string) => box('data', u32(1, 0), value), notes = (...items: Buffer[]) => box('meta', u32(0), box('hdlr', u32(0, 0), 'mdir', Buffer.alloc(13)), box('ilst', ...items))
   const file = (...udta: Buffer[]) => Buffer.concat([box('ftyp', 'M4A ', u32(0), 'M4A '), box('moov', box('mvhd', u32(0, 0x11223344), Buffer.alloc(80, 9)), box('udta', ...udta)), box('mdat', 'SOUND')])

@@ -19,6 +19,7 @@ import { controller } from './app/ui'
 import { preventFileDropNavigation } from './app/drop'
 import { MainWindow } from './window/main-window'
 import { InstallingUpdate } from './window/installing-update'
+import { tellUpdateNotInstalled } from './window/update-bar'
 import { openLink } from './app/links'
 import { language, tr } from '../../shared/i18n'
 import { useChannelOperationNotices } from './channels/channel-operations'
@@ -105,6 +106,9 @@ function App() {
   const settled = useDesktop(snapshot => accountSettled(snapshot))
   const [expired, setExpired] = useState(false)
   useEffect(() => { if (!ready) return; const timer = setTimeout(() => setExpired(true), crashNoticeWait); return () => clearTimeout(timer) }, [ready])
+  // #865: after the account is known, or its boxes' closing (resetAccount above) would take this one too, and not over the lock.
+  const started = ready && (settled || expired) && !locked
+  useEffect(() => { if (started) void tellUpdateNotInstalled() }, [started])
   const [installing, setInstalling] = useState(false)
   const crashNotice = useRef<CrashNotice | null>(null)
   crashNotice.current ??= new CrashNotice(() => window.morse.takeCrashNotice(), () => desktop.value?.activeAccountUid ?? null, action => {
@@ -115,6 +119,8 @@ function App() {
   useEffect(() => { crashNotice.current?.update({ ready, settled, expired }) }, [ready, settled, expired])
   useEffect(() => desktop.on(event => {
     if (event.type === 'error') controller.toast(event.message, 'error')
+    // Of an account that is not the one shown nothing is said: its profile shows it when it is opened.
+    else if (event.type === 'profile-answered') { if (event.accountUid === desktop.value?.activeAccountUid) controller.toast(event.message, event.saved ? 'default' : 'error') }
     else if (event.type === 'attachment-preparing' && event.active) controller.toast(tr('동영상을 압축하고 있어요…'))
     else if (event.type === 'installing-update') setInstalling(true)
     else if (event.type === 'reading-idle') setReadingIdle(event.idle)

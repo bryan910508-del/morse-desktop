@@ -2,7 +2,7 @@ import { inlineJpegSrc } from '../../../shared/media-metadata'
 import { showPostLikers } from './post-likers-box'
 import { postSafetyItems } from './post-menu'
 import { showChannelPostForwardBox } from '../boxes/channel-forward-box'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode, Fragment } from 'react'
 import { takeJoinApprovedLine } from './join-approved-line'
 import { AlignLeft, ArrowLeft, ChevronLeft, ChevronRight, Copy, Download, Film, Forward, Globe, Heart, Image as ImageIcon, Images, Info, Layers, Link, Lock, MessageCircle, Pencil, Pin, PinOff, Play, Plus, ShieldOff, Trash2, X } from 'lucide-react'
 import type { ChannelSummary } from '../../../shared/channels'
@@ -13,7 +13,7 @@ import { useDesktop } from '../app/store'
 import { useVideoShown } from '../history/video-shown'
 import { controller, useUi } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
-import { errorText, messageTime, positionTime } from '../app/format'
+import { errorText, fullTime, messageTime, positionTime, sameDay, serviceDate } from '../app/format'
 import { copyText } from '../app/clipboard'
 import { trackWrite } from '../app/drafts'
 import { retainChannels } from '../app/channel-visibility'
@@ -46,6 +46,15 @@ import type { ChannelOperationItem } from '../../../shared/channel-operations'
 import { roomRestrictedNotice } from '../../../shared/sanctions'
 import { ChannelStoryRing } from './channel-stories'
 import { LinkedText } from '../history/linked-text'
+
+// P2 gaps-9 ★1 (HistoryView::Element date bar, history_view_element.cpp:2665-2681): a band with the day over the first post of
+// each day in the cards — the first card too, and none for a post with no time yet.
+const postDayBand = (before: ChannelPostText | undefined, post: ChannelPostText): boolean => {
+  const time = positionTime(post.position)
+  if (time === null) return false
+  const prior = before ? positionTime(before.position) : null
+  return prior === null || !sameDay(prior, time)
+}
 
 type Result = { outcome: 'saved' | 'rejected' | 'uncertain'; message: string }
 // MorseChannelFeedPreviewAspect: a picture in the feed between 3:4 and 1.91:1, as the channel tab shows it.
@@ -96,7 +105,7 @@ function PostView({ accountUid, channelId, requestId, post, comments, name, like
         {post.visibility === 'subscribers' && <Lock size={12} aria-label={tr('구독자 공개')} />}
         {/* tdesktop history_view_bottom_info.cpp:486-500: «edited» before the time of a changed message. */}
         {post.edited && <span className="channel-post-edited">{tr('수정됨')}</span>}
-        {time !== null && <time dateTime={new Date(time).toISOString()}>{messageTime(time)}</time>}
+        {time !== null && <time dateTime={new Date(time).toISOString()} title={fullTime(time)}>{messageTime(time)}</time>}
       </span>
     </div>
     {post.hasMedia && <div className="channel-post-media">
@@ -383,7 +392,7 @@ export function ChannelSection({ accountUid, channelId, oneColumn, leftmost }: {
     }
     // Telegram takes a deleted post off the screen at once; the device queue deletes it on the server.
     const remove = async (): Promise<void> => {
-      if (!await confirmBox({ title: tr('게시물 삭제'), text: tr('이 게시물을 채널에서 삭제할까요?'), confirm: tr('삭제'), danger: true })) return
+      if (!await confirmBox({ title: tr('게시물 삭제'), text: tr('게시물과 댓글이 모두에게서 삭제돼요. 되돌릴 수 없어요.'), confirm: tr('삭제'), danger: true })) return
       void enqueueChannelOperation(accountUid, { kind: 'post-delete', id: crypto.randomUUID(), channelId, postId: post.id })
     }
     popupMenu.open(point, [
@@ -485,7 +494,8 @@ export function ChannelSection({ accountUid, channelId, oneColumn, leftmost }: {
                 onMenu={point => { if (snapshot) openPostMenu(snapshot, post, point) }} />)}
             </div>
               : <div className="channel-cards">
-                {shown.map(post => <div key={post.id} className="channel-post-row" data-channel-id={channelId} data-post-id={post.id}>{postCard(post)}</div>)}
+                {shown.map((post, index) => <Fragment key={post.id}>{postDayBand(shown[index - 1], post) && <div className="channel-date-band"><span>{serviceDate(positionTime(post.position)!)}</span></div>}
+                  <div className="channel-post-row" data-channel-id={channelId} data-post-id={post.id}>{postCard(post)}</div></Fragment>)}
               </div>}
       </>}
       {!closed && shown.length > 0 && count < filtered.length && <div className="channel-feed-more"><button className="button flat" onClick={loadOlder}>{tr('이전 게시물 더 보기')}</button></div>}

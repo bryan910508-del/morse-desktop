@@ -17,8 +17,13 @@ export interface AttachmentDraft extends Omit<AttachmentFile, 'kind'> {
   items: (AttachmentFile & { previewUrl?: string; originalUrl?: string })[]
 }
 export type AttachmentMode = 'media' | 'album' | 'file'
+// P2 gaps-6 #6: «any» — one window of every file; the files chosen decide (photos alone as photos, else files).
+export type AttachmentPickMode = AttachmentMode | 'any'
 export type AttachmentDropMode = 'media' | 'file'
 export const maxAlbumPhotos = 10
+// P2 gaps-11 #18: photos alone picked, dropped or pasted at once — past ten they go as albums of ten (sendGroups), as tdesktop's
+// (attach_prepare.cpp:163-200). tdesktop counts none; Morse bounds one selection here. With a video among them it stays ten.
+export const maxPhotoSelection = 100
 
 // B518 (tdesktop Ui::GroupRanges, ui/chat/attach/attach_prepare.cpp:163-200, before photos and videos may share one
 // album — the contract C waits for the server): the chosen items in their order, one message each — photos that follow

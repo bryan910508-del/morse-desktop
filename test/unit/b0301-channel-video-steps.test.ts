@@ -52,6 +52,8 @@ test('F-5 the viewer steps on ↑/↓ and the wheel, loops, and keeps the sound 
   assert.match(viewer, /stepVideo\(event\.key === 'ArrowDown' \? 1 : -1\)/)
   assert.match(viewer, /const step = wheel\.current\.push\(event\.deltaY, event\.deltaMode, event\.timeStamp\)/)
   assert.match(viewer, /<ViewerVideo [\s\S]{0,400}? loop playsInline/); assert.match(readFileSync('src/renderer/src/media/viewer-video.tsx', 'utf8'), /controls=\{shown\} autoPlay/)
-  assert.match(viewer, /onVolumeChange=\{event => \{ channelSound\.muted = event\.currentTarget\.muted/)
+  // #454 (the user 12-20) over gaps-6 #9: the sound off is this run's, how loud is kept (viewer-volume.ts keepVideoLevel).
+  assert.match(viewer, /onVolumeChange=\{event => \{ channelSound\.muted = event\.currentTarget\.muted; keepVideoLevel\(event\.currentTarget\);/)
+  assert.match(viewer, /applyStoredLevel\(element\); element\.muted = channelSound\.muted/)
   assert.match(viewer, /const to = stopAfterRemoval\(shownStops\.current, listed, \{ postId: post\.id, index \}\)/)
 })

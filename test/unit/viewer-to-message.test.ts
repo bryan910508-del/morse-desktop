@@ -9,7 +9,7 @@ import { test } from 'node:test'
 test('the viewer’s sender and time open the chat at the message', () => {
   const viewer = readFileSync('src/renderer/src/media/media-viewer.tsx', 'utf8')
   assert.match(viewer, /<button type="button" className="media-viewer-meta" disabled=\{!message\.serverConfirmed\} title=\{tr\('대화에서 보기'\)\} aria-label=\{tr\('대화에서 보기'\)\}/)
-  assert.match(viewer, /onClick=\{\(\) => \{ close\(\); controller\.openChatAt\(accountUid, chatId, message\.id\) \}\}/)
+  assert.match(viewer, /onClick=\{\(\) => showInChat\(\)\}/)
   const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')) as Record<string, string>
   const ru = JSON.parse(readFileSync('src/shared/i18n/ru.json', 'utf8')) as Record<string, string>
   assert.ok(en['대화에서 보기'] && ru['대화에서 보기'])

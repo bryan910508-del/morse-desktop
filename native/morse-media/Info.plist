@@ -7,6 +7,6 @@
 	<key>CFBundleName</key>
 	<string>Morse</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>음성 메시지를 글자로 바꿀 때 음성 인식을 사용합니다.</string>
+	<string>음성 메시지를 글자로 바꿀 때 음성 인식을 사용합니다. 이때 음성이 Apple로 전송될 수 있습니다.</string>
 </dict>
 </plist>

@@ -5,7 +5,9 @@ import { tr } from './i18n'
 export interface DiscussionJoinRequest { id: string; channelId: string; chatId: string; version: string; title: string }
 export type DiscussionJoinState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingDiscussionJoin extends DiscussionJoinRequest { state: DiscussionJoinState }
-export interface DiscussionJoinSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingDiscussionJoin | null; message: string }
+export interface DiscussionJoinSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingDiscussionJoin | null; message: string
+  // #840: what the last check saw — in the discussion, not in it (the server refuses its reading), or not told.
+  observation?: { outcome: 'joined' | 'absent' | 'unavailable'; observedAt: number; message: string } | null }
 export interface DiscussionJoinAction { id: string; state: DiscussionJoinState; action: 'send' | 'check' | 'dismiss' }
 export function discussionJoinRequest(raw: unknown): DiscussionJoinRequest {
   const value = object(raw)

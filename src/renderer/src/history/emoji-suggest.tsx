@@ -11,7 +11,9 @@ import { recordRecentEmoji } from './recent-emoji'
 const loaders: Record<string, () => Promise<{ default: unknown }>> = {
   ko: () => import('../../../../resources/emoji-keywords/emoji-keywords-ko.json'),
   en: () => import('../../../../resources/emoji-keywords/emoji-keywords-en.json'),
-  ru: () => import('../../../../resources/emoji-keywords/emoji-keywords-ru.json')
+  ru: () => import('../../../../resources/emoji-keywords/emoji-keywords-ru.json'),
+  // #188 (12-05): CLDR 49 annotations only — flags and derived sequences come from English after it.
+  ja: () => import('../../../../resources/emoji-keywords/emoji-keywords-ja.json')
 }
 const loaded = new Map<string, Promise<EmojiKeywordTable | null>>()
 function loadTable(lang: string): Promise<EmojiKeywordTable | null> {
@@ -29,8 +31,8 @@ export const emojiShowExactDelayMs = 300
 
 export interface EmojiSuggest { items: string[]; selected: number; shown(emoji: string): string; pick(index: number): void; key(event: KeyboardEvent): boolean }
 
-// value · caret: the field and where its caret is; apply: put the field's new text, the caret at `at`.
-export function useEmojiSuggest(value: string, caret: number, enabled: boolean, apply: (next: string, at: number) => void): EmojiSuggest {
+// The app's language's tables and English, read once (each its own chunk) — the strip's and the panel's search (#143).
+export function useEmojiKeywordTables(): EmojiKeywordTable[] | null {
   const langs = emojiKeywordLanguages(language())
   const [tables, setTables] = useState<EmojiKeywordTable[] | null>(null)
   const langKey = langs.join(',')
@@ -39,6 +41,12 @@ export function useEmojiSuggest(value: string, caret: number, enabled: boolean, 
     void Promise.all(langs.map(loadTable)).then(list => { if (live) setTables(list.filter((table): table is EmojiKeywordTable => Boolean(table))) })
     return () => { live = false }
   }, [langKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  return tables
+}
+
+// value · caret: the field and where its caret is; apply: put the field's new text, the caret at `at`.
+export function useEmojiSuggest(value: string, caret: number, enabled: boolean, apply: (next: string, at: number) => void): EmojiSuggest {
+  const tables = useEmojiKeywordTables()
   const query = enabled && tables?.length ? emojiQuery(value, caret) : null
   const colon = Boolean(query && value[query.from] === ':')
   const found = useMemo(() => query && tables ? searchEmojiKeywords(tables, query.text, query.exact) : [], [query?.text, query?.exact, tables]) // eslint-disable-line react-hooks/exhaustive-deps

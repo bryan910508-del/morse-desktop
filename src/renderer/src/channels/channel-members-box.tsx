@@ -140,7 +140,9 @@ function ChannelMembersBox({ accountUid, channel, kind, close }: { accountUid: s
       }, {
         waiting: tr('이전 가입 처리 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
         denied: tr('가입 요청 정보가 바뀌었습니다. 목록을 다시 열어 주세요.'),
-        rejected: tr('가입 요청을 처리하지 못했습니다.')
+        rejected: tr('가입 요청을 처리하지 못했습니다.'),
+        unknown: { accountUid, same: old => old.channelId === channel.id && old.userId === userId && old.approved === approved, meaning: outcome => outcome === 'done' ? 'done' : outcome === 'waiting' ? 'not' : null,
+          done: approved ? tr('가입 요청을 승인했습니다.') : tr('가입 요청을 거절했습니다.'), not: tr('가입 요청을 처리하지 못했습니다.') }
       })
       controller.toast(result === 'unconfirmed' ? tr('가입 처리 결과를 확인하고 있습니다.') : approved ? tr('가입 요청을 승인했습니다.') : tr('가입 요청을 거절했습니다.'))
     } catch (reason) { controller.toast(errorText(reason, tr('가입 요청을 처리하지 못했습니다.')), 'error') }

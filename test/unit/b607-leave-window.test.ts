@@ -12,14 +12,14 @@ import type { HistorySnapshot, MessagePosition } from '../../src/shared/model'
 test('switching accounts has the leaving account leave the window; the one that comes does not', () => {
   const registry = new AccountRegistry(() => ({}) as never)
   const calls: string[] = []
-  const fake = (uid: string) => ({ leaveWindow: () => calls.push(`leave ${uid}`), forgetKeptHistories: () => calls.push(`forget ${uid}`) })
+  const fake = (uid: string) => ({ leaveWindow: () => calls.push(`leave ${uid}`), enterWindow: () => calls.push(`enter ${uid}`), forgetKeptHistories: () => calls.push(`forget ${uid}`) })
   const sessions = (registry as unknown as { sessions: Map<string, unknown> }).sessions
   sessions.set('a', fake('a')); sessions.set('b', fake('b'))
   ;(registry as unknown as { activeUid: string }).activeUid = 'a'
   registry.setActive('b')
-  assert.deepEqual(calls, ['leave a'])
+  assert.deepEqual(calls, ['leave a', 'enter b'])
   registry.setActive('b')
-  assert.deepEqual(calls, ['leave a'], 'the same account again leaves nothing')
+  assert.deepEqual(calls, ['leave a', 'enter b'], 'the same account again leaves nothing')
 })
 
 test('leaving the window drops the waiting entry, closes the open chat and forgets what it kept', () => {

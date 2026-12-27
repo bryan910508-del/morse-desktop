@@ -25,10 +25,12 @@ export interface SearchSpace {
   position(doc: FirestoreDocument): MessagePosition
   message(doc: FirestoreDocument): ChatMessage | null
   sender(message: ChatMessage): string
+  // P2 gaps-11 #13: a chat's results show who sent them (dialogs_layout.cpp:1279-1288 item->displayFrom()); an inquiry's do not.
+  readonly faces?: boolean
 }
 // A chat's messages, read as a chat's search always read them.
 export function chatSearchSpace(dialog: ReadDialog): SearchSpace {
-  return { parent: `${documents}/chats/${dialog.summary.id}`, page: cursor => messagesQuery(dialog, cursor), position: doc => rawPosition(doc, dialog.summary.id),
+  return { parent: `${documents}/chats/${dialog.summary.id}`, faces: true, page: cursor => messagesQuery(dialog, cursor), position: doc => rawPosition(doc, dialog.summary.id),
     message: doc => decodeMessage(doc, dialog), sender: message => senderNameOf(dialog, message.senderId) }
 }
 
@@ -90,7 +92,7 @@ export class MessageSearch {
     const at = searchFold(field).indexOf(searchFold(this.value.query)), start = Math.max(0, at - 60)
     const end = Math.min(field.length, at + this.value.query.length + 120)
     return { message, hit: { id: message.id, position: message.position, kind: message.kind,
-      sender: this.space.sender(message),
+      sender: this.space.sender(message), senderId: this.space.faces ? message.senderId : undefined,
       snippet: `${start ? '…' : ''}${field.slice(start, end)}${end < field.length ? '…' : ''}` } }
   }
   // The shared media tabs keep whole messages, so their pictures can be drawn and opened from the panel.

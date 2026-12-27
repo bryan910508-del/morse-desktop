@@ -32,6 +32,12 @@ export function rememberedImage(raw: string, limits?: { maxBytes: number; maxPix
   return { bytes: Buffer.from(held.bytes), mime: held.mime }
 }
 export function holdsImage(raw: string): boolean { return images.has(raw) }
+// Bundle 0315 security pass P2: one picture the server's rule now hides leaves memory.
+export function forgetImage(raw: string): void {
+  const held = images.get(raw)
+  if (!held) return
+  images.delete(raw); stored -= held.bytes.length; held.bytes.fill(0)
+}
 // The screen lock leaves no picture in memory.
 export function forgetImages(): void {
   for (const entry of images.values()) entry.bytes.fill(0)

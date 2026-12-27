@@ -8,7 +8,7 @@ import * as steps from '../../src/renderer/src/channels/channel-video-steps'
 test('the sound of a channel\'s videos is one state for the app: on at first, off until it is turned on', () => {
   assert.deepEqual((steps as { channelSound?: { muted: boolean } }).channelSound, { muted: false })
   const viewer = readFileSync('src/renderer/src/channels/channel-media-viewer.tsx', 'utf8')
-  assert.match(viewer, /mounted=\{element => \{ element\.muted = channelSound\.muted \}\}/); assert.doesNotMatch(viewer, /const muted = useRef/)
-  assert.match(viewer, /onVolumeChange=\{event => \{ channelSound\.muted = event\.currentTarget\.muted; if \(!event\.currentTarget\.muted && !event\.currentTarget\.paused\) pausePlayback\(\) \}\}/)
+  assert.match(viewer, /mounted=\{element => \{ played\.current = element; applyStoredLevel\(element\); element\.muted = channelSound\.muted \}\}/); assert.doesNotMatch(viewer, /const muted = useRef/)
+  assert.match(viewer, /onVolumeChange=\{event => \{ channelSound\.muted = event\.currentTarget\.muted; keepVideoLevel\(event\.currentTarget\); if \(!event\.currentTarget\.muted && !event\.currentTarget\.paused\) pausePlayback\(\) \}\}/)
   assert.doesNotMatch(readFileSync('src/renderer/src/channels/channel-video-steps.ts', 'utf8'), /localStorage/)
 })

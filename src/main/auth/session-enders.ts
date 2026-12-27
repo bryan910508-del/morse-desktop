@@ -27,11 +27,11 @@ export type CurrentSession = (uid: string) => Promise<string | null>
 export function endingRetryDelay(attempt: number): number { return Math.min(600000, 2000 * 2 ** Math.max(0, attempt - 1)) }
 
 // What a failure means for the session: ended (or not to be ended with this credential) — off the list — or later.
-// signOutSession already takes «session-revoked» as done; a refresh refused (invalid-credential) or a banned account
+// signOutSession already takes «session-revoked» as done; a refresh refused (invalid-credential, account-gone) or a banned account
 // has nothing left to end; `protocol` is a credential of another generation, which cannot end it either.
 export function endingOutcome(error: unknown): 'ended' | 'later' {
   if (!(error instanceof AuthenticationFailure)) return 'later'
-  return ['revoked', 'invalid-credential', 'banned', 'protocol'].includes(error.code) ? 'ended' : 'later'
+  return ['revoked', 'invalid-credential', 'account-gone', 'banned', 'protocol'].includes(error.code) ? 'ended' : 'later'
 }
 
 const valid = (entry: EndingSession): boolean => Boolean(entry.uid && entry.sessionId && entry.refreshToken) && Number.isSafeInteger(entry.authTime) && entry.authTime > 0

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, ArchiveRestore, Heart, Link2, MessageCircle, Search, Star, Trash2, UserPlus } from 'lucide-react'
 import { ArrowDownAZ, Clock3 } from 'lucide-react'
 import { contactsByPresence } from '../../../shared/presence'
@@ -19,6 +19,8 @@ import { usePresence } from '../app/presence'
 import { tr } from '../../../shared/i18n'
 import { OfficialMark, PeerRowName } from '../ui/official-mark'
 import { useOfficialMarks } from '../app/official-marks'
+import { clearsSearch } from '../ui/search-keys'
+import { initialSections } from '../../../shared/contact-initial'
 
 // ContactListView: a contact's last seen under the name, else the name it was saved from.
 function ContactStatus({ uid, original }: { uid: string; original: string | null }) {
@@ -43,9 +45,12 @@ function AddContactBox({ accountUid, initial, close }: { accountUid: string; ini
     setRequestId(next)
     try { await window.morse.searchContact(accountUid, next, id) } catch (reason) { setError(errorText(reason, tr('사용자를 찾지 못했습니다.'))) }
   }
+  // P2 gaps-10 ★3 (AddContactBox, add_contact_box.cpp:482-490): once added, its chat opens; «메시지 보내기» stays for a try that failed.
   async function add(): Promise<void> {
     if (!requestId) return
-    try { await trackWrite(window.morse.addContact(accountUid, requestId)) } catch (reason) { setError(errorText(reason, tr('연락처에 추가하지 못했습니다.'))) }
+    const uid = search?.result?.uid
+    try { await trackWrite(window.morse.addContact(accountUid, requestId)) } catch (reason) { setError(errorText(reason, tr('연락처에 추가하지 못했습니다.'))); return }
+    if (uid) await message(uid)
   }
   async function message(uid: string): Promise<void> {
     try {
@@ -180,7 +185,7 @@ function ContactsBox({ accountUid, close }: { accountUid: string; close(): void 
     <button className="button flat" onClick={close}>{tr('닫기')}</button>
   </>}>
     <div className="contacts-search-row">
-      <label className="search-field"><Search size={16} /><input value={query} maxLength={200} placeholder={tr('연락처 검색')} data-autofocus onChange={event => setQuery(event.target.value)} /></label>
+      <label className="search-field"><Search size={16} /><input value={query} maxLength={200} placeholder={tr('연락처 검색')} data-autofocus onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (clearsSearch(event.key, query)) { event.preventDefault(); event.stopPropagation(); setQuery('') } }} /></label>
       <button type="button" className="icon-button" aria-label={byPresence ? tr('이름 순으로 보기') : tr('마지막 접속 순으로 보기')} title={byPresence ? tr('이름 순으로 보기') : tr('마지막 접속 순으로 보기')}
         onClick={() => setByPresence(value => !value)}>{byPresence ? <ArrowDownAZ size={18} /> : <Clock3 size={18} />}</button>
     </div>
@@ -190,7 +195,8 @@ function ContactsBox({ accountUid, close }: { accountUid: string; close(): void 
           : !rows.length && !(searchedId && !showArchived) ? <div className="empty-state">{query ? tr('검색 결과가 없습니다.') : showArchived ? tr('보관된 연락처가 없어요') : tr('아직 연락처가 없습니다. Morse ID로 친구를 추가해 보세요.')}</div>
             : <>
               {favorites.length > 0 && <><div className="section-label">{tr('즐겨찾기')}</div>{favorites.map(row)}<div className="section-label">{tr('모든 연락처')}</div></>}
-              {others.map(row)}
+              {/* P2 gaps-10 #6: by name, sections by the initial consonant (shared/contact-initial.ts). */}
+              {!byPresence && !query ? initialSections(others, item => item.displayName).map(section => <Fragment key={section.initial}><div className="section-label contacts-initial">{section.initial}</div>{section.items.map(row)}</Fragment>) : others.map(row)}
             </>}
         {!showArchived && <ExternalContact accountUid={accountUid} query={query} close={close} />}
         {!showArchived && !query && archivedCount > 0 && <button type="button" className="peer-row archive-row" onClick={() => setShowArchived(true)}>

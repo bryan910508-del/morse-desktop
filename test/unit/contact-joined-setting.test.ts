@@ -27,7 +27,7 @@ test('wired: one commit path for both settings; the page\'s switch; main\'s two 
   const write = readFileSync('src/main/network/reaction-settings-write.ts', 'utf8')
   assert.equal(write.match(/client\.commit\(/g)?.length, 1, 'one commit, shared by the reaction and the invite settings')
   const page = readFileSync('src/renderer/src/settings/settings-box.tsx', 'utf8')
-  assert.match(page, /<Toggle label=\{tr\('초대로 들어온 사람'\)\}/)
+  assert.match(page, /<Toggle label=\{tr\('내 초대로 친구가 됐을 때'\)\}/)
   const main = readFileSync('src/main/index.ts', 'utf8')
   assert.match(main, /handle\('contact-joined-muted', uid => \{/)
   assert.match(main, /handle\('set-contact-joined-muted', \(uid, value\) => \{/)

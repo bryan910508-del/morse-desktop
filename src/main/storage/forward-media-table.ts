@@ -39,6 +39,10 @@ function sharedCopy(media: PreparedForwardMedia): NonNullable<PreparedForwardMed
       (media.kind !== 'image' && shared.urls.length !== 1) || !shared.urls.every(sharedObject) ||
       (media.parts.length && media.parts.length !== shared.urls.length) || !Array.isArray(shared.targets) || !shared.targets.length ||
       shared.targets.some(target => typeof target !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(target)) || new Set(shared.targets).size !== shared.targets.length ||
+      // #151: a target's own copies — a named target, the same count, this bucket's chat objects.
+      (shared.byTarget !== undefined && (typeof shared.byTarget !== 'object' || shared.byTarget === null || Array.isArray(shared.byTarget) ||
+        Object.entries(shared.byTarget).some(([target, urls]) => !shared.targets.includes(target) || !Array.isArray(urls) || urls.length !== shared.urls.length ||
+          urls.some(url => typeof url !== 'string' || !sharedObject(url) || url.split('/').some(part => part === '.' || part === '..'))))) ||
       typeof shared.name !== 'string' || shared.name !== safeFileName(shared.name) ||
       (shared.size !== undefined && (!Number.isSafeInteger(shared.size) || shared.size <= 0))) throw new Error('Invalid shared forward media')
   return shared
@@ -85,49 +89,59 @@ export function forwardCopyWire(uid: string, request: Pick<ForwardRequest, 'sour
     isEncrypted: false, protocolVersion: 3, ...forwardedFields(request), stickerId: media.sticker.id, stickerKind: media.sticker.kind, ...(media.sticker.setId ? { stickerSetId: media.sticker.setId } : {}) }, uid)
   const shared = sharedCopy(media)
   if (!shared?.targets.includes(target.chatId)) return null
-  const { metadata, captionFields } = copyFields(request, media, shared), urls = shared.urls
+  const { metadata, captionFields } = copyFields(request, media, shared), urls = shared.byTarget?.[target.chatId] ?? shared.urls
   return { id: target.messageId, chatId: target.chatId, senderId: uid, type: media.kind,
     text: media.kind === 'file' ? shared.name : media.kind === 'voice' ? '' : urls[0]!, mediaUrl: urls[0]!, ...(urls.length > 1 ? { mediaKeys: [...urls] } : {}),
     isSilent: media.isSilent, isEncrypted: false, protocolVersion: 3, ...forwardedFields(request),
     ...metadata, ...(media.blind ? { thumbnailUrl: '__blind__' } : {}),
     ...(media.kind === 'file' ? { fileName: shared.name, ...(shared.size ? { fileSize: shared.size } : {}) } : captionFields) }
 }
-// Called within the batch receipt transaction, after all byte hashes and IDs
-// were validated. Duplicate destinations get independent owned upload paths.
+// Backlog #53 step 4-b: a forwarded medium as a forward job keeps it without its bytes (those are kept once for the job,
+// forward_job_parts); each chat's copy is made from it at its turn.
+export type ForwardMediaMeta = Omit<PreparedForwardMedia, 'parts'> & { parts: (Omit<PreparedForwardMedia['parts'][number], 'bytes'> & { size: number })[] }
+export const forwardMediaMeta = (media: PreparedForwardMedia): ForwardMediaMeta =>
+  ({ ...media, parts: media.parts.map(({ bytes, ...part }) => ({ ...part, size: bytes.length })) })
+const partSize = (part: { size?: number; bytes?: Uint8Array }): number => part.size ?? part.bytes!.length
+// Whether some chat's copy uploads the bytes (not a sticker reference, nor a medium the server shared with every chat).
+export const forwardMediaUploads = (media: Pick<PreparedForwardMedia, 'sticker' | 'shared'>, chatIds: string[]): boolean =>
+  !media.sticker && chatIds.some(chatId => !media.shared?.targets.includes(chatId))
+// One chat's copy: the wire, and — unless it goes with nothing to upload (forwardCopyWire) — that chat's own upload of each
+// part (its path under the chat and the copy's id). The forward queue and a forward job make it the same way.
+export function forwardMediaCopy(uid: string, request: Pick<ForwardRequest, 'source' | 'drop'>, kept: PreparedForwardMedia | ForwardMediaMeta, target: { chatId: string; messageId: string }): { wire: MediaSendWire; uploads: UploadDescriptor[] | null } {
+  // Its fields are the same either way; only its parts differ (read below as either).
+  const media = kept as PreparedForwardMedia
+  const ready = forwardCopyWire(uid, request, media, target)
+  if (ready) return { wire: ready, uploads: null }
+  // A part as kept here or with its bytes: its size either way.
+  const parts: (Omit<PreparedForwardMedia['parts'][number], 'bytes'> & { size?: number; bytes?: Uint8Array })[] = kept.parts
+  const first = parts[0], shared = sharedCopy(media)
+  if (!first) throw new Error('Forward media bytes missing')
+  const { metadata, captionFields } = copyFields(request, media, shared)
+  const wire: MediaSendWire = { id: target.messageId, chatId: target.chatId, senderId: uid, type: media.kind,
+    text: media.kind === 'file' ? first.name : '', mediaUrl: '', isSilent: media.isSilent, isEncrypted: false, protocolVersion: 3, ...forwardedFields(request),
+    ...metadata, ...(media.blind ? { thumbnailUrl: '__blind__' } : {}),
+    ...(media.kind === 'file' ? { fileName: first.name, fileSize: partSize(first) } : captionFields) }
+  const uploads = parts.map((part, index): UploadDescriptor => ({ id: wire.id, chatId: wire.chatId, kind: media.kind,
+    name: part.name, size: partSize(part), contentType: part.contentType, sha256: part.sha256, md5: part.md5, session: null,
+    path: `${forwardMediaRoot(media.kind, part.contentType)}/${wire.chatId}/${wire.id}${parts.length > 1 ? `_${index}` : ''}.${part.extension}` }))
+  return { wire, uploads }
+}
+export const forwardUploadDigest = (wire: MediaSendWire, uploads: UploadDescriptor[]): string => hash(uploads.length === 1 ? { wire, upload: uploads[0] } : { wire, uploads })
+// Every chat's copy at once with the bytes in each — the per-chat copy the queue made before forward jobs (step 4-b), kept
+// for the copies' own checks (b246 · b253 · b585 · forward-draft-tables); the app forwards media as jobs (forward-job-table.ts).
+// Called within the batch receipt transaction, after all byte hashes and IDs were validated.
 export function insertForwardMedia(db: Database.Database, uid: string, request: ForwardRequest, media: PreparedForwardMedia): void {
   const originals = db.prepare('SELECT COALESCE(SUM(length(source)),0) AS size FROM upload_parts').get() as { size: number }
   const added = media.parts.reduce((sum, part) => sum + part.bytes.length, 0) * request.targets.length
   if (originals.size + added > 250 * 1024 * 1024) throw Object.assign(new Error('Forward media capacity'), { deliveryCode: 'capacity' })
   const insert = db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,upload,source_digest,forward_operation_id) VALUES(?,?,?,?,?,'uploading',?,?,?)")
-  // B246: a sticker reference forwarded as itself — no upload, the three fields (tdesktop forwards the document).
-  if (media.sticker) {
-    const reference = db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,forward_operation_id) VALUES(?,?,?,?,?,'queued',?)")
-    for (const target of request.targets) {
-      const wire = forwardCopyWire(uid, request, media, target)!
-      reference.run(wire.id, wire.chatId, JSON.stringify(wire), textDigest(wire), storageNow(), request.id)
-    }
-    return
-  }
-  const insertPart = db.prepare('INSERT INTO upload_parts(intent_id,part_index,descriptor,source) VALUES(?,?,?,?)')
-  const createdAt = storageNow(), first = media.parts[0], shared = sharedCopy(media)
-  const { metadata, captionFields } = copyFields(request, media, shared)
   const queued = db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,forward_operation_id) VALUES(?,?,?,?,?,'queued',?)")
+  const insertPart = db.prepare('INSERT INTO upload_parts(intent_id,part_index,descriptor,source) VALUES(?,?,?,?)')
+  const createdAt = storageNow()
   for (const target of request.targets) {
-    const ready = forwardCopyWire(uid, request, media, target)
-    if (ready) {
-      queued.run(ready.id, ready.chatId, JSON.stringify(ready), textDigest(ready), createdAt, request.id)
-      continue
-    }
-    if (!first) throw new Error('Forward media bytes missing')
-    const wire: MediaSendWire = { id: target.messageId, chatId: target.chatId, senderId: uid, type: media.kind,
-      text: media.kind === 'file' ? first.name : '', mediaUrl: '', isSilent: media.isSilent, isEncrypted: false, protocolVersion: 3, ...forwardedFields(request),
-      ...metadata, ...(media.blind ? { thumbnailUrl: '__blind__' } : {}),
-      ...(media.kind === 'file' ? { fileName: first.name, fileSize: first.bytes.length } : captionFields) }
-    const uploads = media.parts.map((part, index): UploadDescriptor => ({ id: wire.id, chatId: wire.chatId, kind: media.kind,
-      name: part.name, size: part.bytes.length, contentType: part.contentType, sha256: part.sha256, md5: part.md5, session: null,
-      path: `${forwardMediaRoot(media.kind, part.contentType)}/${wire.chatId}/${wire.id}${media.parts.length > 1 ? `_${index}` : ''}.${part.extension}` }))
-    const sourceDigest = hash(uploads.length === 1 ? { wire, upload: uploads[0] } : { wire, uploads })
-    insert.run(wire.id, wire.chatId, JSON.stringify(wire), '', createdAt, JSON.stringify(uploads[0]), sourceDigest, request.id)
+    const { wire, uploads } = forwardMediaCopy(uid, request, media, target)
+    if (!uploads) { queued.run(wire.id, wire.chatId, JSON.stringify(wire), textDigest(wire), createdAt, request.id); continue }
+    insert.run(wire.id, wire.chatId, JSON.stringify(wire), '', createdAt, JSON.stringify(uploads[0]), forwardUploadDigest(wire, uploads), request.id)
     for (const [index, part] of media.parts.entries()) insertPart.run(wire.id, index, JSON.stringify(uploads[index]), Buffer.from(part.bytes.buffer, part.bytes.byteOffset, part.bytes.byteLength))
   }
 }

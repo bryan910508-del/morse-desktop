@@ -62,28 +62,33 @@ export class PublicChannelComments {
     }
     // As ChannelComments: the comments last received for this post stay on screen until the first answer.
     let earlier = false
+    const waits = (): void => { if (this.value && !this.value.waiting) { this.value.waiting = true; this.changed() } }
     const kept = this.received.get(request.channelId, request.postId)
     if (kept) { try { show(kept); earlier = true } catch { this.rows.clear(); this.value.items = []; this.value.status = 'loading'; this.received.drop(request.channelId, request.postId) } }
+    const from = earlier ? this.received.answer(request.channelId, request.postId) : undefined
+    let answer: ReadonlyMap<string, FirestoreDocument> = from?.documents ?? new Map()
     this.stop = reader.watch({ query: { parent: `${documents}/channels/${request.channelId}/posts/${request.postId}`, structuredQuery: { from: [{ collectionId: 'comments' }], limit: { value: 101 } } } }, this.auth.signal, {
+      resumeToken: token => { if (current()) this.received.answered(request.channelId, request.postId, token, answer) },
       snapshot: rows => {
         if (!current() || !this.value) return
         earlier = false
         try {
           this.validate(request)
+          answer = rows
           if (rows.size > 100) { this.rows.clear(); this.received.drop(request.channelId, request.postId); this.value.items = []; this.value.status = 'limit'; this.value.waiting = false; this.value.message = tr('댓글이 100개를 넘습니다. 일부 목록을 전체처럼 표시하지 않습니다.') }
           else { show(rows); this.received.put(request.channelId, request.postId, rows) }
         } catch { this.rows.clear(); this.received.drop(request.channelId, request.postId); this.value.items = []; this.value.status = 'error'; this.value.waiting = false; this.value.message = tr('댓글의 현재 부모 게시물·소속·내용을 확인하지 못했습니다.') }
         this.changed()
       },
       // The comments stay on screen while their watch reconnects.
-      reconnecting: () => {},
+      reconnecting: error => { if (current() && earlier && error) waits() },
       state: (state, error) => {
         if (!current() || !this.value || state === 'ready') return
-        if (state === 'loading' && earlier) { if (error && !this.value.waiting) { this.value.waiting = true; this.changed() }; return }
+        if (state === 'loading' && earlier) { if (error) waits(); return }
         this.rows.clear(); this.value.items = []; this.value.status = state; this.value.waiting = state === 'loading' && Boolean(error)
         this.value.message = state === 'loading' ? error ? tr('연결되면 댓글을 불러옵니다.') : tr('댓글 연결을 확인하고 있습니다.') : tr('현재 댓글을 읽지 못했습니다. 공개 게시물과 연결을 다시 확인해 주세요.'); this.changed()
       }
-    }, 101, 2 * 1024 * 1024)
+    }, 101, 2 * 1024 * 1024, from, { shared: true })
     this.changed()
   }
   prune(): void { if (!this.value) return; try { this.validate(this.value); } catch { this.clear() } }

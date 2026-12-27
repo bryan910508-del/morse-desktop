@@ -11,14 +11,14 @@ import { errorText } from '../app/format'
 import { Avatar } from '../ui/avatar'
 import { Spinner } from '../ui/controls'
 import { confirmBox } from '../ui/layers'
-import { notConnectedNote, showBackupCode } from '../boxes/shown-codes'
-import { signInAgainNote } from '../../../shared/backup-code-text'
+import { notConnectedNote, showBackupCode, signupUnsureNote } from '../boxes/shown-codes'
+import { onlyHereNote, signInAgainNote } from '../../../shared/backup-code-text'
 import { tr } from '../../../shared/i18n'
 import { maxProfileNameLength } from '../../../shared/profile-name'
 import { signupNameNotice, signupNameProblem } from '../../../shared/signup-name'
 import { QrSignInPanel } from './qr-sign-in'
 import { PasswordStepPanel } from './password-step'
-import { installUpdate, useUpdateReady } from '../window/update-bar'
+import { installUpdate, updateWords, useUpdateReady } from '../window/update-bar'
 import { accountLimitText } from '../window/accounts-list'
 import { useShortcut } from '../app/shortcuts'
 
@@ -70,7 +70,7 @@ function SavedAccountRow({ state }: { state: AccountAuthState }) {
     finally { setBusy(false) }
   }
   async function forget(): Promise<void> {
-    if (!await confirmBox({ title: tr('저장된 로그인 지우기'), text: tr('{0} 계정의 이 기기 로그인, 로컬 초안과 미완료 전송 기록을 지웁니다. 계정과 서버에 저장된 대화는 삭제하지 않습니다.', [name]) + `\n\n${signInAgainNote()}`, confirm: tr('지우기'), danger: true })) return
+    if (!await confirmBox({ title: tr('저장된 로그인 지우기'), text: tr('{0} 계정의 이 기기 로그인, 로컬 초안과 미완료 전송 기록을 지웁니다. 계정과 서버에 저장된 대화는 삭제하지 않습니다.', [name]) + ` ${onlyHereNote()}\n\n${signInAgainNote()}`, confirm: tr('지우기'), danger: true })) return
     try { await window.morse.authentication.signOut(state.uid) }
     catch (reason) { controller.toast(errorText(reason, tr('저장된 로그인을 지우지 못했습니다.')), 'error') }
   }
@@ -91,6 +91,18 @@ function SavedAccountRow({ state }: { state: AccountAuthState }) {
 export function IntroUpdate() {
   const ready = useUpdateReady()
   return ready ? <button type="button" className="button flat intro-update" onClick={installUpdate}>{tr('업데이트')}</button> : null
+}
+
+// The server turned this version away. #865: what the press set going is seen here — there are no Settings before a sign-in to show it — and where it ends without
+// a new version, the download page.
+export function UpdateRequiredLink() {
+  const update = useDesktop(state => state?.appUpdate ?? null), [asked, setAsked] = useState(false)
+  const words = !asked || update?.status === 'latest' ? '' : updateWords(update), page = asked && (update?.status === 'latest' || update?.status === 'error')
+  return <>
+    <button className="intro-link" type="button" disabled={asked && (update?.status === 'checking' || update?.status === 'downloading')} onClick={() => { setAsked(true); void window.morse.updateApplication().catch(() => {}) }}>{tr('업데이트')}</button>
+    {words && <p className={`intro-note${update?.status === 'error' ? ' error' : ''}`} role="status">{words}</p>}
+    {page && <button className="intro-link" type="button" onClick={() => { void window.morse.openUpdatePage().catch(() => {}) }}>{tr('내려받기 페이지 열기')}</button>}
+  </>
 }
 
 // Intro::Widget: connect with a recovery code or create an account; with an account already
@@ -158,7 +170,7 @@ export function Intro() {
     setError(''); setSubmitting(true)
     try {
       const result = await window.morse.authentication.createAccount(userId, name.trim())
-      if (result) showBackupCode({ backupCode: result.backupCode, confirmed: true }, result.userId, result.connected ? null : notConnectedNote())
+      if (result) showBackupCode({ backupCode: result.backupCode, confirmed: true }, result.userId, result.unsure ? signupUnsureNote() : result.connected ? null : notConnectedNote())
     } catch (reason) { setError(errorText(reason, tr('계정을 만들지 못했습니다. 다시 시도해 주세요.'))) }
     finally { setSubmitting(false) }
   }
@@ -247,7 +259,7 @@ export function Intro() {
       {status && <p className={`intro-status${failed ? ' error' : ''}`} role={failed ? 'alert' : 'status'}>{status}</p>}
       {tryNow}
       {auth.banned && !error && <button className="intro-link" type="button" onClick={() => { void window.morse.operatorMail(auth.account?.uid ?? '', 'banned').catch(() => {}) }}>{tr('도움')}</button>}
-      {auth.updateRequired && !error && <button className="intro-link" type="button" onClick={() => { void window.morse.updateApplication().catch(() => {}) }}>{tr('업데이트')}</button>}
+      {auth.updateRequired && !error && <UpdateRequiredLink />}
       <RecaptchaNotice />
     </div>
       : <form className="intro-step" onSubmit={event => { event.preventDefault(); if (!busy && code.trim()) void run(() => window.morse.authentication.signInWithBackupCode(code)) }}>
@@ -275,7 +287,7 @@ export function Intro() {
           {status && <p className={`intro-status${failed ? ' error' : ''}`} role={failed ? 'alert' : 'status'}>{status}</p>}
           {tryNow}
       {auth.banned && !error && <button className="intro-link" type="button" onClick={() => { void window.morse.operatorMail(auth.account?.uid ?? '', 'banned').catch(() => {}) }}>{tr('도움')}</button>}
-      {auth.updateRequired && !error && <button className="intro-link" type="button" onClick={() => { void window.morse.updateApplication().catch(() => {}) }}>{tr('업데이트')}</button>}
+      {auth.updateRequired && !error && <UpdateRequiredLink />}
           {savedList}
           <RecaptchaNotice />
         </>}

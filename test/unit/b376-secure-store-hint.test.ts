@@ -12,7 +12,7 @@ test('macOS keeps the Keychain words; Windows speaks of its user account and nev
     assert.ok(!text.includes('키체인'), text)
     assert.match(text, /Windows/)
   }
-  assert.match(localKeyUnreadableDetail('win32'), /휴지통으로 옮겨지고, 저장된 계정은 다시 연결됩니다\.$/, 'what starting over does is the same')
+  for (const platform of ['darwin', 'win32']) assert.match(localKeyUnreadableDetail(platform), / 새로 시작하면 이 컴퓨터에만 있던 초안과 보내지 못한 메시지는 다시 열 수 없어요\. 다시 로그인해야 할 수도 있으니 복구 코드가 있는지 먼저 확인해 주세요\.$/, 'what starting over takes is the same (#855)')
 })
 
 test('both places take the words from the one function', () => {

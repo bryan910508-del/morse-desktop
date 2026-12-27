@@ -24,7 +24,7 @@ import { markDownloaded } from '../platform/zone-mark'
 // The bytes come into the account's sealed cache as any attachment does. Only a file pressed to be opened is written
 // out as itself, in the account's own folder, because the program that opens it reads it from the disk (tdesktop keeps
 // every downloaded file so); sign-out and «캐시 지우기» take that folder away. A one-time attachment is never written.
-interface Loading { abort: AbortController; loaded: number; total: number | null }
+interface Loading { abort: AbortController; loaded: number; total: number | null; automatic?: boolean }
 export type OpenOutcome = 'opened' | 'shown' | 'cancelled'
 export interface OpenedFileSystem {
   // The system's own program for the file; a message when there is none.
@@ -49,7 +49,18 @@ export class OpenedFiles {
     private readonly changed: (chatId: string, messageId: string, index: number, state: FileState) => void,
     private readonly system: OpenedFileSystem,
     // Decide-86 F1 (iOS file.protectedNotOpened): a protected chat's file is not written out nor shown in its folder.
-    private readonly openable: (chatId: string) => boolean = () => true) {}
+    private readonly openable: (chatId: string) => boolean = () => true,
+    // #163 (contracts/auto-download.md §7): the bytes the person's automatic download setting lets this file bring without
+    // a press — files on, this kind of room among theirs, its size known and within the limit — or null.
+    private readonly automatic: (chatId: string, resource: MediaResource) => number | null = () => null) {}
+  // A file whose automatic load the person stopped is left for their press (tdesktop keeps a cancelled document
+  // cancelled — DocumentData::cancel marks it so automaticLoad does not start it again).
+  private readonly declined = new Set<string>()
+  // Day security pass 12-02 (P3): one whose automatic load failed is left for the press too — tdesktop does not start a
+  // failed document again by itself — and at most two come at once, the rest waiting in turn (24 at most).
+  private readonly failed = new Set<string>()
+  private readonly automaticQueue: { chatId: string; request: MediaRequest; maxBytes: number }[] = []
+  private automaticRunning = 0
 
   private requireOpenable(chatId: string): void {
     if (!this.openable(chatId)) throw new MediaFailure(tr('이 대화에서는 이 형식의 파일을 열 수 없어요'))
@@ -74,38 +85,72 @@ export class OpenedFiles {
     const loading = this.loading.get(resource.path!)
     if (loading) return { state: 'loading', loaded: loading.loaded, total: loading.total }
     if (await this.written(resource) || await mediaCacheFor(this.credentials)?.has(resource.path!)) return { state: 'ready' }
+    // #163: asked for its state as its bubble is drawn, a file the setting allows starts coming (tdesktop
+    // DocumentData::automaticLoad as the item is shown); a failure there says nothing — the bubble waits for a press.
+    // Day security pass 12-02 (P2): the download stops at the person's limit whatever size the sender wrote.
+    const limit = this.declined.has(resource.path!) || this.failed.has(resource.path!) ? null : this.automatic(chatId, resource)
+    if (limit !== null && limit > 0) {
+      this.automatically(chatId, request, limit + 1)
+      if (this.loading.has(resource.path!)) return { state: 'loading', loaded: 0, total: null }
+    }
     return { state: 'remote' }
+  }
+  private automatically(chatId: string, request: MediaRequest, maxBytes: number): void {
+    if (this.automaticQueue.length >= 24 || this.automaticQueue.some(item => item.chatId === chatId && item.request.messageId === request.messageId && item.request.index === request.index)) return
+    this.automaticQueue.push({ chatId, request, maxBytes })
+    this.nextAutomatic()
+  }
+  private nextAutomatic(): void {
+    while (!this.closed && this.automaticRunning < 2) {
+      const item = this.automaticQueue.shift()
+      if (!item) return
+      let path: string, resource: MediaResource
+      try { resource = this.resource(item.chatId, item.request); path = resource.path! } catch { continue }
+      // Bundle 0315 security pass P3: asked again as it starts — the setting may have changed, and it says no while locked.
+      if (this.automatic(item.chatId, resource) === null) continue
+      if (this.loading.has(path) || this.declined.has(path) || this.failed.has(path)) continue
+      this.automaticRunning++
+      this.fetch(item.chatId, item.request, { maxBytes: item.maxBytes, done: () => { this.automaticRunning--; this.nextAutomatic() } })
+    }
   }
 
   // The press on a file not here: it comes into the cache, and its bubble follows by changed().
-  fetch(chatId: string, request: MediaRequest): void {
+  fetch(chatId: string, request: MediaRequest, automatic?: { maxBytes: number; done(): void }): void {
     const resource = this.resource(chatId, request), path = resource.path!
-    if (this.loading.has(path)) return
-    const loading: Loading = { abort: new AbortController(), loaded: 0, total: null }
+    if (!automatic) { this.declined.delete(path); this.failed.delete(path) }
+    if (this.loading.has(path)) { automatic?.done(); return }
+    const loading: Loading = { abort: new AbortController(), loaded: 0, total: null, ...(automatic ? { automatic: true } : {}) }
     this.loading.set(path, loading)
     const tell = (state: FileState): void => { if (!this.closed) this.changed(chatId, request.messageId, request.index, state) }
     tell({ state: 'loading', loaded: 0, total: null })
     void this.bytes(resource, loading.abort.signal, (loaded, total) => {
       loading.loaded = loaded; loading.total = total
       tell({ state: 'loading', loaded, total })
-    }).then(bytes => { bytes.fill(0); tell({ state: 'ready' }) }, error => {
-      tell(loading.abort.signal.aborted ? { state: 'remote' }
+    }, automatic?.maxBytes).then(bytes => { bytes.fill(0); tell({ state: 'ready' }) }, error => {
+      if (automatic && !loading.abort.signal.aborted) this.failed.add(path)
+      tell(loading.abort.signal.aborted || automatic ? { state: 'remote' }
         : { state: 'remote', error: error instanceof MediaFailure ? error.message : fileWords(error) ?? tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.') })
-    }).finally(() => { if (this.loading.get(path) === loading) this.loading.delete(path) })
+    }).finally(() => { if (this.loading.get(path) === loading) this.loading.delete(path); automatic?.done() })
+  }
+  // Bundle 0315 security pass P3: the screen lock stops every automatic download — the waiting ones and those under way
+  // (each goes back to «remote», not marked failed, so it may come again when the bubble is drawn after the unlock).
+  stopAutomatic(): void {
+    this.automaticQueue.length = 0
+    for (const loading of this.loading.values()) if (loading.automatic) loading.abort.abort()
   }
   cancel(chatId: string, request: MediaRequest): void {
     const resource = this.resolve(chatId, request)
-    if (resource?.path) this.loading.get(resource.path)?.abort.abort()
+    if (resource?.path) { this.declined.add(resource.path); this.loading.get(resource.path)?.abort.abort() }
   }
 
-  private async bytes(resource: MediaResource, signal: AbortSignal, progress: (loaded: number, total: number | null) => void): Promise<Buffer> {
+  private async bytes(resource: MediaResource, signal: AbortSignal, progress: (loaded: number, total: number | null) => void, maxBytes?: number): Promise<Buffer> {
     const cache = mediaCacheFor(this.credentials), path = resource.path!
     const stored = await cache?.read(path)
     if (stored) { progress(stored.length, stored.length); return stored }
     const bytes = await downloadToEnd(this.credentials, resource, signal, () => {
       if (this.closed) throw new MediaFailure(tr('다운로드가 취소되었습니다.'))
-    }, progress)
-    writeOnce(cache, path, bytes)
+    }, progress, undefined, undefined, maxBytes)
+    writeOnce(cache, path, bytes, 'file')
     return bytes
   }
 

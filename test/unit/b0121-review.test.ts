@@ -145,9 +145,9 @@ test('⑦-b the open chat\'s 1:1 peer is a one-person watch; a group\'s members 
   const proto = AccountSession.prototype as unknown as { showChatPresence?(this: unknown, chatId: string): void; directPeers(this: unknown, chatIds: string[]): string[] }
   assert.equal(typeof proto.showChatPresence, 'function', 'showChatPresence')
   const calls: unknown[] = []
-  const owner = { profile: { uid: 'me' }, presence: { setPeers: (surface: string, uids: string[]) => { calls.push([surface, uids]) } },
+  const owner = { profile: { uid: 'me' }, presence: { setPeers: (surface: string, uids: string[]) => { calls.push([surface, uids]) }, setGroupCount: () => {} },
     index: new Map([['g', { summary: { id: 'g', kind: 'group', participantUids: ['me', 'a', 'b'] } }], ['d', { summary: { id: 'd', kind: 'direct', participantUids: ['me', 'x'] } }]]),
-    directPeers: proto.directPeers }
+    directPeers: proto.directPeers, followContentReads: () => {} }
   proto.showChatPresence!.call(owner, 'g')
   proto.showChatPresence!.call(owner, 'd')
   assert.deepEqual(calls, [['chat', []], ['group', ['a', 'b']], ['chat', ['x']], ['group', []]])
@@ -170,7 +170,7 @@ test('⑦-d a lock or another account lets go of every watch, and none is taken 
   const stopped: string[] = []
   let changed = 0
   const presence = Object.assign(Object.create(module.AccountPresence.prototype), {
-    uid: 'me', closed: false, watching: true, groupCounted: false, changed: () => { changed++ },
+    uid: 'me', closed: false, watching: true, groupCounted: false, groupCount: { setFront: () => {}, close: () => {} }, changed: () => { changed++ },
     surfaces: new Map([['chat', ['a']], ['dialogs', ['b']]]), watched: new Map([['a', () => stopped.push('a')], ['b', () => stopped.push('b')]]),
     values: new Map([['a', { s: 'online' }], ['b', { s: 'present', t: 5 }]]), resolving: new Set(), held: { forget: () => {}, start: () => {} }, ordered: new Set(), stopOrder: null,
     db: () => { throw new Error('asked for a watch while not shown') }

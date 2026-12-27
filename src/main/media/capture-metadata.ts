@@ -235,6 +235,11 @@ function noPlaceInWebP(bytes: Buffer): void {
 // An MP4 or MOV sent as a file: only what says the place, in its notes and in what runs beside its picture.
 const placeKey = /location|gps|coordinate/i
 const placeSaid = /GPS\s*[:(=]\s*[-+]?\d|(?:lat(?:itude)?|lon(?:g(?:t?itude)?)?)\s*[:=\]]?\s*[-+]?\d{1,3}\.\d|[-+]\d{1,2}\.\d{3,}[-+]\d{1,3}\.\d{3,}|-?\d{1,3}\.\d{4,}\s*[,; ]\s*-?\d{1,3}\.\d{4,}/i
+// One called by its number stays, its name and its words written over: over a number it finds no name for, Android's own reader gives up the whole film.
+function unsay(bytes: Buffer, key: Box, own: Box[]): void {
+  bytes.fill('-', key.body, key.end, 'latin1')
+  for (const value of own) if (value.type === 'data' && value.body + 8 <= value.end) bytes.fill(0x20, value.body + 8, value.end); else blank(bytes, value)
+}
 // Whether it could be read: iTunes' notes are looked at one by one, so a title that says «GPS» keeps the artist and the cover (#666).
 function noPlaceInNotes(bytes: Buffer, notes: Box): boolean {
   if (notes.type === 'udta') {
@@ -246,12 +251,12 @@ function noPlaceInNotes(bytes: Buffer, notes: Box): boolean {
   }
   // «meta» begins with four more bytes in an MP4, not in a MOV; its «keys» name what its «ilst» says, by number.
   const inside = boxes(bytes, /^(?:hdlr|mhdr|keys|ilst|free)$/.test(bytes.toString('latin1', notes.body + 4, notes.body + 8)) ? notes.body : notes.body + 4, notes.end)
-  const keys = inside.find(box => box.type === 'keys'), names = keys ? boxes(bytes, keys.body + 8, keys.end).map(key => bytes.toString('latin1', key.body, key.end)) : []
+  const table = inside.find(box => box.type === 'keys'), keys = table ? boxes(bytes, table.body + 8, table.end) : []
   const list = inside.find(box => box.type === 'ilst')
   if (!list) return false
   for (const item of boxes(bytes, list.body, list.end)) {
-    const own = boxes(bytes, item.body, item.end), called = own.find(box => box.type === 'name'), name = called ? bytes.toString('latin1', called.body, called.end) : names[bytes.readUInt32BE(item.start + 4) - 1] ?? ''
-    if (item.type === '\u00a9xyz' || placeKey.test(name) || (item.type !== 'covr' && placeSaid.test(bytes.toString('latin1', item.body, Math.min(item.end, item.body + 65536))))) blank(bytes, item)
+    const own = boxes(bytes, item.body, item.end), key = keys[bytes.readUInt32BE(item.start + 4) - 1], called = own.find(box => box.type === 'name') ?? key, name = called ? bytes.toString('latin1', called.body, called.end) : ''
+    if (item.type === '\u00a9xyz' || placeKey.test(name) || (item.type !== 'covr' && placeSaid.test(bytes.toString('latin1', item.body, Math.min(item.end, item.body + 65536))))) if (key) unsay(bytes, key, own); else blank(bytes, item)
   }
   return true
 }
@@ -276,6 +281,25 @@ function noPlaceInMovie(bytes: Buffer): void {
   }
   noPlaceInXMP(bytes)
 }
+// A GIF's XMP stands in a block of its own, cut into pieces of 255 at most with each one's length before it. So it is read joined and put back piece
+// by piece: a length written over costs the file its pictures, and a name cut in two is not found. Adobe's own stands there uncut, before a tail that
+// ends the block (XMP specification part 3, 1.1.2).
+function noPlaceInGIF(bytes: Buffer): void {
+  const mark = '!\xff\x0bXMP DataXMP'
+  for (let at = bytes.indexOf(mark, 0, 'latin1'); at >= 0; at = bytes.indexOf(mark, at + 14, 'latin1')) {
+    const from = at + 14
+    if (/^[\t\n\r ]*(?:\xef\xbb\xbf)?[\t\n\r ]*<[?!\w]/.test(bytes.toString('latin1', from, from + 16))) {
+      const tail = bytes.indexOf('\x01\xff\xfe\xfd', from, 'latin1'), end = bytes.indexOf(0, from)
+      noPlaceInWords(bytes.subarray(from, tail >= 0 && (end < 0 || tail < end) ? tail : end >= 0 ? end : bytes.length)); continue
+    }
+    const pieces: Buffer[] = []
+    for (let piece = from; piece < bytes.length && bytes[piece]; piece += 1 + bytes[piece]!) pieces.push(bytes.subarray(piece + 1, piece + 1 + bytes[piece]!))
+    const whole = Buffer.concat(pieces)
+    if (!noPlaceInWords(whole)) continue
+    let read = 0
+    for (const piece of pieces) { whole.copy(piece, 0, read, read + piece.length); read += piece.length }
+  }
+}
 // A picture or a video that goes as a file. What it is, is read from its first bytes: a document is not touched, and what cannot be
 // followed (cut short, broken) goes as it is.
 export function leaveOutPlace(bytes: Buffer): void {
@@ -283,7 +307,7 @@ export function leaveOutPlace(bytes: Buffer): void {
     if (starts(bytes, '\xff\xd8\xff')) return noPlaceInJPEG(bytes)
     if (starts(bytes, '\x89PNG\r\n\x1a\n')) return noPlaceInPNG(bytes)
     if (starts(bytes, 'RIFF') && bytes.toString('latin1', 8, 12) === 'WEBP') return noPlaceInWebP(bytes)
-    if (starts(bytes, 'GIF8')) return noPlaceInXMP(bytes)
+    if (starts(bytes, 'GIF8')) return noPlaceInGIF(bytes)
     const tiff = Buffer.from('II*\0', 'latin1'), motorola = Buffer.from('MM\0*', 'latin1'), boxed = bytes.length >= 16 && bytes.toString('latin1', 4, 8) === 'ftyp'
     const top = boxed || /^(?:moov|mdat|wide|free|skip|pnot)$/.test(bytes.toString('latin1', 4, 8)) ? boxes(bytes, 0, bytes.length) : []
     if (top.some(box => box.type === 'moov')) return noPlaceInMovie(bytes)

@@ -22,6 +22,9 @@ interface Wanted { resolve(): AheadVideo | null; limit(): number; abort: AbortCo
 export class VideosAhead {
   private readonly wanted = new Map<string, Wanted>()
   private readonly sizes = new Map<string, number>()
+  // Day security pass 12-02 (P3): one that keeps failing is not fetched over and over as its line scrolls by — three times,
+  // then it waits for a press while the account is open.
+  private readonly failures = new Map<string, number>()
   private running = 0
   private held = false
   private closed = false
@@ -57,7 +60,10 @@ export class VideosAhead {
       const abort = new AbortController()
       entry.abort = abort; this.running++
       // One that failed waits to be shown again (the line's return shows it): the reader has tried again by itself (range-retry.ts).
-      void this.fetch(entry, abort.signal).catch(() => {}).then(() => {
+      void this.fetch(entry, abort.signal).catch(() => {
+        const path = abort.signal.aborted ? undefined : entry.resolve()?.path
+        if (path) this.failures.set(path, (this.failures.get(path) ?? 0) + 1)
+      }).then(() => {
         this.running--
         // The same place may have been asked again meanwhile: its new entry carries this abort (show).
         const now = this.wanted.get(key)
@@ -68,7 +74,7 @@ export class VideosAhead {
   }
   private async fetch(entry: Wanted, signal: AbortSignal): Promise<void> {
     const video = entry.resolve(), limit = entry.limit()
-    if (!video || limit <= 0 || (this.sizes.get(video.path) ?? 0) > limit) return
+    if (!video || limit <= 0 || (this.sizes.get(video.path) ?? 0) > limit || (this.failures.get(video.path) ?? 0) >= 3) return
     if (await this.cache.has(video.path) || await keptWhole(this.cache, video.path)) return
     signal.throwIfAborted()
     if (!this.sizes.has(video.path)) {

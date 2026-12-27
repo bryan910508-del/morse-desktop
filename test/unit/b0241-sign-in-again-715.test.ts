@@ -82,7 +82,7 @@ test('a store under the sign-in before is taken over as it is; another one is no
   assert.equal(keepsStore(db, 's:2', ['s:x', 's:1']), true); assert.equal(scope(), 's:2')
   assert.equal(keepsStore(db, 's:2', []), true)
   const worker = readFileSync('src/main/storage/delivery-worker.ts', 'utf8')
-  assert.match(worker, /if \(!keepsStore\(db, scope, earlier\)\) \{\n\s*db\.exec\('DELETE FROM field_drafts;/)
+  assert.match(worker, /if \(!keepsStore\(db, scope, earlier\)\) \{\n\s*db\.exec\('[^']*DELETE FROM field_drafts;/)
   assert.match(readFileSync('src/main/messaging/outbox.ts', 'utf8'), /new DeliveryRepository\(directory, uid, auth\.storageScope, undefined, auth\.earlierScopes[,)]/)
 })
 test('several sign-ins before the store opens are all remembered, newest first, once each', async () => {

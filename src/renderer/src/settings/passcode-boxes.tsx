@@ -7,6 +7,7 @@ import { errorText } from '../app/format'
 import { ListButton, Switch, TextField } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
 import { tr } from '../../../shared/i18n'
+import { usePasscodeWait } from './passcode-wait'
 
 const floodText = tr('시도 횟수가 너무 많습니다. 잠시 후 다시 시도해 주세요.')
 const aboutText = tr('로컬 암호를 설정하면 대화 목록 위에 자물쇠 아이콘이 나타납니다. 아이콘을 누르면 Morse Desktop이 잠깁니다.')
@@ -14,13 +15,21 @@ const aboutText = tr('로컬 암호를 설정하면 대화 목록 위에 자물�
 // Settings::LocalPasscode create / check / change steps.
 function PasscodeFormBox({ mode, close, onDone }: { mode: 'create' | 'check' | 'change'; close(): void; onDone?(): void }) {
   const [first, setFirst] = useState(''), [second, setSecond] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  // P2 gaps-18 #2 (settings_local_passcode.cpp:755-767): the empty field — the new one, else the re-entry — or the re-entry that differs.
+  const [bad, setBad] = useState<'first' | 'second' | null>(null)
+  const wait = usePasscodeWait()
+  useEffect(() => { if (mode === 'check') void wait.look() }, [])
   async function submit(): Promise<void> {
-    if (busy || !first || (mode !== 'check' && !second)) return
-    if (mode !== 'check' && first !== second) { setError(tr('암호가 서로 다릅니다')); return }
+    if (busy) return
+    if (!first) { setBad('first'); return }
+    if (mode !== 'check' && !second) { setBad('second'); return }
+    if (mode !== 'check' && first !== second) { setBad('second'); setError(tr('암호가 서로 다릅니다')); return }
     setBusy(true)
     try {
       if (mode === 'check') {
         const result = await window.morse.appLock.check(first)
+        // The fifth wrong one starts a wait of its own.
+        if (result !== 'correct' && await wait.look()) { setError(''); return }
         if (result === 'flood') { setError(floodText); return }
         if (result !== 'correct') { setError(tr('암호가 올바르지 않습니다')); return }
       } else if (mode === 'create') await window.morse.appLock.create(first)
@@ -35,10 +44,11 @@ function PasscodeFormBox({ mode, close, onDone }: { mode: 'create' | 'check' | '
   </>}>
     {mode === 'create' && <p className="box-note">{aboutText}</p>}
     <TextField type="password" label={mode === 'check' ? tr('로컬 암호를 입력하세요') : mode === 'create' ? tr('암호 입력') : tr('새 암호 입력')} value={first} maxLength={256} autoFocus
-      invalid={Boolean(error)} onChange={value => { setFirst(value); setError('') }} onSubmit={() => { void submit() }} />
-    {mode !== 'check' && <TextField type="password" label={tr('새 암호 다시 입력')} value={second} maxLength={256} invalid={Boolean(error)}
-      onChange={value => { setSecond(value); setError('') }} onSubmit={() => { void submit() }} />}
-    {error && <p className="box-error" role="alert">{error}</p>}
+      invalid={bad === 'first' || (Boolean(error) && bad === null)} onChange={value => { setFirst(value); setError(''); setBad(null) }} onSubmit={() => { void submit() }} />
+    {mode !== 'check' && <TextField type="password" label={tr('새 암호 다시 입력')} value={second} maxLength={256} invalid={bad === 'second'} autoFocus={bad === 'second'}
+      onChange={value => { setSecond(value); setError(''); setBad(null) }} onSubmit={() => { void submit() }} />}
+    {mode === 'create' && <p className="box-note">{tr('암호를 잊으면 모든 계정에서 로그아웃해야 하고, 이 컴퓨터의 초안과 보내지 못한 메시지는 지워져요. 복구 코드가 있는지 먼저 확인해 두세요.')}</p>}
+    {wait.words ? <p className="box-error" role="timer">{wait.words}</p> : error && <p className="box-error" role="alert">{error}</p>}
   </Box>
 }
 

@@ -110,9 +110,10 @@ test('the first list leaves a hidden post out, a promoted one too, and the next 
   state.feed = Array.from({ length: 24 }, (_, index) => feedPost(`c${index % 8}`, `p${index}`, 1000 - index))
   state.boosted = [feedPost('c0', 'ad', 10, true)]
   const ids = (): string[] => value.snapshot!.posts.map(post => post.id)
-  assert.deepEqual(ids(), ['ad', ...Array.from({ length: 20 }, (_, index) => `p${index}`)])
+  // #891: the list has no end of its own any more (it was twenty).
+  assert.deepEqual(ids(), ['ad', ...Array.from({ length: 24 }, (_, index) => `p${index}`)])
   hidden.push('c1/p1', 'c0/ad')
-  assert.deepEqual(ids(), Array.from({ length: 21 }, (_, index) => `p${index}`).filter(id => id !== 'p1'))
+  assert.deepEqual(ids(), Array.from({ length: 24 }, (_, index) => `p${index}`).filter(id => id !== 'p1'))
 })
 
 test('a channel no longer subscribed leaves the first list with all its posts, a promoted one stays', () => {

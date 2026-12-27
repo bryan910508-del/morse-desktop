@@ -6,7 +6,7 @@ import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { BackgroundSurface } from '../history/background'
-import { Spinner } from '../ui/controls'
+import { Spinner, Switch } from '../ui/controls'
 import { Box } from '../ui/layers'
 import { prepareBackgroundPhoto } from '../photos/prepare-background-photo'
 import { tr } from '../../../shared/i18n'
@@ -124,6 +124,9 @@ function ChatBackgroundBox({ accountUid, chatId, close }: { accountUid: string; 
         <span className="background-preview-bubble out">{tr('배경을 미리 보고 있어요')}</span>
       </div>
       {photo && <p className="background-hint">{tr('사진을 끌어 위치를 맞춰요')}</p>}
+      {/* P2 gaps-20 #4 (BackgroundPreviewBox::recreateBlurCheckbox, background_preview_box.cpp:536-552): a photo may be blurred. */}
+      {photo && <label className="background-slider background-blur"><span>{tr('흐리게')}</span>
+        <Switch checked={Boolean(photo.blur)} label={tr('흐리게')} onChange={on => { const { blur: _blur, ...rest } = photo; setValue(on ? { ...rest, blur: true } : rest) }} /></label>}
       <label className="background-slider">
         <span>{tr('밝기 {0}{1}', [preview.brightness > 0 ? '+' : '', preview.brightness])}</span>
         <input type="range" min={-100} max={100} step={5} value={preview.brightness} disabled={value === null || Boolean(busy)} onChange={event => { if (value) setValue({ ...value, brightness: Number(event.target.value) }) }} />

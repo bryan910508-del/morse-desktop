@@ -354,6 +354,8 @@ export class ChannelsSession {
   }
   // The list's read state without decoding it (ChannelHome waits for it).
   get listStatus(): ChannelsSnapshot['status'] { return this.closed || this.locked || !this.shown || !this.connected ? 'idle' : this.status }
+  // Whether the channel's posts are open on a channel surface that is on screen (#818: it needs no banner).
+  reading(channelId: string): boolean { return this.visible && this.posts.snapshot?.channelId === channelId }
   // On screen, or in a hidden window with what it showed kept (a resting reader).
   private get shown(): boolean { return this.visible || Boolean(this.reader?.paused) }
   // Telegram Desktop keeps a channel's loaded posts and replies while its window is hidden. A channel surface in a

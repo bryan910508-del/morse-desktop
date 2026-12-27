@@ -160,13 +160,15 @@ export class InquiryRows {
         },
         // A dropped listener leaves the rows that are already on screen; the next snapshot replaces them.
         state: () => {}
-      }, limit, 8 * 1024 * 1024))
+      }, limit, 8 * 1024 * 1024, undefined, { shared: true }))
     }
     watch('subscriberId', maxSubscriberRooms, this.subscriber, 'subscriber')
     watch('channelOwnerId', maxOwnerRooms, this.owner, 'owner')
   }
+  // Both lists have answered in this run.
+  get known(): boolean { return this.answered.subscriber && this.answered.owner }
   private tellListed(reader: FirestoreReader): void {
-    if (!this.listed || !this.answered.subscriber || !this.answered.owner) return
+    if (!this.listed || !this.known) return
     const ids = new Set([...this.subscriber.keys(), ...this.owner.keys()].map(name => name.slice(name.lastIndexOf('/') + 1)))
     try {
       this.listed(ids, async inquiryId => (await reader.getDocument(`${documents}/channelInquiries/${inquiryId}`, this.auth.signal)) !== null)
@@ -282,6 +284,13 @@ export class InquiryRows {
   // network; it may be behind the room, so what it says of reading is not used (channel-inquiries.ts startThread).
   // #479: every room this account owns as the list last heard it, or null before its first answer.
   ownerRooms(): FirestoreDocument[] | null { return this.closed || !this.answered.owner ? null : [...this.owner.values()] }
+  // #989: the rooms the list shows, newest first; one deleted here with nothing since is not among them.
+  newest(): FirestoreDocument[] {
+    if (this.closed || this.locked) return []
+    const at = (doc: FirestoreDocument): number => { try { return positionMilliseconds(timestamp(doc.fields.lastMessageAt?.timestampValue, '')) } catch { return 0 } }
+    const gone = (doc: FirestoreDocument): boolean => { const mine = this.mine.get(doc.name.slice(doc.name.lastIndexOf('/') + 1)); return mine !== undefined && at(doc) <= mine.cutoff }
+    return [...this.subscriber.values(), ...this.owner.values()].filter(doc => !gone(doc)).sort((a, b) => at(b) - at(a))
+  }
   room(inquiryId: string): FirestoreDocument | null {
     const name = `${documents}/channelInquiries/${inquiryId}`
     return this.subscriber.get(name) ?? this.owner.get(name) ?? null

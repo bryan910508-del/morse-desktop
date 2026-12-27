@@ -43,8 +43,8 @@ test('Q6: a time passed during the upload is written as it was, not refused; the
   const shared = readFileSync('src/shared/deferred-send.ts', 'utf8')
   assert.match(shared, /export type DeferredStatus = 'checking' \| 'waiting' \| 'failed' \| 'late'/)
   const rows = readFileSync('src/renderer/src/history/deferred-send.tsx', 'utf8')
-  assert.match(rows, /item\.status === 'late' \? tr\('예약 시각이 지나 바로 보냈어요'\)/)
-  assert.match(rows, /event\.type === 'queued-late' && event\.accountUid === desktop\.value\?\.activeAccountUid\) controller\.toast\(tr\('예약 시각이 지나 바로 보냈어요'\)\)/)
+  assert.match(rows, /item\.status === 'late' \? tr\('예약 시각이 지나 바로 보내요'\)/)
+  assert.match(rows, /event\.type === 'queued-late' && event\.accountUid === desktop\.value\?\.activeAccountUid\) controller\.toast\(tr\('예약 시각이 지나 바로 보내요'\)\)/)
   const model = readFileSync('src/shared/model.ts', 'utf8')
   assert.match(model, /\| \{ type: 'queued-late'; accountUid: string; chatId: string \}/)
   const index = readFileSync('src/main/index.ts', 'utf8')
@@ -55,8 +55,8 @@ test('Q6: a time passed during the upload is written as it was, not refused; the
 
 test('Q6: the word in ko · en · ru', () => {
   const table = en as Record<string, string>, rus = ru as Record<string, string>
-  assert.equal(table['예약 시각이 지나 바로 보냈어요'], 'The scheduled time had passed, so it was sent right away')
-  assert.equal(rus['예약 시각이 지나 바로 보냈어요'], 'Время отправки прошло, поэтому сообщение отправлено сразу')
+  assert.equal(table['예약 시각이 지나 바로 보내요'], 'The scheduled time has passed, so your message is being sent now')
+  assert.equal(rus['예약 시각이 지나 바로 보내요'], 'Время отправки прошло, отправляем сейчас')
 })
 
 // Review 11:4x: a new 1:1 not made yet with something scheduled shows the field's scheduled button and its list, where it is

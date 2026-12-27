@@ -12,6 +12,8 @@ export const emojiKeywordsFormat = 1
 export const emojiQueryMaxLength = 30
 // How many emoji the strip offers at most.
 export const emojiSuggestLimit = 30
+// #143: how many the emoji panel's search shows at most (a page of the panel's grid, not the strip's row).
+export const emojiPanelSearchLimit = 240
 
 // The one fold every app applies to a word, in the file and in the query: NFC, lower case without a locale (no Turkish
 // rule), spaces trimmed and joined (tdesktop NormalizeQuery lower-cases, emoji_keywords.cpp:168-170).
@@ -70,6 +72,24 @@ export function emojiQuery(value: string, caret: number): EmojiQuery | null {
   const from = value.length - value.trimStart().length, to = value.trimEnd().length
   if (to <= from || to - from > emojiQueryMaxLength) return null
   return { text: value.slice(from, to), exact: true, from, to }
+}
+
+// #143 (review 12-01 14:2x queue ①): the emoji panel's search field, as tdesktop's (EmojiListWidget::setupSearch and
+// applyNextSearchQuery, emoji_list_widget.cpp:637-760 — every emoji whose keyword starts with what is typed; its field,
+// ui/controls/tabbed_search.cpp:295): the same tables and fold as the strip, every word that starts with the query.
+// The three apps' contract (contracts/emoji-panel-search.md §4, review 12-02 15:0x ①): null is not a search — the panel as
+// it is — when nothing is left once folded or no table could be read (§2: a missing table is not «없음»); a list otherwise,
+// empty for «없음»: over 30 UTF-16 units once folded finds nothing, else at most 240.
+export function emojiPanelSearch(tables: readonly EmojiKeywordTable[], typed: string): string[] | null {
+  const text = normalizeKeyword(typed)
+  if (!text || !tables.some(table => table.length)) return null
+  return text.length > emojiQueryMaxLength ? [] : searchEmojiKeywords(tables, text, false, emojiPanelSearchLimit)
+}
+
+// The contract's back (§2, Telegram-Android hidePopup(byBackButton), ChatActivityEnterView.java:13010-13018): while searching
+// — something typed, or the field has focus — Esc closes the search; otherwise the panel.
+export function emojiSearchBack(typed: string, focused: boolean): 'search' | 'panel' {
+  return typed || focused ? 'search' : 'panel'
 }
 
 // The emoji for a query: each table in the order given (tdesktop EmojiKeywords::query, emoji_keywords.cpp:608-640, drops an

@@ -404,6 +404,16 @@ export class SocketMessageTransport {
     return committedReadAck(body, chatId, readerId, target)
   }
 
+  // #179 (server plan §3): «played» for a received voice or round video message — the server derives who; its answer is
+  // content-read.ts contentReadAnswer's to read. Not sent while unregistered, as markRead.
+  async markContentRead(chatId: string, messageId: string, signal: AbortSignal): Promise<unknown> {
+    const socket = this.socket, generation = this.generation
+    if (signal.aborted || !socket?.connected || !socket.io.engine?.transport?.writable || !this.ready || this.renewing) throw new NotEmitted(tr('연결을 기다리고 있습니다.'))
+    const body = await this.ask(socket, generation, 'markContentRead', { chatId, messageId }, signal, tr('읽음 응답을 다시 확인해야 합니다.'))
+    this.unregistered(body)
+    return body
+  }
+
   // Contract §4: reactions go over the socket only while it is registered and the server offers message-reactions.
   get reactionsReady(): boolean { return this.ready && !this.renewing && this.capabilities.includes('message-reactions') }
   // setReaction (contract §2), answered within 15 s; anything short of an answer is for the caller to send again

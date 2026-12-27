@@ -29,6 +29,18 @@ const keyed = (keys: readonly string[]): RegExp => new RegExp(`(?<![\\w])(${keys
 const personKey = keyed(personKeys), roomKey = keyed(roomKeys), messageKey = keyed(messageKeys)
 const secretKey = new RegExp(`(?<![\\w])(${secretKeys.join('|')}|[A-Za-z]*Token)(=|"\\s*:\\s*")(?!\\[가림\\])([^\\s&,;"')}\\]]+)`, 'g')
 
+// #879 (contract §6 «#879 덧»): a bare account id is 28 letters and digits, or the 20 of an id the server made (a Morse ID account's);
+// never a piece of a longer word. Row 12 wins over it: a frame's class, function and file keep their names, however long.
+const bareId = /(?<![\w-])(?:[A-Za-z0-9]{28}|[A-Za-z0-9]{20})(?![\w-])/g
+const frameHead = /^\s*at (?:(?:new|async) )*[\w$.<>]+(?: \[as [\w$]+\])?(?= ?\((?:.*:\d+|native|<anonymous>|index \d+)\)$)/
+const plainFrame = /^\s*at .*:\d+:\d+$/, swiftFrame = /^\s*\w+ [\w+.-]+\.swift:\d+$/, frameFile = /^\.(?:m?js|cjs|tsx?|kt|java|swift):\d/
+function maskBareIds(line: string, people: Map<string, string>): string {
+  if (swiftFrame.test(line)) return line
+  const head = frameHead.exec(line)?.[0] ?? '', rest = line.slice(head.length), frame = head !== '' || plainFrame.test(line)
+  return head + rest.replace(bareId, (value: string, at: number) =>
+    /[A-Za-z]/.test(value) && /\d/.test(value) && !(frame && frameFile.test(rest.slice(at + value.length))) ? number(people, 'u', value) : value)
+}
+
 // §6, in the table's order where it matters: tokens before ids (a token can look like an id), paths before people
 // (a home folder name is not an uid), exception messages last (after the frames that must stay are known).
 export function maskReportText(text: string, numbers: MaskNumbers = maskNumbers(), known: MaskKnown = {}): string {
@@ -62,8 +74,8 @@ export function maskReportText(text: string, numbers: MaskNumbers = maskNumbers(
   // 4 — what the app knows as its own uid and its rooms, wherever it appears bare.
   for (const room of known.rooms ?? []) if (room && !numbered.test(room)) out = out.replace(new RegExp(`(?<![\\w-])${escape(room)}(?![\\w-])`, 'g'), () => number(numbers.rooms, 'c', room))
   for (const uid of known.uids ?? []) if (uid && !numbered.test(uid)) out = out.replace(new RegExp(`(?<![\\w-])${escape(uid)}(?![\\w-])`, 'g'), () => number(numbers.people, 'u', uid))
-  // 1 · 2 — people: a Firebase uid is 28 letters and digits; «uid=» or bare, the same value keeps its number.
-  out = out.replace(/(?<![\w-])[A-Za-z0-9]{28}(?![\w-])/g, value => /[A-Za-z]/.test(value) && /\d/.test(value) ? number(numbers.people, 'u', value) : value)
+  // 1 · 2 — people, bare: the same value keeps the number it has as «uid=».
+  out = out.split('\n').map(line => maskBareIds(line, numbers.people)).join('\n')
   // 11 — an exception's message goes; its class stays (frames below it are untouched: 12).
   out = out.split('\n').map(line => {
     const match = /^(\s*(?:Uncaught\s+)?(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*(?:Exception|Error))(?::\s.*)?$/.exec(line)
@@ -75,11 +87,26 @@ export function maskReportText(text: string, numbers: MaskNumbers = maskNumbers(
 // One recorded problem: what kind, its class, and only the stack's frame lines (§2-1).
 export interface ProblemEntry { at: string; version: string; kind: string; name: string; frames: string[] }
 // A path may hold brackets itself (C:\Program Files (x86)\…, an eval frame's «eval at fn (…)»): what ends the line decides.
-const v8Frame = /^at\s(?:.*\(.*(?::\d+:\d+|native|<anonymous>|index \d+)\)|[^()]+:\d+:\d+)$/
+// Review 12-03 18:1x ⓓ (0.241.55 delta3 P3): a frame is V8's in both halves — a function name as V8 writes one (names,
+// «new» · «async», «[as x]», Object.<anonymous>) and a real place: a URL (morse://app, file:), node:, an absolute or drive
+// path, <anonymous>, or a script's file name — so «at words (x:1:2)» from an error's message is not taken as one.
+const frameName = /^(?:(?:new|async) )*(?:[\w$.]+|Object\.<anonymous>|<anonymous>)(?: \[as [\w$]+\])?$/
+const framePlace = /^(?:[a-z][\w+.-]*:\/\/\S|node:|file:|\/|[A-Za-z]:\\|<anonymous>:)|^[\w.-]+\.(?:m?js|cjs|tsx?):/
+function isV8Frame(line: string): boolean {
+  const body = /^at\s(.+)$/.exec(line)?.[1]
+  if (!body) return false
+  const called = /^(.*?)\s\((.*)\)$/.exec(body)
+  if (!called) return /:\d+:\d+$/.test(body) && !body.includes('(') && framePlace.test(body)
+  const name = called[1]!, inner = called[2]!
+  if (!frameName.test(name)) return false
+  if (inner === 'native' || inner === '<anonymous>' || /^index \d+$/.test(inner)) return true
+  if (!/:\d+:\d+$/.test(inner)) return false
+  return framePlace.test(inner.startsWith('eval at ') ? inner.slice(inner.lastIndexOf(', ') + 2) : inner)
+}
 export function stackFrames(stack: string | undefined, limit = 30): string[] {
   if (!stack) return []
   // Release security pass 12-01 P3: V8's frame shapes only — a message line that happens to begin «at » is the message's.
-  return stack.split('\n').map(line => line.trim()).filter(line => v8Frame.test(line)).slice(0, limit)
+  return stack.split('\n').map(line => line.trim()).filter(isV8Frame).slice(0, limit)
 }
 
 // §2-1: 1 MB, 7 days, 10 reports, in the app's own data folder.

@@ -68,7 +68,8 @@ function storagePath(raw: string, chatId: string | readonly string[], kind: Atta
     // This module is reached from the delivery worker (channel-post-creation-table), and a worker thread
     // cannot require electron — anything that does kills it the moment it starts. So nothing here may
     // reach the diagnostics, which write through app.getPath('logs'). See workerSafeModules.
-    if (parts.length !== 3 || !roots.includes(parts[0]!) || !names.includes(parts[1]!) ||
+    // #151: a forward's copy (chat_*/fwd_<22>/…) is under no room's folder — never read as this room's.
+    if (parts.length !== 3 || !roots.includes(parts[0]!) || !names.includes(parts[1]!) || parts[1]!.startsWith('fwd_') ||
         parts.some(part => !part || part === '.' || part === '..' || /[\x00-\x1f\x7f\\]/.test(part)) || /\.e2e$/i.test(path)) return null
     return placeOf(place)
   } catch { return null }
@@ -82,7 +83,9 @@ function sharedChatPath(raw: string, kind: AttachmentKind, scope: MediaScope): s
   const place = locateGs(raw)
   if (!place) return null
   const path = place.path, parts = path.split('/')
-  return parts.length === 3 && storageRoots('chat', kind).includes(parts[0]!) &&
+  // #151: the server's copy for a forward sits under the root, chat_*/fwd_<22>/<22>[.ext] (no room in its path); its
+  // second part is that folder, never a room.
+  return parts.length === 3 && (!parts[1]!.startsWith('fwd_') || /^fwd_[A-Za-z0-9_-]{22}$/.test(parts[1]!)) && storageRoots('chat', kind).includes(parts[0]!) &&
     !parts.some(part => !part || part === '.' || part === '..' || /[\x00-\x1f\x7f\\]/.test(part)) && !/\.e2e$/i.test(path) ? placeOf(place) : null
 }
 function messageOf(doc: FirestoreDocument): { chatId: string; messageId: string } | null {
@@ -122,7 +125,9 @@ export function mediaResources(doc: FirestoreDocument, chatId: string | readonly
       // B360: a photo's or a sticker's size too, when the message carries one (a sticker reference's comes from the
       // server's registry) — automatic download weighs it before asking (tdesktop data_auto_download.cpp:406-424). One
       // fileSize names one object, so a message of several photos gives none.
-      ...((kind === 'file' || ((kind === 'image' || kind === 'sticker') && candidates.length === 1)) && fileSize(doc) ? { size: fileSize(doc) } : {}) },
+      // #163 (day security pass 12-02): a single video's too, so the automatic download can weigh it (and the download is
+      // still stopped at the limit whatever it says).
+      ...((kind === 'file' || ((kind === 'image' || kind === 'sticker' || kind === 'video') && candidates.length === 1)) && fileSize(doc) ? { size: fileSize(doc) } : {}) },
     ...(kind === 'image' ? { photo: photoFacts(doc, index, candidates.length > 1) } : {}),
     // B371 §7-1: a chat or inquiry video may play while it downloads (not a channel's, a story's, a secret one, which never
     // reach here as a chat video); #631: a round one too.

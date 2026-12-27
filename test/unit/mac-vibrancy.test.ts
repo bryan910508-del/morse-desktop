@@ -38,5 +38,5 @@ test('main applies it at creation and whenever the system look changes; the rend
   // panels are cleared too.
   assert.match(css, /:root\[data-glass="true"\] :is\(body, \.window, \.column-left, \.column-left > :not\(\.dialogs-update\), \.column-left \.top-bar, \.column-left \.notes-widget\) \{ background: transparent \}/)
   assert.match(css, /:root\[data-glass="true"\] \.column-main \{ background: var\(--window-bg\) \}/)
-  assert.match(css, /:root\[data-platform="macOS"\]:not\(\[data-full-screen="true"\]\) :is\(\.column-left \.top-bar, \.top-bar\.leftmost, /)
+  assert.match(css, /:root\[data-platform="macOS"\]:not\(\[data-full-screen="true"\]\) :is\(\.window, \.third-layer\) \.top-bar \{ height: calc\(var\(--top-bar\) \+ 28px\); padding-top: 28px \}/)
 })

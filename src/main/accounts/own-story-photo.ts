@@ -102,6 +102,8 @@ export class OwnStoryPhoto {
             media.path = photoPath; media.watched = true; finish()
           } catch { media.watched = false; finish(new Error('Current story cannot be confirmed')) }
         },
+        // #1149: the line gone for a moment does not take the story off the screen.
+        reconnecting: () => {},
         state: state => {
           if (this.selected !== media || state === 'ready') return
           media.watched = false

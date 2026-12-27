@@ -22,7 +22,7 @@ export function ChannelsWidget({ accountUid }: { accountUid: string }) {
     else if (ui().channelExplore) controller.setChannelExplore(false)
     else controller.showChats()
   })
-  return <div ref={column} className="dialogs channels-widget" aria-label={tr('채널')}>
+  return <div ref={column} className="dialogs channels-widget" aria-label={tr('채널', [], 'folder')}>
     <SwipeBack frames={swipe} />
     <div className="top-bar">
       <button className="icon-button" aria-label={tr('대화 목록으로')} onClick={() => controller.showChats()}><ArrowLeft size={20} /></button>

@@ -44,7 +44,8 @@ test('the note editor reads until clicked, then edits with the caret where the c
   const view = readFileSync('src/renderer/src/notes/note-read-view.tsx', 'utf8')
   assert.match(editor, /\{editing \|\| !body\n\s+\? <textarea ref=\{field\} className="note-editor-text" value=\{body\}/)
   assert.match(editor, /onFocus=\{\(\) => \{ setEditing\(true\); begin\(\) \}\} onBlur=\{\(\) => \{ if \(document\.hasFocus\(\)\) setEditing\(false\) \}\}/)
-  assert.match(editor, /<NoteReadView ref=\{reading\} accountUid=\{accountUid\} text=\{body\} onEdit=\{startEditing\} \/>/)
+  // Notes format (review 12-03 15:3x): the read view's boxes too.
+  assert.match(editor, /<NoteReadView ref=\{reading\} accountUid=\{accountUid\} text=\{body\} onEdit=\{startEditing\} onToggle=\{toggleCheck\} \/>/)
   assert.match(editor, /textarea\.setSelectionRange\(start\.offset, start\.offset\)/)
   assert.match(view, /if \(\(event\.target as Element\)\.closest\?\.\('a\.note-link'\)\) return/)
   assert.match(view, /event\.preventDefault\(\); event\.stopPropagation\(\); void openLink\(accountUid, part\.link!\)/)

@@ -2,16 +2,15 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { createHash } from 'node:crypto'
 import { forwardRequest, type ForwardRequest } from '../../shared/forward'
 import { outgoingText } from '../../shared/validation'
-import type { TextSendWire } from '../../shared/model'
-import { maxForwardCopies } from '../../shared/forward-batch'
-import { copiesQueued } from './queued-counts'
-import { textDigest } from '../messaging/text-identity'
+import type { TextSendWire, ForwardWireSource, SendWire } from '../../shared/model'
 import type { PreparedForwardMedia } from './forward-media-protocol'
-import { forwardedFields, forwardMediaDigest, insertForwardMedia } from './forward-media-table'
+import { forwardedFields, forwardMediaDigest, forwardMediaMeta, forwardMediaUploads } from './forward-media-table'
 import { sharedObjectForm } from '../media/storage-place'
 import { mediaMetadata, type MediaMetadata } from '../../shared/media-metadata'
 import type { MediaSendWire } from '../../shared/model'
 import { storageNow } from './storage-clock'
+import { feedForwardJobs, forwardOriginalsFit, insertForwardJob } from './forward-job-table'
+import { forwardWireSource } from '../../shared/channel-inquiries'
 
 export type ForwardCommand =
   | { kind: 'forward-known'; request: ForwardRequest }
@@ -72,23 +71,27 @@ export function executeForward(db: Database.Database, uid: string, command: Forw
     }
     const content = command.kind === 'enqueue-forward-media' ? forwardMediaDigest(command.media) : hash({ text: command.text, isSilent: command.isSilent })
     if (old) { if (old.content_digest !== content) throw conflict(); return }
-    if (copiesQueued(db) + request.targets.length > maxForwardCopies) throw Object.assign(new Error('Forward capacity'), { deliveryCode: 'capacity' })
     for (const target of request.targets) if (db.prepare('SELECT 1 FROM intents WHERE id=?').get(target.messageId)) throw conflict()
+    // Backlog #53 step 4-b: a medium goes as a forward job too. Its bytes are kept once (forward_job_parts) when some chat's
+    // copy uploads them, and copied into that chat's own upload at its turn (forward-job-table.ts feedForwardJobs).
     if (command.kind === 'enqueue-forward-media') {
-      insertForwardMedia(db, uid, request, command.media)
+      const media = command.media, uploads = forwardMediaUploads(media, request.targets.map(target => target.chatId))
+      if (uploads && !media.parts.length) throw new Error('Forward media bytes missing')
+      forwardOriginalsFit(db, uploads ? media.parts.reduce((sum, part) => sum + part.bytes.length, 0) : 0)
       db.prepare('INSERT INTO forward_receipts(operation_id,request_digest,content_digest) VALUES(?,?,?)').run(request.id, digest, content)
+      insertForwardJob(db, uid, request.id, { kind: 'media', items: [{ kind: 'media', media: forwardMediaMeta(media), source: request.source, ...(request.drop ? { drop: request.drop } : {}) }] },
+        request.targets.map(target => ({ chatId: target.chatId, messageIds: [target.messageId] })), uploads ? [{ item: 0, bytes: media.parts.map(part => part.bytes) }] : [])
       return
     }
-    const insert = db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,forward_operation_id) VALUES(?,?,?,?,?,'queued',?)")
-    const createdAt = storageNow()
-    for (const target of request.targets) {
-      // The existing server contract carries a new text message, with no
-      // source-author identity, source reply, reactions or source attachment URL.
-      const wire: TextSendWire = { id: target.messageId, chatId: target.chatId, senderId: uid, type: 'text', text: command.text,
-        isSilent: command.isSilent, isEncrypted: false, protocolVersion: 3, ...forwardedFields(request) }
-      insert.run(wire.id, wire.chatId, JSON.stringify(wire), textDigest(wire), createdAt, request.id)
-    }
+    // Backlog #53 step 2: the copies go as a forward job (forward-job-table.ts), chat by chat as the queue has room. Each is
+    // the new text message the server contract carries — no source-author identity, source reply, reactions or source
+    // attachment URL — the header fields the forward's own (forwardedFields).
     db.prepare('INSERT INTO forward_receipts(operation_id,request_digest,content_digest) VALUES(?,?,?)').run(request.id, digest, content)
+    const forwarded = forwardedFields(request) as { isForwarded?: true; forwardSource?: ForwardWireSource }
+    const items = [{ text: command.text, isSilent: command.isSilent, ...(forwarded.isForwarded && forwarded.forwardSource ? { forwarded: { isForwarded: true as const, forwardSource: forwarded.forwardSource } } : {}) }]
+    db.prepare('INSERT INTO forward_jobs(operation_id,content,targets,next,created_at) VALUES(?,?,?,0,?)')
+      .run(request.id, JSON.stringify({ kind: 'texts', items, origin: [forwardWireSource(request.source)] }), JSON.stringify(request.targets.map(target => ({ chatId: target.chatId, messageIds: [target.messageId] }))), storageNow())
+    feedForwardJobs(db, uid)
     // No compose draft or reply selection belongs to this independent batch.
   })()
 }
@@ -116,14 +119,13 @@ export function executeShareText(db: Database.Database, uid: string, command: Sh
     if (command.copiesOnly && !words && request.targets.some(target => !wiresOf.has(target.chatId))) throw new Error('Invalid channel copies')
     const content = hash(copies ? { shareText: command.text, channelCopies: copies } : words ? { shareText: command.text, channelText: words } : { shareText: command.text })
     if (old) { if (old.content_digest !== content) throw conflict(); return }
-    const rows = request.targets.reduce((sum, target) => sum + (wiresOf.get(target.chatId)?.length ?? 1), 0)
-    if (copiesQueued(db) + rows > maxForwardCopies) throw Object.assign(new Error('Forward capacity'), { deliveryCode: 'capacity' })
     for (const target of request.targets) for (const id of wiresOf.get(target.chatId)?.map(wire => wire.id) ?? [target.messageId]) if (db.prepare('SELECT 1 FROM intents WHERE id=?').get(id)) throw conflict()
-    const insert = db.prepare("INSERT INTO intents(id,chat_id,wire,digest,created_at,state,forward_operation_id) VALUES(?,?,?,?,?,'queued',?)")
-    const createdAt = storageNow()
+    // Backlog #53 step 4-a: each chat's wires are made here as before — its card, or the post's copies there — and go as a
+    // forward job (forward-job-table.ts), chat by chat as the queue has room.
+    const jobTargets: { chatId: string; messageIds: string[]; wires: SendWire[] }[] = []
     for (const target of request.targets) {
       const media = wiresOf.get(target.chatId)
-      if (media) { for (const wire of media) insert.run(wire.id, wire.chatId, JSON.stringify(wire), textDigest(wire), createdAt, request.id); continue }
+      if (media) { jobTargets.push({ chatId: target.chatId, messageIds: media.map(wire => wire.id), wires: media }); continue }
       const wire: TextSendWire = { id: target.messageId, chatId: target.chatId, senderId: uid, type: 'text', text: words ? words.text : command.text, isSilent: false, isEncrypted: false, protocolVersion: 3,
         ...(words ? { isForwarded: true as const, forwardSource: { kind: 'channel' as const, roomId: words.source.channelId, messageId: words.source.postId } } : {}) }
       if (target.peerUid !== undefined) {
@@ -133,8 +135,13 @@ export function executeShareText(db: Database.Database, uid: string, command: Sh
         if (!Number.isSafeInteger(seconds) || seconds < 0) throw new Error('Invalid share card')
         if (seconds > 0) { wire.autoDeleteSeconds = seconds; wire.autoDeleteMyOnly = false }
       }
-      insert.run(wire.id, wire.chatId, JSON.stringify(wire), textDigest(wire), createdAt, request.id)
+      jobTargets.push({ chatId: target.chatId, messageIds: [wire.id], wires: [wire] })
     }
     db.prepare('INSERT INTO forward_receipts(operation_id,request_digest,content_digest) VALUES(?,?,?)').run(request.id, digest, content)
+    // C ⓔ: a post's copies or words name the post, read again as the job goes; a card alone (a public post's link) none.
+    const post = copies?.source ?? words?.source
+    db.prepare('INSERT INTO forward_jobs(operation_id,content,targets,next,created_at) VALUES(?,?,?,0,?)').run(request.id,
+      JSON.stringify({ kind: 'wires', ...(post ? { origin: [{ kind: 'channel', roomId: post.channelId, messageId: post.postId }] } : {}) }), JSON.stringify(jobTargets), storageNow())
+    feedForwardJobs(db, uid)
   })()
 }

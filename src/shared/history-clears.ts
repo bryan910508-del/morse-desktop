@@ -10,7 +10,11 @@ import { inquiryIdentifier } from './channel-inquiries'
 //   inquiry-clear: clearMorseInquiryHistory (a channel inquiry room cleared for both).
 //   chat-clear-me: clearMorseHistoryForMe (B327: cleared for this account on all its devices; `removeRow` deletes the
 //   chat — the row goes until a new message — where without it the history is cleared and the row stays).
-export type HistoryClearKind = 'chat-clear' | 'direct-delete' | 'inquiry-clear' | 'chat-clear-me'
+//   inquiry-delete: a channel inquiry room deleted for both (clearMorseInquiryHistory, then the room's document). Its `seen` is when the room was made:
+//   a room made again has the same id, and that one is not what was asked to go. #867: its boundary is the last message the room had when pressed — `upTo`,
+//   or `last`, that message's time alone, where the room's line names no message; neither: the room had none.
+export type HistoryClearKind = 'chat-clear' | 'direct-delete' | 'inquiry-clear' | 'inquiry-delete' | 'chat-clear-me'
+export const ofInquiry = (kind: HistoryClearKind): boolean => kind === 'inquiry-clear' || kind === 'inquiry-delete'
 // The request's `upTo` (A4 §3-1): the message id and its server time in milliseconds, rounded down. B327: a boundary this
 // device kept before the server had one goes as its moment alone (messageId null), taken to the end of that millisecond.
 export interface HistoryClearUpTo { messageId: string | null; createdAtMillis: number }
@@ -21,6 +25,7 @@ export interface HistoryClearRequest {
   seen: { seconds: number; nanoseconds: number } | null
   upTo: HistoryClearUpTo | null
   removeRow?: boolean
+  last?: { seconds: number; nanoseconds: number }
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -35,21 +40,23 @@ export function historyClearUpTo(raw: unknown, local = false): HistoryClearUpTo 
   if (typeof millis !== 'number' || !Number.isSafeInteger(millis) || millis <= 0 || Object.keys(value).some(key => !['messageId', 'createdAtMillis'].includes(key))) throw new Error('Invalid history boundary')
   return { messageId: identifier(value.messageId), createdAtMillis: millis }
 }
+function moment(raw: unknown): { seconds: number; nanoseconds: number } | null {
+  if (raw === null || raw === undefined) return null
+  const { seconds, nanoseconds } = object(raw)
+  if (typeof seconds !== 'number' || !Number.isSafeInteger(seconds) || seconds <= 0 || typeof nanoseconds !== 'number' || !Number.isSafeInteger(nanoseconds) ||
+      nanoseconds < 0 || nanoseconds >= 1e9) throw new Error('Invalid history clear')
+  return { seconds, nanoseconds }
+}
 export function historyClearRequest(raw: unknown): HistoryClearRequest {
   const value = object(raw)
-  if (typeof value.id !== 'string' || !uuid.test(value.id) || !['chat-clear', 'direct-delete', 'inquiry-clear', 'chat-clear-me'].includes(String(value.kind)) ||
-      Object.keys(value).some(key => !['id', 'kind', 'targetId', 'seen', 'upTo', 'removeRow'].includes(key)) ||
+  if (typeof value.id !== 'string' || !uuid.test(value.id) || !['chat-clear', 'direct-delete', 'inquiry-clear', 'inquiry-delete', 'chat-clear-me'].includes(String(value.kind)) ||
+      Object.keys(value).some(key => !['id', 'kind', 'targetId', 'seen', 'upTo', 'removeRow', 'last'].includes(key)) ||
+      (value.last !== undefined && value.kind !== 'inquiry-delete') ||
       (value.removeRow !== undefined && (value.kind !== 'chat-clear-me' || typeof value.removeRow !== 'boolean'))) throw new Error('Invalid history clear')
-  let seen: HistoryClearRequest['seen'] = null
-  if (value.seen !== null && value.seen !== undefined) {
-    const at = object(value.seen), seconds = at.seconds, nanoseconds = at.nanoseconds
-    if (typeof seconds !== 'number' || !Number.isSafeInteger(seconds) || seconds <= 0 || typeof nanoseconds !== 'number' || !Number.isSafeInteger(nanoseconds) ||
-        nanoseconds < 0 || nanoseconds >= 1e9) throw new Error('Invalid history clear')
-    seen = { seconds, nanoseconds }
-  }
+  const seen = moment(value.seen), last = moment(value.last)
   const kind = value.kind as HistoryClearKind
-  return { id: value.id, kind, targetId: kind === 'inquiry-clear' ? inquiryIdentifier(value.targetId) : identifier(value.targetId), seen, upTo: value.upTo === null || value.upTo === undefined ? null : historyClearUpTo(value.upTo, kind === 'chat-clear-me'),
-    ...(kind === 'chat-clear-me' ? { removeRow: value.removeRow === true } : {}) }
+  return { id: value.id, kind, targetId: ofInquiry(kind) ? inquiryIdentifier(value.targetId) : identifier(value.targetId), seen, upTo: value.upTo === null || value.upTo === undefined ? null : historyClearUpTo(value.upTo, kind === 'chat-clear-me'),
+    ...(kind === 'chat-clear-me' ? { removeRow: value.removeRow === true } : {}), ...(last ? { last } : {}) }
 }
 // A server Timestamp in whole milliseconds, rounded down (A4 §3-2: rounding up would move the boundary 1 ms later).
 export function millisDown(at: { seconds: number; nanoseconds: number }): number { return at.seconds * 1000 + Math.floor(at.nanoseconds / 1e6) }

@@ -1,7 +1,8 @@
 import type { MessageKind, MessagePosition } from './model'
 import { tr } from './i18n'
 
-export interface SearchHit { id: string; position: MessagePosition; sender: string; kind: MessageKind; snippet: string; message?: import('./model').ChatMessage }
+// senderId: a chat's result only (gaps-11 #13 — its sender's picture); an inquiry's carries none.
+export interface SearchHit { id: string; position: MessagePosition; sender: string; senderId?: string; kind: MessageKind; snippet: string; message?: import('./model').ChatMessage }
 // Telegram's shared media filters (InputMessagesFilterPhotoVideo / Document / Url / RoundVoice) and iOS ProfileView's
 // 미디어·파일·링크 tabs; #81 ⓓ adds tdesktop's voice tab (Type::RoundVoiceFile — voice and round video messages).
 export type SharedMediaFilter = 'media' | 'files' | 'links' | 'voice'

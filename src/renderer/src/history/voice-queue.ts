@@ -19,6 +19,21 @@ export function nextVoice(messages: readonly ChatMessage[], currentId: string): 
   }
   return null
 }
+// Review 12-05 14:03: the media keys' «previous» (tdesktop Instance::previous → moveInPlaylist(data, -1, false),
+// media_player_instance.cpp:1218-1223) — the voice message before, by the same rules as nextVoice.
+export function previousVoice(messages: readonly ChatMessage[], currentId: string): ChatMessage | null {
+  const ordered = [...messages].sort((a, b) => comparePosition(a.position, b.position))
+  const index = ordered.findIndex(message => message.id === currentId)
+  if (index < 0) return null
+  for (const message of ordered.slice(0, index).reverse()) {
+    if (message.system) continue
+    const round = message.kind === 'video' && message.circular === true
+    if (message.kind !== 'voice' && !round) continue
+    const part = message.attachments?.[0]
+    return message.kind === 'voice' && part?.available && !part.blind ? message : null
+  }
+  return null
+}
 
 // Release security pass ② P3 (tdesktop media_player_instance.cpp:349-357 itemRemoved → stopAndClear): whether the message
 // `id` was removed between two views of the open chat's window. The window is contiguous, so a message that leaves it from
@@ -38,4 +53,9 @@ export function removedFromWindow(before: readonly ChatMessage[], after: readonl
   if (!newer) return shown[0]!.id === ordered[0]!.id
   if (!older) return shown.at(-1)!.id === ordered.at(-1)!.id
   return true
+}
+// Review 12-05 14:1x ②: the media keys are the player's only while it really plays — paused, ended or empty they are let go,
+// so a paused Morse does not take them from another app (tdesktop holds its system media controls while playing).
+export function mediaKeysHeld(playing: { element: { paused: boolean; ended: boolean } } | null): boolean {
+  return Boolean(playing && !playing.element.paused && !playing.element.ended)
 }

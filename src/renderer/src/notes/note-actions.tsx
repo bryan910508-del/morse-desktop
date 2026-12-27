@@ -57,9 +57,11 @@ async function remove(accountUid: string, requestId: string, row: SpaceNoteRow):
     }, {
       waiting: tr('이전 노트 삭제 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
       denied: tr('지금은 이 노트를 삭제할 수 없습니다.'),
-      rejected: tr('노트를 삭제하지 못했습니다.')
+      rejected: tr('노트를 삭제하지 못했습니다.'),
+      unknown: { accountUid, same: old => old.noteId === row.id, meaning: outcome => outcome === 'absent' ? 'done' : outcome === 'original' || outcome === 'different' ? 'not' : null,
+        done: tr('노트를 삭제했습니다.'), not: tr('노트를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.'), after: () => { void reloadNotes(accountUid).catch(() => {}) } }
     })
-    controller.toast(result === 'done' ? tr('노트를 삭제했습니다.') : tr('삭제 결과를 확인하고 있습니다.'))
+    controller.toast(result === 'done' ? tr('노트를 삭제했습니다.') : tr('노트가 삭제됐는지 확인하지 못했어요. 노트 목록에서 확인해 주세요.'))
     await reloadNotes(accountUid, ui().noteId ?? undefined)
   } catch (reason) { controller.toast(errorText(reason, tr('노트를 삭제하지 못했습니다.')), 'error') }
   finally { busy.delete(row.id) }

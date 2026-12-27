@@ -1,6 +1,7 @@
 import { positionAt, type ChatMessage, type MessageKind } from './model'
 import { chatTarget, forwardSource, maxForwardTargets, type ForwardDrop, type ForwardSource } from './forward'
 import { tr } from './i18n'
+import { maxForwardMessages } from './forward-batch'
 
 // F-forward (contracts/F-forward-draft.md «검토 정함 2»): a forward into one chat waits in that chat's field until the
 // person sends it — tdesktop's forward draft (MainWidget::setForwardDraft, mainwidget.cpp:600-625; Data::ForwardDraft,
@@ -46,7 +47,8 @@ export function forwardOpensDraft(choice: { chats: readonly string[]; rooms: num
   return choice.chats[0] !== choice.savedId || choice.sourceChatId === choice.savedId
 }
 
-export const maxForwardDraftMessages = 10
+// #53 ⑤: as many as one forward takes (forward-batch.ts maxForwardMessages).
+export const maxForwardDraftMessages = maxForwardMessages
 export function forwardDraftSources(raw: unknown): ForwardSource[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > maxForwardDraftMessages) throw new Error(tr('메시지는 {0}개, 전달 대상은 {1}개까지 선택해 주세요.', [maxForwardDraftMessages, maxForwardTargets]))
   const sources = raw.map(forwardSource)

@@ -10,10 +10,9 @@ import type { VoiceSendRequest } from '../../../shared/voice-send'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
-import { useShortcut } from '../app/shortcuts'
 import { Spinner } from '../ui/controls'
 import { confirmBox } from '../ui/layers'
-import { atLongest, recordTips, takeHold, type HeldRef } from './record-button'
+import { longestVoice, recordTips, takeHold, useRecordEscape, type HeldRef } from './record-button'
 import { tr } from '../../../shared/i18n'
 import { captureMessage } from '../app/capture-message'
 import { popupMenu, pointFor } from '../ui/popup-menu'
@@ -93,6 +92,8 @@ export function usePreviewAudio(url: string | null, range?: TrimRange | null) {
       const audio = element.current, span = rangeRef.current
       if (!audio) { autoplay.current = true; return }
       if (!audio.paused) { audio.pause(); return }
+      // #869: asked for while a lock held it, or before its room was back, it was refused, and a refused sound stays so till it is asked for again.
+      if (audio.error) audio.load()
       if (span && (audio.currentTime < span.from || audio.currentTime >= span.to - .02)) audio.currentTime = span.from
       void audio.play().catch(() => {})
     },
@@ -163,12 +164,14 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
   const ticking = useRef<ReturnType<typeof setInterval> | null>(null)
   const phaseRef = useRef(phase); phaseRef.current = phase
   const closeRef = useRef(onClose); closeRef.current = onClose
+  // #854: a lock came upon it: it is on its way to the chat's kept voice, and nothing here throws it away any more.
+  const keeping = useRef(false)
   const player = usePreviewAudio(preview?.capture.url ?? null, range)
 
   const stopTracks = (): void => { stream.current?.getTracks().forEach(track => track.stop()); stream.current = null }
   const release = (): void => { void window.morse.releaseVoiceCapture(target.current.id).catch(() => {}) }
   const cancel = (message?: string): void => {
-    if (finished.current || sending.current) return
+    if (finished.current || sending.current || keeping.current) return
     finished.current = true
     const current = recorder.current; recorder.current = null
     if (current) { current.ondataavailable = null; current.onstop = null; if (current.state !== 'inactive') current.stop() }
@@ -185,9 +188,10 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
     if (!span || !canTrimVoice(duration) || trimmedWhole(span, duration)) return { capture, duration }
     try {
       const result = await window.morse.trimVoiceCapture(accountUid, target.current, capture.sha256, span.from, span.to)
+      rangeRef.current = { from: 0, to: result.duration }
       if (alive.current) { setPreview(result); setRange({ from: 0, to: result.duration }) }
       return result
-    } catch (reason) { controller.toast(errorText(reason, tr('음성을 자르지 못했습니다.')), 'error'); return null }
+    } catch (reason) { if (!keeping.current) controller.toast(errorText(reason, tr('음성을 자르지 못했습니다.')), 'error'); return null }
   }
   // 2-04 (33) → 2-18: a «later» send (attach-schedule) is cut the same way first — what is queued is what was heard.
   async function send(capture: VoiceCapturePreview, duration: number, silent = false, later?: DeferredWhen): Promise<void> {
@@ -196,7 +200,7 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
     if (!request) {
       laterAttempt.current = later
       sending.current = true; setBusy('send'); player.pause()
-      const kept = await cut(capture, duration); if (!kept) { sending.current = false; laterAttempt.current = undefined; if (alive.current) setBusy(null); return }
+      const kept = await cut(capture, duration); if (!kept) { sending.current = false; laterAttempt.current = undefined; if (keeping.current) void keep(null, duration); else if (alive.current) setBusy(null); return }
       sending.current = false; capture = kept.capture; duration = kept.duration
       try { request = { id: target.current.id, chatId, duration: Math.min(60, duration), sha256: capture.sha256, reply: replyBinding(reply()), ...(silent ? { silent: true as const } : {}) } }
       catch (reason) { controller.toast(errorText(reason, tr('답장 원본을 확인해 주세요.')), 'error'); if (alive.current) setBusy(null); setPreview({ capture, duration }); setPhase('preview'); return }
@@ -215,10 +219,11 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
       // the same message id goes again whichever way is chosen (the queue knows it).
       if (laterAttempt.current) { sendAttempt.current = null; laterAttempt.current = undefined }
       if (alive.current) { setPreview({ capture, duration }); setPhase('preview') }
-      controller.toast(tr('{0} 다시 보내면 같은 메시지로 확인합니다.', [errorText(reason, tr('음성 메시지를 보내지 못했습니다.'))]), 'error')
+      if (!keeping.current) controller.toast(tr('{0} 다시 보내면 같은 메시지로 확인합니다.', [errorText(reason, tr('음성 메시지를 보내지 못했습니다.'))]), 'error')
     } finally {
       sending.current = false
-      if (alive.current) setBusy(null)
+      if (keeping.current && !finished.current) void keep(null, duration)
+      else if (alive.current) setBusy(null)
       else if (!finished.current) { finished.current = true; release() }
     }
   }
@@ -227,23 +232,49 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
     const data = new Uint8Array(await new Blob(parts, { type: voiceCaptureMime }).arrayBuffer())
     let capture: VoiceCapturePreview, duration: number
     try {
+      if (keeping.current) return
       capture = await window.morse.finishVoiceCapture(accountUid, target.current, data)
       duration = await mediaDuration(capture.url)
       if (duration < .5) throw new Error(tr('0.5초보다 짧은 음성은 보낼 수 없습니다.'))
     } catch (reason) { sending.current = false; cancel(errorText(reason, tr('녹음을 준비하지 못했습니다.'))); return }
-    finally { data.fill(0) }
+    finally { if (keeping.current) { sending.current = false; void keep(data, recorded.current) } else data.fill(0) }
+    if (keeping.current) return
     sending.current = false
     if (!alive.current && mode !== 'send') { cancel(); return }
     if (mode === 'send') { await send(capture, duration); return }
     setRange({ from: 0, to: duration }); setPreview({ capture, duration }); setPhase('preview')
   }
+  // #854 (tdesktop has no such lock; the person's own words are kept, review 12-24): the «보관» way, by the main process, which may still write under a lock.
+  // `data`: stopped by the lock itself, not handed over yet.
+  const recorded = useRef(0)
+  async function keep(data: Uint8Array | null, duration: number): Promise<void> {
+    const span = data ? null : rangeRef.current
+    if (alive.current) setBusy('save')
+    player.pause()
+    try {
+      const record = await trackWrite(window.morse.keepVoiceCapture(accountUid, target.current, { duration: Math.min(60, duration), ...(span && canTrimVoice(duration) && !trimmedWhole(span, duration) ? { from: span.from, to: span.to } : {}) }, data ?? undefined))
+      finished.current = true
+      if (alive.current) { onSaved(record); closeRef.current() }
+    } catch { keeping.current = false; cancel(tr('녹음을 더 이상 사용할 수 없어 닫았습니다.')) }
+    finally { data?.fill(0) }
+  }
+  const lock = (): void => {
+    if (finished.current || keeping.current) return
+    if (!recorder.current) { cancel(tr('녹음을 더 이상 사용할 수 없어 닫았습니다.')); return }
+    keeping.current = true
+    // What is being finished, sent or kept takes this way at its own end, unless it gets there.
+    if (!stopping.current) stop('review')
+    else if (phase === 'preview' && preview && !busy && !sending.current) void keep(null, preview.duration)
+  }
+  const lockRef = useRef(lock); lockRef.current = lock
   const stop = (mode: 'send' | 'review'): void => {
     const current = recorder.current
     if (!current || stopping.current || finished.current) return
     stopping.current = true
     // The clock stops where the recording does, while it is finished and sent.
     if (ticking.current) { clearInterval(ticking.current); ticking.current = null }
-    setElapsed(Math.min(60, (performance.now() - started.current) / 1000))
+    recorded.current = Math.min(60, (performance.now() - started.current) / 1000)
+    setElapsed(recorded.current)
     // A send keeps running when the bar closes; a review is released instead.
     sending.current = mode === 'send'
     setPhase('finishing')
@@ -262,20 +293,22 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
       const request = saveAttempt.current
       const record = await trackWrite(window.morse.writeVoiceDraft(accountUid, request))
       if (record.revision !== request.revision) throw new Error(tr('음성 보관 결과를 확인하지 못했습니다.'))
-      saveAttempt.current = null
+      saveAttempt.current = null; keeping.current = false
       onSaved(record)
       controller.toast(tr('음성을 보관했습니다. 이 대화에서 나중에 보낼 수 있습니다.'))
       cancel()
-    } catch (reason) { controller.toast(errorText(reason, tr('음성을 보관하지 못했습니다.')), 'error') }
-    finally { if (alive.current) setBusy(null) }
+    } catch (reason) { if (!keeping.current) controller.toast(errorText(reason, tr('음성을 보관하지 못했습니다.')), 'error') }
+    finally { if (keeping.current && !finished.current) void keep(null, preview.duration); else if (alive.current) setBusy(null) }
   }
-  useShortcut(40, command => { if (command === 'back' && !busy) { cancel(); return true } return false })
+  useRecordEscape(phase === 'preview', Boolean(busy), tr('녹음한 음성 메시지를 버릴까요?'), () => cancel())
   const heldActions = useRef({ stop, cancel }); heldActions.current = { stop, cancel }
   useEffect(() => {
     if (!held) return
     return takeHold(held, {
       release: send => {
         const { stop: finish, cancel: drop } = heldActions.current
+        // Let go after it had stopped at its longest length: it waits to be listened to.
+        if (stopping.current) return
         if (!send) { drop(); return }
         // Too short to be a message, as Telegram drops one under its minimum and shows the hold tip.
         if (phaseRef.current !== 'recording' || performance.now() - started.current < 500) { drop(); controller.toast(recordTips.hold); return }
@@ -288,9 +321,10 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
   useEffect(() => {
     alive.current = true
     let meter: { context: AudioContext; interval: ReturnType<typeof setInterval> } | null = null, timer: ReturnType<typeof setTimeout> | null = null
-    // #754: leaving, covering or hiding the window ends nothing here; the app's lock, the computer's and its sleep end the grant in
-    // the main process (updateScreenProtection), and the event below closes the bar.
+    // #754: leaving, covering or hiding the window ends nothing here; the app's lock, the computer's and its sleep stop it (main process,
+    // updateScreenProtection), and what was said is kept (#854).
     const unsubscribe = window.morse.onEvent(event => {
+      if (event.type === 'voice-capture-locked' && event.id === target.current.id) { lockRef.current(); return }
       if (event.type !== 'voice-capture-revoked' || event.id !== target.current.id || sending.current || finished.current) return
       // The microphone goes off here: a bar told only to close found its recording «finished», and let nothing go.
       cancel(tr('녹음을 더 이상 사용할 수 없어 닫았습니다.'))
@@ -325,7 +359,9 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
           step: (step, detail) => report(step, undefined, detail)
         })
         setPhase('recording'); report('recording-started')
-        timer = setTimeout(() => stop(atLongest()), 60000)
+        // #754 · #857 (the user, 12-24): at its longest length a recording stops, to be listened to and sent by hand — its button still held or not, its window in
+        // front or left (tdesktop history_view_voice_record_bar.cpp:2652-2658, StopType::Listen): nothing goes by itself.
+        timer = setTimeout(() => { if (stopping.current) return; stop('review'); controller.toast(longestVoice()) }, 60000)
         const context = new AudioContext(), analyser = context.createAnalyser(), samples = new Float32Array(1024)
         analyser.fftSize = samples.length
         context.createMediaStreamSource(input).connect(analyser)

@@ -5,7 +5,7 @@ import React, { createElement, isValidElement, type ReactElement, type ReactNode
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ChannelInquiryPanel } from '../../src/renderer/src/channels/channel-inquiry-panel'
 import { InfoPanel } from '../../src/renderer/src/info/info-panel'
-import { showReactionPeople } from '../../src/renderer/src/history/reaction-people'
+import { showAllReactionPeople, showReactionPeople } from '../../src/renderer/src/history/reaction-people'
 import { MessageView } from '../../src/renderer/src/history/message'
 import { desktop } from '../../src/renderer/src/app/store'
 import { ui, controller } from '../../src/renderer/src/app/ui'
@@ -87,6 +87,21 @@ test('a discussion room: the system notice of the owner\'s message names the cha
 test('a discussion room: the list of who reacted shows nobody\'s own picture', () => {
   store({}); showReactionPeople('❤️', 1, [{ uid: 'op', name: channel }], 'me', false)
   assert.doesNotMatch(renderToStaticMarkup(ui().layers.at(-1)!.render(none) as ReactElement), /person\.jpg/)
+})
+
+// 출시 검토 12-23 (iOS r42 found the same): March's «N명 반응» list (gaps-19 ★2) was written without #444's rules and drew the person's own picture.
+test('the message menu\'s list of everyone who reacted: a discussion room\'s owner has no picture of their own, and one who speaks as a channel is the channel', () => {
+  store({}); showAllReactionPeople([{ emoji: '❤️', count: 1, users: [{ uid: 'op', name: channel }] }], 'me', false)
+  const discussion = renderToStaticMarkup(ui().layers.at(-1)!.render(none) as ReactElement)
+  assert.match(discussion, /시험 채널/); assert.doesNotMatch(discussion, /person\.jpg/)
+  store({}); showAllReactionPeople([{ emoji: '❤️', count: 1, users: [{ uid: 'op', name: channel, channel: { id: 'ch', photo: channelPhoto } }] }], 'me')
+  const box = ui().layers.at(-1)!.render(none) as ReactElement, voice = renderToStaticMarkup(box)
+  assert.match(voice, /channel\.jpg/); assert.doesNotMatch(voice, /person\.jpg/)
+  const rows = walk(box).filter(element => element.type === 'button' && element.props.className === 'reaction-people-row')
+  assert.equal(rows.length, 1); (rows[0]!.props.onClick as () => void)()
+  assert.equal(ui().channelId, 'ch'); assert.equal(ui().right, 'info')
+  store({}); showAllReactionPeople([{ emoji: '❤️', count: 1, users: [{ uid: 'op', name: person }] }], 'me')
+  assert.match(renderToStaticMarkup(ui().layers.at(-1)!.render(none) as ReactElement), /person\.jpg/, 'any other group shows the contact as before')
 })
 
 test('a forward of the owner\'s message names the channel in the bar and in the preview, its own author too, as the server\'s header will', async () => {

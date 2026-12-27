@@ -3,6 +3,7 @@ import { identifier, object } from '../../shared/validation'
 import type { ReadCredentials } from './firestore-rpc'
 import { callMorseFunction, MorseCallableFailure } from './morse-callable'
 import { tr } from '../../shared/i18n'
+import { groupLeftOut, type GroupLeftOut } from '../../shared/group-add-privacy'
 // full: the group is at its cap (B581: resource-exhausted, details.reason 'members-full'; an older server says only
 // resource-exhausted «Group is full.», which Android also takes as full, GroupError.FULL) — the cap it names, 0 when none.
 export class GroupMembersFailure extends Error {
@@ -14,7 +15,7 @@ export function groupFullOf(error: unknown): number | null {
 // What a group's answer may hold at most: the shape of the room document Desktop reads (firestore-values decodeDialog
 // takes up to 10,000), not the cap in app_config/limits — a lowered cap must not turn a larger group's answer away.
 export const groupAnswerMembersMax = 10000
-export async function addGroupMembers(auth: ReadCredentials, uid: string, request: GroupMembersRequest, signal: AbortSignal, validate: () => void): Promise<string[]> {
+export async function addGroupMembers(auth: ReadCredentials, uid: string, request: GroupMembersRequest, signal: AbortSignal, validate: () => void): Promise<GroupLeftOut> {
   let result: Record<string, unknown>
   // Only an outcome the request may have caused is uncertain: one that never left, or that the server refused, is not.
   try { result = await callMorseFunction(auth, 'updateMorseGroupMembers', { chatId: request.chatId, addUids: request.addUids }, signal, { validate, limit: 1024 * 1024 }) }
@@ -23,20 +24,15 @@ export async function addGroupMembers(auth: ReadCredentials, uid: string, reques
     if (result.ok !== true || !Array.isArray(result.participantUids) || result.participantUids.length < 2 || result.participantUids.length > groupAnswerMembersMax) throw new Error('Invalid answer')
     const members = result.participantUids.map(identifier)
     // ③: checked against those asked minus the ones the server left out.
-    const missing = missingOf(result.missingUids, request.addUids), added = request.addUids.filter(id => !missing.includes(id))
+    // #171: and of those, the ones left out by their own rule (privacyUids).
+    const left = groupLeftOut(result.missingUids, result.privacyUids, request.addUids), missing = left.missing, added = request.addUids.filter(id => !missing.includes(id))
     if (new Set(members).size !== members.length || ![uid, ...added].every(id => members.includes(id))) throw new Error('Invalid answer')
     const info = object(result.participantInfo)
     for (const id of added) object(info[id])
-    return missing
+    return left
   } catch { throw new GroupMembersFailure(true) }
 }
 // Review 11-30 19:3x ③ (server #7 0c6a6e06): the people the server left out — blocked either way with the one adding them —
 // named in the answer's missingUids, as Telegram's messages.invitedUsers names missing_invitees (tdesktop
 // add_participants_box.cpp:1105 → ChatInviteForbidden). An older server's answer has none.
-export function missingOf(raw: unknown, asked: readonly string[]): string[] {
-  if (raw === undefined || raw === null) return []
-  if (!Array.isArray(raw) || raw.length > asked.length) throw new Error('Invalid answer')
-  const missing = raw.map(identifier)
-  if (new Set(missing).size !== missing.length || missing.some(id => !asked.includes(id))) throw new Error('Invalid answer')
-  return missing
-}
+export function missingOf(raw: unknown, asked: readonly string[]): string[] { return groupLeftOut(raw, undefined, asked).missing }

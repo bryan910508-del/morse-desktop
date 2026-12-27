@@ -2,7 +2,8 @@ import { ownText } from '../../shared/own-words'
 import { randomUUID } from 'node:crypto'
 import { rangeResponse } from './range-response'
 import { writeOnce } from './shared-downloads'
-import { open, rename, stat, unlink } from 'node:fs/promises'
+import { open, rename, unlink, copyFile, link } from 'node:fs/promises'
+import { constants } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { MediaReady, MediaRequest } from '../../shared/media'
 import type { ReadCredentials } from '../network/firestore-rpc'
@@ -15,6 +16,19 @@ import { mediaCacheFor } from '../accounts/media-cache'
 import { tr } from '../../shared/i18n'
 import { maxReceivedMediaBytes } from '../../shared/media-limits'
 import { markDownloaded } from '../platform/zone-mark'
+import { cacheTypeOf } from '../../shared/cache-types'
+
+// Where a save goes: a path the person chose in the dialog (its own «replace?» asked), or a straight save into the
+// download folder (D16) that never replaces a file (review 12-04 09:1x P3).
+export type SaveTarget = string | { path: string; exclusive: true }
+// A straight save's file goes in only where nothing is — a hard link from the finished temporary file (EEXIST when a
+// file of that name was made since the name was picked), else an exclusive copy where the volume has no links.
+export async function placeNew(from: string, to: string): Promise<void> {
+  try { await link(from, to) } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') throw error
+    await copyFile(from, to, constants.COPYFILE_EXCL)
+  }
+}
 
 interface OwnedMedia {
   chatId: string
@@ -59,9 +73,6 @@ export class MediaSession {
   get showing(): boolean { return this.selected !== null }
   get busy(): boolean { return this.downloading !== null }
   private saving = false
-  // #509: where the last attachments of this session were saved, by the opening that saved them — for «폴더에서 보기» (tdesktop
-  // OverlayWidget::showSaveMsgFile, media_view_overlay_widget.cpp:3140). In memory only; it is written nowhere and never leaves main.
-  private readonly savedAs = new Map<string, string>()
   private writing: Promise<boolean> | null = null
   private closed = false
 
@@ -150,7 +161,7 @@ export class MediaSession {
       // #619 S22 · #630: a line that drops for a moment is not an error to press again on, nor is a slow one.
       bytes = await downloadToEnd(this.credentials, owner.resource, signal, () => this.requireCurrent(owner),
         (loaded, total) => this.progress(owner.request.requestId, loaded, total))
-      if (this.current(owner)) writeOnce(cache, path, bytes)
+      if (this.current(owner)) writeOnce(cache, path, bytes, cacheTypeOf(owner.resource.summary.kind))
     }
     if (!this.current(owner)) { bytes.fill(0); this.requireCurrent(owner) }
     owner.bytes = bytes
@@ -177,7 +188,7 @@ export class MediaSession {
     return owner.bytes ? rangeResponse(owner.bytes, owner.mime, request) : owner.ranged!.response(request)
   }
 
-  async save(requestId: string, choose: (name: string) => Promise<string | null>): Promise<boolean> {
+  async save(requestId: string, choose: (name: string) => Promise<SaveTarget | null>): Promise<boolean> {
     if (this.saving) throw new MediaFailure(tr('저장 위치를 선택 중입니다.'))
     const owner = this.selected
     if (!owner?.ready || (!owner.bytes && !owner.ranged) || owner.request.requestId !== requestId) throw new MediaFailure(tr('첨부를 먼저 열어 주세요.'))
@@ -185,30 +196,30 @@ export class MediaSession {
     this.requireCurrent(owner); this.saving = true
     try {
       // B371: a video still playing from its parts is completed first (the rest is fetched, checked and kept whole).
-      if (!owner.bytes) owner.bytes = await owner.ranged!.finish()
-      const destination = await choose(owner.ready.name)
-      if (!destination) return false
-      this.requireCurrent(owner)
-      const task = this.write(owner, destination)
-      this.writing = task
-      try {
-        const saved = await task
-        this.savedAs.delete(requestId); this.savedAs.set(requestId, destination)
-        for (const oldest of this.savedAs.keys()) { if (this.savedAs.size <= 50) break; this.savedAs.delete(oldest) }
-        return saved
-      } finally { if (this.writing === task) this.writing = null }
+      // #845: stopped half-way, it is the connection and not the disk.
+      if (!owner.bytes) owner.bytes = await owner.ranged!.finish().catch(error => {
+        this.requireCurrent(owner)
+        throw error instanceof MediaFailure ? error : new MediaFailure(tr('영상을 끝까지 받지 못해 저장하지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
+      })
+      // A straight save whose name was taken meanwhile asks the folder again for a free one (a few times).
+      for (let tries = 1; ; tries++) {
+        const target = await choose(owner.ready.name)
+        if (!target) return false
+        const { path: destination, exclusive } = typeof target === 'string' ? { path: target, exclusive: false } : target
+        this.requireCurrent(owner)
+        const task = this.write(owner, destination, exclusive)
+        this.writing = task
+        try { return await task } catch (error) {
+          if (exclusive && tries < 5 && (error as NodeJS.ErrnoException | null)?.code === 'EEXIST') continue
+          throw error
+        } finally { if (this.writing === task) this.writing = null }
+      }
     } catch (error) {
       throw error instanceof MediaFailure ? error : new MediaFailure(tr('파일을 저장하지 못했습니다. 저장 위치와 여유 공간을 확인해 주세요.'))
     } finally { this.saving = false }
   }
 
-  async savedFile(requestId: string): Promise<string> {
-    const path = this.savedAs.get(requestId)
-    if (path) { try { if ((await stat(path)).isFile()) return path } catch { /* Said below. */ } }
-    throw new MediaFailure(tr('저장한 파일을 찾을 수 없습니다. 옮겼거나 지웠을 수 있습니다.'))
-  }
-
-  private async write(owner: OwnedMedia, destination: string): Promise<boolean> {
+  private async write(owner: OwnedMedia, destination: string, exclusive: boolean): Promise<boolean> {
     let temporary: string | null = null
     try {
       temporary = join(dirname(destination), `.morse-save-${randomUUID()}.part`)
@@ -218,8 +229,9 @@ export class MediaSession {
         await file.writeFile(owner.bytes!, { signal: owner.abort.signal }); await file.sync()
       } finally { await file.close() }
       this.requireCurrent(owner)
-      await rename(temporary, destination)
-      temporary = null
+      // Exclusive: placed beside the temporary file, which then goes (finally); chosen in the dialog: moved over.
+      if (exclusive) await placeNew(temporary, destination)
+      else { await rename(temporary, destination); temporary = null }
       // B377: a saved attachment is a file from the Internet to Windows (zone-mark.ts).
       await markDownloaded(destination)
       return true

@@ -3,8 +3,8 @@ import { useSurface } from '../media/viewer-surface'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { useShortcut } from '../app/shortcuts'
 
-// value: what the item is set to now, at its end.
-export interface MenuAction { label: string; value?: string; icon?: ReactNode; danger?: boolean; disabled?: boolean; onSelect(): void }
+// detail: a short word at the right (what the item is set to now, tdesktop's '\t' in a menu line).
+export interface MenuAction { label: string; detail?: string; icon?: ReactNode; danger?: boolean; disabled?: boolean; onSelect(): void }
 export type MenuEntry = MenuAction | 'separator' | null | false | undefined
 interface MenuRequest { id: number; x: number; y: number; entries: MenuEntry[]; header?: ReactNode; button?: boolean; onClose?(): void }
 
@@ -53,6 +53,14 @@ export function pointFor(event: { clientX: number; clientY: number } | null, ele
   return bounds ? { x: bounds.left + Math.min(18, bounds.width / 2), y: bounds.bottom } : { x: window.innerWidth / 2, y: window.innerHeight / 2 }
 }
 
+// Where a menu of this size goes. #983: on mac the window's own buttons lie over the page (window.css: 80 px, 28 px) and take the press, so one pushed
+// up to the top stops below them; one higher than the window ends at its edge and rolls (tdesktop's PopupMenu rolls what does not fit the screen).
+export function menuPlace(at: { x: number; y: number; button?: boolean }, size: { width: number; height: number }, window: { width: number; height: number }, buttons: boolean): { left: number; top: number; maxHeight?: number } {
+  const left = Math.max(8, Math.min(at.button ? at.x - size.width : at.x, window.width - size.width - 8)), roof = buttons && left < 80 ? 30 : 8, under = buttons && left < 80 ? Math.max(at.y, roof) : at.y
+  const top = under + size.height + 8 > window.height ? Math.max(roof, at.y - size.height) : under, room = window.height - top - 8
+  return size.height > room ? { left, top, maxHeight: room } : { left, top }
+}
+
 export function usePopupMenuOpen(): boolean { return useSyncExternalStore(subscribe, () => current !== null) }
 
 export function MenuHost() {
@@ -60,7 +68,7 @@ export function MenuHost() {
   const element = useRef<HTMLDivElement>(null)
   // #516: over the viewer when it is there, in its own window; the names below are that window's.
   const surface = useSurface(), document = surface.ownerDocument, window = document.defaultView ?? globalThis.window
-  const [position, setPosition] = useState<{ left: number; top: number } | null>(null), keyboard = useRef<HTMLElement | null>(null)
+  const [position, setPosition] = useState<ReturnType<typeof menuPlace> | null>(null), keyboard = useRef<HTMLElement | null>(null)
   useShortcut(200, command => {
     if (!current) return false
     if (command === 'back') popupMenu.close()
@@ -69,10 +77,8 @@ export function MenuHost() {
   useLayoutEffect(() => {
     setPosition(null)
     if (!request || !element.current) return
-    const { width, height } = element.current.getBoundingClientRect()
-    const left = Math.max(8, Math.min(request.button ? request.x - width : request.x, window.innerWidth - width - 8))
-    const top = request.y + height + 8 > window.innerHeight ? Math.max(8, request.y - height) : request.y
-    setPosition({ left, top })
+    const { width, height } = element.current.getBoundingClientRect(), look = document.documentElement.dataset
+    setPosition(menuPlace(request, { width, height }, { width: window.innerWidth, height: window.innerHeight }, look.platform === 'macOS' && look.fullScreen !== 'true'))
   }, [request])
   useEffect(() => {
     if (!request) return
@@ -108,10 +114,10 @@ export function MenuHost() {
   }
   return createPortal(<div ref={element} className="popup-menu" role="menu" tabIndex={-1} onKeyDown={move} onContextMenu={event => event.preventDefault()}
     // Measured from the window's left edge: measured where it was asked for, one near the right edge was squeezed, and then grew past its place.
-    style={position ? { left: position.left, top: position.top } : { left: 0, top: request.y, visibility: 'hidden' }}>
+    style={position ? position.maxHeight ? { ...position, overflowY: 'auto' } : position : { left: 0, top: request.y, visibility: 'hidden' }}>
     {request.header && <div className="popup-menu-header">{request.header}</div>}
     {entries.map((entry, index) => entry === 'separator' ? <hr key={`separator-${index}`} /> :
       <button key={`${entry.label}-${index}`} type="button" role="menuitem" className={entry.danger ? 'danger' : undefined} disabled={entry.disabled}
-        onClick={() => { popupMenu.close(); entry.onSelect() }}>{entry.icon}<span>{entry.label}</span>{entry.value && <small>{entry.value}</small>}</button>)}
+        onClick={() => { popupMenu.close(); entry.onSelect() }}>{entry.icon}<span>{entry.label}</span>{entry.detail && <span className="menu-detail">{entry.detail}</span>}</button>)}
   </div>, surface)
 }

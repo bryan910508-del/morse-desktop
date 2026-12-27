@@ -67,3 +67,10 @@ export function recordAvailabilityNow(): RecordAvailability { return current }
 export function useRecordAvailability(): RecordAvailability {
   return useSyncExternalStore(subscribe, () => current)
 }
+// Review 12-05 14:34 ⓑ: Ctrl/⌘+R records a voice message — locked, as HistoryWidget's RecordVoice does
+// (history_widget.cpp:2758-2770 → startRecordingAndLock) — only where the record button shows (showRecordButton :6869-6872;
+// voice even when the button records video) and nothing else is under way.
+export interface KeyRecordState { hasText: boolean; editing: boolean; forward: boolean; availability: RecordAvailability; canAttach: boolean; loaded: boolean; recording: boolean; voiceDraft: boolean }
+export function keyRecordsVoice(state: KeyRecordState): boolean {
+  return !state.hasText && !state.editing && !state.forward && showsRecordButton(state.availability) && state.canAttach && state.loaded && !state.recording && !state.voiceDraft
+}

@@ -136,6 +136,7 @@ export type MorseLink =
   | { kind: 'channel'; url: string; channelId: string }
   | { kind: 'profile'; url: string; morseId: string }
   | { kind: 'invite'; url: string }
+  | { kind: 'groupInvite'; url: string; token: string }
   | { kind: 'stickerSet'; url: string; setId: string }
   | { kind: 'external'; url: string }
 
@@ -153,20 +154,24 @@ export function classifyLink(url: string): MorseLink {
   try { parsed = new URL(url) } catch { return { kind: 'external', url } }
   const parts = parsed.pathname.split('/').filter(Boolean)
   if (parsed.protocol === 'morse:' || parsed.protocol === 'talky:') {
-    const web = parsed.hostname === 'user' || parsed.hostname === 'addstickers' ? schemeLinkTarget(url) : null
+    const web = parsed.hostname === 'user' || parsed.hostname === 'addstickers' || parsed.hostname === 'g' ? schemeLinkTarget(url) : null
     if (web) return classifyLink(web)
   }
   const morse = (parsed.protocol === 'https:' && isMorseWebHost(parsed.hostname)) || parsed.protocol === 'talky:'
   const profile = morse && parsed.protocol === 'https:' && parts[0] === 'u' && parts.length === 2 && !parsed.search && !parsed.hash ? profileId(parts[1]) : null
   if (profile) return { kind: 'profile', url: `https://${morseWebHost}/u/${profile}`, morseId: profile }
   if (morse && parsed.protocol === 'https:' && parts[0] === 'i' && parts[1]?.length === 16) return { kind: 'invite', url }
+  // #118: a group's invite link /g/{22 letters and digits} (server morse-group-invite.js LINK_BASE), nothing after it.
+  if (morse && parsed.protocol === 'https:' && parts[0] === 'g' && parts.length === 2 && /^[A-Za-z0-9]{22}$/.test(parts[1]!) && !parsed.search && !parsed.hash)
+    return { kind: 'groupInvite', url: `https://${morseWebHost}/g/${parts[1]}`, token: parts[1]! }
   // Review 11-23 11:24: a sticker pack's link (sticker-pack-link.ts), as tdesktop opens addstickers in its set box
   // (core/local_url_handlers.cpp:2025-2026). Review 11-23 20:5x (S2): the key, then `?` or the end — tdesktop's (\?|$) on the
   // raw address, which strips no fragment (TryConvertUrlToLocal :1980): a query and anything after it are ignored; a
   // fragment straight after the key is no pack link.
   const pack = morse && parsed.protocol === 'https:' ? /^\/addstickers\/([A-Za-z0-9]{20})$/.exec(parsed.pathname) : null
   // The path as written, straight after the host: one the URL parser rewrote (`/x/../`, `%61`) or a port is no pack link.
-  const head = pack ? `${morseWebHost}${pack[0]}`.toLowerCase() : '', at = pack ? url.toLowerCase().indexOf(head) : -1
+  // Backlog #180: after whichever of Morse's hosts the link names.
+  const head = pack ? `${parsed.hostname}${pack[0]}`.toLowerCase() : '', at = pack ? url.toLowerCase().indexOf(head) : -1
   const after = at < 0 ? null : url.slice(at + head.length)
   if (pack && after !== null && (after === '' || after.startsWith('?'))) return { kind: 'stickerSet', url: `https://${morseWebHost}/addstickers/${pack[1]}`, setId: pack[1]! }
   if (morse && parsed.protocol === 'https:' && parts[0] === 'channel' && parts[1] && parts[1] !== 'post') return { kind: 'channel', url, channelId: parts[1] }
@@ -201,6 +206,7 @@ export function schemeLinkTarget(raw: string): string | null {
     return null
   }
   if (parts[0] === 'i' && parts.length === 2 && /^[A-Za-z0-9_-]{16}$/.test(parts[1]!)) return `https://${morseWebHost}/i/${parts[1]}`
+  if (parts[0] === 'g' && parts.length === 2 && /^[A-Za-z0-9]{22}$/.test(parts[1]!)) return `https://${morseWebHost}/g/${parts[1]}`
   if (parts[0] === 'addstickers' && parts.length === 2 && /^[A-Za-z0-9]{20}$/.test(parts[1]!)) return `https://${morseWebHost}/addstickers/${parts[1]}`
   const profile = parts[0] === 'user' && parts.length === 2 ? profileId(parts[1]) : null
   if (profile) return `https://${morseWebHost}/u/${profile}`

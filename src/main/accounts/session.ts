@@ -1,11 +1,12 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { ownText } from '../../shared/own-words'
+import { inquiryCopyId } from './inquiry-copy-id'
 import { stickerPackLinkURL, stickerPackShareText } from '../../shared/sticker-pack-link'
 import { secretChatIdPattern } from '../../shared/chat-folders'
 import { speakerTextLimit } from '../../shared/voice-transcript-locale'
 import { registerAutoDownload } from './auto-download-limits'
-import { autoDownloadLimit, autoDownloadSource, roundLoopLimit, type AutoDownloadLimits } from '../../shared/auto-download'
+import { autoDownloadAllows, autoDownloadPhotoBytes, autoDownloadSource, autoDownloadVideoBytes, roundLoopLimit, type AutoDownloadSettings, type AutoDownloadSource } from '../../shared/auto-download'
 import { AccountToolsApi } from '../api/account-tools'
 import { canPinForAll } from '../../shared/pin-permission'
 import { StickerFileFailure, stickerWords } from '../network/sticker-files'
@@ -23,7 +24,7 @@ import { downloadOwnStoryPhoto } from '../network/own-story-photo'
 import { recordStoryStep } from '../platform/story-diagnostics'
 import { memberServiceText } from '../../shared/member-service'
 import { defaultMemberLimits, memberLimitsFrom, roomMembersMax, type MemberLimits } from '../../shared/member-limits'
-import { discussionOwner, groupOnlinePeers } from '../../shared/presence'
+import { discussionOwner, groupCountedByServer, groupOnlinePeers } from '../../shared/presence'
 import { StoryVideoUpload } from './story-video-upload'
 import { StoryPublication } from './story-publication'
 import type { StoryComposerPhotoTarget, StoryComposerPhotoWrite, StoryComposerPhotoReference, StoryComposerPhotoRecord } from '../../shared/story-composer-photo'
@@ -95,6 +96,8 @@ import type { GroupRemovalRequest } from '../../shared/group-removal'
 import { GroupNameEditor } from './group-name'
 import type { GroupNameEdit, GroupNameResult } from '../../shared/group-name'
 import { GroupAnnouncementEditor } from './group-announcement'
+import { MemberRightsEditor } from './member-rights'
+import type { MemberRightsEdit, MemberRightsResult } from '../../shared/group-member-rights'
 import type { GroupAnnouncementEdit, GroupAnnouncementResult } from '../../shared/group-announcement'
 import type { TextForwardBatchRequest } from '../../shared/forward-text-batch'
 import { forwardBatchRequest, type ForwardBatchRequest } from '../../shared/forward-batch'
@@ -118,16 +121,19 @@ import { EntryWait, entryNetworkFailure } from './entry-wait'
 import { OutboxPump, type AccountAuthorization } from '../messaging/outbox'
 import type { OutgoingSnapshot } from '../../shared/delivery'
 import { ReadSync } from '../messaging/read-sync'
+import { ContentReadList, ContentReads, voiceListenedReader } from '../messaging/content-read'
+import { listenedRoom, type VoiceListenedSnapshot } from '../../shared/voice-listened'
 import { canApplyAction, MessageActions } from '../messaging/message-actions'
 import type { MessageActionRequest, MessageActionsSnapshot } from '../../shared/message-actions'
+import { messageContent } from '../../shared/message-content'
 import type { MediaRequest } from '../../shared/media'
 import { MediaSession } from '../media/media-session'
 import { OpenedFiles, type OpenedFileSystem } from '../media/opened-files'
 import type { FileState } from '../../shared/media'
 import { join } from 'node:path'
-import type { AttachmentMode, AttachmentDropMode } from '../../shared/uploads'
+import type { AttachmentPickMode, AttachmentDropMode } from '../../shared/uploads'
 import { AccountNotifications, type NotificationHost } from '../messaging/notifications'
-import { ChannelInquiries } from './channel-inquiries'
+import { ChannelInquiries, inquiryHasLater, inquiryLaterQuery, inquiryRoomNow } from './channel-inquiries'
 import { InquirySends } from './inquiry-sends'
 import type { NotificationHint } from '../../shared/notifications'
 import { MessageSearch } from './message-search'
@@ -156,13 +162,17 @@ import { PinnedMessages, pinForAllFailureText } from './pinned-messages'
 import { DeferredMessages, deferredCollections, deferredFields, type DeferredCheck, type LocalDeferred } from './deferred-messages'
 import { ChatTyping, DialogTyping, type ListTypingEntry } from './chat-typing'
 import { ChannelPostNotices } from './channel-post-notices'
+import { ChannelNewPosts } from './channel-new-posts'
 import { ChatTopNotices, chatTopsOf } from './chat-top-notices'
 import { contactJoinedMutedOf, defaultReactionSettings, ReactionNotices, ReactionNotifications, reactionNoticesEnabled, reactionSettingsOf, type ReactionSettings } from '../messaging/reaction-notifications'
 import type { ReactionSettingsPatch } from '../../shared/reaction-settings'
 import { reactionSeenAllowed } from '../../shared/reaction-seen'
 import type { NotificationCommand } from '../storage/notification-protocol'
 import { callMorseFunction } from '../network/morse-callable'
+import { DirectStartMemory, directStartAnswer, type DirectStart } from '../../shared/account-tools'
+import { PhotoAddresses, registerPhotoAddresses, sharedSwitch } from './photo-addresses'
 // MorseAppConfig MorseOfficialSupport.uid: the customer support account every app opens a chat with.
+import { FirstList } from './first-list'
 import { InquiryRows } from './inquiry-rows'
 import { ChannelJoinApprovals } from './channel-join-approvals'
 import { ChatFolderWatch } from './chat-folder-watch'
@@ -173,6 +183,7 @@ import { ChannelStories } from './channel-stories'
 import { DiscussionAvatars } from './discussion-avatars'
 import { PersonalChannels } from './personal-channel'
 import { PhotoPreviews } from '../media/photo-previews'
+import { DeletedPhotoCache } from '../media/deleted-photo-cache'
 import { HiddenChats, decodeHistoryClears, emptyRevokedDirect, markClearedTop, unwrittenDirect, withLocalDeletion } from './hidden-chats'
 import { millisDown } from '../../shared/history-clears'
 import { HiddenMessages } from './hidden-messages'
@@ -181,7 +192,7 @@ import { StickerPacks } from './sticker-packs'
 import { stickerPackItemURL } from '../../shared/sticker-packs'
 import { StickerLibrary } from './sticker-library'
 import { ServerTranslator } from '../messaging/server-translation'
-import { menuTranslatable, translationRoom, translationText, type TranslationResult } from '../../shared/translation'
+import { menuTranslatable, translationRoom, translationTarget, translationText, type TranslationResult } from '../../shared/translation'
 import { featureAccessPath, featureOn } from '../api/feature-switch'
 import { downloadMedia, storageRange } from '../media/download-media'
 import { VideosAhead } from '../media/videos-ahead'
@@ -215,22 +226,24 @@ import type { QueuedSend } from '../storage/upload-protocol'
 import { onlineSendRefusal, onlineSendRefusalText, type ForwardSheetScheduleRequest } from '../../shared/forward-sheet'
 import { freePinLimit, premiumPinLimit, type PinMessageRequest, type PinnedMessagesSnapshot } from '../../shared/pinned-messages'
 import { canReply, type ReplyBinding, type ReplyDraftSnapshot } from '../../shared/reply-draft'
-import { canForwardMessage, canForwardMedia, canForwardText, forwardHeaderOf, savedMessagesFirst, type ForwardDrop, type ForwardProgress, type ForwardRequest, type ForwardSource, type ForwardTarget } from '../../shared/forward'
+import { canForwardMessage, canForwardMedia, canForwardText, forwardedCopy, forwardHeaderOf, savedMessagesFirst, type ForwardDrop, type ForwardProgress, type ForwardRequest, type ForwardSource, type ForwardTarget } from '../../shared/forward'
 import type { ChannelPostForwardRequest, ChannelShareRequest } from '../../shared/channel-share'
 import { prepareForwardMedia, type ForwardMediaSource } from '../media/forward-media'
 import { ForwardDrafts, ForwardPreviewKey, readDraftSources, type HeldForwardDraft } from './forward-drafts'
-import { ChannelForwardShare, ForwardMediaShare, channelForwardMediaSwitch, chatMediaGsSwitch, channelPostCopies, channelPostCopyable, channelPostWords, forwardShareSwitch, gsCopiesSwitch, type ShareStep } from './forward-media-share'
+import { groupInviteLinkAllowed, reusableGroupInvite, type GroupInviteSendRequest } from '../../shared/group-add-privacy'
+import { ChannelForwardShare, ForwardMediaShare, channelForwardMediaSwitch, groupAddPrivacySwitch, groupInviteLinksSwitch, switchRead, chatMediaGsSwitch, channelPostCopies, channelPostCopyable, channelPostWords, forwardShareSwitch, gsCopiesSwitch, type ShareStep } from './forward-media-share'
 import { forwardDraftSources, forwardPreviewBase, type ForwardDraftItem, type ForwardDraftView } from '../../shared/forward-draft'
 import { mediaResources } from '../media/media-document'
-import { inquiryChatMessage, inquiryIdentifier, inquiryOfQueueChatId, inquiryQueueChatId, type InquiryContactRequest, type InquiryForwardRequest, type InquiryForwardRoom, forwardWireSource } from '../../shared/channel-inquiries'
+import { inquiryChatMessage, inquiryIdentifier, inquiryOfQueueChatId, inquiryQueueChatId, type InquiryContactRequest, type InquiryForwardOutcome, type InquiryForwardRequest, type InquiryForwardRoom, forwardWireSource } from '../../shared/channel-inquiries'
 import { outgoingText, trimChatInput } from '../../shared/validation'
 import { tr } from '../../shared/i18n'
+import { closeMessagePoll } from '../network/attachment-api'
 import type { DialogPreferenceChange } from '../network/dialog-preference-write'
 import { preferenceState } from '../network/dialog-preference-write'
 import { muteUntilFor } from '../../shared/mute-for'
 import type { VideoEdit } from '../media/attachment-staging'
 import { rememberedImage, restorePictures } from './userpic-images'
-import { avatarDisplayLimits } from './profile-photo'
+import { avatarDisplayLimits, signedKey } from './profile-photo'
 import { registerUserpicCache, UserpicCache } from './userpic-cache'
 import { MediaCache, registerMediaCache } from './media-cache'
 import { InquiryNotifications } from './inquiry-notifications'
@@ -242,6 +255,7 @@ import { RoomPresence } from './room-presence'
 import { ChannelOperations } from './channel-operations'
 import { chatDeleteRoute, HistoryClears, type HistoryClearSession } from './history-clears'
 import { KeptHistories } from './kept-histories'
+import { HistoriesAhead } from './rooms-ahead'
 import type { LeftPlace } from '../../shared/left-place'
 import { supportConfigPath, supportTarget, supportUidOf } from './support-account'
 import { directChatId } from '../messaging/direct-chat-id'
@@ -252,6 +266,8 @@ export function unreadJumpTime(ms: number): string { return ms < 500 ? '<0.5s' :
 export interface AccountEvents {
   storyStealth(): boolean
   canRead(): boolean
+  // #989: whether this is the account the window shows; only its rooms are read ahead.
+  inWindow?(): boolean
   // Self-review 4 S3: the window really left (blurred, hidden, minimized, screen locked, another account) — not a menu over it.
   windowAway?(): boolean
   // The banner host, plus the way a 1:1 inquiry room is opened from one (a chat opens by its id).
@@ -259,6 +275,10 @@ export interface AccountEvents {
   changed(): void
   // #716: this account's store was damaged and a new one was started.
   storeStartedAnew?(): void
+  // #841: a chat that is gone took messages still waiting to go with it.
+  droppedWithChat?(title: string, count: number): void
+  // #861: what became of a profile save whose answer never came.
+  profileAnswered?(saved: boolean, message: string): void
   history(chatId: string, snapshot: HistorySnapshot): void
   search(chatId: string, snapshot: SearchSnapshot): void
   roomMedia(chatId: string, snapshot: RoomMediaSnapshot): void
@@ -322,9 +342,15 @@ export class AccountSession {
   private chatsCurrent = false
   // B100: the chat list has been current once since the account opened (before that it is catching up: «업데이트 중…»).
   private listEverCurrent = false
+  // #811: the inquiry rows and what this account cleared of them, which a list shown from nothing waits a moment for (first-list.ts).
+  private clearsKnown = false
+  private readonly firstList = new FirstList(() => this.clearsKnown && this.inquiryRows.known, () => { if (!this.closed) this.events.changed() })
+  get firstListHeld(): boolean { return this.firstList.held }
   // B100: a list that stopped on an error listens again by itself, a little later each time (listRetryDelay).
   private listRetry: ReturnType<typeof setTimeout> | undefined
   private listAttempts = 0
+  // P2 gaps-20 #12: when the stopped list listens again (the window counts down to it, tdesktop lng_reconnecting).
+  private listRetryAt: number | null = null
   private pinsCurrent = false
   private index = new Map<string, ReadDialog>()
   private list: DialogSummary[] = []
@@ -337,6 +363,16 @@ export class AccountSession {
   private readonly entryWait = new EntryWait(() => this.selected)
   // B87: the last messages of the chats opened last, shown again at once when one opens (kept-histories.ts).
   private readonly keptHistories = new KeptHistories()
+  // #989: what comes to a closed room is read as it comes and put with what is kept of it (rooms-ahead.ts).
+  private readonly ahead = new HistoriesAhead({
+    uid: () => this.profile.uid, kept: this.keptHistories, reader: () => this.reader,
+    room: (chatId, open) => this.closed || this.locked || this.status !== 'ready' || (!open && this.selected?.dialog.summary.id === chatId) || this.events.inWindow?.() === false ? null : this.index.get(chatId) ?? null,
+    hidden: (chatId, messageId) => this.hiddenMessages.has(chatId, messageId)
+  })
+  private readAhead(): void { if (!this.closed && !this.locked && this.status === 'ready') this.ahead.listed(this.list) }
+  nearRoom(chatId: string): void { if (!this.closed && !this.locked && this.status === 'ready') this.ahead.near(chatId) }
+  // The window came to this account: what waited in its rooms is read as they stand.
+  enterWindow(): void { this.readAhead(); if (!this.closed && !this.locked) this.channelInquiries.roomsListed(this.inquiryRows.newest()) }
   private search: MessageSearch | null = null
   // #387: the open room's photos and videos the viewer has read past the window; gone with the room, the lock or the session.
   private roomMedia: RoomMedia | null = null
@@ -366,6 +402,11 @@ export class AccountSession {
   readonly channelPeople: ChannelPeoplePhotos
   readonly userpics: UserpicCache
   private readonly videosAhead: VideosAhead
+  // #170 C: other people's pictures by the server's rule (profilePhotosFor), reached by the loaders through the credentials.
+  readonly photoAddresses: PhotoAddresses
+  private readonly photoPrivacyRead: () => Promise<boolean | null>
+  // #173: the server's switch for the «메시지» row (one shared read; «could not read» is not «on»).
+  private readonly messagePrivacyRead: () => Promise<boolean | null>
   readonly mediaFiles: MediaCache
   // A room's new message shows the banner a chat's message shows; this window has no push of its own.
   private readonly inquiryNotifications: InquiryNotifications
@@ -417,6 +458,8 @@ export class AccountSession {
   private readonly topicDeletions: TopicDeletions
   private readonly chatListTops = new ChatListTops()
   private readonly unarchivedNotices = new Set<string>()
+  // #172: chats the server archived and muted as new chats from strangers (contracts/archive-unknown.md §3).
+  private readonly autoArchived = new Set<string>()
   private rowExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private readonly channelReadMarks: ChannelReadMarks
   readonly channelInquiries: ChannelInquiries
@@ -440,13 +483,23 @@ export class AccountSession {
   readonly discussionAvatars: DiscussionAvatars
   // Telegram's automatic media download: the pictures of the photo messages on screen.
   readonly photoPreviews: PhotoPreviews
+  // Review 12-02 15:3x ① (P3 ③): the pictures of messages gone from the open room leave the cache (deleted-photo-cache.ts).
+  private readonly deletedPhotos: DeletedPhotoCache
   readonly videoFrames: VideoFrames
   readonly roundLoops: RoundLoops
   private readonly draftReply: ReplyDraft
   private readonly reads: ReadSync
+  // #179: «played» of voice and round video messages — what this device played (told once, the device first), the open
+  // group's own list, and the switch with its `since` (content-read.ts).
+  private readonly contentReads: ContentReads
+  private readonly contentReadList: ContentReadList
+  private voiceListened: { on: boolean; since: number | null } = { on: false, since: null }
+  private voiceListenedRead: (() => Promise<{ on: boolean; since: number | null }>) | null = null
+  private contentReadOpen: string | null = null
   private readonly actions: MessageActions
   private readonly notifications: AccountNotifications
   private readonly channelPosts: ChannelPostNotices
+  private readonly channelNewPosts: ChannelNewPosts
   private readonly chatTops: ChatTopNotices
   // B545: the unseen reactions' notices (null while reactionNoticesEnabled is off) and users/{uid}/settings/notify.reactions.
   private readonly reactionNotices: ReactionNotices | null
@@ -518,6 +571,11 @@ export class AccountSession {
   readonly dialogAvatars: DialogAvatars
   private readonly groupPhotoEditor: GroupPhotoEditor
   private readonly groupAnnouncement: GroupAnnouncementEditor
+  // #100 ③: the creator's «멤버 권한» saves, and whether the server takes them (group_member_rights; last answer kept for the
+  // public group's name rule — off until read).
+  private readonly memberRightsEditor: MemberRightsEditor
+  private readonly memberRightsRead: () => Promise<boolean | null>
+  private memberRightsOn = false
   readonly dialogPins: DialogPins
   readonly manualUnread: ManualUnread
   private locked = false
@@ -535,13 +593,20 @@ export class AccountSession {
     // Every picture loader of this account reaches the account's cache file through its credentials.
     this.userpics = new UserpicCache(command => this.delivery.userpicState(command))
     registerUserpicCache(credentials, this.userpics)
+    // Bundle 0315 security pass P2: one shared read; «could not read» (null) is never «off».
+    this.photoPrivacyRead = sharedSwitch(switchRead(credentials, profile.uid, 'profile_photo_privacy'))
+    this.messagePrivacyRead = sharedSwitch(switchRead(credentials, profile.uid, 'message_privacy'))
+    this.memberRightsRead = sharedSwitch(switchRead(credentials, profile.uid, 'group_member_rights'))
+    this.photoAddresses = new PhotoAddresses(profile.uid, uids => callMorseFunction(credentials, 'profilePhotosFor', { uids }, AbortSignal.any([credentials.signal, AbortSignal.timeout(30000)]), { limit: 512 * 1024 }),
+      () => this.closed || this.locked ? Promise.resolve(null) : this.photoPrivacyRead(), Date.now, this.switchMemory('profile_photo_privacy'))
+    registerPhotoAddresses(credentials, this.photoAddresses)
     this.peerPhotos = new PeerPhotoAlbum(credentials, command => this.delivery.peerPhotoState(command), () => { if (!this.closed) events.changed() })
     // Every media loader of this account reaches the account's file cache the same way.
     this.mediaFiles = new MediaCache(command => this.delivery.mediaCacheState(command))
     registerMediaCache(credentials, this.mediaFiles)
     this.videosAhead = new VideosAhead(credentials, this.mediaFiles)
     // B360: the loaders that decide by themselves (channel pictures) read the person's limits as they are now.
-    registerAutoDownload(credentials, () => events.notifications.preferences().autoDownloadPhotos)
+    registerAutoDownload(credentials, () => events.notifications.preferences().autoDownload)
     this.channelReadMarks = new ChannelReadMarks((channelId, position, postId) => {
       const reader = this.reader
       if (this.closed || this.locked || !reader) return Promise.reject(new Error('Account not ready'))
@@ -552,7 +617,7 @@ export class AccountSession {
       () => { if (this.closed) return; if (this.chatsCurrent && this.pinsCurrent) this.rebuild(); else this.events.changed() })
     this.discussionHistory = new ChannelDiscussionHistory(profile.uid, credentials.signal, () => { if (!this.closed && this.chatsCurrent && this.pinsCurrent) this.rebuild() })
     this.selfProfile = new SelfProfileSession(profile.uid, credentials, () => { if (!this.closed) { this.tellOwnProfile(); this.roomMarkChanged(); events.changed() } }, (command, validate) => this.delivery.profilePhotoState(command, validate),
-      (peer, raw) => this.peerPhotos.remember(peer, raw))
+      (peer, raw) => this.peerPhotos.remember(peer, raw), (saved, message) => { if (!this.closed) events.profileAnswered?.(saved, message) })
     this.contacts = new ContactsSession(profile.uid, credentials, () => { if (!this.closed) { this.renameDialogs(); this.roomMarkChanged(); this.dialogAvatars?.prune(); events.changed() } }, (command, validate) => this.delivery.contactState(command, validate), (peer, raw) => this.peerPhotos.remember(peer, raw))
     this.channels = new ChannelsSession(profile.uid, credentials, () => { this.channelJoinDecisions?.prune(); this.channelAccess?.prune(); this.channelPhotoUpload?.prune(); this.channelHome?.listChanged(); if (!this.closed) events.changed() })
     this.ownStories = new OwnStories(profile.uid, credentials, () => !this.closed && !this.locked, () => { if (!this.closed) events.changed() })
@@ -569,7 +634,7 @@ export class AccountSession {
       feedStories: (ownerType, ownerId) => this.storyBarApi.feedStories(ownerType, ownerId), mark: (ownerType, ownerId) => this.storyBarApi.mark(ownerType, ownerId),
       noteRead: story => this.storyBarApi.noteRead(story), inFeed: storyPath => this.storyBarApi.inFeed(storyPath),
       storyDeleted: storyPath => this.storyDeleted(storyPath, 'channel')
-    }, channelId => this.channelStoryRole(channelId))
+    }, channelId => this.channelStoryRole(channelId), undefined, () => events.storyStealth())
     this.channelPublicPreview = new ChannelPublicPreview(profile.uid, credentials, () => !this.closed && !this.locked, request => this.channelDiscovery.selection(request), () => { if (!this.closed) events.changed() })
     this.contactDiscovery = new ContactDiscovery(profile.uid, credentials, () => !this.closed && !this.locked,
       () => { if (!this.closed) events.changed() }, () => this.contacts.refresh())
@@ -580,7 +645,7 @@ export class AccountSession {
     this.peerReads = new PeerReadActivity(profile.uid, (peer, at) => this.presence.messageSeen(peer, at), serverNow)
     this.channelPeople = new ChannelPeoplePhotos(credentials, () => { if (!this.closed) events.changed() })
     this.pins = new PinnedMessages(credentials.signal, command => this.delivery.bookmarkState(command), () => { if (!this.closed) events.changed() },
-      (chatId, messageId) => this.hiddenMessages.has(chatId, messageId))
+      (chatId, messageId) => this.hiddenMessages.has(chatId, messageId), (chatId, messageId) => this.selected?.dialog.summary.id === chatId ? this.selected.mediaDocument(messageId) : null)
     this.deferred = new DeferredMessages(profile.uid, credentials.signal, () => { if (!this.closed) events.changed() })
     this.typing = new ChatTyping(profile.uid, credentials.signal, () => { if (!this.closed) events.changed() })
     this.listTyping = new DialogTyping(profile.uid, credentials.signal, () => { if (!this.closed) events.changed() },
@@ -593,6 +658,7 @@ export class AccountSession {
       })
     this.groupPhotoEditor = new GroupPhotoEditor(credentials, (request, exact) => this.groupPhotoSource(request, exact, true))
     this.groupAnnouncement = new GroupAnnouncementEditor(credentials, (request, exact) => this.groupAnnouncementSource(request, exact))
+    this.memberRightsEditor = new MemberRightsEditor(credentials, (request, exact) => this.memberRightsSource(request, exact))
     this.dialogPins = new DialogPins(profile.uid, credentials, (request, exact) => this.pinSource(request, exact), () => { if (!this.closed) events.changed() },
       request => this.pinOrderSource(request))
     // The account's value once it has been read; until then this device's old preference, which the read adopts.
@@ -612,7 +678,10 @@ export class AccountSession {
         }
         events.outgoing(chatId, snapshot)
       }, () => { if (!this.closed) { this.followPeople(); this.relistUnwritten(); events.changed() } }, newChatAutoDelete, async () => await this.chatMediaSwitch() ? 'gs' : 'token',
-      () => events.storeStartedAnew?.())
+      () => events.storeStartedAnew?.(), (title, count) => { if (!this.closed) events.droppedWithChat?.(title, count) })
+    // #161: the person's cache size and time, from the start (contracts/cache-limits.md) — once the pump that keeps the cache
+    // exists (P1 12-05: set before it, the constructor threw and no account opened).
+    this.mediaFiles.limits(events.notifications.preferences().cacheLimits)
     void this.userpics.load().then(() => { if (!this.closed) { this.dialogAvatars.prune(); this.contacts.listAvatars.prune(); events.changed() } })
     this.draftReply = new ReplyDraft(credentials.signal, command => this.delivery.replyState(command),
       (chatId, snapshot) => { if (!this.closed) events.reply(chatId, snapshot) }, (chatId, messageId) => this.hiddenMessages.has(chatId, messageId))
@@ -750,11 +819,14 @@ export class AccountSession {
     const claim = (command: NotificationCommand) => this.delivery.notificationState<boolean>(command)
     // B545: reaction notices from the list's unseen reactions, off until the three apps turn them on together.
     const reactions = reactionNoticesEnabled ? new ReactionNotifications(profile.uid, credentials.signal,
-      () => ({ ready: this.status === 'ready' && !this.closed, reader: this.reader, dialogs: this.index, reactions: this.reactionSettingsRead ? this.reactionSettings : { ...this.reactionSettings, showSender: false }, hidden: (chatId, messageId) => this.hiddenMessages.has(chatId, messageId) }), host, claim) : undefined
+      () => ({ ready: this.status === 'ready' && !this.closed, reader: this.reader, dialogs: this.index, reactions: this.reactionSettingsRead ? this.reactionSettings : { ...this.reactionSettings, showSender: false }, name: uid => this.contacts.personName(uid), hidden: (chatId, messageId) => this.hiddenMessages.has(chatId, messageId) }), host, claim) : undefined
     this.reactionNotices = reactions ? new ReactionNotices(hint => reactions.receive(hint)) : null
     this.notifications = new AccountNotifications(profile.uid, credentials.signal,
       () => ({ ready: this.status === 'ready' && !this.closed, reader: this.reader, dialogs: this.index }), { ...host, ...noticeReplies }, claim, reactions)
     this.channelPosts = new ChannelPostNotices((chatId, id) => this.notifications.receive({ chatId, id }))
+    // #818: the posts of channels whose discussion room this account is not in, from the channels themselves.
+    this.channelNewPosts = new ChannelNewPosts(profile.uid, credentials, { ...events.notifications,
+      foreground: channelId => events.canRead() && this.channels.reading(channelId), open: channelId => events.notifications.openChannel(channelId) }, claim)
     // F-RT-004: a chat's newest message from the list, as the socket's hint gives it (chat-top-notices.ts). This account's own
     // newest message is read only when it may be a scheduled one sent for it (tdesktop showForMuted) and its chat is not the
     // one open here, where it was just written.
@@ -765,6 +837,11 @@ export class AccountSession {
     this.reads = new ReadSync(profile.uid, credentials, command => this.delivery.readState(command),
       () => ({ ready: this.status === 'ready' && !this.closed, foreground: events.canRead(), dialogs: this.index }),
       () => { if (!this.closed) events.changed() })
+    this.contentReads = new ContentReads({ store: command => this.delivery.contentReadState(command),
+      send: (chatId, messageId, signal) => credentials.sender.markContentRead ? credentials.sender.markContentRead(chatId, messageId, signal)
+        : Promise.reject(new Error('No content read path')),
+      changed: () => { if (!this.closed) events.changed() } })
+    this.contentReadList = new ContentReadList(credentials, profile.uid, () => { if (!this.closed) events.changed() })
     this.manualUnread = new ManualUnread(profile.uid, credentials, (request, exact) => this.manualUnreadSource(request, exact),
       (chatId, signal, operation) => this.reads.withManualChange(chatId, signal, operation), () => { if (!this.closed) events.changed() })
     this.actions = new MessageActions(profile.uid, credentials, command => this.delivery.actionState(command),
@@ -782,11 +859,14 @@ export class AccountSession {
       () => this.reader, credentials.signal, () => { if (!this.closed) this.media.prune() })
     this.files = new OpenedFiles(credentials, (chatId, request) => this.mediaResourceFor(chatId, request), join(directory, 'opened-files'),
       (chatId, messageId, index, state) => { if (!this.closed) events.fileState(chatId, messageId, index, state) }, events.files,
-      chatId => { const dialog = this.index.get(chatId)?.summary; return !dialog || !this.roomContentProtected(dialog) })
+      chatId => { const dialog = this.index.get(chatId)?.summary; return !dialog || !this.roomContentProtected(dialog) },
+      (chatId, resource) => !this.locked && autoDownloadAllows(events.notifications.preferences().autoDownload, 'file', this.autoDownloadSourceOf(chatId), resource.summary.size)
+        ? events.notifications.preferences().autoDownload.file.limit : null)
     this.photoPreviews = new PhotoPreviews(credentials, (chatId, request) => this.mediaResourceFor(chatId, request), this.mediaFiles,
       { since: () => this.photoSizesSince() }, (chatId, messageId) => this.messageVersionNow(chatId, messageId))
     this.videoFrames = new VideoFrames(credentials, (chatId, request) => this.mediaResourceFor(chatId, request), this.mediaFiles)
     this.roundLoops = new RoundLoops(credentials, (chatId, request) => this.mediaResourceFor(chatId, request) ?? this.mediaResourceNow(chatId, request), this.mediaFiles)
+    this.deletedPhotos = new DeletedPhotoCache(this.mediaFiles, this.photoPreviews)
     this.hiddenChats = new HiddenChats(<T,>(command: HiddenChatCommand) => this.delivery.hiddenChatState<T>(command),
       () => {
         if (this.closed) return
@@ -804,7 +884,7 @@ export class AccountSession {
       const kept = resource.path ? await this.mediaFiles.read(resource.path, maxStickerBytes) : null
       if (kept) return Buffer.from(kept)
       const bytes = await downloadMedia(credentials, resource, signal, () => { if (this.closed || this.locked) throw new StickerFileFailure('Account changed') }, () => {}, maxStickerBytes)
-      if (resource.path) this.mediaFiles.write(resource.path, bytes)
+      if (resource.path) this.mediaFiles.write(resource.path, bytes, 'sticker')
       return bytes
     }
     this.stickerPacks = new StickerPacks(profile.uid, credentials, () => this.reader, () => { if (!this.closed) this.events.changed() }, this.stickerMessageBytes)
@@ -833,7 +913,7 @@ export class AccountSession {
     const connected = (): void => { if (this.closed || this.locked || this.connection !== 'ready') throw new Error(tr('계정 연결을 확인해 주세요.')) }
     this.groups = new GroupApi(profile.uid, credentials, connected, {
       create: request => this.groupCreateSource(request), members: request => this.groupMembersSource(request),
-      leave: request => this.groupLeaveSource(request), removal: request => this.groupRemovalSource(request)
+      leave: request => this.groupLeaveSource(request), leaving: (chatId, leaving) => this.delivery.leavingChat(chatId, leaving), removal: request => this.groupRemovalSource(request)
     }, newChatAutoDelete)
     this.closeFriendsApi = new CloseFriendsApi(profile.uid, credentials, connected, uid => this.contacts.closeFriendCandidate(uid),
       uid => { try { return this.contacts.has(uid) ? this.contacts.closeFriendCandidate(uid).displayName : null } catch { return null } })
@@ -850,7 +930,7 @@ export class AccountSession {
       cached: path => mediaCacheFor(credentials)?.has(path) ?? Promise.resolve(false),
       fetch: (candidate, maxBytes, weighFirst, signal) => downloadOwnStoryPhoto(credentials, candidate.path, candidate.storyId, candidate.ownerId, signal,
         () => { if (this.closed || this.locked || !this.storyRowShown) throw new Error('Story preload stopped') }, maxBytes, () => {}, weighFirst),
-      keep: (path, bytes) => mediaCacheFor(credentials)?.write(path, bytes),
+      keep: (path, bytes) => mediaCacheFor(credentials)?.write(path, bytes, 'story'),
       gone: storyPath => this.storyDeleted(storyPath, 'row'),
       record: (step, detail) => recordStoryStep(step, detail)
     }, credentials.signal)
@@ -895,10 +975,10 @@ export class AccountSession {
     this.stopReachability = reachability.subscribe(() => {
       if (this.closed) return
       if (this.status === 'error' && !this.locked) this.refresh()
-      this.actions.retryNow(); this.inquirySends.retryNow(); this.channelOperations.retryNow(); this.historyClears.retryNow(); this.hiddenUploads.retryNow(); this.postCreation.resume(); this.commentCreation.resume(); this.cloudDrafts.retryNow(); this.noteCreation.resume(); this.noteTextSave.resume(); this.dialogPreferenceSends.retryNow()
+      this.actions.retryNow(); this.contentReads.resume(); this.inquirySends.retryNow(); this.channelOperations.retryNow(); this.historyClears.retryNow(); this.hiddenUploads.retryNow(); this.postCreation.resume(); this.commentCreation.resume(); this.cloudDrafts.retryNow(); this.noteCreation.resume(); this.noteTextSave.resume(); this.dialogPreferenceSends.retryNow()
     })
     this.channelInquiries = new ChannelInquiries(profile.uid, credentials, connected, () => this.selfProfile.commentAuthor(), () => events.canRead(), () => { if (!this.closed) events.changed() },
-      request => this.inquirySends.enqueue(request), inquiryId => this.inquirySends.forgetRoom(inquiryId),
+      async request => { await this.historyClears.withdraw('inquiry-delete', request.inquiryId); return this.inquirySends.enqueue(request) }, inquiryId => this.inquirySends.forgetRoom(inquiryId),
       (inquiryId, messageId) => this.hiddenMessages.has(inquiryQueueChatId(inquiryId), messageId), request => this.historyClears.enqueue(request),
       () => events.windowAway?.() ?? !events.canRead(),
       // Review 18:1x ③: the list's copy of a room whose own read met no network (made just below; asked only later).
@@ -913,13 +993,14 @@ export class AccountSession {
     // F-RT-004: the inquiry rooms are listened to under a lock as well (their banners hide their words, InquiryNotifications);
     // the rows themselves stay out of sight until the unlock (InquiryRows.setLocked).
     const listening = (): void => { if (this.closed || this.connection !== 'ready') throw new Error(tr('계정 연결을 확인해 주세요.')) }
-    this.inquiryRows = new InquiryRows(profile.uid, credentials, listening, () => { if (!this.closed) events.changed() },
+    this.inquiryRows = new InquiryRows(profile.uid, credentials, listening, () => { if (!this.closed) { this.firstList.answered(); events.changed(); this.channelInquiries.roomsListed(this.inquiryRows.newest()) } },
       rooms => { if (!this.closed) this.inquiryNotifications.observe(rooms) },
       { count: inquiryId => this.hiddenMessages.count(inquiryQueueChatId(inquiryId)), has: (inquiryId, messageId) => this.hiddenMessages.has(inquiryQueueChatId(inquiryId), messageId) })
     // B484: a room the lists no longer hold and the server says is gone takes what this device was still sending into it.
     this.inquiryRows.listed = (ids, exists) => { if (!this.closed && !this.locked) void this.inquirySends.forgetGoneRooms(ids, exists).catch(() => {}) }
     // #479: the channel's inquiry list is drawn from the owner rooms the chat list already listens to, and follows them.
     this.channelInquiries.ownerRooms = () => this.inquiryRows.ownerRooms()
+    this.channelInquiries.inWindow = () => events.inWindow?.() !== false; this.channelInquiries.aheadReader = () => this.reader
     this.inquiryRows.ownerRowsChanged = () => this.channelInquiries.ownerRoomsChanged()
     this.folders = new ChatFolderWatch(profile.uid, credentials, connected, () => { if (!this.closed) events.changed() })
     // B515: a join request approved meanwhile, told as the phones' channelJoinApproved push (channel-join-approvals.ts).
@@ -929,6 +1010,12 @@ export class AccountSession {
       if (this.closed) return
       // gaps-3 #10: the chat's own sound off, as any device set it — kept on this device with its other flags (review 11-30
       // 18:0x ③), so a restart or a start without a line keeps it until the document says otherwise.
+      // #172: the server's auto-archive mark (dialog-preference-watch.ts autoArchivedPreference) — the bar shows it.
+      const auto = patch.autoArchived === true
+      if (auto !== this.autoArchived.has(chatId)) {
+        if (auto) this.autoArchived.add(chatId); else this.autoArchived.delete(chatId)
+        if (this.chatsCurrent && this.pinsCurrent) { this.rebuild(); events.changed() }
+      }
       const current = this.chatFlags.current(chatId), silent = patch.silent === true, until = patch.until ?? 0
       if (current.muted === patch.muted && (!patch.muted || current.mutedUntil === until) && current.silent === silent && (patch.archived === undefined || current.archived === patch.archived)) return
       void this.chatFlags.set(chatId, { muted: patch.muted, ...(until ? { mutedUntil: until } : {}), silent, ...(patch.archived === undefined ? {} : { archived: patch.archived }) }).catch(() => {})
@@ -948,13 +1035,17 @@ export class AccountSession {
       unsynced: () => this.delivery.unsyncedDrafts(),
       open: chatId => this.selected?.dialog.summary.id === chatId,
       show: (chatId, text, previous) => { if (!this.closed) events.cloudDraft(chatId, text, previous) },
-      eligible: chatId => this.index.get(chatId)?.summary.kind !== 'secret'
+      eligible: chatId => this.index.get(chatId)?.summary.kind !== 'secret',
+      clearedAt: () => this.delivery.draftsClearedAt(),
+      markCleared: at => this.delivery.markDraftsCleared(at),
+      clearPending: () => this.delivery.draftsClearPending()
     })
     this.discussionAvatars = new DiscussionAvatars(credentials, () => { if (!this.closed) events.changed() })
     const people = (uid: string, raw: string | null) => this.channelPeople.image(uid, raw)
     this.channels.posts.comments.people = people
     this.channelInquiries.people = this.channels.admins.people = this.channels.subscribers.people = this.channels.joinRequests.people = listedPeoplePhotos(this.profile.uid, uid => this.contacts.contactPhoto(uid), people)
     this.channels.subscribers.idShown = this.channels.joinRequests.idShown = uid => this.contacts.showsId(uid)
+    this.channels.subscribers.idOf = this.channels.joinRequests.idOf = uid => this.contacts.shownId(uid)
     this.channelPublicPreview.comments.people = people
     this.channels.posts.comments.picture = id => this.channels.avatars.snapshot(id); this.channelPublicPreview.comments.picture = id => this.channelPublicPreview.avatars.snapshot(id)
     const contactPhoto = (uid: string) => this.contacts.contactPhoto(uid)
@@ -969,8 +1060,19 @@ export class AccountSession {
   private retryList(): void {
     clearTimeout(this.listRetry)
     if (this.closed) return
-    this.listRetry = setTimeout(() => { if (!this.closed && !this.locked && this.status === 'error') this.refresh() }, listRetryDelay(this.listAttempts++))
+    const delay = listRetryDelay(this.listAttempts++)
+    this.listRetryAt = Date.now() + delay
+    this.listRetry = setTimeout(() => { if (!this.closed && !this.locked && this.status === 'error') this.refresh() }, delay)
     this.listRetry.unref?.()
+    this.events.changed()
+  }
+  get linkRetryAt(): number | null { return this.status === 'error' ? this.listRetryAt : null }
+  // P2 gaps-20 #12 (tdesktop «Try now», window_connecting_widget.cpp:636-644 → mtp().restart()): the person's press listens
+  // again once, now — only while a stopped list waits for its next try; nothing runs by itself (reconnect-now: no probe).
+  retryListNow(): void {
+    if (this.closed || this.locked || this.status !== 'error' || this.listRetryAt === null) return
+    clearTimeout(this.listRetry)
+    this.refresh()
   }
   setSocket(state: ConnectionState): void {
     if (this.closed || this.socket === state) return
@@ -988,12 +1090,17 @@ export class AccountSession {
     // after it the list had nothing left to put back (the app check of 8000b06: «ready 0 of 3»).
     const lockedDialogPictures = locked ? this.dialogAvatars.drawnPictures() : [], lockedRows = locked ? this.dialogAvatars.visibleIds() : []
     const lockedChannelPictures = locked ? this.discussionAvatars.drawnPictures() : []
+    // Day security pass 12-02 (P3): a lock stops the video coming ahead; unlocked, the open room's tiles may ask again.
     this.locked = locked
-    if (locked) { this.keptHistories.clear(); this.keptSharedMedia.clear() }
+    if (locked) { this.keptHistories.clear(); this.keptSharedMedia.clear(); this.pins.forget() }
     if (locked) this.dropRoomMedia()
     // 1-07 release review ③: a channel post forward still waiting for the server's copies ends with the lock (its box stays
     // under the lock screen, so the box's own cancel does not come).
     if (locked) this.channelForwardWait?.abort.abort()
+    // #179: a lock lets go of the open group's «played» list watch.
+    if (locked) this.followContentReads(null)
+    // Bundle 0315 security pass P3 (#163): the automatic file downloads stop with the lock, as the videos coming ahead do.
+    if (locked) this.files.stopAutomatic()
     this.syncPresence()
     if (locked) this.channelPeople.clear()
     this.channels.setLocked(locked)
@@ -1006,6 +1113,7 @@ export class AccountSession {
     this.channelInquiries.setLocked(locked)
     this.inquiryRows.setLocked(locked)
     this.inquiryNotifications.lockChanged()
+    this.channelNewPosts.lockChanged()
     this.eventReminders?.lockChanged()
     this.folders.setLocked(locked)
     this.joinApprovals.setLocked(locked)
@@ -1017,7 +1125,7 @@ export class AccountSession {
     if (this.chatsCurrent && this.pinsCurrent) this.rebuild()
     if (locked) { this.lockedPictures = [...lockedDialogPictures, ...lockedChannelPictures]; this.lockedVisible = lockedRows; this.dialogAvatars.clear(); this.storyMedia.clear() }
     this.voiceDraftStorage.invalidate();this.backgroundStorage.invalidate()
-    if (locked) { this.discussionJoin.pause(); this.commentCreation.pause(); this.postCreation.pause(); this.inquirySends.pause(); this.channelOperations.pause(); this.historyClears.pause(); this.hiddenUploads.pause(); this.channelCreation.pause(); this.noteCreation.pause(); this.noteTextSave.pause(); this.storyCaptionSave.pause(); this.noteRemoval.pause(); this.storyRemoval.pause(); this.storyPrivacyMove.pause(); this.storyHiddenChange.pause(); this.storyReplyDraft.pause(); this.storyPublication.pause(); this.storyVideoUpload.pause(); this.noteEditComparison.pause(); this.storyHiddenAudience.pause(); this.storyViewRecords.pause(); this.peerStories.pause(); this.peerStoryPhoto.pause(); this.peerStoryVideo.pause(); this.peerStoryPhotoAudio.pause(); this.groupName.pause(); this.groupAnnouncement.pause(); this.groupPhoto.clear(); this.groupPhotoEditor.pause(); this.groupPhotoUpload.pause(); this.channelPhotoUpload.pause(); this.channelAccess.pause(); this.channelJoinDecisions.pause() }
+    if (locked) { this.discussionJoin.pause(); this.commentCreation.pause(); this.postCreation.pause(); this.inquirySends.pause(); this.channelOperations.pause(); this.historyClears.pause(); this.hiddenUploads.pause(); this.channelCreation.pause(); this.noteCreation.pause(); this.noteTextSave.pause(); this.storyCaptionSave.pause(); this.noteRemoval.pause(); this.storyRemoval.pause(); this.storyPrivacyMove.pause(); this.storyHiddenChange.pause(); this.storyReplyDraft.pause(); this.storyPublication.pause(); this.storyVideoUpload.pause(); this.noteEditComparison.pause(); this.storyHiddenAudience.pause(); this.storyViewRecords.pause(); this.peerStories.pause(); this.peerStoryPhoto.pause(); this.peerStoryVideo.pause(); this.peerStoryPhotoAudio.pause(); this.groupName.pause(); this.groupAnnouncement.pause(); this.memberRightsEditor.pause(); this.groupPhoto.clear(); this.groupPhotoEditor.pause(); this.groupPhotoUpload.pause(); this.channelPhotoUpload.pause(); this.channelAccess.pause(); this.channelJoinDecisions.pause() }
     if (locked) { this.ownStories.pause(); this.spaceNotes.pause(); this.channelPublicPreview.pause(); this.channelPublicPreview.comments.forget(); this.channelDiscovery.pause(); this.contactDiscovery.pause(); this.participantAdd.pause(); this.dialogPins.pause(); this.manualUnread.pause(); this.draftReply.clear(); this.cancelForwardPreparation() }
     else if (this.selected && this.reader) this.draftReply.bind(this.selected.dialog, this.reader)
     // A post or a comment on its way goes on once the screen is open again.
@@ -1043,6 +1151,8 @@ export class AccountSession {
   pendingDirects() { return this.delivery.pendingDirects() }
   // The account's default for new chats, as iOS reads it from users/{uid}/private/chatSettings and Telegram reads
   // its own with messages.getDefaultHistoryTTL. The device preference stands in until the read lands.
+  // #161: the setting changed in Settings — this account's cache takes it now (index.ts preferencesApplied).
+  cacheLimitsChanged(): void { this.mediaFiles.limits(this.events.notifications.preferences().cacheLimits) }
   async autoDeleteDefault(): Promise<number> {
     if (this.accountAutoDeleteSeconds === null || this.autoDeleteUnsure) await this.refreshAutoDeleteDefault()
     return this.accountAutoDeleteSeconds ?? this.events.notifications.preferences().autoDeleteDefaultSeconds
@@ -1192,14 +1302,14 @@ export class AccountSession {
   get participants(): ParticipantsSnapshot | null {
     const selection = this.participantSelection
     if (!selection) return null
-    const empty = (status: ParticipantsSnapshot['status'], message: string): ParticipantsSnapshot => ({ ...selection, status, message, version: '', discussion: false, groupName: null, groupPhoto: null, groupAnnouncement: null, canEditGroupAnnouncement: false, members: [] })
+    const empty = (status: ParticipantsSnapshot['status'], message: string): ParticipantsSnapshot => ({ ...selection, status, message, version: '', discussion: false, groupName: null, groupPhoto: null, groupAnnouncement: null, canEditGroupAnnouncement: false, canChangeGroupName: false, memberRights: null, members: [] })
     if (this.closed || this.locked || this.connection !== 'ready' || this.status !== 'ready') return empty(this.status === 'error' ? 'error' : 'loading', tr('대화와 연결이 준비되면 참여자를 다시 표시합니다.'))
     if (this.selected?.dialog.summary.id !== selection.chatId) return empty('unavailable', tr('선택한 대화의 참여자를 다시 열어 주세요.'))
     const dialog = this.index.get(selection.chatId), doc = this.chatRows.get(`${documents}/chats/${selection.chatId}`)
     if (!dialog || !doc || !dialog.summary.participantUids.includes(this.profile.uid)) return empty('unavailable', tr('현재 참여 중인 대화를 확인할 수 없습니다.'))
     if (dialog.summary.kind === 'secret') return empty('unsupported', tr('비밀 대화의 참여자 프로필은 아직 지원하지 않습니다.'))
     try {
-      const value = participantSnapshot(selection.requestId, doc, dialog, uid => this.contacts.has(uid), this.contacts.ready)
+      const value = participantSnapshot(selection.requestId, doc, dialog, uid => this.contacts.has(uid), this.contacts.ready, this.memberRightsOn)
       if (value.groupPhoto) value.groupPhoto = { ...value.groupPhoto, ...this.groupPhoto.snapshot }
       return value
     }
@@ -1210,13 +1320,17 @@ export class AccountSession {
     this.groupName.open(requestId)
     this.groupPhoto.clear(); this.groupPhotoEditor.open(requestId)
     this.groupAnnouncement.open(requestId)
+    this.memberRightsEditor.open(requestId)
     this.participantSelection = { chatId, requestId }; this.events.changed()
+    // #100 ③ (security read P2): the switch read here too, so a public group's name rule follows it for every member.
+    void this.groupMemberRightsOn().catch(() => {})
   }
   closeParticipants(requestId: string): void {
     if (this.participantSelection?.requestId !== requestId) return
     this.groupName.dismiss(requestId)
     this.groupPhoto.clear(); this.groupPhotoEditor.dismiss(requestId)
     this.groupAnnouncement.dismiss(requestId)
+    this.memberRightsEditor.dismiss(requestId)
     this.participantSelection = null
     if (!this.closed) this.events.changed()
   }
@@ -1290,7 +1404,15 @@ export class AccountSession {
     if (this.closed || this.locked) return null
     const raw = this.dialogAvatars.noticeRaw(chatId)
     if (!raw) return null
-    const picture = rememberedImage(raw, avatarDisplayLimits) ?? await this.userpics.read(raw, avatarDisplayLimits.maxBytes)
+    // Bundle 0315 security pass P2: a person's picture follows the server's rule here too — the signed answer's picture,
+    // none when hidden or not known; the document's address only while the rule is not in force.
+    let key = raw
+    const dialog = this.index.get(chatId)?.summary, peerUid = dialog?.kind === 'direct' ? dialog.participantUids.find(uid => uid !== this.profile.uid) : undefined
+    if (peerUid) {
+      const rule = this.photoAddresses.peek(peerUid)
+      if (rule !== 'off') { if (rule === 'unknown' || rule.kind !== 'signed') return null; key = signedKey(rule) }
+    }
+    const picture = rememberedImage(key, avatarDisplayLimits) ?? await this.userpics.read(key, avatarDisplayLimits.maxBytes)
     return picture && !this.closed && !this.locked ? picture : null
   }
   private dialogAvatarSource(chatId: string): FirestoreDocument {
@@ -1322,10 +1444,32 @@ export class AccountSession {
     return doc
   }
   saveGroupName(request: GroupNameEdit): Promise<GroupNameResult> { return this.groupName.save(request) }
+  // #100 ③: whether the server takes memberRights — the creator's row shows only then (contracts/group-permissions.md §6).
+  async groupMemberRightsOn(): Promise<boolean> {
+    if (this.closed || this.locked) return false
+    const on = (await this.memberRightsRead().catch(() => null)) === true
+    if (on !== this.memberRightsOn && !this.closed) { this.memberRightsOn = on; this.events.changed() }
+    return on
+  }
+  // Security read P3: the switch read again before a save — a box opened while it was on does not write after it went off.
+  async saveMemberRights(request: MemberRightsEdit): Promise<MemberRightsResult> {
+    if (!await this.groupMemberRightsOn()) throw new Error(tr('현재 방장인 일반 그룹 정보를 확인해 주세요.'))
+    return this.memberRightsEditor.save(request)
+  }
+  private memberRightsSource(request: MemberRightsEdit, exact: boolean): FirestoreDocument {
+    const current = this.participants, dialog = this.index.get(request.chatId)
+    if (!current || current.status !== 'ready' || current.requestId !== request.requestId || current.chatId !== request.chatId || current.discussion ||
+      current.memberRights === null || !this.memberRightsOn || !dialog || dialog.summary.publicGroup ||
+      !current.members.some(member => member.self && member.owner && !member.withdrawn)) throw new Error(tr('현재 방장인 일반 그룹 정보를 확인해 주세요.'))
+    const doc = this.chatRows.get(`${documents}/chats/${request.chatId}`)
+    if (!doc || !doc.updateTime || (exact && (documentVersion(doc) !== request.version ||
+      (current.memberRights.pinMessages === request.pinMessages && current.memberRights.changeInfo === request.changeInfo)))) throw new Error(tr('그룹 정보가 변경되었습니다. 최신 정보에서 다시 편집해 주세요.'))
+    return doc
+  }
   private groupNameSource(request: GroupNameEdit, exact: boolean): FirestoreDocument {
     const current = this.participants
     if (!current || current.status !== 'ready' || current.requestId !== request.requestId || current.chatId !== request.chatId ||
-      current.discussion || current.groupName === null || !current.members.some(member => member.self && !member.withdrawn)) throw new Error(tr('현재 참여 중인 일반 그룹 정보를 확인해 주세요.'))
+      current.discussion || current.groupName === null || !current.canChangeGroupName || !current.members.some(member => member.self && !member.withdrawn)) throw new Error(tr('현재 참여 중인 일반 그룹 정보를 확인해 주세요.'))
     const doc = this.chatRows.get(`${documents}/chats/${request.chatId}`)
     if (!doc || !doc.updateTime || (exact && (documentVersion(doc) !== request.version || current.groupName === request.name))) throw new Error(tr('그룹 정보가 변경되었습니다. 최신 정보에서 다시 편집해 주세요.'))
     return doc
@@ -1472,11 +1616,11 @@ export class AccountSession {
   }
   // keepPicked: the list came apart, not the chat left — an open send box keeps its files (#745).
   private clearHistory(status: ReadStatus = 'loading', message = '', keepPicked = false): void {
-    this.presence?.setPeers('chat', []); this.presence?.setPeers('group', [])
-    this.pins?.clear()
+    this.presence?.setPeers('chat', []); this.presence?.setPeers('group', []); this.presence?.setGroupCount(null)
+    this.pins?.clear(status === 'loading' && !message && !this.locked && !this.closed)
     this.deferred?.clear(); this.pendingDeferred = null
     this.stopTyping(); this.typing?.clear()
-    this.groupAnnouncement.pause(); this.groupPhoto.clear(); this.groupPhotoEditor.pause(); this.groupPhotoUpload.pause(); this.channelPhotoUpload.pause(); this.channelAccess.pause(); this.channelJoinDecisions.pause()
+    this.groupAnnouncement.pause(); this.memberRightsEditor.pause(); this.groupPhoto.clear(); this.groupPhotoEditor.pause(); this.groupPhotoUpload.pause(); this.channelPhotoUpload.pause(); this.channelAccess.pause(); this.channelJoinDecisions.pause()
     this.groupName.pause()
     this.participantAdd.pause()
     // #654: one sent from a field is the account's from the press (tdesktop queues it at once): only the others read the chat that closes.
@@ -1501,18 +1645,21 @@ export class AccountSession {
     this.voiceDraftStorage.invalidate();this.backgroundStorage.invalidate()
     this.dialogPins.pause()
     this.manualUnread.pause()
+    this.firstList.cleared()
     this.status = status; this.message = message; this.list = []; this.index.clear(); this.keptHistories.clear()
     this.delivery.pause()
     this.reads.pause()
     this.actions.pause()
     this.notifications.pause()
+    this.channelNewPosts.clearShown()
     this.cancelForwardPreparation()
-    this.clearHistory(status, message, true); this.events.changed()
+    this.clearHistory(status, message, true); this.pins?.forget(); this.events.changed()
   }
   private stop(): void {
     this.discussionHistory.clear()
+    this.ahead.clear()
     this.dialogAvatars.clear()
-    this.groupAnnouncement.pause(); this.groupPhoto.clear(); this.groupPhotoEditor.pause(); this.groupPhotoUpload.pause(); this.channelPhotoUpload.pause(); this.channelAccess.pause(); this.channelJoinDecisions.pause()
+    this.groupAnnouncement.pause(); this.memberRightsEditor.pause(); this.groupPhoto.clear(); this.groupPhotoEditor.pause(); this.groupPhotoUpload.pause(); this.channelPhotoUpload.pause(); this.channelAccess.pause(); this.channelJoinDecisions.pause()
     this.groupName.pause()
     this.voiceDraftStorage.invalidate();this.backgroundStorage.invalidate()
     this.participantAdd.pause()
@@ -1521,6 +1668,7 @@ export class AccountSession {
     this.inquiryRows.pause()
     this.folders.pause()
     this.joinApprovals.pause()
+    this.channelNewPosts.pause()
     this.dialogPreferences.pause()
     this.cloudDrafts.pause()
     this.hiddenPosts.pause()
@@ -1563,6 +1711,7 @@ export class AccountSession {
   }
   refresh(): void {
     if (this.closed) return
+    this.listRetryAt = null
     this.stop(); this.clearVisible('loading')
     if (this.connection !== 'ready' || this.credentials.signal.aborted) return
     const generation = this.generation
@@ -1579,6 +1728,8 @@ export class AccountSession {
       // #294 first open (review 18:3x A): the stream rooms' histories ride is opened now, beside the list's — no target, no
       // reads — so even the first room opened in a run is an addTarget on a started stream (history-reader start).
       reader.warmHistory()
+      // #811: beside the chats, not after them: their rows stand among the chats'.
+      this.inquiryRows.resume()
       const observe = (kind: 'chats' | 'pins'): void => {
         const query = kind === 'chats' ? {
           parent: documents,
@@ -1624,12 +1775,13 @@ export class AccountSession {
           if (!active()) return
           const mine = decodeHistoryClears(rows.values(), this.profile.uid)
           this.channelInquiries.setMine(mine.inquiries)
-          this.inquiryRows.setMine(mine.inquiries)
+          this.inquiryRows.setMine(mine.inquiries); this.clearsKnown = true; this.firstList.answered()
           if (this.hiddenChats.setServer(mine.chats) && this.chatsCurrent && this.pinsCurrent) this.rebuild()
           this.events.changed()
         },
         reconnecting: () => {},
-        state: () => {}
+        // Refused: there is nothing to wait for.
+        state: state => { if (active() && state === 'error' && !this.clearsKnown) { this.clearsKnown = true; this.firstList.answered(); this.events.changed() } }
       }, 5000, 4 * 1024 * 1024)
       // B327b: this account's «나에게만 삭제» from any of its devices (users/{uid}/hiddenMessages, written by
       // hideMorseMessagesForMe). Taken into this device's own list; a refusal (a server without it yet) changes nothing.
@@ -1641,16 +1793,18 @@ export class AccountSession {
       // B343: the server translation switch, read as the server decides it (morse-feature-switch decide): on for everyone
       // (app_config/server_translation.enabled) or for this account (featureAccess/state.serverTranslation). Off until
       // read, and off again on a refusal or a missing document; the listen stays.
-      const switchNames = [`${documents}/app_config/server_translation`, `${documents}/${featureAccessPath(this.profile.uid)}`]
+      // #818's switch comes with it: one document more on a listen that is there anyway.
+      const switchNames = [`${documents}/app_config/server_translation`, `${documents}/${featureAccessPath(this.profile.uid)}`, `${documents}/app_config/channel_new_post_push`]
       reader.watch({ documents: { documents: switchNames } }, this.credentials.signal, {
         snapshot: rows => {
           if (!active()) return
           const on = featureOn('server_translation', rows.get(switchNames[0]!) ?? null, rows.get(switchNames[1]!) ?? null)
           if (on !== this.serverTranslation) { this.serverTranslation = on; this.events.changed() }
+          this.channelNewPosts.setOn(featureOn('channel_new_post_push', rows.get(switchNames[2]!) ?? null, rows.get(switchNames[1]!) ?? null))
         },
         reconnecting: () => {},
         state: state => { if (active() && state === 'error' && this.serverTranslation) { this.serverTranslation = false; this.events.changed() } }
-      }, 2)
+      }, 3)
     } catch (error) { failed(error instanceof ReadFailure ? error : new ReadFailure('data')) }
   }
   // Telegram R-60 / A11 §4: a person's name is the same on every screen — the chat list, the chat's header and a
@@ -1689,6 +1843,14 @@ export class AccountSession {
   private namesApplied = -1
   private renameDialogs(): void {
     if (this.contacts && this.contacts.namesRevision !== this.namesApplied && this.chatsCurrent && this.pinsCurrent) { this.rebuild(); this.events.changed() }
+  }
+  // Review 12-02 15:3x ③ (tdesktop History::clearUpTill, history.cpp:4518-4540): the open room is opened again when its
+  // boundary moves (a history clear, here or on another device); the photos of the rows the old window held at or before
+  // the new boundary go to the cache queue first (deleted-photo-cache.ts). A room not open has no rows here, as tdesktop
+  // clears only the items it has.
+  private dropClearedPhotos(history: HistoryReader, cutoff: MessagePosition | null | undefined): void {
+    const { gone, inUse } = history.clearedPhotos(cutoff)
+    this.deletedPhotos.schedule(history.dialog.summary.id, gone, inUse)
   }
   private rebuild(): void {
     if (!this.chatsCurrent || !this.pinsCurrent) return
@@ -1736,6 +1898,8 @@ export class AccountSession {
       this.topicDeletions.apply(value.summary)
       this.applyNames(value)
       this.chatFlags.apply(value.summary)
+      // #172: only while it is still archived here (a local unarchive shows at once, before its echo).
+      if (value.summary.archived && this.autoArchived.has(value.summary.id)) value.summary.autoArchived = true; else delete value.summary.autoArchived
       // B154 §2-4: the official notice chat is never archived (Telegram: DialogsActivity:9786, MessagesController:12393).
       // One an earlier build or another device archived is shown in the list, and set back once in this run.
       if (value.summary.service && value.summary.archived) { value.summary.archived = false; this.unarchiveNotices(value.summary.id) }
@@ -1781,16 +1945,18 @@ export class AccountSession {
     if (openId && index.has(openId) && !this.list.some(dialog => dialog.id === openId)) this.unlistedOpen = openId
     if (this.unlistedOpen && (!index.has(this.unlistedOpen) || this.list.some(dialog => dialog.id === this.unlistedOpen))) this.unlistedOpen = null
     // A chat this account is no longer in, or one deleted, keeps nothing.
-    this.keptHistories.prune(id => index.has(id))
-    this.status = 'ready'; this.message = ''
+    this.keptHistories.prune(id => index.has(id)); this.ahead.prune(id => index.has(id))
+    this.status = 'ready'; this.message = ''; this.firstList.listed()
     if (this.accountAutoDeleteSeconds === null || this.autoDeleteUnsure) void this.refreshAutoDeleteDefault()
     this.reminders()
     this.delivery.resume()
     this.reads.resume()
+    void this.contentReads.load().catch(() => {})
     this.actions.resume()
     this.inquiryRows.resume()
     this.folders.resume()
     this.joinApprovals.resume()
+    this.channelNewPosts.observe(index)
     this.dialogPreferences.resume()
     this.cloudDrafts.resume(); this.dialogPreferenceSends.retryNow()
     this.hiddenChats.load()
@@ -1814,13 +1980,14 @@ export class AccountSession {
     if (selected) {
       const fresh = index.get(selected.dialog.summary.id)
       if (!fresh) this.clearHistory('error', new ReadFailure('permission').message)
-      else if (fresh.summary.kind !== selected.dialog.summary.kind || fresh.summary.historyAccess !== selected.dialog.summary.historyAccess || JSON.stringify(fresh.cutoff) !== JSON.stringify(selected.dialog.cutoff)) this.openHistory(fresh)
+      else if (fresh.summary.kind !== selected.dialog.summary.kind || fresh.summary.historyAccess !== selected.dialog.summary.historyAccess || JSON.stringify(fresh.cutoff) !== JSON.stringify(selected.dialog.cutoff)) { this.dropClearedPhotos(selected, fresh.cutoff); this.openHistory(fresh) }
       else { selected.updateNames(fresh.participantNames); this.draftReply.updateDialog(fresh); this.pins.updateDialog(fresh) }
     }
     this.pruneForwardPreparation()
     this.participantAdd.prune()
     this.groupName.prune()
     this.groupAnnouncement.prune()
+    this.memberRightsEditor.prune()
     this.groupPhoto.prune(); this.groupPhotoEditor.prune(); this.groupPhotoUpload.prune(); this.dialogAvatars.prune()
     this.dialogPins.prune(); this.dialogPins.observe(this.pinRows)
     this.manualUnread.prune()
@@ -1833,6 +2000,7 @@ export class AccountSession {
     this.notifications.resume('list')
     this.events.changed()
     this.settleListed()
+    this.readAhead()
   }
   // B109: a chat this account has just made opens once the list holds it, as tdesktop applies the creation's updates —
   // the chat is in the session data — before showPeerHistory. Bounded: false when it did not come in time.
@@ -1870,6 +2038,7 @@ export class AccountSession {
     if (dialog.summary.kind !== 'secret' && !dialog.summary.id.startsWith('memo_'))
       this.typing.bind(dialog.summary.id, dialog.summary.kind === 'direct' ? this.directPeers([dialog.summary.id])[0] ?? null : null, this.reader)
     const chatId = dialog.summary.id
+    const coming = this.ahead.opened(chatId)
     const history = new HistoryReader(dialog, this.reader, snapshot => {
       if (this.selected === history && !this.closed) {
         this.media.prune(); this.pruneForwardPreparation()
@@ -1877,19 +2046,25 @@ export class AccountSession {
         this.events.history(dialog.summary.id, snapshot)
         this.openingRooms.changed(dialog.summary.id)
         this.delivery.shown(dialog.summary.id, new Set(snapshot.messages.map(message => message.id)))
+        if (this.pins.waits(chatId)) this.events.changed()
       }
     }, () => ++this.revision, messageId => this.hiddenMessages.has(dialog.summary.id, messageId), () => !this.closed && !this.locked && this.selected === history,
-      () => this.localReplies.get(dialog.summary.id) ?? [], query => this.locked ? null : this.keptHistories.take(chatId, query))
+      () => this.localReplies.get(dialog.summary.id) ?? [], query => this.locked ? null : this.keptHistories.take(chatId, query),
+      (gone, inUse) => this.deletedPhotos.schedule(chatId, gone, inUse))
     this.selected = history
     this.syncPresence()
     if (!this.locked) this.draftReply.bind(dialog, this.reader)
-    history.start(); this.notifications.resume('history'); this.unreadMarkOpening = chatId; this.clearOpenUnreadMark()
+    if (coming) history.showLine()
+    if (coming) void Promise.race([coming, new Promise<void>(done => { setTimeout(done, 1500).unref?.() })]).then(() => { if (this.selected === history && !this.closed) history.start() })
+    else history.start()
+    this.notifications.resume('history'); this.unreadMarkOpening = chatId; this.clearOpenUnreadMark()
     // #479: a room with unread starts its first unread's search, and the read around it, with its first page — tdesktop's
     // first request goes around the read position (firstLoadMessages, history_widget.cpp:5303-5325). Not when the page it
     // opens on (kept) already reaches the read position: the window opens there with no jump.
     if ((dialog.summary.unreadCount ?? 0) > 0) {
       const cursor = dialog.summary.readPositions[this.profile.uid] ?? noReadPosition
-      if (!history.snapshot.messages.some(message => readCovers(cursor, readCursor(message.position)))) history.prepareUnread(cursor, this.profile.uid)
+      const ahead = this.ahead.entry(chatId, cursor)
+      if (!history.snapshot.messages.some(message => readCovers(cursor, readCursor(message.position)))) { if (ahead) history.adoptUnread(ahead); else history.prepareUnread(cursor, this.profile.uid) }
     }
     if (this.unwrittenRows.has(chatId)) queueMicrotask(() => this.relistUnwritten())
     return history
@@ -1950,7 +2125,7 @@ export class AccountSession {
     return this.selected.latest()
   }
   // B87: another account came to the window — what this one kept is not shown again later from memory.
-  forgetKeptHistories(): void { this.keptHistories.clear() }
+  forgetKeptHistories(): void { this.keptHistories.clear(); this.pins.forget() }
   // B607 (reports/desktop/2026-11-12-1217-self-review.md #2): this account leaves the window. Its open chat closes as a
   // chat left in the ordinary way does — the window's own close comes after the switch and is refused for an account no
   // longer active — so no listen of it goes on unseen, and a notice's message waiting for the network (EntryWait) does
@@ -2162,7 +2337,8 @@ export class AccountSession {
       const prepared = history.preparedUnread(cursor)
       const early = prepared?.target ?? history.unreadTarget(cursor, this.profile.uid)
       early.catch(() => {})
-      await liveOrLater(history)
+      // #989: read as its messages came, with the room's page: the first unread is known and nothing newer moves it.
+      if (!prepared?.ahead || history.snapshot.status !== 'ready') await liveOrLater(history)
       if (this.selected !== history) { done('left'); throw new Error(tr('대화를 다시 선택해 주세요.')) }
       const target = await early
       if (this.selected !== history) { done('left'); throw new Error(tr('대화를 다시 선택해 주세요.')) }
@@ -2251,7 +2427,7 @@ export class AccountSession {
     return this.selected.jump(target)
   }
   // P2 gaps-36 #1: every notification this account shows is taken away (a press on one while the app is locked).
-  clearNotifications(): void { this.notifications.clearShown(); this.inquiryNotifications.clearShown() }
+  clearNotifications(): void { this.notifications.clearShown(); this.inquiryNotifications.clearShown(); this.channelNewPosts.clearShown() }
   messageActions(chatId: string) { return this.actions.snapshot(chatId) }
   contextLifetime(chatId: string, message: boolean): () => boolean {
     const generation = this.generation, history = this.selected
@@ -2278,6 +2454,22 @@ export class AccountSession {
   // only rooms it cannot send to (ChooseRecipientBoxController::createRow, peer_list_controllers.cpp:1042-1054), and
   // Telegram Android opens its forward list without leaving the open chat out (ChatActivity.java:12315-12324).
   // sending: a way that sends (not a list) — it refuses a person this account blocked, as the window does.
+  // backlog #192 (tdesktop addBlockUser, window_peer_menu.cpp:1924-1928 · :926-976): the row menu blocks — or unblocks — the one
+  // other person of a 1:1 (a secret one too); never a group or Saved Messages.
+  async blockChatPeer(chatId: string, blocked: boolean): Promise<void> {
+    const dialog = this.contextDialog(chatId)
+    const peers = dialog ? [...new Set(dialog.participantUids)].filter(uid => uid !== this.profile.uid) : []
+    if (!dialog || (dialog.kind !== 'direct' && dialog.kind !== 'secret') || peers.length !== 1) throw new Error(tr('차단할 사람을 찾지 못했습니다.'))
+    await this.accountTools.blockPeer(peers[0]!, blocked, dialog.title)
+  }
+  // P2 gaps-11 #3 (history_view_context_menu.cpp:2405-2419 · canStopPoll, history_item.cpp:3407-3443): the one who made a poll ends
+  // it — one's own, not a forwarded copy, still open, in the chat open here. The server takes only its author and a second close
+  // changes nothing (closeMorseMessagePoll); the room's copy then shows it closed.
+  async closePoll(chatId: string, messageId: string, version: string): Promise<void> {
+    const found = this.contextMessage(chatId, messageId, version), poll = found?.message.poll
+    if (this.locked || !found || !poll || poll.closed || found.message.senderId !== this.profile.uid || forwardedCopy(found.message)) throw new Error(tr('투표를 닫을 수 없습니다.'))
+    await closeMessagePoll(this.credentials, this.profile.uid, chatId, messageId, AbortSignal.any([this.credentials.signal, AbortSignal.timeout(30000)]))
+  }
   private forwardDestination(chatId: string, sending = false): ForwardTarget | null {
     const dialog = this.contextDialog(chatId), row = this.chatRows.get(`${documents}/chats/${chatId}`)
     if (!dialog || dialog.composeAccess === false || !row || dialog.kind === 'secret' || !dialog.participantUids.includes(this.profile.uid)) return null
@@ -2294,7 +2486,7 @@ export class AccountSession {
       // the lists still show the chat, as the box does — it refuses at the send.
       if (sending && blockedPeerOf(dialog, this.profile.uid, this.contacts.snapshot.blocked ?? null)) throw new Error(tr('차단한 사용자입니다. 차단을 해제한 뒤 메시지를 보낼 수 있어요.'))
     }
-    return { chatId, title: dialog.title, kind: dialog.kind, preview: dialog.preview, ...(dialog.official ? { official: dialog.official } : {}) }
+    return { chatId, title: dialog.title, kind: dialog.kind, preview: dialog.preview, ...(dialog.official ? { official: dialog.official } : {}), ...(dialog.kind === 'group' ? { memberCount: new Set(dialog.participantUids).size } : {}) }
   }
   forwardTargets(source: ForwardSource): ForwardTarget[] {
     if (!this.contextMessage(source.chatId, source.messageId, source.version)?.forward) throw new Error(tr('전달할 최신 메시지를 다시 선택해 주세요.'))
@@ -2386,6 +2578,81 @@ export class AccountSession {
     const [share, channel] = await Promise.all([this.shareSwitch().catch(() => false), this.channelForwardMediaRead().catch(() => false)])
     return share && channel
   }
+  private groupAddPrivacyRead: (() => Promise<boolean>) | null = null
+  // #171: whether the server judges privacy.groupAdds — the «그룹 초대» settings row shows only then.
+  async groupAddPrivacyOn(): Promise<boolean> {
+    if (this.closed || this.locked) return false
+    this.groupAddPrivacyRead ??= groupAddPrivacySwitch(this.credentials, this.profile.uid)
+    return this.groupAddPrivacyRead().catch(() => false)
+  }
+  private groupInviteLinksRead: (() => Promise<boolean>) | null = null
+  // #903: whether a group's owner is shown its invite links (group_invite_links).
+  async groupInviteLinksOn(): Promise<boolean> {
+    if (this.closed || this.locked) return false
+    this.groupInviteLinksRead ??= groupInviteLinksSwitch(this.credentials, this.profile.uid)
+    return this.groupInviteLinksRead().catch(() => false)
+  }
+  // #171 (contracts/group-add-privacy.md §4): the people a create or an add left out by their own rule get the group's invite
+  // link, one 1:1 message each — tdesktop ChatInviteForbidden's «초대 링크 보내기» (add_participants_box.cpp:692-735): the
+  // owner's link that neither ends nor runs out, else a new one (:700-707); their 1:1 made where there is none, as a
+  // member's «메시지 보내기» (startMemberChat); the queue sends the link (enqueueShareText — once for the operation id).
+  async sendGroupInviteLinks(request: GroupInviteSendRequest): Promise<{ sent: number }> {
+    if (this.closed || this.locked || this.connection !== 'ready' || this.status !== 'ready') throw new Error(tr('대화 목록과 연결을 확인해 주세요.'))
+    const group = this.index.get(request.chatId)?.summary
+    if (!group || group.kind !== 'group') throw new Error(tr('그룹을 아직 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.'))
+    if (!groupInviteLinkAllowed(group, this.profile.uid)) throw new Error(tr('링크로 초대할 수 없어요'))
+    // Bundle 0315 security pass P2: only people the server's answer left out by their rule, for this group (never the blocked).
+    if (!this.groups.linkOffers.allows(request.chatId, request.people.map(person => person.uid), Date.now())) throw new Error(tr('초대 링크를 보낼 사람을 다시 확인해 주세요.'))
+    if (request.people.some(person => person.uid === this.profile.uid || group.participantUids.includes(person.uid))) throw new Error(tr('초대 링크를 보낼 사람을 다시 확인해 주세요.'))
+    const link = reusableGroupInvite(await this.accountTools.listGroupInvites(request.chatId), Date.now())
+      ?? await this.accountTools.createGroupInvite({ chatId: request.chatId, expiresInSeconds: 0, usageLimit: 0, title: '' })
+    const made: { chatId: string; messageId: string }[] = [], targets: { chatId: string; messageId: string }[] = []
+    try {
+      for (const person of request.people) {
+        const found = await this.delivery.findDirect(person.uid, this.isOpenChat)
+        if (found) { targets.push({ chatId: found, messageId: person.messageId }); continue }
+        const chatId = await this.delivery.openDirect({ uid: person.uid, displayName: this.contacts.personName(person.uid) || tr('대화 상대') }, true)
+        made.push({ chatId, messageId: person.messageId }); targets.push({ chatId, messageId: person.messageId })
+      }
+      await this.delivery.enqueueShareText({ id: request.id, targets }, () => link.url)
+      this.groups.linkOffers.spend(request.chatId, request.people.map(person => person.uid))
+      return { sent: targets.length }
+    } catch (error) {
+      // As a channel post's cards (1-07 release review ③): a 1:1 made for a send that did not go is taken away, empty.
+      for (const { chatId } of made) void this.delivery.discardEmptyDirect(chatId).catch(() => {})
+      throw error
+    }
+  }
+  // Review 12-03 15:3x ★2: a switch's last «on», kept in this account's store (delivery switch_memory).
+  private switchMemory(name: string): import('./photo-addresses').SwitchMemory {
+    return { read: () => this.delivery.switchRemembered(name), write: on => { if (!this.closed) void this.delivery.rememberSwitch(name, on).catch(() => {}) } }
+  }
+  // #170 B: whether the server keeps the picture rule — the «프로필 사진» row shows only then.
+  async profilePhotoPrivacyOn(): Promise<boolean> {
+    if (this.closed || this.locked) return false
+    return (await this.photoPrivacyRead().catch(() => null)) === true
+  }
+  // #173 preview lock (contracts/message-privacy.md · 덧 12:0x · 덧 14:4x): a 1:1 not made yet with someone not surely a
+  // mutual contact (the server judges whether they keep this account, not whether this account keeps them) asks once whether it may start (canStartDirect), the answer kept 30 minutes; a failure or an older server
+  // («unknown») locks nothing and the send-time refusal stays the back way.
+  private readonly directStarts = new DirectStartMemory()
+  async directStart(chatId: string): Promise<DirectStart> {
+    if (this.closed || this.locked) return 'unknown'
+    const peerUid = this.delivery.pendingPeer(chatId)
+    if (!peerUid || this.contacts.mutual(peerUid)) return 'open'
+    const held = this.directStarts.get(peerUid)
+    if (held) return held
+    let answer: DirectStart
+    try { answer = directStartAnswer(await callMorseFunction(this.credentials, 'canStartDirect', { peerUid }, AbortSignal.any([this.credentials.signal, AbortSignal.timeout(15000)]))) }
+    catch { answer = 'unknown' }
+    if (!this.closed) this.directStarts.set(peerUid, answer)
+    return answer
+  }
+  // #173: whether the server judges the messages rule — the «메시지» row shows only then.
+  async messagePrivacyOn(): Promise<boolean> {
+    if (this.closed || this.locked) return false
+    return (await this.messagePrivacyRead().catch(() => null)) === true
+  }
   cancelChannelForward(operationId: string): boolean {
     const wait = this.channelForwardWait
     if (!wait || wait.id !== operationId) {
@@ -2451,7 +2718,7 @@ export class AccountSession {
       if (!this.closed && !this.locked && this.forwardPreparation === owner) this.events.forwardProgress({ operationId: request.id, ...value })
     }
     owner.task = this.delivery.enqueueForwardMedia(request,
-      () => prepareForwardMedia(this.credentials, resolve, request.targets.length, signal, progress, 0, this.forwardStickerReference), validate,
+      () => prepareForwardMedia(this.credentials, resolve, request.targets.length, signal, progress, 0, this.forwardStickerReference, undefined, false, 1), validate,
       () => { owner.committing = true; progress({ phase: 'saving', current: 0, count: 0, loaded: 0, total: null }) })
       .finally(() => { if (this.forwardPreparation === owner) this.forwardPreparation = null })
     return owner.task
@@ -2538,9 +2805,17 @@ export class AccountSession {
     }
     return states
   }
+  // The sender reads a queue document by what is in it (firestore.rules: resource.data.senderId), so one that is not there is refused, not «not found». An account
+  // that may read nothing is told by the outcome, asked next: the rules judge that one by its path.
+  private queueDocument(reader: FirestoreReader, kind: DeferredKind, id: string) {
+    return reader.getDocument(`${documents}/${deferredCollections[kind]}/${id}`, this.credentials.signal).catch((error: unknown) => {
+      if (error instanceof ReadFailure && error.code === 'permission') return null
+      throw error
+    })
+  }
   // A queue document's status as the server holds it (pending, or failed when the server refused it); null when not there.
   private async queueDocumentStatus(reader: FirestoreReader, kind: DeferredKind, id: string): Promise<'pending' | 'failed' | null> {
-    const doc = await reader.getDocument(`${documents}/${deferredCollections[kind]}/${id}`, this.credentials.signal)
+    const doc = await this.queueDocument(reader, kind, id)
     if (!doc) return null
     const status = stringField(doc.fields, 'status', 32)
     return status === 'failed' ? 'failed' : 'pending'
@@ -2600,7 +2875,7 @@ export class AccountSession {
     }
     const drawn = this.drawForwardedStickers([{ source: request.source, messageIds: request.targets.map(target => target.messageId) }])
     owner.task = this.delivery.enqueueForwardMedia(request,
-      () => prepareForwardMedia(this.credentials, () => this.forwardMediaSource(request), request.targets.length, signal, progress, 0, this.forwardStickerReference, this.forwardShare(request.source.chatId, request.targets.map(target => target.chatId))), validate,
+      () => prepareForwardMedia(this.credentials, () => this.forwardMediaSource(request), request.targets.length, signal, progress, 0, this.forwardStickerReference, this.forwardShare(request.source.chatId, request.targets.map(target => target.chatId)), false, 1), validate,
       () => { owner.committing = true; progress({ phase: 'saving', current: 0, count: 0, loaded: 0, total: null }) })
       .catch(error => { this.forgetStickerDraws(drawn); throw error })
       .finally(() => { if (this.forwardPreparation === owner) this.forwardPreparation = null })
@@ -2799,7 +3074,8 @@ export class AccountSession {
     const room = inquiryOfQueueChatId(source.chatId)
     return this.inquiryRows.forwardRooms().filter(item => item.inquiryId !== room)
   }
-  async forwardToInquiries(request: InquiryForwardRequest): Promise<void> {
+  // #837: every room is tried, and the ones not reached are named; pressed again, a room that has a copy keeps that one (inquiry-copy-id.ts).
+  async forwardToInquiries(request: InquiryForwardRequest): Promise<InquiryForwardOutcome> {
     if (this.closed || this.locked) throw new Error(tr('계정과 화면 잠금 상태를 확인해 주세요.'))
     if (this.inquiryForward) throw new Error(tr('이전 전달이 끝난 뒤 다시 시도해 주세요.'))
     const abort = new AbortController()
@@ -2813,20 +3089,29 @@ export class AccountSession {
     const progress = (value: Omit<ForwardProgress, 'operationId'>): void => {
       if (!this.closed && !this.locked) this.events.forwardProgress({ operationId: request.id, ...value })
     }
+    const outcome: InquiryForwardOutcome = { failed: [], message: '' }
+    const deliver = async (content: Parameters<ChannelInquiries['deliverForward']>[1]): Promise<void> => {
+      for (const inquiryId of request.inquiryIds) {
+        try { await this.channelInquiries.deliverForward(inquiryId, content, validate, forwardWireSource(request.source), part => inquiryCopyId(request.id, inquiryId, part)) }
+        catch (error) {
+          validate()
+          outcome.failed.push(inquiryId); outcome.message ||= ownText(error) ?? tr('메시지를 전달하지 못했습니다.')
+        }
+      }
+    }
     const task = (async () => {
       const source = resolve()
       if (canForwardText(source.message)) {
-        for (const inquiryId of request.inquiryIds) await this.channelInquiries.deliverForward(inquiryId, { kind: 'text', text: source.message.text }, validate, forwardWireSource(request.source))
-        return
+        return deliver({ kind: 'text', text: source.message.text })
       }
       const media = await prepareForwardMedia(this.credentials, resolve, request.inquiryIds.length, signal, progress)
       try {
         progress({ phase: 'saving', current: 0, count: 0, loaded: 0, total: null })
-        for (const inquiryId of request.inquiryIds) await this.channelInquiries.deliverForward(inquiryId, { kind: 'media', media }, validate, forwardWireSource(request.source))
+        await deliver({ kind: 'media', media })
       } finally { for (const part of media.parts) part.bytes.fill(0) }
     })()
     this.inquiryForward = task
-    try { await task } finally { if (this.inquiryForward === task) this.inquiryForward = null }
+    try { await task; return outcome } finally { if (this.inquiryForward === task) this.inquiryForward = null }
   }
 
   // Several messages of one open room, forwarded in their own order, as a chat's selection is.
@@ -2917,7 +3202,12 @@ export class AccountSession {
   // Data::AutoDownload: the limit is the one kept for the kind of peer the picture came from
   // (SourceFromPeer), and zero means the picture waits to be asked for. A picture the person asked for
   // themselves passes no limits and is held only by what a preview can keep.
-  photoPreview(chatId: string, request: MediaRequest, limits: AutoDownloadLimits | null): Promise<string | null> {
+  // #163: the kind of room a chat's media come from (SourceFromPeer); one not in the list is a channel's inquiry room.
+  private autoDownloadSourceOf(chatId: string): AutoDownloadSource {
+    const dialog = this.index.get(chatId)?.summary ?? null
+    return autoDownloadSource(dialog, !dialog)
+  }
+  photoPreview(chatId: string, request: MediaRequest, settings: AutoDownloadSettings | null): Promise<string | null> {
     if (this.closed || this.locked) return Promise.resolve(null)
     const load = async (): Promise<string | null> => {
       await this.openingRooms.opened(chatId)
@@ -2926,9 +3216,8 @@ export class AccountSession {
       if (this.locked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
       // #619 S3: a message the server has not taken yet, with no picture of its own here (a shared forward, B585), is not «no picture».
       if (request.version === localMediaVersion && !this.mediaResourceFor(chatId, request)) throw new PreviewInterrupted('Not sent yet')
-      if (!limits) return this.photoPreviews.load(chatId, request)
-      const dialog = this.index.get(chatId)?.summary ?? null
-      return this.photoPreviews.load(chatId, request, autoDownloadLimit({ autoDownloadPhotos: limits }, autoDownloadSource(dialog, !dialog)))
+      if (!settings) return this.photoPreviews.load(chatId, request)
+      return this.photoPreviews.load(chatId, request, autoDownloadPhotoBytes(settings, this.autoDownloadSourceOf(chatId)))
     }
     // B269 (tdesktop UpdateCloudFile, data_cloud_file.cpp:200-216): a picture this device is sending, and the server's
     // copy of it, are drawn from the bytes sent — no download, and no limit holds back one's own picture.
@@ -2946,10 +3235,7 @@ export class AccountSession {
       const resource = this.mediaResourceFor(chatId, request)
       return resource?.path && resource.streamable && resource.summary.available && !resource.summary.blind
         ? { path: resource.path, range: storageRange(this.credentials, resource.path, undefined, resource.shared) } : null
-    }, () => {
-      const dialog = this.index.get(chatId)?.summary ?? null
-      return this.events.notifications.preferences().autoDownloadVideos[autoDownloadSource(dialog, !dialog)]
-    })
+    }, () => autoDownloadVideoBytes(this.events.notifications.preferences().autoDownload, this.autoDownloadSourceOf(chatId)))
   }
   // An opened post's picture or video goes before what is fetched ahead, as an opened attachment does (openMedia).
   async openChannelPostMedia(request: import('../../shared/channel-post-media').ChannelPostMediaRequest): Promise<void> {
@@ -2970,7 +3256,7 @@ export class AccountSession {
     if (this.closed) return
     const key = `post/${request.channelId}/${request.postId}/${request.index}`
     if (!shown || this.locked) { this.videosAhead.hide(key); return }
-    this.videosAhead.show(key, () => this.channels.posts.videoAhead(request), () => this.events.notifications.preferences().autoDownloadVideos.channel)
+    this.videosAhead.show(key, () => this.channels.posts.videoAhead(request), () => autoDownloadVideoBytes(this.events.notifications.preferences().autoDownload, 'channel'))
   }
   // The placeholder kept from a picture this account already fetched, for a bubble whose preview has
   // since been evicted. It never fetches: a photo held back by the automatic download limit is not
@@ -2982,26 +3268,25 @@ export class AccountSession {
     return Promise.resolve(this.photoPreviews.thumb(chatId, request))
   }
   // #613: a video's first frame. No limits: only one kept before.
-  async videoFrame(chatId: string, request: MediaRequest, limits: AutoDownloadLimits | null): Promise<{ frame: string } | { token: string; at: number } | null> {
+  async videoFrame(chatId: string, request: MediaRequest, settings: AutoDownloadSettings | null): Promise<{ frame: string } | { token: string; at: number } | null> {
     const stop = new AbortController(), left = new Promise<void>(done => stop.signal.addEventListener('abort', () => done(), { once: true }))
     this.frameAsks.set(request.requestId, stop)
     try {
       await Promise.race([this.openingRooms.opened(chatId), left])
       if (this.closed || this.locked) return null
-      const dialog = this.index.get(chatId)?.summary ?? null
-      return await this.videoFrames.ask(chatId, request, limits ? autoDownloadLimit({ autoDownloadPhotos: limits }, autoDownloadSource(dialog, !dialog)) : 0, stop.signal)
+      return await this.videoFrames.ask(chatId, request, settings ? autoDownloadPhotoBytes(settings, this.autoDownloadSourceOf(chatId)) : 0, stop.signal)
     } finally { this.frameAsks.delete(request.requestId) }
   }
   // The bubble left the screen: what is being read for its frame stops, and the next one's turn comes (video-frame.ts).
   private readonly frameAsks = new Map<string, AbortController>()
   cancelVideoFrame(requestId: string): void { this.frameAsks.get(requestId)?.abort() }
-  // #631: a round video's place came on screen; it plays there by itself, silent. An inquiry is a talk between two, so it goes by
-  // the setting for people: the phones have one setting for both, and a channel's own is off until the person turns it on.
+  // #631: a round video's place came on screen; it plays there by itself, silent, by the setting for videos of this kind of room
+  // (contract auto-download §6: a channel's inquiry goes by the channels').
   async openRoundLoop(chatId: string, request: MediaRequest, whole: boolean): Promise<string | null> {
     if (this.closed || this.locked) return null
     await this.openingRooms.opened(chatId)
     if (this.closed || this.locked) return null
-    const videos = this.events.notifications.preferences().autoDownloadVideos[autoDownloadSource(this.index.get(chatId)?.summary ?? null)]
+    const videos = autoDownloadVideoBytes(this.events.notifications.preferences().autoDownload, this.autoDownloadSourceOf(chatId))
     return this.roundLoops.open(chatId, request, roundLoopLimit(videos), whole)
   }
   // B252: a sticker bubble's picture, every bubble of the room at once (photo-previews.ts loadSticker). A sticker is
@@ -3106,14 +3391,39 @@ export class AccountSession {
           return !mine && withinCutoff(at, this.index.get(chatId)?.cutoff) ? null : { id: at.id, seconds: at.seconds, nanoseconds: at.nanoseconds }
         } finally { reader.close() }
       },
-      call: (name, data, signal) => callMorseFunction(credentials, name, data, AbortSignal.any([signal, AbortSignal.timeout(65000)]))
+      call: (name, data, signal) => callMorseFunction(credentials, name, data, AbortSignal.any([signal, AbortSignal.timeout(65000)])),
+      inquiryRoom: async (inquiryId, signal) => {
+        const reader = new FirestoreReader(credentials)
+        try {
+          const doc = await reader.getDocument(`${documents}/channelInquiries/${inquiryId}`, signal)
+          return doc ? inquiryRoomNow(doc) : null
+        } finally { reader.close() }
+      },
+      inquiryNewest: async (inquiryId, at, signal) => {
+        const reader = new FirestoreReader(credentials), room = `${documents}/channelInquiries/${inquiryId}`
+        try {
+          const [doc] = await reader.query(room, { from: [{ collectionId: 'messages' }],
+            where: { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'LESS_THAN_OR_EQUAL', value: positionValue({ ...at, id: '' }) } },
+            orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }], limit: { value: 1 } }, signal)
+          return doc ? timestamp(doc.fields?.createdAt?.timestampValue, childId(doc.name, `${room}/messages`)) : null
+        } finally { reader.close() }
+      },
+      inquiryLater: async (inquiryId, clearedTo, signal) => {
+        const reader = new FirestoreReader(credentials)
+        try { return inquiryHasLater(await reader.query(`${documents}/channelInquiries/${inquiryId}`, inquiryLaterQuery(clearedTo), signal), serverNow()) } finally { reader.close() }
+      },
+      deleteInquiryRoom: async (inquiryId, version, signal) => {
+        const reader = new FirestoreReader(credentials)
+        try { await reader.deleteInquiryRoom(inquiryId, version, signal) } finally { reader.close() }
+      }
     }
   }
   // Posts of a channel on screen in the channel section or the channel tab feed (MorseChannelPostReadMarks.noteSeen):
   // the channel's read mark moves to the furthest of them, once this account is in the channel's discussion room.
   channelPostsSeen(channelId: string, ids: string[]): void {
     if (this.closed || this.locked || this.connection !== 'ready' || !this.reader || !ids.length) return
-    const joined = [...this.index.values()].some(value => value.summary.discussion && value.summary.channelId === channelId)
+    // #818: or, told of its posts from the channel, a subscriber outside the room — the mark takes the phones' banners down.
+    const joined = this.channelNewPosts.follows(channelId) || [...this.index.values()].some(value => value.summary.discussion && value.summary.channelId === channelId)
     const posts = [...this.channels.posts.seenPosts(channelId, ids), ...this.channelHome.seenPosts(channelId, ids)]
     this.channelReadMarks.seen(channelId, posts, joined)
   }
@@ -3132,7 +3442,7 @@ export class AccountSession {
   // new is read. tdesktop's WhoReadExists (api_who_reacted.cpp:728-783) decides whether it is asked at all (shared/read-by.ts).
   // #87 (contracts/read-times.md §2): and when each read it — the room's readTimes listed once as the list opens (≤ 50
   // documents, never listened to), not when this account hides its own read time (§4-2, Telegram's both ways). The names
-  // stand alone when the times cannot be read (a server before 2-16 has none: «time not known»).
+  // stand alone when the times cannot be read (a server before 1-05 has none: «time not known»).
   async messageReaders(chatId: string, messageId: string): Promise<{ uid: string; name: string; readAt?: number | null }[]> {
     const dialog = this.index.get(chatId), history = this.selected
     if (this.closed || this.locked || !dialog || dialog.summary.kind !== 'group' || history?.dialog.summary.id !== chatId) throw new Error(tr('대화를 다시 선택해 주세요.'))
@@ -3155,7 +3465,7 @@ export class AccountSession {
     const me = await reader.getDocument(`${documents}/users/${this.profile.uid}`, signal)
     const privacy = mapField((me?.fields ?? {}) as Record<string, WireObject>, 'privacy')
     if (hideReadTimeOf(privacy.hideReadTime === undefined ? undefined : boolField(privacy, 'hideReadTime'))) return null
-    const docs = await reader.query(`${documents}/chats/${chatId}`, { from: [{ collectionId: 'readTimes' }], limit: readByMaxMembers }, signal)
+    const docs = await reader.query(`${documents}/chats/${chatId}`, { from: [{ collectionId: 'readTimes' }], limit: { value: readByMaxMembers } }, signal)
     const now = Date.now(), times = new Map<string, number | null>()
     const parent = `${documents}/chats/${chatId}/readTimes`
     for (const doc of docs) { try { times.set(childId(doc.name, parent), readTimeOf(readMovesOf(doc), target, now)) } catch { /* Not a member's record. */ } }
@@ -3215,9 +3525,9 @@ export class AccountSession {
           const user = raw as Record<string, unknown>, uid = typeof user.uid === 'string' ? user.uid : ''
           if (!uid) continue
           const contact = contacts.has(uid), userId = typeof user.userId === 'string' ? user.userId : ''
-          const name = contact ? known.get(uid)!.name : (typeof user.displayName === 'string' && user.displayName.trim()) || userId || 'Morse'
+          const name = contact ? known.get(uid)!.name : (typeof user.displayName === 'string' && user.displayName.trim()) || 'Morse'
           const hidden = user.isPrivate === true && !contact && uid !== this.profile.uid
-          known.set(uid, { name: hidden ? tr('비공개 사용자') : name.slice(0, 50), handle: uid === this.profile.uid || this.contacts.showsId(uid) ? userId : '••••••', private: hidden,
+          known.set(uid, { name: hidden ? tr('비공개 사용자') : name.slice(0, 50), handle: uid === this.profile.uid || this.contacts.showsId(uid) ? userId || this.contacts.shownId(uid) : '••••••', private: hidden,
             photoURL: hidden ? null : typeof user.photoURL === 'string' && user.photoURL ? user.photoURL.slice(0, 2000) : null })
         }
       } catch { state.partial = true }
@@ -3241,13 +3551,14 @@ export class AccountSession {
   recentStickers(): StickerItem[] | null { return this.closed || this.locked ? null : this.stickerLibrary.recent() }
   private stickerGuard(): void { if (this.closed || this.locked) throw new Error(tr('계정이 변경되었습니다.')) }
   // A favourite from bytes (the editor's «즐겨찾기», a dropped picture): registered as a sticker document, then faved.
-  async addSticker(bytes: Uint8Array): Promise<string> {
+  async addSticker(bytes: Uint8Array): Promise<{ id: string; full: number | null }> {
     this.stickerGuard()
-    return (await this.stickerLibrary.faveBytes(stickerToSend(bytes))).id
+    const { id, full } = await this.stickerLibrary.faveBytes(stickerToSend(bytes))
+    return { id, full }
   }
   // A sticker message to the favourites (tdesktop history_view_context_menu.cpp:480-489 → Api::ToggleFavedSticker): one
   // sent as a reference names its document; an older one is registered from its bytes.
-  async faveStickerMessage(chatId: string, messageId: string, version: string): Promise<'done'> {
+  async faveStickerMessage(chatId: string, messageId: string, version: string): Promise<number | null> {
     this.stickerGuard()
     const known = this.selected?.dialog.summary.id === chatId ? this.selected.actionMessage(messageId, version)?.sticker : undefined
     // Review 11-21 22:2x T2: the message's bytes that could not come (offline, 60 s, the account changed) say the sticker's words.
@@ -3255,9 +3566,7 @@ export class AccountSession {
       try { return new Uint8Array(await this.stickerMessageBytes(chatId, messageId, version, AbortSignal.timeout(60000))) }
       catch (error) { throw stickerWords(error, tr('스티커를 불러오지 못했습니다.')) }
     }
-    if (known) await this.stickerLibrary.fave(known, false, bytes)
-    else await this.stickerLibrary.faveBytes(await bytes())
-    return 'done'
+    return known ? this.stickerLibrary.fave(known, false, bytes) : (await this.stickerLibrary.faveBytes(await bytes())).full
   }
   // B208: whether a sticker message is one of this account's favourites, for its menu's «Add to Favorites» /
   // «Remove from Favorites» (tdesktop history_view_context_menu.cpp:480-489, isFaved by the document).
@@ -3275,12 +3584,11 @@ export class AccountSession {
     return { id, favourite: this.stickerLibrary.isFaved(id) }
   }
   // A recent sticker to the favourites (tdesktop's menu on a Recents sticker, stickers_list_widget.cpp:2675-2682).
-  async faveSticker(id: string): Promise<'done'> {
+  async faveSticker(id: string): Promise<number | null> {
     this.stickerGuard()
     const kind = this.stickerLibrary.kindOf(id)
     if (!kind) throw new Error(tr('스티커를 다시 선택해 주세요.'))
-    await this.stickerLibrary.fave({ id, kind })
-    return 'done'
+    return this.stickerLibrary.fave({ id, kind })
   }
   async removeSticker(id: string): Promise<'done'> {
     this.stickerGuard()
@@ -3336,12 +3644,11 @@ export class AccountSession {
   }
   // A set's sticker to the favourites by its document (the server copies every set's stickers, morse-sticker-files.js
   // onStickerSetWritten); one it has no copy of yet is registered from the set's bytes.
-  async savePackSticker(setId: string, itemId: string): Promise<string> {
+  async savePackSticker(setId: string, itemId: string): Promise<number | null> {
     this.stickerGuard()
     const kind = this.stickerPacks.itemKind(setId, itemId)
     if (!kind) throw new Error(tr('스티커팩을 다시 열어 주세요.'))
-    await this.stickerLibrary.fave({ id: itemId, kind }, false, () => this.stickerPacks.packStickerBytes(setId, itemId))
-    return itemId
+    return this.stickerLibrary.fave({ id: itemId, kind }, false, () => this.stickerPacks.packStickerBytes(setId, itemId))
   }
   // MediaEditorScreen StickerAction: a new set, or a sticker added to a set this account made.
   async ownedStickerPacks() {
@@ -3386,7 +3693,7 @@ export class AccountSession {
   async sendInquirySticker(request: import('../../shared/channel-inquiries').InquiryTargetRequest, stickerId: string): Promise<'queued'> {
     this.stickerGuard()
     const kind = this.stickerLibrary.kindOf(stickerId)
-    if (!kind) throw new Error(tr('스티커를 찾지 못했습니다. 보관함을 확인해 주세요.'))
+    if (!kind) throw new Error(tr('스티커를 찾지 못했습니다. 스티커 판에서 다시 골라 주세요.'))
     const draw = { url: stickerLibraryURL(stickerId), video: kind === 'mp4' }
     if (await this.stickerLibrary.route(stickerId, true) === 'reference') return this.drawingSticker(request.messageId, draw, () => this.channelInquiries.sendStickerReference(request, { id: stickerId, kind }))
     const bytes = await this.stickerLibrary.bytes({ id: stickerId, kind })
@@ -3415,7 +3722,7 @@ export class AccountSession {
   async sendSticker(chatId: string, id: string, stickerId: string, reply: ReplyBinding | null, silent = false): Promise<void> {
     if (this.closed || this.locked || this.selected?.dialog.summary.id !== chatId) throw new Error(tr('대화를 다시 선택해 주세요.'))
     const kind = this.stickerLibrary.kindOf(stickerId)
-    if (!kind) throw new Error(tr('스티커를 찾지 못했습니다. 보관함을 확인해 주세요.'))
+    if (!kind) throw new Error(tr('스티커를 찾지 못했습니다. 스티커 판에서 다시 골라 주세요.'))
     const draw = { url: stickerLibraryURL(stickerId), video: kind === 'mp4' }
     if (await this.stickerLibrary.route(stickerId, true) === 'reference') {
       return this.drawingSticker(id, draw, () => this.sendStickerReference(chatId, id, { id: stickerId, kind }, reply, silent))
@@ -3468,6 +3775,8 @@ export class AccountSession {
     const forum = this.index.get(chatId)!.summary.forum
     if (patch.category && !forum?.categories.some(category => category.id === patch.category)) throw new Error(tr('카테고리를 다시 선택해 주세요.'))
     const { muteFor, ...flags } = patch, silent = patch.silent, muteUntil = patch.muted ? muteUntilFor(muteFor, Date.now() / 1000) : undefined
+    // #172: the person's own archive or mute choice ends the server's auto-archive mark on this device.
+    if (patch.archived !== undefined || patch.muted !== undefined) this.autoArchived.delete(chatId)
     // gaps-3 #10: the chat's own sound off shows at once and is kept here (review 11-30 18:0x ③; a write this device could not
     // keep puts it back, ChatFlags.set); the document carries it to the other devices.
     if (Object.keys(flags).length) await this.chatFlags.set(chatId, { ...flags, ...(muteFor !== undefined && muteUntil !== undefined ? { mutedUntil: muteUntil } : {}) })
@@ -3661,7 +3970,8 @@ export class AccountSession {
     this.events.changed()
     return 'done'
   }
-  inquiryRowList() { return this.closed ? [] : this.inquiryRows.snapshot() }
+  // With the chats they stand among, and not before what this account cleared of them is known (a room it took out would come and go).
+  inquiryRowList() { return this.closed || this.status !== 'ready' || !this.clearsKnown ? [] : this.inquiryRows.snapshot() }
   chatFolderList() { return this.closed ? null : this.folders.snapshot() }
   inquiryRowImages(token: string, request: Request): Response { return this.inquiryRows.response(token, request) }
   async resolveVoiceDraftNavigation(request:import('../../shared/voice-draft-storage').VoiceDraftStorageNavigation):Promise<import('../../shared/voice-draft-storage').VoiceDraftNavigationResult>{
@@ -3680,6 +3990,15 @@ export class AccountSession {
     const result=this.delivery.voiceDraftState<T>(command,()=>this.voiceQueueAccess(chatId))
     return command.kind==='voice-draft-write'?result.finally(()=>this.voiceDraftStorage.invalidate()):result
   }
+  // #854: the recording a lock came upon goes to its chat's kept voice, whatever is open by then. One already there under its id is the answer.
+  async keepVoice(chatId:string,voice:{id:string;bytes:Uint8Array;sha256:string;duration:number}):Promise<import('../../shared/voice-draft').VoiceDraftRecord>{
+    const validate=():void=>{if(this.closed)throw new Error(tr('계정이 변경되었습니다.'))}
+    const known=await this.delivery.keptVoiceState({kind:'voice-draft-read',chatId},validate)
+    if(known.voice?.id===voice.id)return known
+    if(known.voice)throw new Error(tr('보관한 음성을 다시 열거나 정리한 뒤 새로 녹음해 주세요.'))
+    const request={chatId,expected:known.revision,revision:randomUUID(),voice:{id:voice.id,bytes:voice.bytes.byteLength,sha256:voice.sha256,duration:voice.duration}}
+    try{return await this.delivery.keptVoiceState({kind:'voice-draft-write',request,bytes:voice.bytes},validate)}finally{this.voiceDraftStorage.invalidate()}
+  }
   voiceQueueAccess(chatId:string):void{if(this.closed || this.locked || this.selected?.dialog.summary.id!==chatId)throw new Error(tr('현재 대화를 확인해 주세요.'));this.delivery.voiceQueueAccess(chatId)}
   voiceQueueSource(reference:import('../../shared/voice-queue-preview').VoiceQueueReference){return this.delivery.voiceQueueSource(reference,()=>this.voiceQueueAccess(reference.chatId))}
   voiceCaptureAccess(chatId:string):void{if(this.closed || this.locked || this.selected?.dialog.summary.id!==chatId)throw new Error(tr('현재 대화를 확인해 주세요.'));this.delivery.voiceCaptureAccess(chatId)}
@@ -3693,7 +4012,7 @@ export class AccountSession {
     this.attachPending = chatId
     return true
   }
-  pickAttachment(chatId: string, mode: AttachmentMode, choose: () => Promise<string[] | null>) {
+  pickAttachment(chatId: string, mode: AttachmentPickMode, choose: () => Promise<string[] | null>) {
     if (this.closed || !this.attachTarget(chatId)) throw new Error(tr('대화를 다시 선택해 주세요.'))
     return this.delivery.pickAttachment(chatId, mode, choose)
   }
@@ -3752,6 +4071,11 @@ export class AccountSession {
     if (this.closed || !this.attachTarget(chatId)) throw new Error(tr('대화를 다시 선택해 주세요.'))
     return this.delivery.pasteAttachments(chatId, items)
   }
+  // P2 gaps-6 #5: a paste past one message, as a «message.txt» selection.
+  pasteTextFile(chatId: string, text: string) {
+    if (this.closed || !this.attachTarget(chatId)) throw new Error(tr('대화를 다시 선택해 주세요.'))
+    return this.delivery.pasteTextFile(chatId, text)
+  }
   inquiryAttachmentPreview(path: string, request: Request): Response {
     return this.closed ? new Response(null, { status: 403 }) : this.channelInquiries.attachmentPreview(path, request)
   }
@@ -3789,9 +4113,9 @@ export class AccountSession {
     await this.draftReply.refresh(chatId).catch(() => {})
   }
   // Review 11:4x S3: `silent` — «무음 전송» from the send files box.
-  async sendAttachment(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, video: import('../../shared/uploads').VideoFacts | null = null, silent = false, later?: DeferredWhen): Promise<void> {
+  async sendAttachment(chatId: string, id: string, caption: string, itemIds: string[], reply: ReplyBinding | null, video: import('../../shared/uploads').VideoFacts | null = null, silent = false, later?: DeferredWhen, more = false): Promise<void> {
     if (this.closed || this.locked || !(this.index.has(chatId) || this.delivery.isPendingDirect(chatId)) || caption.length > 3000) throw new Error(tr('대화와 첨부 내용을 확인해 주세요.'))
-    await this.delivery.enqueueAttachment(chatId, id, trimChatInput(caption), itemIds, reply, () => this.pressedSend(chatId, reply), video, false, silent, later ? this.queuedSend(chatId, later) : undefined)
+    await this.delivery.enqueueAttachment(chatId, id, trimChatInput(caption), itemIds, reply, () => this.pressedSend(chatId, reply), video, false, silent, later ? this.queuedSend(chatId, later) : undefined, more)
     await this.draftReply.refresh(chatId)
   }
   async mutateMessage(chatId: string, request: MessageActionRequest): Promise<void> {
@@ -3802,7 +4126,8 @@ export class AccountSession {
     // Rejoin review 12-23 F1: the viewer's «삭제» on a photo it read past the window (room-media.ts), as tdesktop's viewer
     // deletes the item it shows — read once more first, as a forward of it is (holdRoomMedia).
     const message = this.selected.actionMessage(request.messageId, request.version) ?? this.selected.sameMessage(request.messageId, request.seen) ??
-      (request.kind === 'delete' ? await this.pastWindowMessage(chatId, request.messageId, request.version) : null)
+      (request.kind === 'delete' ? await this.pastWindowMessage(chatId, request.messageId, request.version) : null) ??
+      (request.kind === 'delete' ? this.sharedMediaMessage(chatId, request) : null)
     if (!message || this.closed || this.selected?.dialog.summary.id !== chatId) throw new Error(tr('메시지가 변경되었습니다. 최신 메시지를 다시 선택해 주세요.'))
     const history = this.selected
     await this.actions.enqueue(chatId, { ...request, version: message.version }, message)
@@ -3817,6 +4142,14 @@ export class AccountSession {
     if (this.locked || !dialog || media?.dialog.summary.id !== chatId || !await media.hold(messageId, version)) return null
     const message = media.forwardable(messageId, version)
     return message && !this.locked && this.roomMedia === media && canApplyAction({ kind: 'delete' }, message, dialog) ? message : null
+  }
+  // #804: one opened from the room's «미디어», which reaches further back than the chat has loaded. The list listens to its rows, and the queue reads
+  // the message once more before it deletes it.
+  private sharedMediaMessage(chatId: string, request: Pick<MessageActionRequest, 'messageId' | 'version' | 'seen'>): ChatMessage | null {
+    const dialog = this.index.get(chatId), list = this.search
+    const doc = !this.locked && dialog && list?.dialog.summary.id === chatId ? list.mediaDocument(request.messageId) : null
+    const message = doc && dialog ? decodeMessage(doc, dialog) : null
+    return message && (message.version === request.version || (request.seen !== undefined && messageContent(message) === request.seen)) ? message : null
   }
   // B165, tdesktop Histories::deleteMessages (data_histories.cpp:1019-1030): the message is gone from this window as
   // the request goes (message-overlay.ts), and when it was the row's newest the row takes the newest one left —
@@ -3856,14 +4189,14 @@ export class AccountSession {
     this.notifications.resume('focus')
     this.channelInquiries.activity()
   }
-  notificationHint(hint: NotificationHint): void { this.notifications.receive(hint) }
+  notificationHint(hint: NotificationHint): void { this.notifications.receive(hint); this.ahead.came(hint.chatId, hint.id) }
   // B467: the sender of a message that arrived live, for their last seen (presence.ts messageSeen).
   peerMessage(senderId: string, at: number): void { if (!this.closed) this.presence.messageSeen(senderId, at) }
-  notificationPreferencesChanged(): void { this.notifications.pause(); this.notifications.resume('preferences') }
+  notificationPreferencesChanged(): void { this.notifications.pause(); this.channelNewPosts.clearShown(); this.notifications.resume('preferences') }
   // #744: the computer locked, unlocked, asleep or awake, or the app's own lock. Nothing shown goes because of it but the words
   // the app's lock hides (tdesktop uses the lock to hide what a notification says, notifications_manager.cpp:1099-1103).
   // The app locked while the computer already was: setLocked had nothing to do, and these say names and words of their own.
-  notificationLockChanged(): void { this.notifications.resume('lock'); this.inquiryNotifications.lockChanged(); this.eventReminders?.lockChanged() }
+  notificationLockChanged(): void { this.notifications.resume('lock'); this.inquiryNotifications.lockChanged(); this.channelNewPosts.lockChanged(); this.eventReminders?.lockChanged() }
   // B545 §5: the «반응» settings page reads what the watch last saw and writes only what changed; the watch then brings
   // the stored value, and until it does the page shows the write it asked for.
   reactionSettingsNow(): ReactionSettings {
@@ -4121,6 +4454,17 @@ export class AccountSession {
     this.cloudDrafts.changed(chatId, text)
   }
   pushDraft(chatId: string): void { this.cloudDrafts.push(chatId) }
+  // #166 G16 «모든 초안 지우기» (TA DataSettingsActivity.java:200, Telegram messages.clearAllDrafts): this device's drafts
+  // and reply targets, the open field (as another device's blank copy clears it), then the account's copies for the
+  // other devices. left: copies that go when the account listens again.
+  async clearAllDrafts(): Promise<{ cleared: number; left: number }> {
+    if (this.closed || this.locked) throw new Error(tr('대화 목록과 연결을 확인해 주세요.'))
+    const open = this.selected?.dialog.summary.id ?? null
+    const before = open ? (await this.delivery.draftSync(open).catch(() => null))?.text ?? '' : ''
+    const result = await this.cloudDrafts.clearAll(mark => this.delivery.clearDrafts(mark))
+    if (open && before && !this.closed) this.events.cloudDraft(open, '', before)
+    return result
+  }
   // 1-07 release review ④: words given back become the draft only where none was written meanwhile. A lock closes the photo
   // box that took them (main-window.tsx, after main is locked), so like saveCommentDraft only a closed account refuses them.
   async giveBackComposerWords(chatId: string, text: string): Promise<boolean> {
@@ -4137,6 +4481,34 @@ export class AccountSession {
     const group = summary?.kind === 'group'
     this.presence.setPeers('chat', group ? [] : this.directPeers([chatId]))
     this.presence.setPeers('group', group ? groupOnlinePeers(summary.participantUids, this.profile.uid, discussionOwner(summary)) : [])
+    // #74 ②4-2: above the bound the server counts it (accounts/presence.ts GroupOnlineCount).
+    this.presence.setGroupCount(group && groupCountedByServer(summary.participantUids, this.profile.uid, discussionOwner(summary)) ? chatId : null)
+    this.followContentReads(group && listenedRoom(summary) ? chatId : null)
+  }
+  // #179: the open group's own «played» list while voice_listened is on; the switch read again (kept a minute) as a chat opens.
+  private followContentReads(groupId: string | null): void {
+    this.contentReadOpen = this.locked ? null : groupId
+    this.contentReadList.follow(this.voiceListened.on ? this.contentReadOpen : null)
+    if (this.locked || this.closed) return
+    this.voiceListenedRead ??= voiceListenedReader(this.credentials, this.profile.uid)
+    void this.voiceListenedRead().then(value => {
+      if (this.closed) return
+      const changed = value.on !== this.voiceListened.on || value.since !== this.voiceListened.since
+      this.voiceListened = value
+      this.contentReadList.follow(value.on && !this.locked ? this.contentReadOpen : null)
+      if (changed) this.events.changed()
+    }).catch(() => {})
+  }
+  voiceListenedSnapshot(): VoiceListenedSnapshot | null {
+    if (this.closed || this.locked) return null
+    return { on: this.voiceListened.on, since: this.voiceListened.since, chatId: this.contentReadList.chatId, ids: this.contentReadList.ids, before: this.contentReadList.before,
+      heard: this.contentReads.heardIn(this.selected?.dialog.summary.id ?? null) }
+  }
+  // #179: a received voice or round video message played here (renderer playback-bar.tsx → media-unread.tsx listenedNow).
+  async markContentRead(chatId: string, messageId: string): Promise<boolean> {
+    if (this.closed || this.locked || !this.voiceListened.on || !listenedRoom(this.index.get(chatId)?.summary)) return false
+    await this.contentReads.mark(chatId, messageId)
+    return true
   }
   // The other person of each 1:1 chat among these (memo and secret chats have none).
   directPeers(chatIds: string[]): string[] {
@@ -4349,7 +4721,7 @@ export class AccountSession {
   private deferredCheck(reader: FirestoreReader, kind: DeferredKind, messageId: string, fields: LocalDeferred['fields']): DeferredCheck {
     const collection = deferredCollections[kind], signal = this.credentials.signal
     return {
-      queued: async () => Boolean(await reader.getDocument(`${documents}/${collection}/${messageId}`, signal)),
+      queued: async () => Boolean(await this.queueDocument(reader, kind, messageId)),
       outcome: async () => {
         const doc = await reader.getDocument(`${documents}/users/${this.profile.uid}/deferredOutcomes/${kind}_${messageId}`, signal)
         const state = doc ? stringField(doc.fields, 'state', 16) : ''
@@ -4577,10 +4949,10 @@ export class AccountSession {
   // B343: whether the server translates for this account now (the switch above), and its translations of received text in
   // the open chat — the same messages translationSource allows, by id (the server reads them itself).
   serverTranslationOn(): boolean { return !this.closed && !this.locked && this.serverTranslation }
-  async translateOnServer(chatId: string, messageIds: readonly string[]): Promise<Record<string, TranslationResult>> {
+  async translateOnServer(chatId: string, messageIds: readonly string[], target?: string): Promise<Record<string, TranslationResult>> {
     const items = messageIds.map(id => ({ id, text: this.translationSource(chatId, id) }))
     if (!this.serverTranslationOn()) return Object.fromEntries(items.map(item => [item.id, { status: 'unavailable' } as TranslationResult]))
-    return Object.fromEntries(await this.serverTranslator.translate(chatId, items))
+    return Object.fromEntries(await this.serverTranslator.translate(chatId, items, translationTarget(target)))
   }
   // A text message in the open chat to translate — the menu's «번역» on any of them, one's own too (B356); «전체번역»
   // asks only for received ones (the window's translatableOnScreen).
@@ -4681,7 +5053,7 @@ export class AccountSession {
   async close(purge: boolean): Promise<void> {
     if (this.closed) return
     this.keptHistories.clear(); this.keptSharedMedia.clear(); this.settleListed(false)
-    this.roomPresence.close(); this.closed = true; this.chatFlags.close(); this.dialogPreferenceSends.close(); this.leftNames.close(); this.openingRooms.close(); this.videoFrames.close(); this.roundLoops.end(); clearTimeout(this.listRetry); if (this.rowExpiryTimer) clearTimeout(this.rowExpiryTimer); this.stopReachability(); this.userpics.close(); this.mediaFiles.close(); this.eventReminders?.close(); const presenceClose = this.presence.close(); const peopleClose = this.channelPeople.close(); const storyClose = this.ownStories.close(), noteClose = this.spaceNotes.close(); this.channels.close(); this.channelHome.closeAll(); this.hiddenPosts.close(); this.channelStories.close(); this.channelInquiries.close(); void this.inquirySends.close(); void this.channelOperations.close(); void this.historyClears.close(); void this.hiddenUploads.close(); this.hiddenRowLines.close(); this.expiredRowLines.close(); this.inquiryRows.close(); this.inquiryNotifications.close(); this.peerPhotos.dispose(); this.folders.close(); this.joinApprovals.close(); this.dialogPreferences.close(); this.cloudDrafts.close(); this.discussionAvatars.close(); this.personalChannels.close(); this.photoPreviews.close(); this.sendingMedia.clear(); this.hiddenChats.close(); this.hiddenMessages.close(); this.chatFlags.close(); this.topicDeletions.close(); this.channelReadMarks.close(); this.contactFlags.close(); this.stickerPacks.close(); this.stickerLibrary.close(); this.serverTranslator.close(); this.storyBarApi.close(); this.storyPreloader.close(); this.stop(); this.selfProfile.connection(false); this.contacts.connection(false); this.clearVisible('loading')
+    this.roomPresence.close(); this.closed = true; this.chatFlags.close(); this.dialogPreferenceSends.close(); this.firstList.cleared(); this.leftNames.close(); this.openingRooms.close(); this.videoFrames.close(); this.roundLoops.end(); clearTimeout(this.listRetry); if (this.rowExpiryTimer) clearTimeout(this.rowExpiryTimer); this.stopReachability(); this.userpics.close(); this.photoAddresses.close(); this.mediaFiles.close(); this.eventReminders?.close(); const presenceClose = this.presence.close(); const peopleClose = this.channelPeople.close(); const storyClose = this.ownStories.close(), noteClose = this.spaceNotes.close(); this.channelNewPosts.close(); this.channels.close(); this.channelHome.closeAll(); this.hiddenPosts.close(); this.channelStories.close(); this.channelInquiries.close(); void this.inquirySends.close(); void this.channelOperations.close(); void this.historyClears.close(); void this.hiddenUploads.close(); this.hiddenRowLines.close(); this.expiredRowLines.close(); this.inquiryRows.close(); this.inquiryNotifications.close(); this.peerPhotos.dispose(); this.folders.close(); this.joinApprovals.close(); this.dialogPreferences.close(); this.cloudDrafts.close(); this.discussionAvatars.close(); this.personalChannels.close(); this.deletedPhotos.close(); this.photoPreviews.close(); this.sendingMedia.clear(); this.hiddenChats.close(); this.hiddenMessages.close(); this.chatFlags.close(); this.topicDeletions.close(); this.channelReadMarks.close(); this.contactFlags.close(); this.stickerPacks.close(); this.stickerLibrary.close(); this.serverTranslator.close(); this.storyBarApi.close(); this.storyPreloader.close(); this.stop(); this.selfProfile.connection(false); this.contacts.connection(false); this.clearVisible('loading')
     this.discussionJoin.pause(); this.commentCreation.pause(); this.postCreation.pause(); this.inquirySends.pause(); this.channelOperations.pause(); this.historyClears.pause(); this.hiddenUploads.pause(); this.channelCreation.pause(); this.noteCreation.pause(); this.noteTextSave.pause(); this.storyCaptionSave.pause(); this.noteRemoval.pause(); this.storyRemoval.pause(); this.storyPrivacyMove.pause(); this.storyHiddenChange.pause(); this.storyReplyDraft.pause(); this.storyPublication.pause(); this.storyVideoUpload.pause(); this.noteEditComparison.pause(); this.storyHiddenAudience.pause(); this.storyViewRecords.pause(); this.peerStories.pause(); this.peerStoryPhoto.pause(); this.peerStoryVideo.pause(); this.peerStoryPhotoAudio.pause(); 
     await storyClose
     await noteClose
@@ -4718,6 +5090,7 @@ export class AccountSession {
     await this.participantAdd.close()
     await this.groupName.close()
     await this.groupAnnouncement.close()
+    await this.memberRightsEditor.close()
     await this.dialogAvatars.close(); await this.groupPhoto.close(); await this.groupPhotoEditor.close()
     await this.dialogPins.close()
     await this.manualUnread.close()
@@ -4732,6 +5105,7 @@ export class AccountSession {
     await this.media.close()
     await this.files.close(purge)
     await this.reads.close()
+    this.contentReads.close(); this.contentReadList.close()
     await this.actions.close()
     await this.delivery.close(purge)
   }

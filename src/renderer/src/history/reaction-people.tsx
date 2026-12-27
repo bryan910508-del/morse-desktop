@@ -26,3 +26,24 @@ export function showReactionPeople(emoji: string, count: number, users: Reaction
     </div>
   </Box>)
 }
+
+// P2 gaps-19 ★2 (history_view_context_menu.cpp:1940-1942 · :2508 AddWhoReactedAction → showAllChosen): the message menu's «N명 반응» —
+// everyone who reacted, one row per person and reaction, each with its emoji; the count is the reactions' total (a person the server did
+// not name is counted, not shown — «외 N명»).
+// Whom each row shows, and what it opens, are showReactionPeople's (#444, #445b).
+type Reacted = { emoji: string; count: number; users?: ReactionPerson[] }
+export function reactedCount(reactions: readonly Reacted[]): number { return reactions.reduce((sum, reaction) => sum + reaction.count, 0) }
+export function showAllReactionPeople(reactions: readonly Reacted[], self: string, people = true): void {
+  const rows = reactions.flatMap(reaction => (reaction.users ?? []).map(user => ({ ...user, emoji: reaction.emoji })))
+  const count = reactedCount(reactions)
+  controller.showLayer(close => <Box title={tr('{0}명 반응', [count])} width={340} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
+    <div className="reaction-people">
+      {rows.map(user => {
+        const row = <><ReactorAvatar user={user} size={36} roomOnly={!people} /><span className="ellipsis">{user.name}</span><span className="reaction-people-emoji">{user.emoji}</span></>
+        return people && user.uid !== self ? <button key={`${user.uid}:${user.emoji}`} type="button" className="reaction-people-row" onClick={() => { close(); if (user.channel) controller.openChannelInfo(user.channel.id); else controller.openPersonInfo(user.uid, user.name) }}>{row}</button>
+          : <div key={`${user.uid}:${user.emoji}`} className="reaction-people-row">{row}</div>
+      })}
+      {count > rows.length && <p className="box-note">{tr('외 {0}명', [count - rows.length])}</p>}
+    </div>
+  </Box>)
+}

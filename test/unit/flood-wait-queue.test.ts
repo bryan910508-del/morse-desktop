@@ -159,7 +159,9 @@ test('(f) a chat copy told to wait by the callable comes back unconfirmed — no
   const outbox = readFileSync('src/main/messaging/outbox.ts', 'utf8')
   assert.match(outbox, /\} else \{\s*this\.backoff\(intent\.id\)\s*await this\.store\(\{ kind: 'state', id: intent\.id, state: 'uncertain', reason: 'ack-pending' \}\)/)
   assert.match(outbox, /if \(result === 'missing' \|\| result === 'unavailable'\) \{\s*this\.backoff\(intent\.id\)\s*await this\.store\(\{ kind: 'state', id: intent\.id, state: 'queued', reason: '' \}\)/)
-  assert.match(outbox, /const attempts = Math\.min\(6, [^\n]*\n\s*this\.retryAt\.set\(id, \{ at: Date\.now\(\) \+ Math\.min\(60000, 2000 \* 2 \*\* \(attempts - 1\)\), attempts \}\)/)
+  // Review 12-04 16:3x ④: the backoff's rule lives in uploadRetryAfter (a wait the server told first, else 2 s doubling to 60 s).
+  assert.match(outbox, /const attempts = Math\.min\(6, [^\n]*\n\s*(?:this\.retryAt\.set\(id, \{ at: Date\.now\(\)|return \{ at: now) \+ Math\.min\(60000, 2000 \* 2 \*\* \(attempts - 1\)\), attempts \}/)
+  assert.match(outbox, /private backoff\(id: string\): void \{\s*(?:this\.retryAt\.set\(id, uploadRetryAfter\(null, Date\.now\(\), this\.retryAt\.get\(id\)\)\)|const attempts = Math\.min\(6, )/)
   assert.match(outbox, /value: \{ referenceValue: `\$\{documents\}\/chats\/\$\{intent\.chatId\}\/messages\/\$\{intent\.id\}` \}/, 'looked up by its own id')
 })
 

@@ -42,3 +42,6 @@ export function recordReaction(accountUid: string, emoji: string, alreadySelecte
   const next = [emoji, ...readRecentReactions(accountUid).filter(value => value !== emoji)].slice(0, maxStoredReactions)
   try { localStorage.setItem(storageKey(accountUid), JSON.stringify(next)) } catch { /* per-viewer convenience only */ }
 }
+
+// D12: the account's quick reaction leads the strip (tdesktop LookupPossibleReactions puts the favorite first), once.
+export function quickFirstStrip(quick: string, recent: readonly string[]): string[] { return reactionStrip([quick, ...recent]) }

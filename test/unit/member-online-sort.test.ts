@@ -58,7 +58,8 @@ test('vector 7: the lists keep their own 48 while something open takes 48; one p
 test('wired: the member list draws the sorted rows, again a second after a change; main watches by the two sides', () => {
   const panel = readFileSync('src/renderer/src/info/info-panel.tsx', 'utf8')
   assert.match(panel, /const sorted = useMembersByPresence\(accountUid, memberRows, discussionOwner\(dialog\)\)/)
-  assert.match(panel, /\{sorted\.map\(member => <button key=\{member\.uid\}/)
+  // P2 gaps-7 ★2: the sorted list goes through the member search (all of it while the search is empty).
+  assert.match(panel, /\{membersMatching\(sorted, memberQuery\)\.map\(member => <(?:button|div) key=\{member\.uid\}/)
   const hook = readFileSync('src/renderer/src/app/presence.ts', 'utf8')
   assert.match(hook, /export function useMembersByPresence</)
   // One pending sort, not pushed back by further changes (tdesktop sortDelayed :1059-1063).

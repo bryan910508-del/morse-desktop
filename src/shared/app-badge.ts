@@ -54,6 +54,11 @@ export function appBadgeState(preferences: Pick<Preferences, 'showUnreadBadge' |
   return { count, muted: count > 0 && !unmuted }
 }
 
+// P2 gaps-16 ★4 (TopBarWidget::updateUnreadBadge, top_bar_widget.cpp:1830-1835): the back button's text — «..NN» past 999.
+export function backBadgeText(count: number): string {
+  if (count <= 0) return ''
+  return count > 999 ? `..${String(count % 100).padStart(2, '0')}` : String(count)
+}
 // The Dock's own text: macOS draws it, so it keeps «999+».
 export function dockBadgeText(count: number): string {
   return count > 999 ? '999+' : count > 0 ? String(count) : ''

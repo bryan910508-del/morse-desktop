@@ -54,7 +54,8 @@ export function Box({ title, children, buttons, width = 380, onClose, className,
 }
 
 // Confirmation is reserved for destructive or irreversible actions.
-export function confirmBox(options: { title?: string; text: string; confirm?: string; cancel?: string; danger?: boolean; other?: { label: string; run(): void } }): Promise<boolean> {
+// overLock: the lock screen's own box (ui.ts showLayer) — every other one answers «no» while the app is locked.
+export function confirmBox(options: { title?: string; text: string; confirm?: string; cancel?: string; danger?: boolean; overLock?: boolean; other?: { label: string; run(): void } }): Promise<boolean> {
   return new Promise(resolve => {
     let settled = false
     const settle = (value: boolean): void => { if (!settled) { settled = true; resolve(value) } }
@@ -62,7 +63,7 @@ export function confirmBox(options: { title?: string; text: string; confirm?: st
       {options.other && <button className="button flat" onClick={() => { settle(false); close(); options.other!.run() }}>{options.other.label}</button>}
       <button className="button flat" onClick={() => { settle(false); close() }}>{options.cancel ?? tr('취소')}</button>
       <button className={`button flat${options.danger ? ' danger' : ''}`} data-autofocus onClick={() => { settle(true); close() }}>{options.confirm ?? tr('확인')}</button>
-    </>}><p className="box-text">{options.text}</p></Box>, { onClose: () => settle(false) })
+    </>}><p className="box-text">{options.text}</p></Box>, { onClose: () => settle(false), overLock: options.overLock })
   })
 }
 

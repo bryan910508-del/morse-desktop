@@ -1,3 +1,4 @@
+import { callLineText } from './call-line'
 import { tr } from './i18n'
 import type { ChatMessage } from './model'
 
@@ -10,7 +11,7 @@ import type { ChatMessage } from './model'
 const labels: Readonly<Record<string, () => string>> = {
   text: () => '', image: () => tr('사진'), video: () => tr('동영상'), voice: () => tr('음성 메시지'),
   file: () => tr('파일'), sticker: () => tr('스티커'), channelPost: () => tr('채널 게시물'),
-  location: () => tr('위치'), event: () => tr('일정'), poll: () => tr('투표'),
+  location: () => tr('위치'), event: () => tr('일정'), poll: () => tr('투표'), call: () => tr('통화'),
   // Telegram names it in one line the same way where one line is all there is (Watch.Message.Unsupported).
   unsupported: () => tr('지원하지 않는 메시지')
 }
@@ -20,9 +21,10 @@ export function messageKindLabel(kind: ChatMessage['kind'] | string, circular = 
   return circular && kind === 'video' ? tr('영상 메시지') : (labels[kind] ?? (() => ''))()
 }
 // What a notice and the pinned bar call a message with no words of its own (one table; each had its copy).
-const lineLabels: Readonly<Record<string, () => string>> = { event: () => tr('이벤트'), channelPost: () => tr('게시물', [], 'kind') }
+const lineLabels: Readonly<Record<string, () => string>> = { event: () => tr('일정'), channelPost: () => tr('게시물', [], 'kind') }
 const lineKinds: readonly string[] = ['image', 'video', 'voice', 'file', 'sticker', 'location']
-export function messageLineLabel(message: Pick<ChatMessage, 'kind' | 'circular'>): string {
+export function messageLineLabel(message: Pick<ChatMessage, 'kind' | 'circular' | 'call'>): string {
+  if (message.kind === 'call') return callLineText(message.call)
   return lineLabels[message.kind]?.() ?? (lineKinds.includes(message.kind) ? messageKindLabel(message.kind, message.circular) : tr('메시지'))
 }
 // A media tile's corner word: a blind one says so, a video its length, a round video its kind, the rest their kind. B585 (다)

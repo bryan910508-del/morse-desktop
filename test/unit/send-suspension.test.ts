@@ -123,9 +123,9 @@ async function refusedInquiry(suspension: SendSuspension | null, error: MorseCal
   const [row] = sends.items()
   return { state: row?.state, reason: row?.reason }
 }
-const wrong = '문의방이 이 메시지를 받지 않았습니다. 채널 구독 상태를 확인해 주세요.'
+const wrong = '보내지 못했어요'
 
-test('the inquiry room: refused while the account is suspended, it says so — not «채널 구독 상태를 확인해 주세요»', async () => {
+test('the inquiry room: refused while the account is suspended, it says so — not that this person cannot be written to', async () => {
   const now = Date.now()
   const suspended = new SendSuspension(async () => userDoc({ suspendedUntil: at(now + 300_000) }), () => Date.now())
   // Review 11-23 10:3x (O4, inquiry-suspend-hold.test.ts): it no longer fails — it waits for the end, saying why.
@@ -139,6 +139,9 @@ test('the inquiry room: another refusal of the same status keeps its notice', as
   const unread = new SendSuspension(async () => { throw new Error('offline') }, () => Date.now())
   assert.deepEqual(await refusedInquiry(unread, new MorseCallableFailure('answered', 'PERMISSION_DENIED')), { state: 'failed', reason: wrong }, 'the end could not be read')
   assert.deepEqual(await refusedInquiry(null, new MorseCallableFailure('answered', 'PERMISSION_DENIED')), { state: 'failed', reason: wrong })
+  assert.deepEqual(await refusedInquiry(null, new MorseCallableFailure('answered', 'PERMISSION_DENIED', 'PEER_UNAVAILABLE')), { state: 'failed', reason: wrong }, '#835: named (server 2-02), the same words')
+  assert.deepEqual(await refusedInquiry(null, new MorseCallableFailure('answered', 'FAILED_PRECONDITION', 'FORWARDS_RESTRICTED')), { state: 'failed', reason: '비공개 채널의 게시물은 전달할 수 없어요.' }, 'named under another status')
+  for (const reason of ['', 'some-new-reason']) assert.deepEqual(await refusedInquiry(null, new MorseCallableFailure('answered', 'FAILED_PRECONDITION', reason)), { state: 'failed', reason: '보내지 못했어요' })
   const suspended = new SendSuspension(async () => userDoc({ suspendedUntil: at(now + 300_000) }), () => Date.now())
   const named = await refusedInquiry(suspended, new MorseCallableFailure('answered', 'PERMISSION_DENIED', 'ACCOUNT_RESTRICTED'))
   assert.equal(named.state, 'failed')

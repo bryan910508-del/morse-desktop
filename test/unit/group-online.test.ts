@@ -66,11 +66,11 @@ test('main: the open group\'s members are its chat surface, again when the list 
 
 test('window: the chat header and the group info say members and online from the store\'s hidden copies', () => {
   const hook = readFileSync('src/renderer/src/app/presence.ts', 'utf8')
-  assert.match(hook, /export function useGroupOnline\(accountUid: string, participantUids: readonly string\[\], excluded = ''\): number \{/, 'a discussion\'s owner left out (#74 ②4-1, group-online-owner)')
+  assert.match(hook, /export function useGroupOnline\(accountUid: string, participantUids: readonly string\[\], excluded = '', chatId = ''\): number \{/, 'a discussion\'s owner left out (#74 ②4-1, group-online-owner)')
   assert.match(hook, /useDesktop\(snapshot => snapshot\?\.groupOnlineCounted \? groupOnlineCount\(peers, snapshot\.presence\) : 0\)/)
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(history, /group \? groupStatusText\(dialog\.participantUids\.length, groupOnline\)/)
-  assert.match(history, /const groupOnline = useGroupOnline\(accountUid, group && dialog \? dialog\.participantUids : noPeople, group && dialog \? discussionOwner\(dialog\) : ''\)/)
+  assert.match(history, /const groupOnline = useGroupOnline\(accountUid, group && dialog \? dialog\.participantUids : noPeople, group && dialog \? discussionOwner\(dialog\) : '', group && dialog \? dialog\.id : ''\)/)
   const panel = readFileSync('src/renderer/src/info/info-panel.tsx', 'utf8')
   assert.match(panel, /tr\('\{0\} · \{1\}', \[current\.discussion \? tr\('채널 토론방'\) : tr\('그룹', \[\], 'kind'\), groupStatusText\(members\.length, online\)\]\)/)
 })

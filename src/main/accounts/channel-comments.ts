@@ -5,7 +5,7 @@ import { channelPostRevision } from '../media/channel-post-media-document'
 import type { ChannelCommentsRequest, ChannelCommentsSnapshot, ChannelCommentItem } from '../../shared/channel-comments'
 import { comparePosition, type MessagePosition } from '../../shared/model'
 import { identifier } from '../../shared/validation'
-import type { FirestoreReader, ReadCredentials } from '../network/firestore-rpc'
+import type { FirestoreReader, ReadCredentials, WatchResume, WatchResumeToken } from '../network/firestore-rpc'
 import { childId, documents, numberField, stringField, timestamp, type FirestoreDocument } from '../network/firestore-values'
 import type { PeoplePhotoResolver } from './channel-people-photos'
 import type { GroupPhotoImage } from '../../shared/group-photo'
@@ -61,8 +61,10 @@ export function channelCommentReplyName(doc: FirestoreDocument | undefined, requ
 // Comments of a post as last received, kept for this session: a pane opened again, also while the connection is down,
 // shows them at once and the first answer replaces them, as Telegram Desktop keeps a thread's loaded replies in memory
 // while it reads them again. The most recent `limit` posts are kept; a lock forgets them.
+// #989: with the token of their last answer, so the server is asked only for what changed since (kept-histories.ts).
 export class ReceivedComments {
   private readonly posts = new Map<string, Map<string, FirestoreDocument>>()
+  private readonly answers = new Map<string, WatchResume>()
   constructor(private readonly limit = 20) {}
   get(channelId: string, postId: string): Map<string, FirestoreDocument> | null {
     const key = `${channelId}/${postId}`, rows = this.posts.get(key)
@@ -73,10 +75,15 @@ export class ReceivedComments {
   put(channelId: string, postId: string, rows: Map<string, FirestoreDocument>): void {
     const key = `${channelId}/${postId}`
     this.posts.delete(key); this.posts.set(key, new Map(rows))
-    for (const oldest of this.posts.keys()) { if (this.posts.size <= this.limit) break; this.posts.delete(oldest) }
+    for (const oldest of this.posts.keys()) { if (this.posts.size <= this.limit) break; this.posts.delete(oldest); this.answers.delete(oldest) }
   }
-  drop(channelId: string, postId: string): void { this.posts.delete(`${channelId}/${postId}`) }
-  forget(): void { this.posts.clear() }
+  answered(channelId: string, postId: string, token: WatchResumeToken, rows: ReadonlyMap<string, FirestoreDocument>): void {
+    const key = `${channelId}/${postId}`
+    if (this.posts.has(key)) this.answers.set(key, { token, documents: new Map(rows) })
+  }
+  answer(channelId: string, postId: string): WatchResume | undefined { return this.answers.get(`${channelId}/${postId}`) }
+  drop(channelId: string, postId: string): void { const key = `${channelId}/${postId}`; this.posts.delete(key); this.answers.delete(key) }
+  forget(): void { this.posts.clear(); this.answers.clear() }
 }
 // A8 §4 (Telegram R-41): a comment shows its author as they are now — the name and picture of their public profile
 // (publicProfiles/{authorId}, A7), read five people a target. The name the comment was written with stands in while
@@ -171,31 +178,36 @@ export class ChannelComments {
     }
     // What this post's comments were when last received stays on screen until the first answer replaces it.
     let earlier = false
+    const waits = (): void => { if (this.value && !this.value.waiting) { this.value.waiting = true; this.changed() } }
     const kept = this.received.get(request.channelId, request.postId)
     if (kept) { try { show(kept); earlier = true } catch { this.rows.clear(); this.value.items = []; this.value.status = 'loading'; this.received.drop(request.channelId, request.postId) } }
     // No orderBy: missing dates remain observable instead of disappearing from the query.
+    const from = earlier ? this.received.answer(request.channelId, request.postId) : undefined
+    let answer: ReadonlyMap<string, FirestoreDocument> = from?.documents ?? new Map()
     this.stop = reader.watch({ query: { parent: `${documents}/channels/${request.channelId}/posts/${request.postId}`, structuredQuery: { from: [{ collectionId: 'comments' }], limit: { value: 101 } } } }, this.auth.signal, {
+      resumeToken: token => { if (current()) this.received.answered(request.channelId, request.postId, token, answer) },
       snapshot: rows => {
         if (!current() || !this.value) return
         earlier = false
         try {
           this.validate(request)
+          answer = rows
           if (rows.size > 100) { this.rows.clear(); this.received.drop(request.channelId, request.postId); this.value.items = []; this.value.status = 'limit'; this.value.waiting = false; this.value.message = tr('댓글이 100개를 넘습니다. 일부 결과를 전체 댓글로 표시하지 않습니다.') }
           else { show(rows); this.received.put(request.channelId, request.postId, rows) }
         } catch { this.rows.clear(); this.received.drop(request.channelId, request.postId); this.value.items = []; this.value.status = 'error'; this.value.waiting = false; this.value.message = tr('댓글의 게시물 소속 또는 내용을 확인하지 못했습니다. 다시 조회해 주세요.') }
         this.changed()
       },
       // A post's comments stay on screen while their watch reconnects (Telegram keeps a thread's replies).
-      reconnecting: () => {},
+      reconnecting: error => { if (current() && earlier && error) waits() },
       // Before the first answer, a try that could not reach the server means the pane waits for the connection: it says
       // so, and comments received earlier stay on screen meanwhile.
       state: (state, error) => {
         if (!current() || !this.value || state === 'ready') return
-        if (state === 'loading' && earlier) { if (error && !this.value.waiting) { this.value.waiting = true; this.changed() }; return }
+        if (state === 'loading' && earlier) { if (error) waits(); return }
         this.rows.clear(); this.value.items = []; this.value.status = state; this.value.waiting = state === 'loading' && Boolean(error)
         this.value.message = state === 'loading' ? error ? tr('연결되면 댓글을 불러옵니다.') : tr('댓글 연결을 다시 확인하고 있습니다.') : tr('댓글을 읽지 못했습니다. 현재 게시물과 연결을 확인해 주세요.'); this.changed()
       }
-    }, 101, 2 * 1024 * 1024)
+    }, 101, 2 * 1024 * 1024, from, { shared: true })
     this.changed()
   }
   prune(): void {

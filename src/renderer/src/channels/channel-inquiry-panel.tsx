@@ -23,7 +23,7 @@ import { SendingClock } from '../ui/sending-clock'
 import { Box, confirmBox } from '../ui/layers'
 import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
 import { deleteInquiryRoom } from './inquiry-delete'
-import { learnTranslationGates, translationMenuEntry } from '../app/translations'
+import { learnTranslationGates, translateOtherEntry, translationMenuEntry } from '../app/translations'
 import { showInquiryThread } from './channel-ui'
 import { SwipeBack, useSwipeBack } from '../history/use-swipe'
 import { UserAvatar } from '../ui/user-avatar'
@@ -38,6 +38,7 @@ import { EntityPanel } from '../history/entity-panel'
 import { StickerSheetPlace } from '../history/sticker-sheet-target'
 import type { LocalOutgoing } from '../../../shared/delivery'
 import { showMediaViewer } from '../media/media-viewer'
+import { useInquiryStrip } from './inquiry-strip'
 import { showAttachmentBox } from '../boxes/send-files-box'
 import { showInquiryAutoDeleteBox } from '../boxes/auto-delete-box'
 import { DeferredButton, showDeferredList, showScheduleBox } from '../history/deferred-send'
@@ -47,6 +48,7 @@ import { InquiryVoiceBar, type InquiryVoiceSend } from './inquiry-voice'
 import { RecordButton, useRecordChoice, type HeldRef } from '../history/record-button'
 import { showsRecordButton } from '../history/record-availability'
 import { RoundVideoRecorder, type RoundVideoTarget } from '../history/round-video-record'
+import { restingPlace, useResting } from '../history/resting-recording'
 import { useInquiryPending, useInquirySendState, type PendingEntry } from './inquiry-sends'
 import { tr } from '../../../shared/i18n'
 import { windowReading } from '../app/reading-window'
@@ -167,6 +169,9 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   // A selection of messages, as a chat keeps one: null while nothing is being selected.
   const [selection, setSelection] = useState<string[] | null>(null)
   const [recording, setRecording] = useState<false | 'voice' | 'video'>(false)
+  // #869: what the app's lock took this room's recording bar away from is there again with the room.
+  const place = restingPlace(accountUid, 'inquiry', inquiryId), resting = useResting(place)
+  useEffect(() => { if (resting && !recording) { held.current = undefined; setRecording(resting.kind) } }, [resting, recording])
   // Telegram's record button, as in a chat: a click switches voice and video, a held press records (B401).
   const record = useRecordChoice()
   const held = useRef<HeldRef | undefined>(undefined), composeArea = useRef<HTMLDivElement>(null)
@@ -308,6 +313,11 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   // the list and is marked for a moment, as a chat's search result is (focusMessageId); after the follower, so a window
   // that reached the newest is not taken back to its end.
   const [focused, setFocused] = useState<string | null>(null)
+  const mark = (id: string): (() => void) => {
+    setFocused(id)
+    const timer = setTimeout(() => setFocused(current => current === id ? null : current), 1600)
+    return () => clearTimeout(timer)
+  }
   const focus = thread?.focus
   useLayoutEffect(() => {
     const element = list.current
@@ -317,9 +327,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     if (entry.current) entry.current.placed = true
     row.scrollIntoView({ block: 'center' })
     setAway(follower.scrolled(element) > 480)
-    setFocused(focus.id)
-    const timer = setTimeout(() => setFocused(current => current === focus.id ? null : current), 1600)
-    return () => clearTimeout(timer)
+    return mark(focus.id)
   }, [focus?.seq])
   // S2: a message sent from a window that does not reach the newest takes the room to its end, where it goes (tdesktop
   // showAtEnd on a send).
@@ -574,7 +582,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   }
   // ChannelInquiryChatView.uploadAndSendVideo(isCircle: true): a video message goes to the room when sent.
   const roundVideo: RoundVideoTarget = {
-    surface: 'inquiry',
+    surface: 'inquiry', place,
     begin: captureId => window.morse.beginInquiryRoundVideo(accountUid, { requestId, inquiryId, captureId }),
     activate: captureId => window.morse.activateInquiryVoice(accountUid, { requestId, inquiryId, captureId }),
     rest: captureId => window.morse.restRoundVideo(accountUid, { id: captureId, chatId: inquiryId }),
@@ -627,6 +635,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     const message = inquiryChatMessage(item, inquiryId), reactions = reacting[item.id]?.reactions ?? message.reactions
     return { item, message: { ...message, reactions: voice ? channelReactors(reactions, accountUid, voice) : reactions }, layout }
   }), [items, inquiryId, reacting, voice, accountUid])
+  const strip = useInquiryStrip(rows, thread)
   // The room's rows and those on their way in the chat's one order (history-entries.ts).
   const rowById = new Map(rows.map(row => [row.item.id, row])), waitingById = new Map(waiting.map(entry => [entry.id, entry]))
   const ordered = historyEntries(rows.map(row => row.message), waiting.map(entry => inquiryLocal(entry, inquiryId)),
@@ -672,13 +681,14 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   const translationRoute = useDesktop(state => state?.translationRoute)
   // B-menu-now: opened at once with what is known; the room's latest messages ask their language answer beforehand.
   const openMenu = (item: InquiryMessageItem, point: { x: number; y: number }): void => {
-    showMenu(item, point, translationMenuEntry(accountUid, inquiryQueueChatId(inquiryId), inquiryChatMessage(item, inquiryId), 'inquiry', translationRoute, false))
+    showMenu(item, point, translationMenuEntry(accountUid, inquiryQueueChatId(inquiryId), inquiryChatMessage(item, inquiryId), 'inquiry', translationRoute, false),
+      translateOtherEntry(accountUid, inquiryQueueChatId(inquiryId), inquiryChatMessage(item, inquiryId), false))
   }
   const textKey = items.slice(-100).map(item => `${item.id}:${item.text?.length ?? 0}`).join(',')
   useEffect(() => {
     if (ready) learnTranslationGates(accountUid, inquiryQueueChatId(inquiryId), items.slice(-100).map(item => inquiryChatMessage(item, inquiryId)), 'inquiry', translationRoute)
   }, [ready, textKey, accountUid, inquiryId, translationRoute])
-  const showMenu = (item: InquiryMessageItem, point: { x: number; y: number }, translate: MenuEntry): void => {
+  const showMenu = (item: InquiryMessageItem, point: { x: number; y: number }, translate: MenuEntry, otherLanguage: MenuEntry = null): void => {
     const pinned = pinnedIds.includes(item.id)
     // The attachment this message can hand over, as a chat hands one over (Telegram «Save As…»).
     const savable = (item.attachments ?? []).find(part => part.available && !part.blind)
@@ -686,6 +696,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     popupMenu.open(point, [
       item.text ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(item.text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
       translate,
+      otherLanguage,
       !item.system && ready ? { label: pinned ? tr('고정 해제') : tr('모두에게 고정'), icon: pinned ? <PinOff size={18} /> : <Pin size={18} />, onSelect: () => { void setPinned(item, !pinned) } } : null,
       // MorseStickerPreview: a sticker received here can be kept in this device's library, as in a chat.
       item.kind === 'sticker' && savable ? { label: tr('즐겨찾기에 추가'), icon: <Star size={18} />, onSelect: () => { void saveSticker(accountUid, inquiryId, message) } } : null,
@@ -785,7 +796,9 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
                   selecting={selection !== null} selected={selection?.includes(item.id) === true} highlighted={focused === item.id}
                   autoTranslate={false} translationRoom={inquiryQueueChatId(inquiryId)} onMenu={(_message, point) => openMenu(item, point)} onReply={() => beginReply(item)} onJumpReply={() => showMessage(item.replyToId)}
                   onToggle={() => toggleSelected(item)} onReaction={(_message, emoji) => react(item, emoji)}
-                  onOpenMedia={(opened, index) => showMediaViewer(accountUid, inquiryId, opened, index, item.own ? tr('나') : thread?.title ?? '')} />
+                  onOpenMedia={(opened, index) => showMediaViewer(accountUid, inquiryId, opened, index, item.own ? tr('나') : thread?.title ?? '', strip,
+                    { removable: shown => ready && items.some(one => one.id === shown.id && !one.system), remove: shown => { void remove(items.filter(one => one.id === shown.id)) } },
+                    { show: shown => { showMessage(shown.id); mark(shown.id) }, origin: { kind: 'inquiry', inquiryId } })} />
               </div> }
               const local = entry.item, pendingEntry = waitingById.get(entry.key)!
               return <div key={local.id} className="history-row inquiry-thread-row">
@@ -809,8 +822,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
       {thread?.entryHeld === 'network' && <p className="compose-hint" role="status">{tr('안 읽은 메시지를 불러오지 못했습니다. 연결되면 다시 찾습니다.')}</p>}
       {thread?.entryHeld === 'failed' && <p className="compose-hint" role="status">{tr('안 읽은 메시지를 불러오지 못했습니다.')}</p>}
       {thread?.role === 'owner' && thread.channelName && <p className="compose-hint">{tr('[{0}] 이름으로 답장해요', [thread.channelName])}</p>}
-      {recording === 'voice' ? <InquiryVoiceBar accountUid={accountUid} requestId={requestId} inquiryId={inquiryId} held={held.current} onSend={sendVoice} onClose={endRecording} />
-        : recording === 'video' ? <RoundVideoRecorder target={roundVideo} held={held.current} onClose={endRecording} /> : <div className="compose-row">
+      {recording === 'voice' ? <InquiryVoiceBar accountUid={accountUid} requestId={requestId} inquiryId={inquiryId} resume={resting?.kind === 'voice' ? resting : undefined} held={held.current} onSend={sendVoice} onClose={endRecording} />
+        : recording === 'video' ? <RoundVideoRecorder target={roundVideo} resume={resting?.kind === 'video' ? resting : undefined} held={held.current} onClose={endRecording} /> : <div className="compose-row">
         <button className="icon-button" aria-label={tr('첨부')} title={tr('사진·동영상·파일 보내기')} disabled={!ready || picking} onClick={event => attachMenu(pointFor(event, event.currentTarget))}>
           {picking ? <Spinner size={18} /> : <Plus size={20} />}
         </button>
@@ -827,7 +840,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
           { drop: async item => { await trackWrite(window.morse.cancelInquiryScheduled(accountUid, { requestId, inquiryId, messageId: item.id })) } })} />}
         <button type="button" className={`icon-button compose-entities${entities ? ' active' : ''}`} data-entity-toggle aria-label={tr('이모지와 스티커')} aria-expanded={entities}
           disabled={!ready} onClick={() => setEntities(value => !value)}><Smile size={22} /></button>
-        {entities && <EntityPanel accountUid={accountUid} place={sheetPlace} onEmoji={insertEmoji}
+        {entities && <EntityPanel accountUid={accountUid} place={sheetPlace} onEmoji={insertEmoji} focusField={() => field.current?.focus()}
           onSticker={(item, silent) => { void sendSticker(() => window.morse.sendInquirySticker(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), ...(silent ? { silent: true } : {}) }, item.id)) }}
           onPackSticker={(setId, itemId, silent) => { void sendSticker(() => window.morse.sendInquiryPackSticker(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), ...(silent ? { silent: true } : {}) }, setId, itemId)) }}
           onClose={() => setEntities(false)} silent />}

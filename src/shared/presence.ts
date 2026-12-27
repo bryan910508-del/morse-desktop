@@ -6,7 +6,10 @@ import { discussionChatPrefix } from './channel-inquiries'
 // { s: online | present (t: last seen, seconds) | lastWeek | lastMonth | longTimeAgo | hidden | none }. The server
 // follows Telegram's buckets: lastMonth within a month, longTimeAgo beyond (Telegram's «a long time ago»).
 export type PresenceCode = 'online' | 'present' | 'lastWeek' | 'lastMonth' | 'longTimeAgo' | 'hidden' | 'none'
-export interface PeerPresence { s: PresenceCode; t?: number }
+// m: #78 (contracts/last-seen-reciprocity.md §3-1) — the server gave a rough value because this viewer hides their own last
+// seen from the person (tdesktop user status by_me → LastseenStatus hiddenByMe, data_user.cpp:132-144). Only on «recently»
+// (hidden), within a week and within a month, as Telegram's; never on the blocked one (a long time ago) or an exact status.
+export interface PeerPresence { s: PresenceCode; t?: number; m?: true }
 export interface PresenceText { text: string; online: boolean }
 
 const codes: PresenceCode[] = ['online', 'present', 'lastWeek', 'lastMonth', 'longTimeAgo', 'hidden', 'none']
@@ -14,11 +17,15 @@ const codes: PresenceCode[] = ['online', 'present', 'lastWeek', 'lastMonth', 'lo
 // MorseUserPresence.fromRedactedPayload
 export function peerPresence(raw: unknown): PeerPresence {
   if (!raw || typeof raw !== 'object') return { s: 'none' }
-  const value = raw as { s?: unknown; t?: unknown }
+  const value = raw as { s?: unknown; t?: unknown; m?: unknown }
   const code = codes.includes(value.s as PresenceCode) ? value.s as PresenceCode : 'none'
+  if (value.m === 1 && (code === 'hidden' || code === 'lastWeek' || code === 'lastMonth')) return { s: code, m: true }
   if (code !== 'present') return { s: code }
   return typeof value.t === 'number' && Number.isFinite(value.t) && value.t > 0 ? { s: 'present', t: Math.floor(value.t) } : { s: 'hidden' }
 }
+
+// tdesktop LastseenStatus::isHiddenByMe (data_lastseen_status.h:54).
+export function hiddenByMe(value: PeerPresence | null | undefined): boolean { return value?.m === true }
 
 // B467 — a message that arrives live is its sender's activity at its time, as Telegram counts it (TI
 // AccountStateManagementUtils.swift:4196-4206 recordPeerActivityTimestamp → UpdatePeers.swift:491-512
@@ -101,6 +108,22 @@ export function groupOnlineCount(peers: readonly string[], presence: Readonly<Re
 export function groupStatusText(members: number, online: number): string {
   const count = tr('참여자 {0}명', [members])
   return online > 1 && online <= members ? tr('{0}, {1}', [count, tr('{0}명 온라인', [online])]) : count
+}
+// #74 ②4-2 (contracts/group-online-count.md §6 · 덧, server groupOnlineCount): a group with more others than the watch
+// bound is counted by the server — the open group alone, while it is in front (main accounts/presence.ts GroupOnlineCount).
+export interface GroupServerOnline { chatId: string; online: number }
+export function groupCountedByServer(participantUids: readonly string[], me: string, excluded = ''): boolean {
+  return new Set(participantUids.filter(uid => uid && uid !== me && uid !== excluded)).size > groupOnlineLimit
+}
+// The answer's others online (§1): a whole number; anything else is no count (null: 48 or fewer others, above 1000 members).
+export function groupOnlineAnswer(raw: unknown): number | null {
+  if (!raw || typeof raw !== 'object' || (raw as { ok?: unknown }).ok !== true) return null
+  const online = (raw as { online?: unknown }).online
+  return typeof online === 'number' && Number.isSafeInteger(online) && online >= 0 ? online : null
+}
+// What the header counts from it: the others online and this viewer with them; none when nobody else is (§6).
+export function servedGroupOnline(value: GroupServerOnline | null | undefined, chatId: string): number {
+  return value && chatId && value.chatId === chatId && value.online >= 1 ? value.online + 1 : 0
 }
 
 // #74 ① (contracts/group-presence-next.md §3): a member's place in the list, from the copy hidden for this viewer alone —

@@ -8,8 +8,8 @@ import { test } from 'node:test'
 test('what the viewer saved is known by the message and the attachment, as it pages', () => {
   const viewer = readFileSync('src/renderer/src/media/media-viewer.tsx', 'utf8')
   assert.match(viewer, /const savedKey = `\$\{message\.id\}:\$\{index\}`/)
-  assert.match(viewer, /setSaved\(value => \(\{ \.\.\.value, \[savedKey\]: requestId \}\)\)/)
+  assert.match(viewer, /setSaved\(value => \(\{ \.\.\.value, \[savedKey\]: token \}\)\)/)
   assert.match(viewer, /savedHere: Boolean\(saved\[savedKey\]\)/)
-  assert.match(viewer, /folder: \(\) => \{ if \(saved\[savedKey\]\) \{ showSavedMedia\(accountUid, saved\[savedKey\]\); return \}/)
+  assert.match(viewer, /folder: \(\) => \{ if \(saved\[savedKey\]\) \{ showSavedFile\(saved\[savedKey\]\); return \}/)
   assert.doesNotMatch(viewer, /saved\[index\]/)
 })

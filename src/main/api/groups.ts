@@ -10,10 +10,12 @@ import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { decodeDialog, documents, stringField, type FirestoreDocument } from '../network/firestore-values'
 import { defaultMemberLimits } from '../../shared/member-limits'
 import { tr } from '../../shared/i18n'
+import { GroupLinkOffers } from '../../shared/group-add-privacy'
 
 export type GroupResult = 'done' | 'unconfirmed'
-// Review 11-30 19:3x ③: a create or an add, and the people the server left out (missingUids).
-export interface GroupOutcome { result: GroupResult; missing: string[] }
+// Review 11-30 19:3x ③: a create or an add, and the people the server left out (missingUids); #171: of those, the ones left
+// out by their own rule (privacyUids — offered the group's link). A settled lost answer knows neither apart: none by rule.
+export interface GroupOutcome { result: GroupResult; missing: string[]; privacy: string[] }
 // B581 §4: a group at its cap says how many it holds — the cap the server named, or the default one an older server
 // keeps (100), as Android's group_full does.
 export function groupFullText(limit: number): string {
@@ -23,6 +25,8 @@ export interface GroupSources {
   create(request: GroupCreateRequest): void
   members(request: GroupMembersRequest): void
   leave(request: GroupLeaveRequest): void
+  // Whether the person is leaving this group now: false again once it did not come about.
+  leaving?(chatId: string, leaving: boolean): void
   removal(request: GroupRemovalRequest): void
 }
 
@@ -31,6 +35,8 @@ export interface GroupSources {
 // read of the chat document; nothing is sent again automatically.
 export class GroupApi {
   private readonly running = new Set<AbortController>()
+  // Bundle 0315 security pass P2: whom main may send this group's link to (sendGroupInviteLinks) — the server's answer.
+  readonly linkOffers = new GroupLinkOffers()
   private closed = false
 
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void, private readonly sources: GroupSources,
@@ -59,13 +65,14 @@ export class GroupApi {
     this.sources.create(request)
     return this.run(async signal => {
       try {
-        const missing = await createGroup(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.create(request) }, this.newChatAutoDelete())
-        return { result: 'done', missing }
+        const left = await createGroup(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.create(request) }, this.newChatAutoDelete())
+        this.linkOffers.remember(request.chatId, left.privacy, Date.now())
+        return { result: 'done', ...left }
       } catch (error) {
         if (error instanceof GroupCreateFailure && error.full !== null) throw new Error(groupFullText(error.full))
         if (!(error instanceof GroupCreateFailure) || !error.uncertain) throw new Error(tr('그룹을 만들지 못했습니다. 이름과 참여자를 확인해 주세요.'))
         const current = await this.members(request.chatId, signal)
-        return { result: current && stringField(current.doc.fields, 'createdBy', 160) === this.uid ? 'done' : 'unconfirmed', missing: [] }
+        return { result: current && stringField(current.doc.fields, 'createdBy', 160) === this.uid ? 'done' : 'unconfirmed', missing: [], privacy: [] }
       }
     })
   }
@@ -74,16 +81,17 @@ export class GroupApi {
     this.sources.members(request)
     return this.run(async signal => {
       try {
-        const missing = await addGroupMembers(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.members(request) })
-        return { result: 'done', missing }
+        const left = await addGroupMembers(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.members(request) })
+        this.linkOffers.remember(request.chatId, left.privacy, Date.now())
+        return { result: 'done', ...left }
       } catch (error) {
         if (error instanceof GroupMembersFailure && error.full !== null) throw new Error(groupFullText(error.full))
         if (!(error instanceof GroupMembersFailure) || !error.uncertain) throw new Error(tr('참여자를 추가하지 못했습니다. 최신 그룹 정보를 확인해 주세요.'))
         const current = await this.members(request.chatId, signal)
-        if (!current) return { result: 'unconfirmed', missing: [] }
+        if (!current) return { result: 'unconfirmed', missing: [], privacy: [] }
         // ③: the room read after a lost answer — those it holds were added; the others the server left out (blocked).
         const missing = request.addUids.filter(uid => !current.participants.includes(uid))
-        if (missing.length < request.addUids.length) return { result: 'done', missing }
+        if (missing.length < request.addUids.length) return { result: 'done', missing, privacy: [] }
         throw new Error(tr('참여자를 추가하지 못했습니다. 다시 시도해 주세요.'))
       }
     })
@@ -91,7 +99,8 @@ export class GroupApi {
 
   leave(request: GroupLeaveRequest): Promise<GroupResult> {
     this.sources.leave(request)
-    return this.run(async signal => {
+    this.sources.leaving?.(request.chatId, true)
+    const left = this.run<GroupResult>(async signal => {
       try {
         await leaveGroup(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.leave(request) })
         return 'done'
@@ -103,6 +112,8 @@ export class GroupApi {
         throw new Error(tr('그룹에서 나가지 못했습니다. 다시 시도해 주세요.'))
       }
     })
+    left.catch(() => this.sources.leaving?.(request.chatId, false))
+    return left
   }
 
   removeMember(request: GroupRemovalRequest): Promise<GroupResult> {

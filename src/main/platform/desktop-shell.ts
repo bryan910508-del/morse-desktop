@@ -47,6 +47,8 @@ export class DesktopShell {
   private tooltip = 'Morse'
   private tooltipRecorded = ''
   private title = ''
+  // D17 (tdesktop settings_advanced.cpp:361): whether the title carries the count; a choice never stored is on.
+  private titleCount = true
   // The last count asked for, so a refresh can send it all again.
   private last: AppBadgeState | null = null
   private message = ''
@@ -128,12 +130,13 @@ export class DesktopShell {
     // Every signed-in account's confirmed list contributes, as Telegram counts all accounts.
     // There is no local increment on receipt and no decrement when a notification is clicked.
     const state = appBadgeState(preferences, accounts, available)
+    this.titleCount = preferences.titleUnreadCount !== false
     if (this.platform === 'win32') this.record('update', { count: state.count, muted: state.muted, available, shown: preferences.showUnreadBadge, accounts: accounts.length })
     this.last = state
     this.apply(state)
   }
   private apply(state: AppBadgeState): void {
-    this.updateTitle(state.count)
+    this.updateTitle(this.titleCount ? state.count : 0)
     if (this.platform === 'darwin') this.updateDock(state.count)
     else if (this.platform === 'win32') { this.updateOverlay(state); this.updateTray(state) }
   }

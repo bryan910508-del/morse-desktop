@@ -42,8 +42,10 @@ function PhotoViewer({ url, title, album, close }: { url: string; title: string;
     setLoading(true); setError('')
     try {
       const value = await window.morse.showProfilePhoto(album.accountUid, album.peerUid, next)
-      if (!value?.url) { setError(tr('이 사진은 더 이상 볼 수 없습니다.')); setCount(current => Math.max(1, current - 1)); return }
-      setIndex(next); setShown(value.url); setFailed(false)
+      // #856: one whose file is gone is passed over without a word; nothing further that way, the one on screen stays.
+      if (value) { setCount(Math.max(1, value.count)); setIndex(value.index) }
+      if (!value || value.why) { setError(value?.why === 'failed' ? tr('사진을 불러오지 못했습니다.') : tr('이 사진은 더 이상 볼 수 없습니다.')); return }
+      if (value.url) { setShown(value.url); setFailed(false) }
     } catch (reason) { setError(errorText(reason, tr('사진을 불러오지 못했습니다.'))) }
     finally { setLoading(false) }
   }

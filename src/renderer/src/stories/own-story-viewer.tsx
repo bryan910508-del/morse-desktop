@@ -21,9 +21,11 @@ import { Box, confirmBox } from '../ui/layers'
 import { useStoryCovered } from './story-covered'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { storyAgo, storyKind, StoryMediaView, usePageHidden, useStoryProgress, type StoryKind, type StoryMediaSource } from './story-viewer'
+import { StoryTaps } from './story-taps'
 import { UserAvatar } from '../ui/user-avatar'
 import { locale, tr } from '../../../shared/i18n'
 import { viewerPlayKey } from '../media/viewer-keys'
+import { keepMuted, soundButtonShown, storedMuted } from '../media/viewer-volume'
 
 const privacies: StoryPrivacy[] = ['everyone', 'contacts']
 const privacyIcons: Record<StoryPrivacy, ReactNode> = { everyone: <Globe size={16} />, contacts: <Users size={16} />, closeFriends: <Star size={16} /> }
@@ -147,7 +149,10 @@ function HiddenAudienceBox({ accountUid, initial, refresh, close }: { accountUid
       }, {
         waiting: tr('이전 숨김 변경 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
         denied: tr('지금은 숨김 설정을 바꿀 수 없습니다.'),
-        rejected: tr('숨김 설정을 바꾸지 못했습니다.')
+        rejected: tr('숨김 설정을 바꾸지 못했습니다.'),
+        // #840: looked for by itself, as a deletion below; «different» was changed by something else, so what became of this one cannot be told.
+        unknown: { accountUid, same: old => old.storyId === target.row.id && old.peerUid === uid && old.mode === mode, meaning: outcome => outcome === 'matching' ? 'done' : outcome === 'original' || outcome === 'absent' || outcome === 'expired' ? 'not' : null,
+          done: tr('숨김 설정을 바꿨습니다.'), not: tr('숨김 설정을 바꾸지 못했습니다.') }
       })
       if (result !== 'done') controller.toast(tr('숨김 변경 결과를 확인하고 있습니다.'))
       setTarget(await refresh(target))
@@ -171,7 +176,9 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
   const [selected, setSelected] = useState<Selected | null>(null)
   const [error, setError] = useState('')
   const [duration, setDuration] = useState<number | null>(null)
-  const [paused, setPaused] = useState(false), [muted, setMuted] = useState(false), [busy, setBusy] = useState(false)
+  const [paused, setPaused] = useState(false), [muted, setMuted] = useState(storedMuted), [busy, setBusy] = useState(false)
+  // backlog #191: held under the pointer (StoryTaps).
+  const [held, setHeld] = useState(false)
   const [views, setViews] = useState<StoryViewRecordsResult | null>(null)
   const [reload, setReload] = useState(0)
   const detail = useDesktop(state => state?.ownStories?.selected ?? null)
@@ -185,7 +192,7 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
   const key = selected ? `${selected.requestId}:${selected.row.id}` : null
   // B497: a menu or a box over the viewer holds the story, and letting go of it carries on (story-covered.ts).
   const covered = useStoryCovered()
-  const stopped = paused || hidden || busy || covered
+  const stopped = paused || held || hidden || busy || covered
 
   const openList = async (privacy: StoryPrivacy): Promise<OwnPage> => {
     const previous = list.current
@@ -305,7 +312,9 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
       }, {
         waiting: tr('이전 스토리 삭제 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
         denied: tr('지금은 이 스토리를 삭제할 수 없습니다.'),
-        rejected: tr('스토리를 삭제하지 못했습니다.')
+        rejected: tr('스토리를 삭제하지 못했습니다.'),
+        unknown: { accountUid, same: old => old.storyId === target.row.id, meaning: outcome => outcome === 'absent' || outcome === 'expired' ? 'done' : outcome === 'original' || outcome === 'different' ? 'not' : null,
+          done: tr('스토리를 삭제했습니다.'), not: tr('스토리를 삭제하지 못했습니다.') }
       })
       controller.toast(result === 'done' ? tr('스토리를 삭제했습니다.') : tr('삭제 결과를 확인하고 있습니다.'))
       const remaining = rows.filter(candidate => !(candidate.id === target.row.id && candidate.privacy === target.row.privacy))
@@ -327,7 +336,9 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
       }, {
         waiting: tr('이전 공개 범위 변경 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
         denied: tr('지금은 공개 범위를 바꿀 수 없습니다.'),
-        rejected: tr('공개 범위를 바꾸지 못했습니다.')
+        rejected: tr('공개 범위를 바꾸지 못했습니다.'),
+        unknown: { accountUid, same: old => old.storyId === target.row.id && old.desired === desired, meaning: outcome => outcome === 'destination-only' ? 'done' : outcome === 'source-only' || outcome === 'neither' ? 'not' : null,
+          done: tr('공개 범위를 변경했습니다.'), not: tr('공개 범위를 바꾸지 못했습니다.') }
       })
       controller.toast(result === 'done' ? tr('{0}(으)로 공개 범위를 바꿨습니다.', [storyPrivacyNames[desired]]) : tr('공개 범위 변경 결과를 확인하고 있습니다.'))
       setReload(value => value + 1)
@@ -356,7 +367,9 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
       }, {
         waiting: tr('이전 설명 저장 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
         denied: tr('지금은 설명을 바꿀 수 없습니다.'),
-        rejected: tr('설명을 저장하지 못했습니다.')
+        rejected: tr('설명을 저장하지 못했습니다.'),
+        unknown: { accountUid, same: old => old.storyId === target.row.id && (old.draft as { caption?: unknown } | undefined)?.caption === caption, meaning: outcome => outcome === 'matching' ? 'done' : outcome === 'original' || outcome === 'absent' || outcome === 'expired' ? 'not' : null,
+          done: tr('스토리 설명을 저장했습니다.'), not: tr('설명을 저장하지 못했습니다.') }
       })
       setReload(value => value + 1)
       return result === 'done' ? { outcome: 'saved', message: '' } : { outcome: 'uncertain', message: tr('설명 저장 결과를 확인하고 있습니다.') }
@@ -397,7 +410,7 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
         <Avatar name={name} url={avatarUrl} size={32} />
         <span><strong className="ellipsis">{name}</strong>{row && <small>{storyAgo(positionMilliseconds(row.created))}</small>}</span>
         <button className="icon-button small" aria-label={paused ? tr('재생') : tr('일시 정지')} onClick={() => setPaused(value => !value)}>{paused ? <Play size={18} /> : <Pause size={18} />}</button>
-        {row?.audio === 'attached' && <button className="icon-button small" aria-label={muted ? tr('소리 켜기') : tr('소리 끄기')} onClick={() => setMuted(value => !value)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>}
+        {soundButtonShown(row) && <button className="icon-button small" aria-label={muted ? tr('소리 켜기') : tr('소리 끄기')} onClick={() => setMuted(value => keepMuted(!value))}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>}
       </header>
       <div className="story-stage">
         {error ? <div className="media-viewer-loading" role="alert"><p>{error}</p></div>
@@ -409,8 +422,7 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
         void window.morse.openStoryCaptionLink(accountUid, { storyId: selected.row.id, privacy: selected.row.privacy, requestId: selected.requestId, version: selected.row.version, url: captionLink })
           .catch(reason => controller.toast(errorText(reason, tr('링크를 열지 못했습니다.')), 'error'))
       }}><Link size={14} />{tr('링크 열기')}</button>}</p>}
-      <button type="button" className="story-tap previous" aria-label={tr('이전')} tabIndex={-1} onClick={previous} />
-      <button type="button" className="story-tap next" aria-label={tr('다음')} tabIndex={-1} onClick={next} />
+      <StoryTaps previous={previous} next={next} onHeld={setHeld} />
       {selected && <div className="story-owner-bar">
         <button type="button" className="story-owner-views" disabled={!views} onClick={() => { if (views) controller.showLayer(closeBox => <ViewersBox accountUid={accountUid} initial={views} contacts={contacts} close={closeBox} closeViewer={close} />) }}>
           <Eye size={18} />{views?.current ? tr('{0}명', [views.current.counts.viewers.toLocaleString(locale())]) : tr('조회')}

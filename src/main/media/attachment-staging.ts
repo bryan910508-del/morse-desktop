@@ -4,7 +4,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { open, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { basename } from 'node:path'
-import { maxAlbumPhotos, type AttachmentDraft, type AttachmentFile, type AttachmentMode, type AttachmentDropMode, type VideoFacts } from '../../shared/uploads'
+import { maxAlbumPhotos, maxPhotoSelection, type AttachmentDraft, type AttachmentFile, type AttachmentMode, type AttachmentPickMode, type AttachmentDropMode, type VideoFacts } from '../../shared/uploads'
 import { rangeResponse } from './range-response'
 import { outgoingPhotoPlaceholder } from './outgoing-placeholder'
 import { backgroundImageInfo } from '../../shared/background-photo-bytes'
@@ -45,6 +45,38 @@ async function pickedKind(path: string): Promise<'image' | 'video' | null> {
     return kind === 'image' || kind === 'video' ? kind : null
   } catch { return null } finally { await source.close() }
 }
+// P2 gaps-11 #18: a photo past the album's ten, held as its path (tdesktop PreparedList::filesToProcess, storage_media_prepare.cpp
+// :404-410) — its type read from its first bytes now, its picture read when the box asks and for its send on its turn (load).
+interface HeldFile { path: string; size: number; mtimeMs: number }
+async function heldPhotoType(path: string, held: HeldFile): Promise<{ contentType: string; extension: string }> {
+  const source = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const now = await source.stat(), header = Buffer.alloc(64)
+    if (!now.isFile() || now.size !== held.size || now.mtimeMs !== held.mtimeMs) throw new Error(tr('선택한 파일이 변경되었습니다. 다시 선택해 주세요.'))
+    const read = (await source.read(header, 0, header.length, 0)).bytesRead
+    const type = mediaType(header.subarray(0, read))
+    if (type.kind !== 'image') throw new Error(tr('사진 묶음에는 사진만 선택해 주세요.'))
+    return { contentType: type.contentType, extension: type.extension }
+  } finally { await source.close() }
+}
+// Read for one answer and not kept; a file changed since the pick gives no picture.
+function heldResponse(held: HeldFile, contentType: string): Response {
+  const body = new ReadableStream<Uint8Array>({ async start(controller) {
+    let source: Awaited<ReturnType<typeof open>> | null = null
+    const buffer = Buffer.alloc(held.size)
+    try {
+      source = await open(held.path, constants.O_RDONLY | constants.O_NONBLOCK)
+      const before = await source.stat()
+      if (!before.isFile() || before.size !== held.size || before.mtimeMs !== held.mtimeMs) throw new Error('changed')
+      let count = 0
+      while (count < held.size) { const read = await source.read(buffer, count, held.size - count, count); if (!read.bytesRead) break; count += read.bytesRead }
+      const after = await source.stat()
+      if (count !== held.size || after.size !== held.size || after.mtimeMs !== held.mtimeMs) throw new Error('changed')
+      controller.enqueue(new Uint8Array(buffer)); controller.close()
+    } catch (error) { controller.error(error) } finally { buffer.fill(0); await source?.close() }
+  } })
+  return new Response(body, { headers: { 'Content-Type': contentType, 'Content-Length': String(held.size), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
+}
 
 // source: a video prepared by the compressor keeps where it came from, and the first prepared copy is what the
 // editor plays, so a second edit still starts from the whole video.
@@ -54,7 +86,9 @@ interface VideoSource { path: string; size: number; mtimeMs: number; original: B
 // editor opens its modifications again over it and «원래대로» brings it back.
 // later: one of several picked files, held as its path until its turn (review 11-21 00:1x, tdesktop PreparedFile.path → FileLoadTask).
 interface StagedPart { item: AttachmentFile; upload: UploadDescriptor; bytes: Buffer; extension: string; source?: VideoSource; edits?: number;
-  original?: { bytes: Buffer; extension: string; contentType: string }; later?: { path: string; size: number; mtimeMs: number }
+  original?: { bytes: Buffer; extension: string; contentType: string }; later?: HeldFile
+  // P2 gaps-11 #18: a held photo an edit replaced — the file it came from, for the editor and «원래대로».
+  heldOriginal?: HeldFile & { extension: string; contentType: string }
   // #539: a file's own small JPEG (file-thumb.ts), made from its path when it is read; none for a kind without one.
   thumb?: string }
 interface StagedAttachment { draft: AttachmentDraft; parts: StagedPart[] }
@@ -226,8 +260,11 @@ export class AttachmentStaging {
     try {
       const type = mediaType(bytes)
       if (type.contentType !== 'image/jpeg' || !bytes.length || bytes.length >= 10 * 1024 * 1024) throw new Error(tr('준비한 사진을 확인하지 못했습니다.'))
+      // P2 gaps-11 #18: a held photo's edit takes its place — the file stays its original, and its turn reads it no more.
+      if (part.later) { part.heldOriginal = { ...part.later, extension: part.extension, contentType: part.upload.contentType }; delete part.later; part.bytes.fill(0) }
       // B518: the picture as picked stays for the next edit and for «원래대로».
-      if (!part.original) part.original = { bytes: part.bytes, extension: part.extension, contentType: part.upload.contentType }
+      else if (part.heldOriginal) part.bytes.fill(0)
+      else if (!part.original) part.original = { bytes: part.bytes, extension: part.extension, contentType: part.upload.contentType }
       else if (part.bytes !== part.original.bytes) part.bytes.fill(0)
       return this.replaced(selected, part, bytes, 'jpg', 'image/jpeg')
     } catch (error) { bytes.fill(0); throw error }
@@ -237,6 +274,17 @@ export class AttachmentStaging {
     const selected = this.selected
     const part = selected && selected.draft.chatId === chatId && selected.draft.id === id ? selected.parts.find(value => value.item.id === itemId) : undefined
     if (!selected || !part || part.item.kind !== 'image') throw new Error(tr('첨부 선택이 해제되었습니다. 파일을 다시 선택해 주세요.'))
+    // P2 gaps-11 #18: a held photo goes back to its file, read again on its turn.
+    const held = part.heldOriginal
+    if (held) {
+      part.bytes.fill(0); delete part.heldOriginal
+      part.later = { path: held.path, size: held.size, mtimeMs: held.mtimeMs }
+      this.replaced(selected, part, Buffer.alloc(0), held.extension, held.contentType)
+      part.item.size = held.size; part.upload = { ...part.upload, size: held.size, sha256: '', md5: '' }
+      selected.draft = { ...selected.draft, size: selected.parts.reduce((sum, value) => sum + value.item.size, 0),
+        items: selected.draft.items.map(item => item.id === part.item.id ? { ...item, size: held.size } : item) }
+      return selected.draft
+    }
     const original = part.original
     if (!original || part.bytes === original.bytes) return selected.draft
     part.bytes.fill(0)
@@ -292,7 +340,7 @@ export class AttachmentStaging {
   // become the selection here, the way a recorded video message does.
   receive(chatId: string, items: { name: string; bytes: Uint8Array }[], allowed: () => boolean): AttachmentDraft {
     if (this.pending || this.selected) throw new Error(tr('현재 첨부를 보내거나 선택을 취소한 뒤 다시 붙여넣어 주세요.'))
-    if (!items.length || items.length > maxAlbumPhotos) throw new Error(tr('사진은 최대 {0}장까지 선택해 주세요.', [maxAlbumPhotos]))
+    if (!items.length || items.length > maxPhotoSelection) throw new Error(tr('사진은 최대 {0}장까지 선택해 주세요.', [maxPhotoSelection]))
     if (!allowed()) throw new Error(tr('대화와 연결을 확인해 주세요.'))
     this.clear()
     const id = randomUUID(), parts: StagedPart[] = []
@@ -314,13 +362,31 @@ export class AttachmentStaging {
       }
       // #478 (가): photos pasted with a file are a mixed selection (B518) — the photos an album, the file its own message.
       const mixed = parts.length > 1 && parts.some(part => part.item.kind === 'file')
+      // P2 gaps-11 #18: past ten, albums of ten — several messages, each its own id.
+      const several = parts.length > maxAlbumPhotos
       const draft: AttachmentDraft = { id, chatId, name: mixed ? tr('항목 {0}개', [parts.length]) : parts.length > 1 ? tr('사진 {0}장', [parts.length]) : parts[0]!.item.name,
-        kind: mixed ? 'media' : parts[0]!.item.kind, size: parts.reduce((sum, part) => sum + part.item.size, 0),
+        kind: mixed || several ? 'media' : parts[0]!.item.kind, size: parts.reduce((sum, part) => sum + part.item.size, 0),
         items: parts.map(part => ({ ...part.item, ...(part.item.kind === 'file' ? {} : { previewUrl: `morse://app/${this.previewRoute}/${id}/${part.item.id}` }) })) }
       this.selected = { draft, parts }; retained = true
-      if (mixed) { this.mixed.add(id); if (this.mixed.size > 32) this.mixed.delete(this.mixed.values().next().value!) }
+      if (mixed || several) this.remember(id)
       return draft
     } finally { if (!retained) for (const part of parts) part.bytes.fill(0) }
+  }
+  private remember(id: string): void { this.mixed.add(id); if (this.mixed.size > 32) this.mixed.delete(this.mixed.values().next().value!) }
+  // P2 gaps-6 #5: a paste past one message, as tdesktop's sendTextAsFile (history_widget.cpp:1611-1627) — PrepareTextAsFile
+  // makes it one «message.txt» (UTF-8) in the files box. It goes as any picked file does (octet-stream, its name kept).
+  receiveText(chatId: string, text: string, allowed: () => boolean): AttachmentDraft {
+    if (this.pending || this.selected) throw new Error(tr('현재 첨부를 보내거나 선택을 취소한 뒤 다시 붙여넣어 주세요.'))
+    if (!allowed()) throw new Error(tr('대화와 연결을 확인해 주세요.'))
+    const bytes = Buffer.from(text, 'utf8')
+    if (!bytes.length || bytes.length >= 50 * 1024 * 1024) { bytes.fill(0); throw new Error(tr('50 MB 미만의 일반 파일을 선택해 주세요.')) }
+    this.clear()
+    const id = randomUUID(), item: AttachmentFile = { id: randomUUID(), name: 'message.txt', kind: 'file', size: bytes.length }
+    const part: StagedPart = { item, bytes, extension: 'bin', upload: { ...item, id, chatId, contentType: 'application/octet-stream', path: '',
+      sha256: createHash('sha256').update(bytes).digest('hex'), md5: createHash('md5').update(bytes).digest('base64'), session: null } }
+    const draft: AttachmentDraft = { id, chatId, name: item.name, kind: 'file', size: item.size, items: [{ ...item }] }
+    this.selected = { draft, parts: [part] }
+    return draft
   }
   // A video message recorded in the window arrives as bytes, not a path: it becomes the selection itself.
   adopt(chatId: string, raw: Uint8Array, name: string): AttachmentDraft {
@@ -354,11 +420,14 @@ export class AttachmentStaging {
       ? selected.parts.find(part => part.item.id === itemId && (part.item.kind === 'image' || part.item.kind === 'video') &&
         (keys.length === 2 || (keys.length === 3 && keys[2] === `e${part.edits ?? 0}`))) : undefined
     if (part?.item.kind === 'video') return rangeResponse(part.bytes, part.upload.contentType, request)
+    if (part?.later && !part.bytes.length && request.method === 'GET') return heldResponse(part.later, part.upload.contentType)
     const originalPart = selected && selected.draft.chatId === chatId && selected.draft.id === id && keys.length === 3 && keys[2] === 'original'
       ? selected.parts.find(part => part.item.id === itemId && (part.item.kind === 'video' ? part.source : part.item.kind === 'image')) : undefined
     if (originalPart?.source) return rangeResponse(originalPart.source.original, originalPart.source.contentType, request)
     // B518: a picture's edits start from it as picked (the staged bytes until the first replacement).
     if (originalPart && request.method === 'GET') {
+      const held = originalPart.heldOriginal ?? (originalPart.later && !originalPart.bytes.length ? originalPart.later : undefined)
+      if (held) return heldResponse(held, originalPart.heldOriginal?.contentType ?? originalPart.upload.contentType)
       const original = originalPart.original?.bytes ?? originalPart.bytes, contentType = originalPart.original?.contentType ?? originalPart.upload.contentType
       return new Response(new Uint8Array(original), { headers: { 'Content-Type': contentType, 'Content-Length': String(original.length), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
     }
@@ -366,11 +435,12 @@ export class AttachmentStaging {
     return new Response(new Uint8Array(part.bytes), { headers: { 'Content-Type': part.upload.contentType,
       'Content-Length': String(part.bytes.length), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
   }
-  pick(chatId: string, mode: AttachmentMode, allowed: () => boolean, choose: () => Promise<string[] | null>): Promise<AttachmentDraft | null> {
+  pick(chatId: string, mode: AttachmentPickMode, allowed: () => boolean, choose: () => Promise<string[] | null>): Promise<AttachmentDraft | null> {
     if (this.pending) return Promise.reject(new Error(tr('파일을 선택 중입니다.')))
     return this.stage(chatId, mode, allowed, choose)
   }
-  private async stage(chatId: string, mode: AttachmentMode, allowed: () => boolean, choose: () => Promise<string[] | null>): Promise<AttachmentDraft | null> {
+  private async stage(chatId: string, requested: AttachmentPickMode, allowed: () => boolean, choose: () => Promise<string[] | null>): Promise<AttachmentDraft | null> {
+    let mode: AttachmentMode = requested === 'any' ? 'media' : requested
     if (this.pending) throw new Error(tr('파일을 선택 중입니다.'))
     this.clear(); this.pending = true
     const generation = this.generation, id = randomUUID(), parts: StagedPart[] = []
@@ -379,28 +449,47 @@ export class AttachmentStaging {
       if (!allowed()) throw new Error(tr('대화와 연결을 확인해 주세요.'))
       const paths = await choose()
       if (!paths?.length) return null
+      // P2 gaps-6 #6: one window of every file (⌘/Ctrl+O, tdesktop chooseAttach) — photos and videos alone go as photos (the
+      // album's rules below, its ten too), anything else among them and all of them go as files (storage_media_prepare.cpp).
+      if (requested === 'any') {
+        const kinds = await Promise.all(paths.map(pickedKind))
+        if (generation !== this.generation || !allowed()) throw new Error(tr('첨부 선택이 취소되었습니다.'))
+        mode = kinds.every(kind => kind !== null) ? 'media' : 'file'
+      }
       // «사진 또는 동영상» picks up to ten (tdesktop chooseAttach PhotoVideoFilesFilter, history_widget.cpp:6462-6464):
       // photos alone are one album; B518 — with a video among them, all of them are one selection in one box (tdesktop
       // SendFilesBox shows every file it was given), sent in their order (sendGroups). Each video is prepared in turn.
+      // P2 gaps-11 #18: photos alone up to a hundred, as albums of ten; with a video among them, ten as before.
       if (mode === 'media' && paths.length > 1) {
-        if (paths.length > maxAlbumPhotos) throw new Error(tr('사진과 동영상은 최대 {0}개까지 선택해 주세요.', [maxAlbumPhotos]))
+        if (paths.length > maxPhotoSelection) throw new Error(tr('사진은 최대 {0}장까지 선택해 주세요.', [maxPhotoSelection]))
         const kinds = await Promise.all(paths.map(pickedKind))
         if (generation !== this.generation || !allowed()) throw new Error(tr('첨부 선택이 취소되었습니다.'))
         // #478 (가): one that is neither goes along as a file of its own (below), the rest as they are.
+        if (paths.length > (kinds.every(kind => kind === 'image') ? maxPhotoSelection : maxAlbumPhotos)) throw new Error(tr('사진과 동영상은 최대 {0}개까지 선택해 주세요.', [maxAlbumPhotos]))
         if (kinds.every(kind => kind === 'image')) mode = 'album'
         else mixed = true
       }
       // Review 11-20 23:1x (D1): «파일» takes several with no cap, as tdesktop's GetOpenPaths of ReadFiles (core/file_utilities.cpp
       // :400-401; past an album the rest wait, storage_media_prepare.cpp:404-410) — each its own message, in their order.
-      if (mode !== 'file' && paths.length > (mode === 'album' || mixed ? maxAlbumPhotos : 1)) throw new Error(tr('사진은 최대 {0}장까지 선택해 주세요.', [maxAlbumPhotos]))
+      if (mode !== 'file' && paths.length > (mode === 'album' ? maxPhotoSelection : mixed ? maxAlbumPhotos : 1)) throw new Error(tr('사진은 최대 {0}장까지 선택해 주세요.', [mode === 'album' ? maxPhotoSelection : maxAlbumPhotos]))
       // Review 11-21 00:1x: several files are held as their paths, each read on its turn (load) — tdesktop keeps a picked file
       // as its path and reads it when it goes (PreparedFile.path → FileLoadTask; PrepareMediaList stats only,
       // storage_media_prepare.cpp:360-410). One file is read now, as before.
       const later = mode === 'file' && paths.length > 1
-      for (const path of paths) {
+      for (const [index, path] of paths.entries()) {
         if (generation !== this.generation || !allowed()) throw new Error(tr('계정 또는 대화가 변경되었습니다.'))
         const info = await stat(path)
         if (!info.isFile()) throw new Error(tr('폴더가 아닌 일반 파일을 선택해 주세요.'))
+        // P2 gaps-11 #18 (storage_media_prepare.cpp:404-410): past the first album the photos wait as their paths.
+        if (mode === 'album' && index >= maxAlbumPhotos) {
+          if (info.size <= 0 || info.size >= 10 * 1024 * 1024) throw new Error(tr('사진은 각각 10 MB 미만으로 첨부해 주세요.'))
+          const held: HeldFile = { path, size: info.size, mtimeMs: info.mtimeMs }, type = await heldPhotoType(path, held)
+          if (generation !== this.generation || !allowed()) throw new Error(tr('첨부 선택이 취소되었습니다.'))
+          const item: AttachmentFile = { id: randomUUID(), name: safeFileName(basename(path)), kind: 'image', size: info.size }
+          parts.push({ item, bytes: Buffer.alloc(0), extension: type.extension, later: held,
+            upload: { ...item, id, chatId, contentType: type.contentType, path: '', sha256: '', md5: '', session: null } })
+          continue
+        }
         if (later) {
           if (info.size >= 50 * 1024 * 1024) throw new Error(tr('50 MB 미만의 일반 파일을 선택해 주세요.'))
           const item: AttachmentFile = { id: randomUUID(), name: safeFileName(basename(path)), kind: 'file', size: info.size }
@@ -465,13 +554,14 @@ export class AttachmentStaging {
         bytes = null
       }
       if (generation !== this.generation || !allowed()) throw new Error(tr('첨부 선택이 취소되었습니다.'))
+      const several = mode === 'album' && parts.length > maxAlbumPhotos
       const draft: AttachmentDraft = { id, chatId, name: mixed ? parts.some(part => part.item.kind === 'file') ? tr('항목 {0}개', [parts.length]) : tr('사진·동영상 {0}개', [parts.length]) : parts.length > 1 ? mode === 'file' ? tr('파일 {0}개', [parts.length]) : tr('사진 {0}장', [parts.length]) : parts[0]!.item.name,
-        kind: mixed ? 'media' : parts[0]!.item.kind, size: parts.reduce((sum, part) => sum + part.item.size, 0),
+        kind: mixed || several ? 'media' : parts[0]!.item.kind, size: parts.reduce((sum, part) => sum + part.item.size, 0),
         items: parts.map(part => ({ ...part.item, ...(part.item.kind === 'image' || part.item.kind === 'video' ? { previewUrl: `morse://app/${this.previewRoute}/${id}/${part.item.id}` } : {}),
           ...(part.source || part.item.kind === 'image' ? { originalUrl: `morse://app/${this.previewRoute}/${id}/${part.item.id}/original` } : {}) })) }
       this.selected = { draft, parts }; retained = true
-      // Several files are several messages too (D1), named and kept as a mixed selection is.
-      if (mixed || (mode === 'file' && parts.length > 1)) { this.mixed.add(id); if (this.mixed.size > 32) this.mixed.delete(this.mixed.values().next().value!) }
+      // Several files are several messages too (D1), named and kept as a mixed selection is — and photos past ten (gaps-11 #18).
+      if (mixed || several || (mode === 'file' && parts.length > 1)) this.remember(id)
       return draft
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error) throw new Error(tr('파일을 읽지 못했습니다. 접근 권한과 파일 위치를 확인한 뒤 다시 선택해 주세요.'))

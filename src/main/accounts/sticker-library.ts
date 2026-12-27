@@ -170,22 +170,25 @@ export class StickerLibrary {
   // B304 (tdesktop ToggleFavedSticker → Stickers::setIsNotFaved, api_toggling_media.cpp:69-71, data_stickers.cpp:665-669:
   // the faved set and the copy kept on the device both lose it): one taken out is taken out of the device's old list
   // too, so a move not yet finished (migrate) does not fave it again.
-  async fave(ref: StickerRef, unfave = false, bytes?: () => Promise<Uint8Array>): Promise<void> {
+  // #865: what comes back is how many are kept where the oldest one left for this one, or null.
+  async fave(ref: StickerRef, unfave = false, bytes?: () => Promise<Uint8Array>): Promise<number | null> {
     this.validate()
+    const before = this.prefs?.faved.map(each => each.id)
     try {
-      await this.call('faveSticker', { stickerId: ref.id, stickerKind: ref.kind, ...(unfave ? { unfave: true } : {}) })
+      const answer = await this.call('faveSticker', { stickerId: ref.id, stickerKind: ref.kind, ...(unfave ? { unfave: true } : {}) })
       if (unfave) await this.legacy.remove(ref.id)
+      return unfave ? null : favouritesFull(before, answer.faved, ref.id)
     }
     catch (error) {
       if (unfave || !bytes || !(error instanceof MorseCallableFailure && error.reason === 'STICKER_NOT_FOUND')) throw failure(error)
       const registered = await this.register(await bytes())
-      await this.call('faveSticker', { stickerId: registered.id, stickerKind: registered.kind }).catch(reason => { throw failure(reason) })
+      return favouritesFull(before, (await this.call('faveSticker', { stickerId: registered.id, stickerKind: registered.kind }).catch(reason => { throw failure(reason) })).faved, registered.id)
     }
   }
-  async faveBytes(raw: Uint8Array): Promise<StickerRef> {
-    const ref = await this.register(raw)
-    await this.call('faveSticker', { stickerId: ref.id, stickerKind: ref.kind }).catch(reason => { throw failure(reason) })
-    return ref
+  async faveBytes(raw: Uint8Array): Promise<StickerRef & { full: number | null }> {
+    const before = this.prefs?.faved.map(each => each.id), ref = await this.register(raw)
+    const answer = await this.call('faveSticker', { stickerId: ref.id, stickerKind: ref.kind }).catch(reason => { throw failure(reason) })
+    return { ...ref, full: favouritesFull(before, answer.faved, ref.id) }
   }
   async unrecent(ref: StickerRef): Promise<void> {
     this.validate()
@@ -236,6 +239,12 @@ export class StickerLibrary {
 
 export function stickerSendRoute(switchOn: boolean, registered: boolean): 'reference' | 'bytes' { return switchOn && registered ? 'reference' : 'bytes' }
 
+// #865 (iOS MorseStickerFavorites.outcome): the server keeps five, or ten for a premium account, and lets the oldest go for a new one. The list from before the
+// call and the one it answers say so; a list that lost one elsewhere meanwhile is not at a limit.
+export function favouritesFull(before: readonly string[] | undefined, after: unknown, added: string): number | null {
+  const kept = Array.isArray(after) ? after.map(entry => String(entry).split('.')[0]) : []
+  return before && !before.includes(added) && kept.includes(added) && kept.length <= before.length && (kept.length === 5 || kept.length === 10) ? kept.length : null
+}
 // The rows of the device's list (newest first, sticker-table.ts) that move: the newest `limit`, oldest of them first.
 export function plannedMigration<T>(newestFirst: readonly T[], premium: boolean): T[] {
   return newestFirst.slice(0, premium ? 10 : 5).reverse()

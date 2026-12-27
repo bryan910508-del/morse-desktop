@@ -65,6 +65,7 @@
 .lock-screen-form h1 { margin: 0 0 6px; font-size: var(--t-headline); font-weight: 600 }
 .lock-screen-field { display: flex; align-items: center; gap: 6px; width: 100% }
 .lock-screen-field input { flex: 1; min-width: 0; height: 42px; padding: 0 12px; border: 1px solid var(--composer-border); border-radius: var(--r-control); background: var(--composer-fill); color: var(--text); font: inherit }
+.lock-screen-field input[aria-invalid="true"] { border-color: var(--danger) }
 .lock-screen-error { min-height: 18px; margin: 0; font-size: var(--t-caption); color: var(--danger) }
 .lock-screen-submit { width: 100% }
 .lock-screen-note { margin: 6px 0 0; font-size: var(--t-caption); line-height: 1.5; color: var(--text-weak); text-align: center }

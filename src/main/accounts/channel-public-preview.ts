@@ -198,7 +198,7 @@ export class ChannelPublicPreview {
         this.value.message = state === 'loading' ? tr('현재 채널 정보의 연결을 확인하고 있습니다.') : error?.code === 'permission' ? tr('현재 채널 정보 접근을 확인하지 못했습니다.') : tr('현재 채널 정보를 읽지 못했습니다. 검색 결과에서 다시 선택해 주세요.')
         this.publish()
       }
-    }, 1, 2 * 1024 * 1024)
+    }, 1, 2 * 1024 * 1024, undefined, { shared: true }) // Then its posts, their comments and the join state on the same stream, one after another.
     this.publish()
   }
   openChannelFeed(requestId: string): void {
@@ -248,7 +248,7 @@ export class ChannelPublicPreview {
         value.postMessage = state === 'loading' ? tr('공개 게시물의 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('공개 게시물 조회 인덱스를 확인해야 합니다.') : tr('공개 게시물을 읽지 못했습니다. 연결과 접근 범위를 확인해 주세요.')
         this.publish()
       }
-    }, linkedPath ? 1 : 501, linkedPath ? 2 * 1024 * 1024 : 8 * 1024 * 1024)
+    }, linkedPath ? 1 : 501, linkedPath ? 2 * 1024 * 1024 : 8 * 1024 * 1024, undefined, { shared: true })
   }
   async close(): Promise<void> { this.closed = true; this.pause(); this.avatars.close(); this.cover.close(); await this.comments.close() }
 }

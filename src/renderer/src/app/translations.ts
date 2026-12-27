@@ -4,7 +4,10 @@ import type { ChatMessage } from '../../../shared/model'
 import { menuTranslatable, serverTranslationBatch, translationAvailable, translationMessage, translationText, type TranslationResult, type TranslationRoute } from '../../../shared/translation'
 import type { MenuEntry } from '../ui/popup-menu'
 import { controller } from './ui'
+import { desktop } from './store'
 import { tr } from '../../../shared/i18n'
+import { onRoomTargetChange, roomTarget } from './translate-target'
+import { showTranslateTargetBox } from '../history/translate-target-box'
 
 // Per-message translations shown in history: iOS keeps the translated text on the message and
 // shows it instead of the original — manual ones always, automatic ones while "전체번역" is on.
@@ -54,7 +57,8 @@ const limitedRooms = new Set<string>()
 // AutoTranslateConcurrencyBox: automatic requests run a couple at a time.
 const autoLimit = 2
 
-const keyOf = (accountUid: string, chatId: string, messageId: string): string => `${accountUid}\n${chatId}\n${messageId}`
+// #119: the room's language is part of the key — a room turned to another language finds none of its old answers.
+const keyOf = (accountUid: string, chatId: string, messageId: string): string => `${accountUid}\n${chatId}\n${messageId}\n${roomTarget(accountUid, chatId)}`
 function emit(): void { for (const listener of listeners) listener() }
 function subscribe(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener) } }
 
@@ -68,7 +72,7 @@ export function translationShown(accountUid: string, chatId: string, messageId: 
   return state?.status === 'shown' && state.source === source && (state.manual || auto)
 }
 
-function report(result: TranslationResult, manual: boolean): void {
+function report(result: TranslationResult, manual: boolean, target?: string): void {
   if (result.status === 'translated') return
   if (result.status === 'not-installed') {
     if (!manual && notInstalledShown) return
@@ -76,7 +80,7 @@ function report(result: TranslationResult, manual: boolean): void {
     controller.toast(translationMessage(result), 'error', { label: tr('설정 열기'), run: () => { void window.morse.openTranslationSettings().catch(() => {}) } })
     return
   }
-  if (manual) controller.toast(translationMessage(result), result.status === 'same-language' ? 'default' : 'error')
+  if (manual) controller.toast(translationMessage(result, target), result.status === 'same-language' ? 'default' : 'error')
 }
 // One message's answer: shown, or let go (an automatic one is not asked again until the text changes, a failed one after a while).
 function settle(key: string, source: string, result: TranslationResult): { manual: boolean } | null {
@@ -96,18 +100,23 @@ async function run(accountUid: string, chatId: string, message: ChatMessage, man
   }
   states.set(key, { status: 'loading', manual, source }); emit()
   let result: TranslationResult
-  try { result = await window.morse.translateMessage(accountUid, chatId, message.id) } catch { result = { status: 'failed' } }
+  if (manual) {
+    const id = `${accountUid}\n${chatId}\n${message.id}`
+    manualMessages.delete(id); manualMessages.set(id, { accountUid, chatId, message })
+    if (manualMessages.size > 500) manualMessages.delete(manualMessages.keys().next().value!)
+  }
+  try { result = await window.morse.translateMessage(accountUid, chatId, message.id, roomTarget(accountUid, chatId)) } catch { result = { status: 'failed' } }
   const settled = settle(key, source, result)
   if (!settled) return
   emit()
-  report(result, settled.manual)
+  report(result, settled.manual, roomTarget(accountUid, chatId))
 }
 
 // Message menu «번역»: translate, or show the original again when the translation is on screen.
 export function toggleTranslation(accountUid: string, chatId: string, message: ChatMessage, auto: boolean): Promise<void> {
   const key = keyOf(accountUid, chatId, message.id)
   if (translationShown(accountUid, chatId, message.id, translationText(message), auto)) {
-    states.delete(key); dismissed.add(key); emit()
+    states.delete(key); dismissed.add(key); manualMessages.delete(`${accountUid}\n${chatId}\n${message.id}`); emit()
     return Promise.resolve()
   }
   dismissed.delete(key); skipped.delete(key)
@@ -126,9 +135,23 @@ export function translationMenuEntry(accountUid: string, room: string, message: 
   route: TranslationRoute | undefined, auto: boolean): MenuEntry {
   if (!menuTranslatable(message, roomKind) || !translationAvailable(route)) return null
   const shown = translationShown(accountUid, room, message.id, translationText(message), auto)
-  if (!shown && !translationOffered(accountUid, room, message, route)) return null
+  // #174 D15: with «번역 단추 보이기» off the menu offers no «번역» (tdesktop Ui::SkipTranslate, translate_box.cpp:496-498);
+  // a translation already shown keeps «원문 보기».
+  if (!shown && (!translateButtonShown() || !translationOffered(accountUid, room, message, route))) return null
   return { label: shown ? tr('원문 보기') : tr('번역'), icon: createElement(Languages, { size: 18 }), onSelect: () => { void toggleTranslation(accountUid, room, message, auto) } }
 }
+export function translateButtonShown(): boolean { return desktop.value?.preferences?.translateButton !== false }
+// #119: on a translated message, «다른 말로 번역…» chooses the room's language (tdesktop's translate bar «Translate to …»,
+// history_view_translate_bar.cpp:441-456); every message translated by hand there goes into it again.
+export function translateOtherEntry(accountUid: string, room: string, message: ChatMessage, auto: boolean): MenuEntry {
+  if (!translationShown(accountUid, room, message.id, translationText(message), auto)) return null
+  return { label: tr('다른 말로 번역…'), icon: createElement(Languages, { size: 18 }), onSelect: () => showTranslateTargetBox(accountUid, room) }
+}
+const manualMessages = new Map<string, { accountUid: string; chatId: string; message: ChatMessage }>()
+onRoomTargetChange(() => {
+  for (const { accountUid, chatId, message } of [...manualMessages.values()]) void run(accountUid, chatId, message, true)
+  emit()
+})
 // What this device's language helper said for a message's text, kept while that text stays (main keeps it by text too).
 const gateAnswers = new Map<string, { source: string; differs: boolean }>(), gateAsking = new Set<string>()
 const maxGateAnswers = 2000
@@ -149,7 +172,7 @@ export function learnTranslationGates(accountUid: string, room: string, messages
     gateAsking.add(key)
     queue.push(async () => {
       try {
-        const differs = await window.morse.translationGate(accountUid, room, message.id).catch(() => null)
+        const differs = await window.morse.translationGate(accountUid, room, message.id, roomTarget(accountUid, room)).catch(() => null)
         if (differs === null) return
         if (gateAnswers.size >= maxGateAnswers) gateAnswers.delete(gateAnswers.keys().next().value!)
         gateAnswers.set(key, { source, differs })
@@ -177,7 +200,7 @@ export function autoTranslate(accountUid: string, chatId: string, messages: Chat
     queued.set(key, source)
     queue.push(async () => {
       try {
-        const differs = await window.morse.translationGate(accountUid, chatId, message.id).catch(() => null)
+        const differs = await window.morse.translationGate(accountUid, chatId, message.id, roomTarget(accountUid, chatId)).catch(() => null)
         if (!differs) { skip(key, source, differs === null); return }
         await run(accountUid, chatId, message, false)
       } finally { asked([key]) }
@@ -200,17 +223,17 @@ function autoTranslateOnServer(accountUid: string, chatId: string, messages: Cha
       try {
         let results: Record<string, TranslationResult> = {}
         if (!limitedRooms.has(room)) {
-          try { results = await window.morse.translateMessages(accountUid, chatId, batch.map(item => item.id)) } catch { results = {} }
+          try { results = await window.morse.translateMessages(accountUid, chatId, batch.map(item => item.id), roomTarget(accountUid, chatId)) } catch { results = {} }
         }
-        let limited = false
+        let limited: 'rate-limited' | 'day-limit' | null = null
         for (const item of batch) {
           const result = results[item.id] ?? { status: 'failed' as const }
-          if (result.status === 'rate-limited') limited = true
+          if (result.status === 'rate-limited' || result.status === 'day-limit') limited = result.status
           settle(item.key, item.source, result)
         }
         emit()
         // The server's rate: automatic translation stops in this room, said once (a press of «번역» still asks).
-        if (limited && !limitedRooms.has(room)) { limitedRooms.add(room); report({ status: 'rate-limited' }, true) }
+        if (limited && !limitedRooms.has(room)) { limitedRooms.add(room); report({ status: limited }, true) }
       } finally { asked(batch.map(item => item.key)) }
     })
   }

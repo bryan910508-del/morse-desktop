@@ -6,6 +6,7 @@ import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { MediaCacheStore, type MediaCacheCommand } from '../../src/main/storage/media-cache-table'
 import { MediaCache, registerMediaCache } from '../../src/main/accounts/media-cache'
+import { SavedFiles } from '../../src/main/media/saved-files'
 import { MediaSession } from '../../src/main/media/media-session'
 import { OpenedFiles } from '../../src/main/media/opened-files'
 import type { MediaResource } from '../../src/main/media/media-document'
@@ -27,19 +28,20 @@ async function kept(resource: MediaResource, bytes: Buffer) {
 const photo: MediaResource = { path: 'chat_images/c1/p1.png', summary: { index: 0, kind: 'image', name: '사진', available: true, blind: false } }
 const clip: MediaResource = { path: 'chat_videos/c1/v1.mp4', summary: { index: 0, kind: 'video', name: '동영상', available: true, blind: false } }
 
+// The March merge (review 12-23 ③): the way to a saved file is gaps-21's one token, held by main (saved-files.ts).
 test('#509: a saved photo is found where it was saved, also after its viewer closed; moved away, it says so', async () => {
   const h = await kept(photo, picture)
   try {
-    const media = new MediaSession(h.credentials, () => photo, () => {}), to = join(h.root, 'saved.png')
+    const media = new MediaSession(h.credentials, () => photo, () => {}), saved = new SavedFiles(), to = join(h.root, 'saved.png'), shown: string[] = []
     await media.open('c1', { requestId: 'r1', messageId: 'm1', version: '1:0', index: 0 })
-    await assert.rejects(media.savedFile('r1'), /저장한 파일을 찾을 수 없습니다/, 'not saved yet')
     assert.equal(await media.save('r1', async () => null), false)
-    await assert.rejects(media.savedFile('r1'))
     assert.equal(await media.save('r1', async () => to), true)
+    const token = saved.remember(to)
     media.clear('r1')
-    assert.equal(await media.savedFile('r1'), to)
+    assert.equal(saved.show(token, path => { shown.push(path) }), true); assert.deepEqual(shown, [to])
+    assert.equal(saved.show(token, path => { shown.push(path) }), true, 'the menu and the toast may both be pressed')
     renameSync(to, join(h.root, 'elsewhere.png'))
-    await assert.rejects(media.savedFile('r1'), /옮겼거나 지웠을 수 있습니다/)
+    assert.equal(saved.show(token, () => assert.fail('nothing to show')), false)
     await media.close()
   } finally { h.done() }
 })
@@ -65,8 +67,7 @@ test('#509: a video\'s «폴더에서 보기» shows it as a file with an extens
 test('#509: every «파일을 저장했습니다.» of a chat\'s media carries the way to it, and the path stays in the main process', () => {
   for (const file of ['media/media-viewer.tsx', 'history/history-widget.tsx']) {
     const source = readFileSync(`src/renderer/src/${file}`, 'utf8')
-    assert.match(source, /savedToast\(accountUid, requestId\)/); assert.doesNotMatch(source, /tr\('파일을 저장했습니다\.'\)/)
+    assert.match(source, /savedToast\((saved|token)\)/); assert.doesNotMatch(source, /tr\('파일을 저장했습니다\.'\)/)
   }
-  assert.match(readFileSync('src/renderer/src/media/saved-toast.ts', 'utf8'), /\{ label: tr\('폴더에서 보기'\), run: \(\) => showSavedMedia\(accountUid, requestId\) \}/)
-  assert.match(readFileSync('src/main/index.ts', 'utf8'), /shell\.showItemInFolder\(await accounts\.requireActive\(identifier\(uid\)\)\.media\.savedFile\(identifier\(requestId\)\)\)/)
+  assert.match(readFileSync('src/main/index.ts', 'utf8'), /savedFiles\.show\(token, path => shell\.showItemInFolder\(path\)\)/)
 })

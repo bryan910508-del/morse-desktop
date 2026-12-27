@@ -156,8 +156,9 @@ export function storageRange(credentials: ReadCredentials, path: string, retries
           idle.touch()
           if (chunk.done) break
           size += chunk.value.byteLength
-          if (size > limit) throw new MediaFailure(tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.'))
-          chunks.push(Buffer.from(chunk.value))
+          // Review 12-03 18:1x ⓒ: the stream's own chunk is zeroed too — once copied, and the one that ran over before the throw.
+          if (size > limit) { chunk.value.fill(0); throw new MediaFailure(tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.')) }
+          chunks.push(Buffer.from(chunk.value)); chunk.value.fill(0)
         }
         bytes = Buffer.concat(chunks, size)
       } finally { for (const chunk of chunks) chunk.fill(0); await reader.cancel().catch(() => {}); reader.releaseLock() }

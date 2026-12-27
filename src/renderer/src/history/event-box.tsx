@@ -50,7 +50,7 @@ function EventBox({ accountUid, chatId, close }: { accountUid: string; chatId: s
         {eventAlarmOptions.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
       </select>
     </label>
-    <p className="box-note">{tr('알림은 이 Mac에서 Morse가 켜져 있을 때 울려요.')}</p>
+    <p className="box-note">{tr('알림은 이 컴퓨터에서 Morse가 켜져 있을 때 울려요.')}</p>
     {error && <p className="box-error" role="alert">{error}</p>}
   </Box>
 }

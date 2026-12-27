@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fieldHeight } from '../history/field-height'
-import { Copy, Flag, Reply, Send, Smile, Trash2, X } from 'lucide-react'
+import { CornerLeftUp, Copy, Flag, Reply, Send, Smile, Trash2, X } from 'lucide-react'
 import { showReportBox } from '../boxes/report-box'
 import type { ChannelCommentItem } from '../../../shared/channel-comments'
 import type { CommentDraftRecord, CommentReplyTarget } from '../../../shared/channel-comment-drafts'
 import { composingKey } from '../../../shared/shortcuts'
 import { useDesktop } from '../app/store'
+import { useShortcut } from '../app/shortcuts'
+import { typesIntoComposer } from '../../../shared/compose-reach'
 import { channelContentProtected } from '../../../shared/copy-protection'
 import { useShownConnection } from '../app/connection'
 import { controller } from '../app/ui'
@@ -18,6 +20,7 @@ import { Spinner } from '../ui/controls'
 import { confirmBox } from '../ui/layers'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { arrangeComments } from './channel-comment-display'
+import { onMessageText } from '../history/text-point'
 import type { ChannelSurface } from './channel-media-viewer'
 import { UserAvatar } from '../ui/user-avatar'
 import { EmojiPanel } from '../history/entity-panel'
@@ -114,6 +117,12 @@ function CommentComposer({ accountUid, channelId, postId, count, surface, reply,
       await writer.load().catch(() => {})
     } finally { setSending(false); field.current?.focus({ preventScroll: true }) }
   }
+  // P2 gaps-9 ★3 (history_view_chat_section.cpp:4702-4731 handleCancelRequest): Esc cancels the chosen reply before the panel goes —
+  // at 92, above the comments pane's «back» (channel-section.tsx, 90) and below the emoji panel's (95).
+  useShortcut(92, command => {
+    if (command !== 'back' || !reply) return false
+    onReply(null); return true
+  })
   return <div className="compose comment-compose">
     {reply && <div className="compose-bar"><Reply size={20} className="compose-bar-icon" /><div className="compose-bar-text"><strong>{tr('{0}에게 답글', [reply.author])}</strong></div>
       <button className="icon-button small" aria-label={tr('답글 취소')} disabled={sending} onClick={() => onReply(null)}><X size={18} /></button></div>}
@@ -127,7 +136,7 @@ function CommentComposer({ accountUid, channelId, postId, count, surface, reply,
         }} />
       <button type="button" className={`icon-button compose-entities${emojis ? ' active' : ''}`} data-entity-toggle aria-label={tr('이모지')} aria-expanded={emojis}
         disabled={!loaded || sending} onClick={() => setEmojis(value => !value)}><Smile size={22} /></button>
-      {emojis && <EmojiPanel onEmoji={insertEmoji} onClose={() => setEmojis(false)} />}
+      {emojis && <EmojiPanel onEmoji={insertEmoji} onClose={() => setEmojis(false)} focusField={() => field.current?.focus()} />}
       <button className="compose-send" aria-label={tr('댓글 등록')} disabled={!loaded || sending || !text.trim()} onClick={() => { void send() }}>{sending ? <Spinner size={18} /> : <Send size={20} />}</button>
     </div>
   </div>
@@ -196,7 +205,8 @@ export function CommentsThread({ accountUid, channelId, requestId, post, surface
 
   const waiting = snapshot?.waiting === true || (!items && (!snapshot || snapshot.status === 'loading') && connection !== 'ready')
   return <>
-    <div className="channel-comments-list" data-copy-protected={copyProtected || undefined}>
+    <div className="channel-comments-list" data-copy-protected={copyProtected || undefined} tabIndex={-1}
+      onKeyDown={event => { if (typesIntoComposer(event.nativeEvent, event.target as Element)) event.currentTarget.parentElement?.querySelector<HTMLTextAreaElement>('.comment-compose textarea')?.focus() }}>
       {items && waiting && <p className="channel-comments-waiting" role="status">{tr('연결 대기 중')}</p>}
       {!items ? <div className="empty-state">{snapshot && snapshot.status !== 'loading' ? snapshot.message || tr('댓글을 불러오지 못했습니다.')
         : waiting ? <><Spinner size={22} /><strong>{tr('연결 대기 중')}</strong><span>{tr('연결되면 댓글을 불러옵니다.')}</span></> : <Spinner size={22} />}</div>
@@ -205,7 +215,9 @@ export function CommentsThread({ accountUid, channelId, requestId, post, surface
             const time = positionTime(item.position), size = depth ? 28 : 34
             const photo = item.channel ? <PeerAvatar id={channelId} name={item.authorName} image={item.photo} size={size} kind="channel" surface="channels" />
               : <UserAvatar uid={item.authorId} name={item.authorName} size={size} image={item.photo} />
-            return <div key={item.id} className={`channel-comment${depth ? ' reply' : ''}`} onContextMenu={event => { event.preventDefault(); openMenu(item, pointFor(event, event.currentTarget)) }}>
+            return <div key={item.id} className={`channel-comment${depth ? ' reply' : ''}`} onContextMenu={event => { event.preventDefault(); openMenu(item, pointFor(event, event.currentTarget)) }}
+              onDoubleClick={event => { if (!onMessageText(event.target, event.clientX, event.clientY)) { window.getSelection()?.removeAllRanges(); replyTo(item) } }}>
+              {/* B266: a comment's author opens as a person, as a discussion member does in tdesktop (fromLink). */}
               {item.own ? photo
                 : <button type="button" className="channel-comment-author-photo" aria-label={item.authorName} onClick={() => openAuthor(item)}>{photo}</button>}
               <div className="channel-comment-body">
@@ -224,6 +236,10 @@ export function CommentsThread({ accountUid, channelId, requestId, post, surface
 }
 
 // Replies section for one channel post, shown in the third column.
+// P2 gaps-19 ★13 (history_view_message.cpp:2485 · :5937-5945 «View original»): the post's row in the channel's feed, when that feed is beside
+// the panel — the channel screen is opened from three places and is not always there.
+const postRow = (channelId: string, postId: string): HTMLElement | null =>
+  document.querySelector<HTMLElement>(`.channel-cards .channel-post-row[data-channel-id="${CSS.escape(channelId)}"][data-post-id="${CSS.escape(postId)}"]`)
 export function ChannelCommentsPanel({ accountUid, channelId, postId }: { accountUid: string; channelId: string; postId: string }) {
   const posts = useDesktop(state => { const value = state?.channels?.posts; return value?.channelId === channelId && value.status === 'ready' ? value : null })
   // The channel's posts are being read again (the channel list came back): the post is not «not found» meanwhile.
@@ -232,11 +248,15 @@ export function ChannelCommentsPanel({ accountUid, channelId, postId }: { accoun
   const copyProtected = useDesktop(state => channelContentProtected(state?.channels?.items.find(item => item.id === channelId)?.type))
   useCommentNudges()
   const total = commentCountFor(accountUid, channelId, postId, post?.commentCount ?? null) ?? 0
+  const [inFeed, setInFeed] = useState(false)
+  useEffect(() => { setInFeed(Boolean(post && postRow(channelId, postId))) }, [channelId, postId, post, posts])
   const panel = useRef<HTMLElement>(null), swipe = useSwipeBack(panel, () => controller.setRight(null))
   return <section ref={panel} className="side-panel channel-comments-panel" aria-label={tr('댓글')} data-copy-protected={copyProtected || undefined}>
     <SwipeBack frames={swipe} />
     <header className="top-bar">
       <strong className="side-title">{tr('댓글{0}', [total ? ` ${total.toLocaleString(locale())}` : ''])}</strong>
+      {inFeed && <button className="icon-button" aria-label={tr('게시물로 이동')} title={tr('게시물로 이동')}
+        onClick={() => postRow(channelId, postId)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}><CornerLeftUp size={20} /></button>}
       <button className="icon-button" aria-label={tr('댓글 닫기')} onClick={() => controller.setRight(null)}><X size={20} /></button>
     </header>
     {!post || !posts ? <div className="empty-state">{reading ? <Spinner size={22} /> : tr('게시물을 찾을 수 없습니다.')}</div> : <>

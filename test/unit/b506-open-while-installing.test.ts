@@ -39,7 +39,7 @@ test('#506 ④-3: what was asked is kept beside the data, and a broken note is n
 
 test('#506 ④-4: asked just before the updater quits, looked at before anything of the app is opened, and said on the way out', () => {
   const main = readFileSync('src/main/index.ts', 'utf8')
-  assert.match(main, /if \(appUpdates\.requested\) \{ if \(process\.platform === 'darwin'\) noteInstallAsked\(app\.getPath\('userData'\), app\.getVersion\(\)\); appUpdates\.install\(\) \} else app\.quit\(\)/)
+  assert.match(main, /if \(appUpdates\.requested\) \{ noteInstallAsked\(app\.getPath\('userData'\), app\.getVersion\(\)\); appUpdates\.install\(\) \} else app\.quit\(\)/)
   const ready = main.slice(main.indexOf('void app.whenReady().then'))
   assert.ok(ready.indexOf('givesWayToInstall(') > 0 && ready.indexOf('givesWayToInstall(') < ready.indexOf('new SettingsStore('))
   assert.match(ready, /sayInstalling\(\)[\s\S]{0,200}app\.exit\(0\); return/)

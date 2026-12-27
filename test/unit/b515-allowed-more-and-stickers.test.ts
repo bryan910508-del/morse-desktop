@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import * as photoLoad from '../../src/renderer/src/history/photo-load'
-import type { AutoDownloadLimits } from '../../src/shared/auto-download'
+import type { AutoDownloadKindSetting } from '../../src/shared/auto-download'
 
 // #515 ② (12-21, the user's setting was «받지 않음» everywhere): automatic download turned on asks what is on screen at once, as
 // tdesktop does when its setting is saved (auto_download_box.cpp «allowMoreTypes» → photoLoadSettingsChanged); and a sticker whose
 // line dropped is asked again as a photo is.
 const { nextPhotoLoad, photoLoadAsks, photoLoadStart, photoLoadView, photoRetryDelay } = photoLoad
-const limitsAllowMore = (before?: AutoDownloadLimits, now?: AutoDownloadLimits): boolean => (photoLoad as { limitsAllowMore?(a: unknown, b: unknown): boolean }).limitsAllowMore!(before, now)
+const limitsAllowMore = (before?: AutoDownloadKindSetting, now?: AutoDownloadKindSetting): boolean => (photoLoad as { limitsAllowMore?(a: unknown, b: unknown): boolean }).limitsAllowMore!(before, now)
 type Load = typeof photoLoadStart
 const step = (state: Load, ...events: string[]): Load => events.reduce((value, event) => nextPhotoLoad(value, event as never), state)
 
@@ -22,8 +22,10 @@ test('#515 ②-1: a photo held back is asked once more when more may be loaded; 
 })
 
 test('#515 ②-2: only a limit that grew counts — a smaller one, the same one and the first look do not', () => {
-  const at = (user: number, group: number, channel: number): AutoDownloadLimits => ({ user, group, channel })
-  assert.equal(limitsAllowMore(at(0, 0, 0), at(0, 8, 0)), true); assert.equal(limitsAllowMore(at(1, 8, 8), at(8, 0, 0)), true)
+  // The March setting: a kind on or off, and the rooms it comes from; a photo has no size of its own there.
+  const at = (user: number, group: number, channel: number, on = true): AutoDownloadKindSetting => ({ on, sources: { user: user > 0, group: group > 0, channel: channel > 0 }, limit: 8 })
+  assert.equal(limitsAllowMore(at(8, 8, 8, false), at(8, 8, 8)), true, 'turned on')
+  assert.equal(limitsAllowMore(at(0, 0, 0), at(0, 8, 0)), true); assert.equal(limitsAllowMore(at(0, 8, 8), at(8, 0, 0)), true)
   for (const [before, now] of [[at(8, 8, 8), at(0, 8, 1)], [at(8, 8, 8), at(8, 8, 8)], [undefined, at(8, 8, 8)], [at(0, 0, 0), undefined]] as const) assert.equal(limitsAllowMore(before, now), false)
 })
 

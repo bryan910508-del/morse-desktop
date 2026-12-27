@@ -26,7 +26,8 @@ function decodeCredential(value: unknown): SavedCredential {
 }
 // #579: a recovery code shown in its box and not yet said to be written down (BackupCodeBox): `previous` and `expired` as the
 // change's own answer (model.ts BackupCodeChange), `userId` for an account just made, which may not be on this device yet.
-export interface ShownCode { uid: string; code: string; userId?: string; previous?: string; expired?: boolean }
+// `unsure` (#830): kept before the server was asked for the account; until it answers, nobody knows whether there is one, nor its uid.
+export interface ShownCode { uid: string; code: string; userId?: string; previous?: string; expired?: boolean; unsure?: boolean }
 function shownList(value: unknown): ShownCode[] {
   const code = (item: unknown): item is string => typeof item === 'string' && /^[A-Z0-9-]{1,64}$/.test(item)
   return (Array.isArray(value) ? value : []).flatMap((raw): ShownCode[] => {
@@ -34,7 +35,7 @@ function shownList(value: unknown): ShownCode[] {
     const item = raw as Record<string, unknown>
     if (typeof item.uid !== 'string' || !uidPattern.test(item.uid) || !code(item.code)) return []
     return [{ uid: item.uid, code: item.code, ...(typeof item.userId === 'string' && item.userId.length <= 160 ? { userId: item.userId } : {}),
-      ...(code(item.previous) ? { previous: item.previous } : {}), ...(item.expired === true ? { expired: true } : {}) }]
+      ...(code(item.previous) ? { previous: item.previous } : {}), ...(item.expired === true ? { expired: true } : {}), ...(item.unsure === true ? { unsure: true } : {}) }]
   }).slice(-16)
 }
 // Contract 697: the mark of a kept code the server refused, and which code it was by its digest.

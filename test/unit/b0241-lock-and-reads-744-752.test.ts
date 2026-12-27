@@ -168,8 +168,8 @@ test('#752 an export asked for again within the hour says so', async () => {
 // Review 12-24: the app locked under the computer's lock found setLocked with nothing to do, and an inquiry's and an event's notice kept their words.
 test('#744 the app locked while the computer already is takes an inquiry\'s and an event\'s words too', async () => {
   const { AccountSession } = await import('../../src/main/accounts/session'), told: string[] = [], one = (name: string) => ({ lockChanged: () => { told.push(name) } })
-  AccountSession.prototype.notificationLockChanged.call({ notifications: { resume: (why: string) => { told.push(why) } }, inquiryNotifications: one('inquiry'), eventReminders: one('event') } as never)
-  assert.deepEqual(told, ['lock', 'inquiry', 'event'])
+  AccountSession.prototype.notificationLockChanged.call({ notifications: { resume: (why: string) => { told.push(why) } }, inquiryNotifications: one('inquiry'), channelNewPosts: one('channel'), eventReminders: one('event') } as never)
+  assert.deepEqual(told, ['lock', 'inquiry', 'channel', 'event'])
 })
 
 // The lock hides the contacts' own names, so a group's notice read again under it had another sender — and was taken for an edit.

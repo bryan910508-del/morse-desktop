@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { groupOnlineCount, groupOnlinePeers, memberSortDelayMs, presenceChangeIn, presenceText, sortMembersByPresence, type PresenceText } from '../../../shared/presence'
+import { groupOnlineCount, groupOnlinePeers, hiddenByMe, servedGroupOnline, memberSortDelayMs, presenceChangeIn, presenceText, sortMembersByPresence, type PresenceText } from '../../../shared/presence'
 import { useDesktop } from './store'
 
 // A person's last seen line, redrawn when its wording changes ("방금 전" → "1분 전" → …).
@@ -19,14 +19,23 @@ export function usePresence(uid: string | null | undefined, full = false): Prese
   return value ? presenceText(value, Math.max(now, Date.now()), full) : null
 }
 
+// #78: the person's status is rough because this account hides its own last seen from them (shared/presence.ts hiddenByMe).
+export function useHiddenByMe(uid: string | null | undefined): boolean {
+  return useDesktop(snapshot => uid ? hiddenByMe(snapshot?.presence?.[uid]) : false)
+}
+
 // #74 ②: how many of a group are online — its other members whose hidden copy says «online», and this viewer with them;
 // 0 above the watch cap (shared/presence.ts groupOnlinePeers). Main watches the open group's members (session
 // showChatPresence), so the number is the open group's — and 0 when they do not all fit beside the other watches
 // (1-21 release review ⑦, main accounts/presence.ts presenceTargets), the header then saying the members alone.
 // `excluded`: a discussion's owner, drawn as the channel (shared/presence.ts discussionOwner, #74 ②4-1).
-export function useGroupOnline(accountUid: string, participantUids: readonly string[], excluded = ''): number {
+// #74 ②4-2: above the bound, the server's count for the open group `chatId` (contracts/group-online-count.md §6) — none
+// while main has no answer for it (an older server without the function too), the header then saying the members alone.
+export function useGroupOnline(accountUid: string, participantUids: readonly string[], excluded = '', chatId = ''): number {
   const peers = useMemo(() => groupOnlinePeers(participantUids, accountUid, excluded), [participantUids, accountUid, excluded])
-  return useDesktop(snapshot => snapshot?.groupOnlineCounted ? groupOnlineCount(peers, snapshot.presence) : 0)
+  const watched = useDesktop(snapshot => snapshot?.groupOnlineCounted ? groupOnlineCount(peers, snapshot.presence) : 0)
+  const served = useDesktop(snapshot => peers.length ? 0 : servedGroupOnline(snapshot?.groupServerOnline, chatId))
+  return watched || served
 }
 
 // #74 ①: a group's member rows, online first (shared/presence.ts sortMembersByPresence) — at once when the members change,

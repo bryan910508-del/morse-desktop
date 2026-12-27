@@ -90,8 +90,9 @@ export function textDigestMatches(wire: SendWire, stored: string): boolean {
   const { isForwarded: _forwarded, ...plain } = withoutSource
   return stored === textDigest(plain as SendWire)
 }
-// A10 §4: an operator's restriction ends by itself, so its message can go again then; a ban and a closed room do not.
-export const retryableRejections = new Set(['UNAUTHORIZED', 'SUSPENDED', 'CHAT_MISSING', 'NOT_PARTICIPANT', 'PEER_GONE', 'BLOCKED', 'POSTING_RESTRICTED', 'ACCOUNT_RESTRICTED'])
+// A10 §4: an operator's restriction ends by itself, so its message can go again then; a ban and a closed room do not. #835: nor do a deleted account
+// and a chat that is gone.
+export const retryableRejections = new Set(['UNAUTHORIZED', 'SUSPENDED', 'NOT_PARTICIPANT', 'BLOCKED', 'POSTING_RESTRICTED', 'ACCOUNT_RESTRICTED'])
 // DIRECT_CHAT_EXISTS: the pair already has a dialog under another id (morse-message-authority.js). The list
 // receives that dialog; this room's message was not stored. B88 §28 moves it there and sends it again
 // (outbox.ts movedToPairDialog); it stays failed with this notice only when that room cannot be confirmed.
@@ -104,7 +105,9 @@ export const stickerReferenceRefusals = new Set(['STICKER_NOT_FOUND', 'STICKER_R
 // Review 11-27 10:4x ② (server dbfd4943 · talky 651771d): FORWARDS_RESTRICTED — a forward whose original is a private
 // channel's post (morse-forward-info.js channelPostHeader) — is one too, as iOS ends it (MorsePendingOutgoingSendQueue.swift
 // :822-826 beginTerminalRejectionResolution).
-export const definiteRejections = new Set([...retryableRejections, 'INVALID_PAYLOAD', 'REPLY_MESSAGE_NOT_FOUND', 'CONFLICT', 'DIRECT_CHAT_EXISTS', 'ACCOUNT_BANNED', 'CHAT_RESTRICTED', 'READ_ONLY_CHAT', 'FORWARD_SOURCE_SECRET', 'FORWARDS_RESTRICTED', ...stickerReferenceRefusals])
+// #173 (contracts/message-privacy.md §3): MESSAGE_PRIVACY — the person takes new 1:1s from their contacts only; the message
+// is not sent again by itself (the person's rule decides, not time).
+export const definiteRejections = new Set([...retryableRejections, 'CHAT_MISSING', 'PEER_GONE', 'INVALID_PAYLOAD', 'MESSAGE_PRIVACY', 'REPLY_MESSAGE_NOT_FOUND', 'CONFLICT', 'DIRECT_CHAT_EXISTS', 'ACCOUNT_BANNED', 'CHAT_RESTRICTED', 'READ_ONLY_CHAT', 'FORWARD_SOURCE_SECRET', 'FORWARDS_RESTRICTED', ...stickerReferenceRefusals])
 // Review 11-30 14:0x (P1, the server's 1-19 review §6): every code the server answers a send with is final — the message
 // shows «보내지 못했어요» and its room's later messages go on — but those that say it was not stored and may go again:
 // PERSIST_FAILED (the server could not store it, morse-send-fallback.js:79; refusedReply names any error outside SEND_ERRORS
@@ -130,14 +133,21 @@ export const suspendedRejection = 'SUSPENDED'
 export const suspendedNotice = (): string => tr('현재 계정의 전송이 제한되어 있습니다.')
 export function deliveryReason(reason: string): string {
   if (rejectionCode(reason) === 'ACCOUNT_RESTRICTED') return restrictedNotice(rejectionUntil(reason))
-  return ({ ACCOUNT_BANNED: bannedNotice(), CHAT_RESTRICTED: tr('이 대화는 Morse 운영 정책 위반으로 이용할 수 없습니다.'), BLOCKED: tr('차단 상태로 전송할 수 없습니다.'), PEER_GONE: tr('상대 계정을 확인할 수 없습니다.'),
+  return ({ ACCOUNT_BANNED: bannedNotice(), CHAT_RESTRICTED: tr('이 대화는 Morse 운영 정책 위반으로 이용할 수 없습니다.'),
+    // #906 (the user, 12-24 «차단 당한 사람이 알면 안 된다»): BLOCKED, and an inquiry room's one name for «blocked» and «gone» (PEER_UNAVAILABLE, server 2-02, #574),
+    // are not told as such — they read as any failure that has no reason to give.
+    BLOCKED: tr('보내지 못했어요'), PEER_UNAVAILABLE: tr('보내지 못했어요'), MESSAGE_PRIVACY: tr('이 사람은 연락처에게서만 새 메시지를 받아요.'), PEER_GONE: tr('삭제된 계정이라 보내지 못했어요'),
     'upload-network': tr('첨부 업로드가 중단되었습니다. 다시 전송을 누르면 수신 위치를 확인합니다.'),
-    'upload-permission': tr('첨부를 올릴 권한을 확인하지 못했습니다. 계정과 대화 상태를 확인해 주세요.'),
+    // #906: refused with no name (a server before 2-02, or a name not known here) may be a block too, so it says no more than one does; what the server
+    // answered is in the log (media-upload-api.ts).
+    'upload-permission': tr('보내지 못했어요'),
+    // Review 12-04 16:3x ④: the prepare said resource-exhausted with no wait the queue can keep — the server is busy.
+    'upload-busy': tr('요청이 많습니다. 잠시 후 다시 시도해 주세요.'),
     'upload-conflict': tr('서버 첨부와 보관한 원본이 일치하지 않아 전송을 중단했습니다.'),
     'upload-expired': tr('업로드 세션이 만료되었습니다. 이 대기를 정리하고 파일을 다시 첨부해 주세요.'),
     'upload-metadata': tr('첨부 완료 정보를 확인하지 못했습니다. 다시 확인해 주세요.'),
-    POSTING_RESTRICTED: tr('이 대화에 게시할 권한이 없습니다.'), NOT_PARTICIPANT: tr('대화 참여 권한이 없습니다.'),
-    CHAT_MISSING: tr('대화를 찾을 수 없습니다.'), SUSPENDED: suspendedNotice(),
+    POSTING_RESTRICTED: tr('이 대화에 글을 쓸 권한이 없어요.'), NOT_PARTICIPANT: tr('더 이상 참여하지 않는 대화라 보내지 못했어요.'),
+    CHAT_MISSING: tr('더 이상 참여하지 않는 대화라 보내지 못했어요.'), SUSPENDED: suspendedNotice(),
     REPLY_MESSAGE_NOT_FOUND: tr('답장 원본이 없어 전송되지 않았습니다. 최신 대화에서 다시 작성해 주세요.'),
     UNAUTHORIZED: tr('로그인 상태를 다시 확인해 주세요.'), INVALID_PAYLOAD: tr('전송할 수 없는 내용입니다.'),
     CONFLICT: tr('서버 기록과 전송 정보가 일치하지 않습니다.'),
@@ -145,7 +155,9 @@ export function deliveryReason(reason: string): string {
     FORWARD_SOURCE_SECRET: tr('비밀 대화의 메시지는 전달할 수 없습니다.'),
     // A forward whose original is a private channel's post (morse-forward-info.js channelPostHeader; the 1-19 server's
     // discussion copies too, its review §6) — the words 2-04 gives it (review 11-27 10:4x ②).
-    FORWARDS_RESTRICTED: tr('비공개 채널의 게시물은 전달할 수 없습니다.'),
+    FORWARDS_RESTRICTED: tr('비공개 채널의 게시물은 전달할 수 없어요.'),
+    // C ⓔ (forward-job-protocol.ts forwardSourceGone): a forward job whose original was deleted stops; its waiting copies say so.
+    FORWARD_SOURCE_GONE: tr('원본 메시지가 삭제되어 전달하지 못했어요.'),
     STICKER_NOT_FOUND: tr('서버에 없는 스티커라 보내지 못했습니다.'),
     STICKER_REFERENCE_OFF: tr('서버에 없는 스티커라 보내지 못했습니다.'),
     DIRECT_CHAT_EXISTS: tr('이 상대와의 대화가 이미 있습니다. 대화 목록의 기존 대화에서 다시 보내 주세요.'),
