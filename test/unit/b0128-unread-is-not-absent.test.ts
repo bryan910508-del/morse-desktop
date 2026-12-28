@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import promises, { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -21,6 +21,16 @@ async function keychainSays<T>(words: string, work: () => Promise<T>): Promise<T
   try { return await work() } finally { store.decryptStringAsync = before }
 }
 const refusedAs = (code: string) => (error: unknown) => error instanceof AuthenticationFailure && error.code === code
+// A file another program holds: it is there, and reading it is refused until the answer is called. Taking its rights away (chmod) does that on a Mac
+// alone — on Windows it is read all the same and only cannot be replaced (windows-check of 12-29).
+function held(path: string): () => void {
+  const read = promises.readFile
+  promises.readFile = (async (...asked: Parameters<typeof read>) => {
+    if (asked[0] === path) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    return read(...asked)
+  }) as typeof read
+  return () => { promises.readFile = read }
+}
 const place = () => mkdtempSync(join(tmpdir(), 'morse-unread-'))
 const saved = (uid: string): SavedCredential => ({ version: 1, profile: { uid, userId: uid, displayName: uid }, sessionId: 'session-0001', refreshToken: 'r1', authTime: 1700000000 })
 
@@ -47,8 +57,8 @@ test('the order of the accounts is not written anew from a list that could not b
   const directory = place(), vault = new CredentialVault(directory), index = join(directory, 'accounts.json')
   for (const uid of ['u3', 'u1', 'u2']) await vault.save(saved(uid))
   await vault.setActive('u1')
-  chmodSync(index, 0o000)
-  try { await vault.setActive('u2') } finally { chmodSync(index, 0o600) }
+  const letGo = held(index)
+  try { await vault.setActive('u2') } finally { letGo() }
   assert.deepEqual(await vault.list(), ['u3', 'u1', 'u2'])
 })
 
@@ -59,18 +69,18 @@ const settingsFile = async (): Promise<{ directory: string; path: string; writte
 }
 test('settings held by another program for a moment are waited for', async () => {
   const { directory, path } = await settingsFile(), settings = new SettingsStore(directory)
-  chmodSync(path, 0o000); setTimeout(() => chmodSync(path, 0o600), 150)
+  setTimeout(held(path), 150)
   await settings.load()
   assert.equal(settings.preferences.theme, 'dark'); assert.equal(settings.preferences.messageFontSize, 17)
 })
 test('settings that cannot be read are not written over: read again before the next change', async () => {
   const { directory, path, written } = await settingsFile(), settings = new SettingsStore(directory)
-  chmodSync(path, 0o000)
+  const letGo = held(path)
   try {
     await settings.load()
     assert.equal(settings.preferences.theme, 'system', 'the app opens all the same')
     await assert.rejects(settings.saveWindow({ x: 1, y: 2, width: 800, height: 600 }), 'the window\'s place alone is no reason to put the file aside')
-  } finally { chmodSync(path, 0o600) }
+  } finally { letGo() }
   assert.equal(readFileSync(path, 'utf8'), written)
   await settings.update({ messageFontSize: 18 })
   assert.equal(settings.preferences.theme, 'dark'); assert.equal(settings.preferences.messageFontSize, 18)
@@ -82,14 +92,14 @@ test('settings not read yet keep to the private side, are read again by themselv
   await writeFile(path, JSON.stringify({ version: 1, preferences: { theme: 'dark', chatTheme: 'classic', showNotificationPreview: true, showNotificationName: true, storyStealth: false, sendTypingIndicator: true, autoStart: true } }))
   const settings = new SettingsStore(directory, () => 40)
   let told = 0; const came = new Promise<void>(resolve => settings.onRead(() => { told++; resolve() }))
-  chmodSync(path, 0o000)
+  const letGo = held(path)
   try {
     await settings.load()
     const { showNotificationPreview, showNotificationName, storyStealth, sendTypingIndicator, cacheLimits } = settings.preferences
     assert.deepEqual({ showNotificationPreview, showNotificationName, storyStealth, sendTypingIndicator }, { showNotificationPreview: false, showNotificationName: false, storyStealth: true, sendTypingIndicator: false })
     assert.equal(cacheLimits.days, 0, 'nothing kept is thrown away for its age')
     assert.equal(settings.waiting, true); assert.equal(told, 0)
-  } finally { chmodSync(path, 0o600) }
+  } finally { letGo() }
   const kept = setTimeout(() => {}, 5000)
   await came; clearTimeout(kept)
   assert.equal(settings.waiting, false); assert.equal(settings.preferences.theme, 'dark')
@@ -103,10 +113,10 @@ test('a start by Windows whose settings cannot be read keeps its entry and opens
 })
 test('settings that never open: a change the person makes holds, and the file goes aside whole', async () => {
   const { directory, path, written } = await settingsFile(), settings = new SettingsStore(directory)
-  chmodSync(path, 0o000)
-  await settings.load(); await settings.update({ messageFontSize: 18 })
+  const letGo = held(path)
+  try { await settings.load(); await settings.update({ messageFontSize: 18 }) } finally { letGo() }
   const aside = join(directory, 'preferences-unreadable.json')
-  assert.ok(existsSync(aside)); chmodSync(aside, 0o600); assert.equal(readFileSync(aside, 'utf8'), written)
+  assert.ok(existsSync(aside)); assert.equal(readFileSync(aside, 'utf8'), written)
   const again = new SettingsStore(directory); await again.load()
   assert.equal(again.preferences.messageFontSize, 18)
   const { storyStealth, sendTypingIndicator, cacheLimits } = again.preferences, first = defaultPreferences
