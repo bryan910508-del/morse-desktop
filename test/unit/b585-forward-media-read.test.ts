@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import './no-line'
 import { mediaResources, storageBucket } from '../../src/main/media/media-document'
 import { ChatMediaGrants, signedReadValid } from '../../src/main/media/chat-media-grant'
 import { downloadMedia, storageRange } from '../../src/main/media/download-media'

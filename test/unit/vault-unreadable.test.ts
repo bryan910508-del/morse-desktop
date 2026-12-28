@@ -22,7 +22,8 @@ test('the vault: a record that does not open is vault-unreadable; no encryption 
   const vault = read('src/main/auth/credential-vault.ts')
   const decrypt = vault.slice(vault.indexOf('  private async decrypt(path: string)'), vault.indexOf('  private async migrate()'))
   assert.match(decrypt, /try \{ await this\.requireEncryption\(\) \} catch \{ throw new AuthenticationFailure\('storage'\) \}/, 'checked before, outside the unreadable catch')
-  assert.match(decrypt, /\} catch \{ throw new AuthenticationFailure\('vault-unreadable'\) \}/)
+  // The hunt of 12-27: a keychain that does not answer for a moment is not a record that does not open (b0128-unread-is-not-absent).
+  assert.match(decrypt, /\} catch \(error\) \{ throw new AuthenticationFailure\(notNow\(error\) \? 'storage' : 'vault-unreadable'\) \}/)
   assert.match(decrypt, /if \(reencrypt\) await this\.writeNow\(credential\)/)
 })
 

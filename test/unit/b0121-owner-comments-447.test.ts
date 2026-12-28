@@ -70,14 +70,13 @@ async function written(uid: string, options: { open: boolean; parent?: boolean }
     createChannelComment: async (_uid: string, request: CommentCreationRequest) => { writes.push(request); if (!options.open && writes.length === 1) { shown = false; throw new ChannelCommentCreationFailure('not-sent') } }, close: () => {} }
   const here = <T,>(value: T): T => { if (!shown) throw new Error('not on screen'); return value }
   const creation = new (ChannelCommentCreation as unknown as new (...values: unknown[]) => ChannelCommentCreation)(uid, auth, () => {}, () => here(post), () => ({ authorId: uid, authorName: person, authorPhotoURL: 'gs://person.jpg', profileVersion: '1:0' }),
-    () => here('시험 채널'), () => 'scope', async (command: never, validate: () => void) => { validate(); return executeCommentCreation(db, command, uid) }, () => {}, () => reader, () => shown ? channel() : null)
+    () => here('시험 채널'), async (command: never, validate: () => void) => { validate(); return executeCommentCreation(db, command, uid) }, () => {}, () => reader, () => shown ? channel() : null)
   const revision = randomUUID(), id = randomUUID()
   executeCommentDraft(db, { kind: 'comment-draft-write', request: { channelId: 'ch', postId: 'p1', text: '주인의 댓글', expected: null, revision } })
   if (options.parent) executeCommentDraft(db, { kind: 'comment-draft-parent', request: { channelId: 'ch', postId: 'p1', expected: revision, revision: id, parent } } as never)
   await creation.refresh()
   await creation.prepare({ channelId: 'ch', postId: 'p1', id, draftRevision: options.parent ? id : revision, text: '주인의 댓글', ...(options.parent ? { parent } : {}) } as never)
-  await creation.action({ id, state: 'prepared', action: 'send' })
-  if (!options.open) await new Promise(resolve => setTimeout(resolve, 1300))
+  for (let i = 0; i < 200 && creation.snapshot.items[0]?.state !== 'confirmed'; i++) await new Promise(resolve => setTimeout(resolve, 20))
   await creation.close(); db.close()
   return writes.at(-1)!
 }

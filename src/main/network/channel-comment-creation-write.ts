@@ -10,7 +10,7 @@ import { tr } from '../../shared/i18n'
 // same id if it is not there, 'refused' ends the comment.
 export class ChannelCommentCreationFailure extends Error {
   // code: the gRPC status behind it, for connection-check.log only.
-  constructor(readonly delivery: WriteDelivery, readonly code = '') { super(delivery === 'refused' ? tr('게시물이나 작성자 정보가 변경되었거나 서버가 등록을 거절했습니다. 최신 정보에서 다시 준비해 주세요.') : tr('댓글 등록 응답을 확인하지 못했습니다.')) }
+  constructor(readonly delivery: WriteDelivery, readonly code = '') { super(delivery === 'refused' ? tr('댓글을 달지 못했어요. 게시물을 다시 열고 시도해 주세요.') : tr('댓글 등록 응답을 확인하지 못했습니다.')) }
   get uncertain(): boolean { return this.delivery === 'unknown' }
 }
 // Q87 / A1: a comment deleted by another device is not written again — the server keeps a deletion record and its

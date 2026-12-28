@@ -51,11 +51,11 @@ test('#839 a channel: a join that never left does not call the channel gone, and
   const real = globalThis.fetch, answer = (status: number, body: object) => { globalThis.fetch = (async () => new Response(JSON.stringify(body), { status })) as typeof fetch }
   try {
     const offline = new ChannelMembershipApi('u1', { ...auth, authorize: async () => { throw new Error('offline') } } as never, () => {})
-    assert.equal(await reason(offline.join('ch1')), '채널에 가입하지 못했어요. 연결을 확인하고 다시 시도해 주세요.')
-    assert.equal(await reason(offline.leave('ch1')), '채널에서 나가지 못했습니다. 연결을 확인해 주세요.')
+    assert.equal(await reason(offline.join('ch1')), '채널을 구독하지 못했어요. 연결을 확인하고 다시 시도해 주세요.')
+    assert.equal(await reason(offline.leave('ch1')), '구독을 취소하지 못했어요. 연결을 확인해 주세요.')
     const api = new ChannelMembershipApi('u1', auth as never, () => {})
     answer(404, { error: { status: 'NOT_FOUND', message: 'x' } }); assert.equal(await api.leave('ch1'), 'gone')
-    assert.match(await reason(api.join('ch1')), /채널이 없어졌거나 참여가 제한되었습니다/)
+    assert.match(await reason(api.join('ch1')), /채널이 없어졌거나 구독이 제한됐어요/)
     answer(403, { error: { status: 'PERMISSION_DENIED', message: 'x' } }); assert.match(await reason(api.leave('ch1')), /잠시 후 다시 시도해 주세요/, 'another refusal is not «gone»')
   } finally { globalThis.fetch = real }
 })

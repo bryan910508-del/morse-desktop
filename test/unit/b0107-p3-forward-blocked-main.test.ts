@@ -16,7 +16,7 @@ const fake = (blocked: string[]) => ({
   chatRows: new Map([[`${documents}/chats/d1`, { fields: {} }]]), profile: { uid: 'me' }, contacts: { snapshot: { blocked } } })
 
 test('F-1 a send to a blocked person is refused in main; the list keeps the chat', () => {
-  assert.throws(() => proto.forwardDestination.call(fake(['you']), 'd1', true), /차단한 사용자입니다/)
+  assert.throws(() => proto.forwardDestination.call(fake(['you']), 'd1', true), /차단한 사용자예요/)
   assert.ok(proto.forwardDestination.call(fake(['you']), 'd1'), 'listed')
   assert.ok(proto.forwardDestination.call(fake([]), 'd1', true), 'not blocked')
 })

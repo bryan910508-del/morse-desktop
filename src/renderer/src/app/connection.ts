@@ -23,14 +23,15 @@ export function barHold(since: number, now: number): number { return Math.max(0,
 export function useShownConnection(): LinkState {
   const link = useDesktop(snapshot => snapshot?.link ?? 'ready')
   if (link !== 'ready') notReadySince ??= performance.now()
-  const [, redraw] = useState(0)
+  const [turn, redraw] = useState(0)
   const shown = shownLink(link, notReadySince, performance.now())
   useEffect(() => {
     const since = notReadySince
     if (shown === link || since === null) return
-    const timer = setTimeout(() => redraw(value => value + 1), Math.max(0, linkShownAt(since) - performance.now()))
+    // A timer may ring a part of a millisecond early: looked at again then (turn), or the state would never be said.
+    const timer = setTimeout(() => redraw(value => value + 1), Math.max(1, Math.ceil(linkShownAt(since) - performance.now())))
     return () => clearTimeout(timer)
-  }, [link, shown])
+  }, [link, shown, turn])
   return shown
 }
 

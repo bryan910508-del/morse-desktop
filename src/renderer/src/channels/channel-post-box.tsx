@@ -2,13 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ChevronDown, Globe, Lock, Pencil, Scissors, Smile, X } from 'lucide-react'
 import type { ChannelSummary } from '../../../shared/channels'
 import type { PostDraftRecord, PostDraftVisibility } from '../../../shared/channel-post-drafts'
+import { postAudience } from '../../../shared/post-audience'
 import { backgroundImageInfo } from '../../../shared/background-photo-bytes'
 import { textBesideFiles } from '../../../shared/insert-text'
-import { maxPostPhotos, type PickedPostMedia } from '../../../shared/channel-post-photo'
+import { maxPostPhotos, type PickedPostMedia, type PostMediaInput } from '../../../shared/channel-post-photo'
 import { sendsOnEnter } from '../../../shared/shortcuts'
 import { overviewTitle } from '../../../shared/uploads'
 import { DraftWriter } from '../app/channel-drafts'
-import { cancelPost, publishPost, queuedPostText } from '../app/channel-publish'
+import { cancelPost, publishPost, queuedPostText, takeReturnedMedia } from '../app/channel-publish'
 import { uploadPercent } from '../../../shared/channel-post-creation'
 import { draftFlushers } from '../app/drafts'
 import { hasFiles } from '../app/drop'
@@ -54,13 +55,22 @@ async function readyPhoto(input: Uint8Array): Promise<Pick<ComposePhoto, 'bytes'
   return { bytes, url: await photoDataURL(bytes), width, height }
 }
 
+// #1085: what a post that did not go was to show, as it was made ready then.
+async function returnedItem(input: PostMediaInput): Promise<ComposeMedia> {
+  const id = crypto.randomUUID(), still = input instanceof Uint8Array ? input : input.poster
+  const { width, height } = backgroundImageInfo(still, true), url = await photoDataURL(still)
+  return input instanceof Uint8Array ? { id, kind: 'image', bytes: input, url, width, height, picked: new Blob([new Uint8Array(input)]), edit: null }
+    : { id, kind: 'video', source: '', url, progress: 1, stop: new AbortController(), made: { ...input, posterURL: url, width, height }, width, height }
+}
+
 // #609 (가) (the user 12-24, the picture ga-now-and-new.png): the pictures large across the box in the album's shape, the words in a
 // field of several lines with emoji, who can see it in words, and «추가 · 취소 · 게시» at the foot — as the chat's send box and tdesktop's
 // (send_files_box.cpp) lay a picture and its words out. The draft is kept on this device; one press publishes through the durable
 // creation journal.
-function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountUid: string; channelId: string; name: string; type?: ChannelSummary['type']; close(): void }) {
+// closed (#993): a private channel whose posts can be shared with friends — «구독자만» until its author chooses (shared/post-audience.ts).
+function ChannelPostBox({ accountUid, channelId, name, type, closed, close }: { accountUid: string; channelId: string; name: string; type?: ChannelSummary['type']; closed: boolean; close(): void }) {
   const enterToSend = useDesktop(snapshot => snapshot?.preferences.enterToSend ?? true), platform = useDesktop(snapshot => snapshot?.platform ?? 'unsupported')
-  const [text, setText] = useState(''), [visibility, setVisibility] = useState<PostDraftVisibility>('public')
+  const [text, setText] = useState(''), [visibility, setVisibility] = useState<PostDraftVisibility>(postAudience('public', closed))
   const [loaded, setLoaded] = useState(false), [sending, setSending] = useState(false)
   const progress = useDesktop(snapshot => snapshot?.postCreation?.progress ?? null), going = sending && progress ? uploadPercent(progress) : null
   const [photos, setPhotoState] = useState<ComposeMedia[]>([]), [picking, setPicking] = useState(false)
@@ -87,7 +97,7 @@ function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountU
     // A video taken out stops being made, and its picked file is let go.
     for (const item of photosRef.current) if (item.kind === 'video' && !next.some(each => each.id === item.id)) {
       item.stop.abort()
-      void window.morse.releaseChannelPostVideo(accountUid, item.source).catch(() => {})
+      if (item.source) void window.morse.releaseChannelPostVideo(accountUid, item.source).catch(() => {})
     }
     photosRef.current = next; setPhotoState(next)
     media.set({ items: next.map(stepItem) })
@@ -176,7 +186,7 @@ function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountU
     mediaStep.current = showPostMediaStep(media, start, () => { mediaStep.current = null; requestAnimationFrame(() => field.current?.focus({ preventScroll: true })) })
   }
   useEffect(() => () => { if (mediaStep.current) controller.closeLayer(mediaStep.current) }, [])
-  const latest = useRef<{ text: string; visibility: PostDraftVisibility }>({ text: '', visibility: 'public' })
+  const latest = useRef<{ text: string; visibility: PostDraftVisibility }>({ text: '', visibility: postAudience('public', closed) })
   const dirty = useRef(false), timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const writer = useMemo(() => new DraftWriter<PostDraftRecord>(() => window.morse.readPostDraft(accountUid, { channelId }),
     (expected, revision) => window.morse.savePostDraft(accountUid, { channelId, ...latest.current, expected, revision })), [accountUid, channelId])
@@ -190,8 +200,10 @@ function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountU
     let alive = true
     void writer.load().then(record => {
       if (!alive || dirty.current) return
-      latest.current = { text: record.text, visibility: record.visibility }; setText(record.text); setVisibility(record.visibility)
+      latest.current = { text: record.text, visibility: postAudience(record.visibility, closed) }; setText(record.text); setVisibility(latest.current.visibility)
     }).catch(() => {}).finally(() => { if (alive) setLoaded(true) })
+    void Promise.all(takeReturnedMedia(accountUid, channelId).map(returnedItem)).then(items => { if (alive && items.length) setPhotos([...items, ...photosRef.current].slice(0, maxPostPhotos)) })
+      .catch(reason => { controller.toast(errorText(reason, tr('사진을 준비하지 못했습니다.')), 'error') })
     draftFlushers.add(flush)
     return () => { alive = false; draftFlushers.delete(flush); void flush().catch(() => {}) }
   }, [writer, flush])
@@ -223,7 +235,7 @@ function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountU
       const saved = await writer.save()
       if (!saved.revision) throw new Error(tr('초안을 저장하지 못했습니다.'))
       latest.current = { text: '', visibility: saved.visibility }; setText('')
-      const result = await publishPost(accountUid, { channelId, text: saved.text, visibility: saved.visibility, draftRevision: saved.revision },
+      const result = await publishPost(accountUid, { channelId, text: saved.text, visibility: saved.visibility, draftRevision: saved.revision, ...(closed ? { asked: true as const } : {}) },
         items.map(photo => photo.kind === 'image' ? photo.bytes : { video: photo.made!.video, poster: photo.made!.poster, duration: photo.made!.duration }))
       setPhotos([])
       if (result === 'queued') controller.toast(queuedPostText)
@@ -300,7 +312,7 @@ function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountU
         <button type="button" className="button flat" title={tr('사진 추가 (최대 10장)')} disabled={!loaded || sending || picking || full} onClick={() => { void addPhotos() }}>{picking ? <Spinner size={14} /> : null}{tr('추가')}</button>
         <span className="box-buttons-gap" />
         {going === null ? <button type="button" className="button flat" disabled={sending} onClick={close}>{tr('취소')}</button>
-          : <button type="button" className="button flat" onClick={() => { void cancelPost(accountUid, false) }}>{tr('보내기 취소')}</button>}
+          : <button type="button" className="button flat" onClick={() => { void cancelPost(accountUid, false) }}>{tr('전송 취소')}</button>}
         <button type="button" className="button flat" title={stillMaking ? tr('영상을 준비하는 중입니다') : undefined} disabled={!loaded || sending || picking || stillMaking || (!text.trim() && !photos.length)}
           onClick={() => { void send() }}>{sending ? <Spinner size={14} /> : null}{going === null ? tr('게시') : `${going}%`}</button>
       </>}>
@@ -325,12 +337,12 @@ function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountU
           onClick={event => { const at = event.currentTarget.getBoundingClientRect(); setEmojis(open => open ? null : emojiPlace(at, { width: window.innerWidth, height: window.innerHeight })) }}><Smile size={22} /></button>
       </div>
       <div className="post-box-audience">
-        <button type="button" className="post-box-who" aria-haspopup="menu" aria-label={`${tr('공개 범위')}: ${subscribers ? tr('구독자만') : tr('모두 공개')}`} disabled={!loaded || sending}
+        <button type="button" className="post-box-who" aria-haspopup="menu" aria-label={`${tr('공개 범위')}: ${subscribers ? tr('구독자만') : tr('전체 공개')}`} disabled={!loaded || sending}
           onClick={event => popupMenu.open(pointFor(event, event.currentTarget), [
-            { label: tr('모두 공개'), icon: <Globe size={18} />, onSelect: () => setAudience('public') },
+            { label: tr('전체 공개'), icon: <Globe size={18} />, onSelect: () => setAudience(closed ? 'open' : 'public') },
             { label: tr('구독자만'), icon: <Lock size={18} />, onSelect: () => setAudience('subscribers') }])}>
-          {subscribers ? <Lock size={15} /> : <Globe size={15} />}{subscribers ? tr('구독자만') : tr('모두 공개')}<ChevronDown size={14} /></button>
-        <span>{subscribers ? tr('구독자만 볼 수 있어요') : type === undefined || type === 'public' ? tr('누구나 볼 수 있어요') : tr('이 채널을 볼 수 있는 사람은 모두 볼 수 있어요')}</span>
+          {subscribers ? <Lock size={15} /> : <Globe size={15} />}{subscribers ? tr('구독자만') : tr('전체 공개')}<ChevronDown size={14} /></button>
+        <span>{closed ? tr('«전체 공개»로 올리면, 공유받은 친구도 구독 없이 볼 수 있어요.') : subscribers ? tr('구독자만 볼 수 있어요') : type === undefined || type === 'public' ? tr('누구나 볼 수 있어요') : tr('이 채널을 볼 수 있는 사람은 모두 볼 수 있어요')}</span>
       </div>
     </Box>
     {emojis && <div className="post-box-emoji" style={emojis}><EmojiPanel inBox onEmoji={insertText} onClose={() => setEmojis(null)} focusField={() => field.current?.focus({ preventScroll: true })} /></div>}
@@ -341,6 +353,6 @@ function ChannelPostBox({ accountUid, channelId, name, type, close }: { accountU
 // message field under the channel: a channel is read, not talked in.
 // #609: a click beside it does not throw away what was picked (the words are kept, pictures and videos are not): tdesktop's send box, too, stays
 // (send_files_box.cpp:890 setCloseByOutsideClick(false)).
-export function showComposeBox(accountUid: string, channelId: string, name: string, type?: ChannelSummary['type']): void {
-  controller.showLayer(close => <ChannelPostBox accountUid={accountUid} channelId={channelId} name={name} type={type} close={close} />, { keepOnOutsideClick: true })
+export function showComposeBox(accountUid: string, channelId: string, name: string, type?: ChannelSummary['type'], closed = false): void {
+  controller.showLayer(close => <ChannelPostBox accountUid={accountUid} channelId={channelId} name={name} type={type} closed={closed} close={close} />, { keepOnOutsideClick: true })
 }

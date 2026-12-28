@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { tr } from '../../../shared/i18n'
+import { LinkedText } from '../history/linked-text'
 
 // #685 (user 12-24): what a channel says about itself, three lines of it and «더 보기» at the end of the third; four are shown whole,
 // as one line behind a press is no saving (PeerInfoScreenLabeledValueItem.swift:655-712, AboutLinkCell.java:708). Pressed, all of it
 // stands there until the channel is left; opened again, it is three lines.
 export const aboutLines = 3
 export function aboutCut(lines: number): boolean { return lines > aboutLines + 1 }
-export function ChannelAbout({ text }: { text: string }) {
+export function ChannelAbout({ accountUid, text }: { accountUid: string; text: string }) {
   const words = useRef<HTMLParagraphElement>(null)
   const [cut, setCut] = useState(false), [open, setOpen] = useState(false)
   useLayoutEffect(() => {
@@ -28,7 +29,7 @@ export function ChannelAbout({ text }: { text: string }) {
   const short = cut && !open
   return <p ref={words} className={`channel-profile-about selectable${short ? ' cut' : ''}`} data-opened={open || undefined}>
     {short && <button type="button" className="channel-about-more" aria-expanded={false} onClick={() => setOpen(true)}>{tr('더 보기')}</button>}
-    {text}
+    <LinkedText accountUid={accountUid} text={text} />
   </p>
 }
 // Where the channel was, for its next visit (kept-channels.ts): there the description is three lines again, so what it took beyond them

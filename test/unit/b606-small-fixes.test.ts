@@ -75,7 +75,7 @@ test('#7 a jump cut short by the listen starting again says so; one the person m
   for (const done of pending.splice(0)) done([])
   const failure = await jumping
   assert.ok(failure instanceof JumpFailure); assert.equal(failure.code, 'network')
-  assert.equal(failure.message, '메시지로 이동하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.')
+  assert.equal(failure.message, '메시지로 이동하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.')
   // The person pressed «최신 메시지» meanwhile (latest → a move): no notice.
   const later: Array<(rows: FirestoreDocument[]) => void> = []
   const moved = opened(() => new Promise(done => { later.push(done) })); await tick()

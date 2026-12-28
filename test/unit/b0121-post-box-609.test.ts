@@ -46,7 +46,7 @@ test('#609 the buttons are the box\'s foot; when the window is low the pictures 
   assert.match(box, /buttons=\{<>[\s\S]*?\{tr\('추가'\)\}<\/button>\s*<span className="box-buttons-gap" \/>[\s\S]*?\{tr\('취소'\)\}<\/button>[\s\S]*?\{going === null \? tr\('게시'\) : [^\n]*<\/button>\s*<\/>\}>/) // #658: how far it is, in its place
   assert.match(css, /\.post-box-media \{ flex: 0 1 calc\(100cqw \/ var\(--ratio\)\); min-height: 120px; overflow: hidden auto; container-type: size;/)
   for (const part of ['words', 'audience']) assert.match(css, new RegExp(`\\.post-box-${part} \\{[^}]*flex: none`), part)
-  assert.match(box, /tr\('모두 공개'\)/); assert.match(box, /tr\('누구나 볼 수 있어요'\)/)
+  assert.match(box, /tr\('전체 공개'\)/); assert.match(box, /tr\('누구나 볼 수 있어요'\)/)
 })
 
 test('#609 the pencil opens the chat\'s editor over the photo as it was picked, with what was done to it before', () => {

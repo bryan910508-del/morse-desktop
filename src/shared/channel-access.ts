@@ -1,5 +1,5 @@
 import { tr } from './i18n'
-export const channelJoinPolicies = { open: tr('바로 가입'), approval: tr('승인 후 가입'), subscribers: tr('구독자만') } as const
+export const channelJoinPolicies = { open: tr('바로 구독'), approval: tr('승인 후 구독'), subscribers: tr('구독자만') } as const
 export const channelChatModes = { broadcast: tr('공지형'), discussion: tr('토론형') } as const
 export const channelCategories = {
   work: tr('직장'), student: tr('학생'), dating: tr('연애·만남'), game: tr('게임'), music: tr('음악'), food: tr('요리·맛집'), fitness: tr('운동·헬스'), book: tr('책·독서'), movie: tr('영화·드라마'),

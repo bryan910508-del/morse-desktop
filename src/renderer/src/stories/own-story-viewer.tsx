@@ -16,11 +16,12 @@ import { useShortcut } from '../app/shortcuts'
 import { showTextEditBox } from '../boxes/text-edit-box'
 import { PeerPicker } from '../boxes/peer-picker'
 import { Avatar } from '../ui/avatar'
-import { Spinner } from '../ui/controls'
+import { ReadFailed, Spinner } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
+import { useLineBack } from '../app/line-back'
 import { useStoryCovered } from './story-covered'
 import { popupMenu, pointFor } from '../ui/popup-menu'
-import { storyAgo, storyKind, StoryMediaView, usePageHidden, useStoryProgress, type StoryKind, type StoryMediaSource } from './story-viewer'
+import { storyAgo, storyKind, StoryMediaView, StoryProblem, usePageHidden, useStoryProgress, type StoryKind, type StoryMediaSource } from './story-viewer'
 import { StoryTaps } from './story-taps'
 import { UserAvatar } from '../ui/user-avatar'
 import { locale, tr } from '../../../shared/i18n'
@@ -85,7 +86,7 @@ function ownSource(accountUid: string, requestId: string, row: OwnStoryRow, kind
   }
 }
 
-function OwnStoryMedia({ accountUid, requestId, row, ...props }: { accountUid: string; requestId: string; row: OwnStoryRow; paused: boolean; muted: boolean; onDuration(milliseconds: number): void; onTime(fraction: number): void; onEnded(): void; onShown(): void }) {
+function OwnStoryMedia({ accountUid, requestId, row, ...props }: { accountUid: string; requestId: string; row: OwnStoryRow; paused: boolean; muted: boolean; replay: number; onDuration(milliseconds: number): void; onTime(fraction: number): void; onEnded(): void; onShown(): void }) {
   const kind = storyKind(row)
   const [source] = useState(() => ownSource(accountUid, requestId, row, kind))
   return <StoryMediaView kind={kind} source={source} {...props} />
@@ -94,23 +95,24 @@ function OwnStoryMedia({ accountUid, requestId, row, ...props }: { accountUid: s
 // B550 (contracts/B550-story-viewers-live.md): the list is listened to while this box is open, so a person who views or
 // reacts meanwhile joins it; closing the box ends that listen (the story's counts go on while it is shown).
 function ViewersBox({ accountUid, initial, contacts, close, closeViewer }: { accountUid: string; initial: StoryViewRecordsResult; contacts: ContactSummary[]; close(): void; closeViewer(): void }) {
-  const [result, setResult] = useState(initial)
+  const [result, setResult] = useState(initial), [asked, setAsked] = useState(0)
   useEffect(() => {
     const id = initial.id
     const stop = window.morse.onEvent(event => { if (event.type === 'story-view-records-changed' && event.accountUid === accountUid && event.result.id === id) setResult(event.result) })
     void window.morse.storyViewers(accountUid, id, true).catch(() => {})
     return () => { stop(); void window.morse.storyViewers(accountUid, id, false).catch(() => {}) }
-  }, [accountUid, initial.id])
+  }, [accountUid, initial.id, asked])
   const names = new Map(contacts.map(contact => [contact.uid, contact.displayName]))
   const rows = result.current?.rows ?? []
   return <Box title={<>{tr('조회한 사람')}<small className="box-title-count">{(result.current?.counts.viewers ?? 0).toLocaleString(locale())}</small></>} width={380} onClose={close}>
-    {result.outcome !== 'ready' || result.list === 'unavailable' || result.list === 'over' ? <div className="empty-state">{result.message || tr('조회 기록을 확인하지 못했습니다.')}</div>
+    {result.outcome === 'ready' && result.list === 'unavailable' ? <ReadFailed text={result.message || tr('조회 기록을 확인하지 못했습니다.')} again={() => setAsked(count => count + 1)} />
+      : result.outcome !== 'ready' || result.list === 'over' ? <div className="empty-state">{result.message || tr('조회 기록을 확인하지 못했습니다.')}</div>
       : result.list !== 'ready' ? <div className="empty-state"><Spinner size={22} /></div>
       : !rows.length ? <div className="empty-state">{tr('아직 조회한 사람이 없습니다.')}</div>
         : <div className="peer-list tall">{rows.map(row => {
-          const name = names.get(row.uid) ?? tr('연락처에 없는 사용자')
+          const known = names.get(row.uid) || row.name || '', name = known || tr('연락처에 없는 사용자')
           // P2 gaps-79 S5 (media_stories_recent_views.cpp:540; iOS StoryViewerView.swift:1324-1329): a viewer opens as a person.
-          return <button key={row.uid} type="button" className="peer-row" onClick={() => { close(); closeViewer(); controller.openPersonInfo(row.uid, names.get(row.uid) ?? '') }}>
+          return <button key={row.uid} type="button" className="peer-row" onClick={() => { close(); closeViewer(); controller.openPersonInfo(row.uid, known) }}>
             <UserAvatar uid={row.uid} name={name} size={42} />
             <span className="peer-row-text"><strong className="ellipsis">{name}</strong><small>{[row.viewed ? tr('조회함') : '', row.latestAt ? storyAgo(row.latestAt) : ''].filter(Boolean).join(' · ')}</small></span>
             {row.reaction && <span className="story-viewer-reaction" aria-label={tr('반응 {0}', [row.reaction])}>{row.reaction}</span>}
@@ -185,6 +187,7 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
   const caption = selected && detail?.id === selected.row.id ? detail.caption : ''
   const captionLink = caption ? firstStoryCaptionLink(caption) : null
   const hidden = usePageHidden()
+  const [replay, setReplay] = useState(0)
   const list = useRef<{ requestId: string; privacy: StoryPrivacy; page: number; next: OwnPage['next'] } | null>(null)
   const pages = useRef(new Map<string, number>()), moves = useRef<Promise<unknown>>(Promise.resolve())
   const pageKey = (row: OwnStoryRow): string => `${row.privacy}:${row.id}`
@@ -246,8 +249,8 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
     return { requestId: current.requestId, row: latest }
   }
   const next = (): void => { if (rows && index + 1 < rows.length) setIndex(index + 1); else close() }
-  const previous = (): void => { if (index > 0) setIndex(index - 1) }
-  const { progress, setProgress } = useStoryProgress(key, duration, stopped, row ? storyKind(row) !== 'video' : false, next)
+  const previous = (): void => { if (index > 0) setIndex(index - 1); else if (row) setReplay(replay + 1) }
+  const { progress, setProgress } = useStoryProgress(key && `${key}:${replay}`, duration, stopped, row ? storyKind(row) !== 'video' : false, next)
 
   useEffect(() => () => { const current = list.current; list.current = null; if (current) void window.morse.closeOwnStories(accountUid, current.requestId).catch(() => {}) }, [])
   useEffect(() => {
@@ -255,13 +258,16 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
     setSelected(null)
     void (async () => {
       const all: OwnStoryRow[] = []
+      let unread: unknown = null
       pages.current.clear()
       for (const privacy of privacies) {
-        try { all.push(...await loadAll(privacy)) } catch { /* A collection that cannot be read is skipped. */ }
+        try { all.push(...await loadAll(privacy)) } catch (reason) { unread = reason /* A collection that cannot be read is skipped. */ }
         if (!alive) return
       }
       all.sort((a, b) => positionMilliseconds(a.created) - positionMilliseconds(b.created))
       if (!alive) return
+      // Nothing seen while one of them could not be read is not «none»: they may well be up.
+      if (!all.length && unread) throw unread
       if (!all.length) { controller.toast(tr('지금 올려 둔 스토리가 없습니다.')); close(); return }
       setRows(all); setIndex(value => Math.min(value, all.length - 1))
     })().catch(reason => { if (alive) setError(errorText(reason, tr('내 스토리를 불러오지 못했습니다.'))) })
@@ -271,7 +277,7 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
   useEffect(() => {
     if (!row) return
     let alive = true
-    setSelected(null); setViews(null); setDuration(null)
+    setSelected(null); setViews(null); setDuration(null); setError('')
     void (async () => {
       const current = await ensurePage(row.privacy, pages.current.get(pageKey(row)) ?? 1)
       if (!current || !alive) return
@@ -291,6 +297,10 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
       .then(result => { if (alive) setViews(current => current?.id === result.id && current.observedAt > result.observedAt ? current : result) }).catch(() => {})
     return () => { alive = false; stop(); void window.morse.closeStoryViewRecords(accountUid, id).catch(() => {}) }
   }, [selected])
+
+  // Not read for want of a line: asked for again when it is back (line-back.ts), as a story's own picture is.
+  const again = (): void => { setError(''); setReload(value => value + 1) }
+  useLineBack(Boolean(error), again)
 
   useShortcut(120, command => {
     if (command === 'previous-dialog') { previous(); return true }
@@ -407,29 +417,33 @@ function OwnStoryViewer({ accountUid, close }: { accountUid: string; close(): vo
     <div className="story-frame">
       {rows && <div className="story-progress">{rows.map((story, position) => <span key={`${story.privacy}:${story.id}`}><i style={{ width: `${position < index ? 100 : position === index ? progress * 100 : 0}%` }} /></span>)}</div>}
       <header className="story-header">
-        <Avatar name={name} url={avatarUrl} size={32} />
-        <span><strong className="ellipsis">{name}</strong>{row && <small>{storyAgo(positionMilliseconds(row.created))}</small>}</span>
+        <div className="story-header-person">
+          <Avatar name={name} url={avatarUrl} size={32} />
+          <span><strong className="ellipsis">{name}</strong>{row && <small>{storyAgo(positionMilliseconds(row.created))}</small>}</span>
+        </div>
         <button className="icon-button small" aria-label={paused ? tr('재생') : tr('일시 정지')} onClick={() => setPaused(value => !value)}>{paused ? <Play size={18} /> : <Pause size={18} />}</button>
         {soundButtonShown(row) && <button className="icon-button small" aria-label={muted ? tr('소리 켜기') : tr('소리 끄기')} onClick={() => setMuted(value => keepMuted(!value))}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>}
       </header>
       <div className="story-stage">
-        {error ? <div className="media-viewer-loading" role="alert"><p>{error}</p></div>
+        {error ? <StoryProblem text={error} onRetry={again} />
           : !selected ? <div className="media-viewer-loading" role="status"><Spinner size={30} /></div>
-            : <OwnStoryMedia key={key!} accountUid={accountUid} requestId={selected.requestId} row={selected.row} paused={stopped} muted={muted}
+            : <OwnStoryMedia key={key!} accountUid={accountUid} requestId={selected.requestId} row={selected.row} paused={stopped} muted={muted} replay={replay}
               onDuration={setDuration} onTime={setProgress} onEnded={next} onShown={() => {}} />}
       </div>
-      {caption && <p className="story-caption with-reply selectable">{caption}{captionLink && selected && <button type="button" className="story-caption-link" onClick={() => {
-        void window.morse.openStoryCaptionLink(accountUid, { storyId: selected.row.id, privacy: selected.row.privacy, requestId: selected.requestId, version: selected.row.version, url: captionLink })
-          .catch(reason => controller.toast(errorText(reason, tr('링크를 열지 못했습니다.')), 'error'))
-      }}><Link size={14} />{tr('링크 열기')}</button>}</p>}
       <StoryTaps previous={previous} next={next} onHeld={setHeld} />
-      {selected && <div className="story-owner-bar">
-        <button type="button" className="story-owner-views" disabled={!views} onClick={() => { if (views) controller.showLayer(closeBox => <ViewersBox accountUid={accountUid} initial={views} contacts={contacts} close={closeBox} closeViewer={close} />) }}>
-          <Eye size={18} />{views?.current ? tr('{0}명', [views.current.counts.viewers.toLocaleString(locale())]) : tr('조회')}
-        </button>
-        <span className="story-owner-privacy">{privacyIcons[selected.row.privacy]}{storyPrivacyNames[selected.row.privacy]}</span>
-        <button type="button" className="icon-button" aria-label={tr('스토리 메뉴')} disabled={busy} onClick={event => openMenu(pointFor(event, event.currentTarget))}>{busy ? <Spinner size={18} /> : <EllipsisVertical size={20} />}</button>
-      </div>}
+      <div className="story-foot">
+        {caption && <div className="story-words"><Avatar name={name} url={avatarUrl} size={28} /><p className="story-caption selectable">{caption}{captionLink && selected && <button type="button" className="story-caption-link" onClick={() => {
+          void window.morse.openStoryCaptionLink(accountUid, { storyId: selected.row.id, privacy: selected.row.privacy, requestId: selected.requestId, version: selected.row.version, url: captionLink })
+            .catch(reason => controller.toast(errorText(reason, tr('링크를 열지 못했습니다.')), 'error'))
+        }}><Link size={14} />{tr('링크 열기')}</button>}</p></div>}
+        {selected && <div className="story-owner-bar">
+          <button type="button" className="story-owner-views" disabled={!views} onClick={() => { if (views) controller.showLayer(closeBox => <ViewersBox accountUid={accountUid} initial={views} contacts={contacts} close={closeBox} closeViewer={close} />) }}>
+            <Eye size={18} />{views?.current ? tr('{0}명', [views.current.counts.viewers.toLocaleString(locale())]) : tr('조회')}
+          </button>
+          <span className="story-owner-privacy">{privacyIcons[selected.row.privacy]}{storyPrivacyNames[selected.row.privacy]}</span>
+          <button type="button" className="icon-button" aria-label={tr('스토리 메뉴')} disabled={busy} onClick={event => openMenu(pointFor(event, event.currentTarget))}>{busy ? <Spinner size={18} /> : <EllipsisVertical size={20} />}</button>
+        </div>}
+      </div>
     </div>
     <button className={`story-nav${rows && index + 1 < rows.length ? '' : ' hidden'}`} aria-label={tr('다음 스토리')} onClick={next}><ChevronRight size={32} /></button>
   </div>

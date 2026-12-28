@@ -12,6 +12,7 @@ import { interruptedStatus, RangeInterrupted, rangeRetryMs, retryingRange } from
 import { GrantedReadFailure, MediaGone } from './granted-storage-read'
 import { placeAddress, placeURL } from '../media/storage-place'
 import { morseFetch } from './client-agent'
+import { lineSoon } from './storage-line'
 import { idleTimeout, mediaIdleMs } from '../../shared/media-limits'
 import type { RangeFetch } from '../media/ranged-video'
 
@@ -58,6 +59,7 @@ export function grantedRange(auth: ReadCredentials, path: string, check: Granted
     if (!fresh && grant && now() - grant.at < grantReuseMs) return waitOn(grant.task, signal)
     const current = { at: now(), task: Promise.resolve() }
     const idle = idleTimeout(mediaIdleMs, () => new RangeInterrupted(`${check.label} grant stopped`))
+    lineSoon('firebasestorage.googleapis.com')
     current.task = callMorseFunction(auth, 'authorizeMorseMediaRead', { resourceURL }, AbortSignal.any([auth.signal, idle.signal]), { validate: () => {}, limit: 64 * 1024 }).then(answer => {
       if (answer.ok !== true || answer.resourceURL !== resourceURL) throw new GrantedReadFailure('denied', `${check.label} authorization denied`)
     }).catch(error => {

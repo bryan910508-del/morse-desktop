@@ -26,7 +26,7 @@ export const roundLoopBytes = 15 * 1024 * 1024
 export function roundLoopLimit(videos: number): number { return Number.isSafeInteger(videos) && videos > 0 ? Math.max(videos, roundLoopBytes) : 0 }
 
 export function autoDownloadSourceLabel(source: AutoDownloadSource): string {
-  return source === 'user' ? tr('개인 대화') : source === 'group' ? tr('그룹', [], 'kind') : tr('채널')
+  return source === 'user' ? tr('개인 대화', [], 'notify') : source === 'group' ? tr('그룹', [], 'notify') : tr('채널', [], 'notify')
 }
 export function autoDownloadKindLabel(kind: AutoDownloadKind): string {
   return kind === 'photo' ? tr('사진') : kind === 'video' ? tr('영상') : tr('파일')

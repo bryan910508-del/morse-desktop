@@ -28,7 +28,7 @@ export function ownStoriesPageRequest(raw: unknown): OwnStoriesPageRequest {
   const v = object(raw)
   if (Object.keys(v).some(k => !['requestId', 'nextRequestId', 'direction', 'storyId', 'version'].includes(k)) || (v.direction !== 'next' && v.direction !== 'previous')) throw new Error(tr('현재 내 스토리 페이지에서 다시 이동해 주세요.'))
   const requestId = identifier(v.requestId), nextRequestId = identifier(v.nextRequestId)
-  if (requestId === nextRequestId) throw new Error(tr('새 스토리 조회 식별자를 확인해 주세요.'))
+  if (requestId === nextRequestId) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
   if (v.direction === 'previous') {
     if (v.storyId !== null || v.version !== null) throw new Error(tr('이전 페이지 위치는 계정에서 확인합니다.'))
     return { requestId, nextRequestId, direction: v.direction, storyId: null, version: null }

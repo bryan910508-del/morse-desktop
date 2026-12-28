@@ -1,6 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { KeyRound } from 'lucide-react'
 import { Spinner } from '../ui/controls'
 import { confirmBox } from '../ui/layers'
@@ -17,6 +17,9 @@ export function PasswordStepPanel({ step }: { step: PasswordStep }) {
   // P2 gaps-17 ★6 (intro_widget.cpp:880-892): Esc cancels the sign-in waiting for the password, as «연결 취소» does — not while it checks.
   useShortcut(11, command => { if (command !== 'back' || step.busy) return false; void window.morse.authentication.cancelSignIn().catch(() => {}); return true })
   const [password, setPassword] = useState('')
+  // P2 gaps-75 S2 (intro_password_check.cpp:153-157): a refused password keeps the field's focus, its text chosen to type over.
+  const field = useRef<HTMLInputElement>(null)
+  useEffect(() => { if (!step.busy && step.error) { field.current?.focus(); field.current?.select() } }, [step.busy, step.error])
   const [now, setNow] = useState(() => Date.now())
   // A waiting reset turns into «you can reset now» when its day comes, without the person doing anything.
   useEffect(() => {
@@ -38,7 +41,7 @@ export function PasswordStepPanel({ step }: { step: PasswordStep }) {
     <p className="intro-description">{tr('이 계정은 추가 비밀번호로 보호되고 있어요.')}</p>
     <label className="intro-code">
       <KeyRound size={18} />
-      <input type="password" value={password} maxLength={1024} placeholder={tr('비밀번호')} autoComplete="current-password" spellCheck={false} autoFocus
+      <input ref={field} type="password" value={password} maxLength={1024} placeholder={tr('비밀번호')} autoComplete="current-password" spellCheck={false} autoFocus
         disabled={step.busy} onChange={event => setPassword(event.target.value)} />
     </label>
     {step.hint && <p className="intro-note">{tr('힌트: {0}', [step.hint])}</p>}

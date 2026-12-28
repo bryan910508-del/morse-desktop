@@ -28,7 +28,7 @@ test('the lock screen says how long the wait is, from its fifth wrong passcode a
   let left = 0, answer = 'wrong'; bridge({ wait: async () => left, unlock: async () => answer })
   const screen = mounted(createElement(LockScreen)); await settle()
   const enter = async (): Promise<void> => { field(screen, 'x'); (screen.all.find(each => each.type === 'form')!.props.onSubmit as (event: unknown) => void)({ preventDefault() {} }); await settle() }
-  await enter(); assert.match(screen.text, /암호가 올바르지 않습니다/); assert.equal(timer(screen), '')
+  await enter(); assert.match(screen.text, /암호가 올바르지 않아요/); assert.equal(timer(screen), '')
   left = 299_500; await enter(); assert.equal(timer(screen), '5분 후 다시 시도하세요'); assert.doesNotMatch(screen.text, /올바르지|잠시 후/)
   answer = 'flood'; left = 61_400; await enter(); assert.equal(timer(screen), '1분 2초 후 다시 시도하세요')
   screen.end()

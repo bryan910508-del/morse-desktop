@@ -42,7 +42,7 @@ const owner = (doc: FirestoreDocument, visibility: 'public' | 'subscribers', swi
   channels: { shareText: () => card, forwardText: () => card, forwardPost: () => ({ doc, text: doc === words ? '구독자 공지' : '', visibility }) },
   channelForwardMediaOn: async () => switchOn,
   forwardDestination: (chatId: string) => ({ chatId }),
-  channelShare: () => ({ shared: async (...args: unknown[]) => { log.asked.push(args); return new Map(sharedWith.map(chatId => [chatId, answered])) } }),
+  channelPostShareOn: async () => false, channelShare: () => ({ shared: async (...args: unknown[]) => { log.asked.push(args); return new Map(sharedWith.map(chatId => [chatId, answered])) } }),
   delivery: {
     pendingDirect: (chatId: string) => chatId.startsWith('new_'),
     findDirect: async () => null, openDirect: async (peer: { uid: string }) => { log.made.push(peer.uid); return `new_${peer.uid}` },
@@ -51,13 +51,13 @@ const owner = (doc: FirestoreDocument, visibility: 'public' | 'subscribers', swi
 })
 const request = { id: 'op1', share: { requestId: 'r', channelId: 'ch1', channelVersion: '1:1', post: { id: 'p1', revision: 'a'.repeat(64) } },
   targets: [{ chatId: 'c1', messageId: 'm1' }, { chatId: 'c2', messageId: 'm2' }], contacts: [{ uid: 'u3', messageId: 'm3' }] }
-const forward = (AccountSession.prototype as unknown as { forwardChannelPostLink(this: unknown, request: unknown): Promise<{ sent: number; unsent: number }> }).forwardChannelPostLink
+const forward = (AccountSession.prototype as unknown as { forwardChannelPostLink(this: unknown, request: unknown): Promise<{ sent: number; unsent: { chats: string[]; contacts: string[] } }> }).forwardChannelPostLink
 const fresh = () => ({ asked: [] as unknown[], queued: [] as unknown[], made: [] as string[] })
 
 test('a subscribers-only post with media: the chats the server shared it with get the copies; the rest are not sent to', async () => {
   const log = fresh()
   const result = await forward.call(owner(pictured, 'subscribers', true, ['c1'], log), request)
-  assert.deepEqual(result, { sent: 1, unsent: 2 })
+  assert.deepEqual(result, { sent: 1, unsent: { chats: ['c2'], contacts: ['u3'] } })
   assert.deepEqual(log.asked.map(args => (args as unknown[])[2]), [['c1', 'c2']], 'the chats with a room are asked')
   assert.deepEqual(log.made, [], 'a 1:1 not made yet has no room to share into: it is not made for nothing')
   const [chats, , copies, text, copiesOnly] = log.queued[0] as unknown[]
@@ -79,7 +79,7 @@ test('a subscribers-only post no chat could take, or with the switch off, is not
 test('a subscribers-only post of words alone goes to every chat as its words, a 1:1 not made yet too', async () => {
   const log = fresh()
   const result = await forward.call(owner(words, 'subscribers', true, [], log), request)
-  assert.deepEqual(result, { sent: 3, unsent: 0 })
+  assert.deepEqual(result, { sent: 3, unsent: { chats: [], contacts: [] } })
   assert.equal(log.asked.length, 0)
   assert.deepEqual(log.made, ['u3'])
   const [chats, , copies, text] = log.queued[0] as unknown[]
@@ -91,7 +91,7 @@ test('a subscribers-only post of words alone goes to every chat as its words, a 
 test('a public post is as before: copies where shared, the card elsewhere, every chat sent to', async () => {
   const log = fresh()
   const result = await forward.call(owner(pictured, 'public', false, ['c1'], log), request)
-  assert.deepEqual(result, { sent: 3, unsent: 0 })
+  assert.deepEqual(result, { sent: 3, unsent: { chats: [], contacts: [] } })
   const [chats, , , , copiesOnly] = log.queued[0] as unknown[]
   assert.equal((chats as { targets: unknown[] }).targets.length, 3)
   assert.equal(copiesOnly, undefined)
@@ -120,13 +120,13 @@ test('main reads the post as this account reads it, for a forward: a subscribers
   assert.match(posts, /forwardSource\(request: ChannelShareRequest\): \{ doc: FirestoreDocument; post: ChannelPostText \} \{[\s\S]*?decodeChannelPost\(doc, request\.channelId, 'member', this\.uid\)/)
   assert.match(channels, /forwardPost\(request[^\n]*\{\n\s+const channel = this\.postSource\(request\.channelId\)\.doc\n\s+shareableChannelMetadata\(channel\)/)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /channelForwardTargets\(share: ChannelShareRequest\): ForwardTarget\[\] \{\n\s+this\.channels\.forwardPost\(share\)/)
+  assert.match(session, /channelForwardTargets\(share: ChannelShareRequest\): ForwardTarget\[\] \{\n\s+if \(this\.sharesPosts && share\.post\) this\.postToShare\(share\.channelId, share\.post\.id\); else this\.channels\.forwardPost\(share\)/)
   assert.match(session, /async channelForwardMediaOn\(\): Promise<boolean> \{[\s\S]*?Promise\.all\(\[this\.shareSwitch\(\)\.catch\(\(\) => false\), this\.channelForwardMediaRead\(\)\.catch\(\(\) => false\)\]\)\n\s+return share && channel/)
   const index = readFileSync('src/main/index.ts', 'utf8'), preload = readFileSync('src/preload/index.ts', 'utf8'), model = readFileSync('src/shared/model.ts', 'utf8')
   assert.match(index, /handle\('channel-forward-media-on', uid => accounts\.requireActive\(identifier\(uid\)\)\.channelForwardMediaOn\(\)\)/)
   assert.match(preload, /channelForwardMediaOn: uid => ipcRenderer\.invoke\('morse:channel-forward-media-on', uid\)/)
   assert.match(model, /channelForwardMediaOn\(accountUid: string\): Promise<boolean>/)
-  assert.match(model, /forwardChannelPostLink\(accountUid: string, request: import\('\.\/channel-share'\)\.ChannelPostForwardRequest\): Promise<\{ sent: number; unsent: number \}>/)
+  assert.match(model, /forwardChannelPostLink\(accountUid: string, request: import\('\.\/channel-share'\)\.ChannelPostForwardRequest\): Promise<import\('\.\/channel-share'\)\.ChannelPostForwarded>/)
 })
 
 test('the post menu: «전달» on a subscribers-only post only while the switch is on; «링크 복사» on public posts only', () => {
@@ -136,7 +136,7 @@ test('the post menu: «전달» on a subscribers-only post only while the switch
   assert.match(section, /window\.morse\.channelForwardMediaOn\(accountUid\)/)
   const box = readFileSync('src/renderer/src/boxes/channel-forward-box.tsx', 'utf8')
   assert.match(box, /const result = await trackWrite\(window\.morse\.forwardChannelPostLink\(/)
-  assert.match(box, /result\.unsent \? tr\('전달했습니다\. \{0\}개 대화에는 지금 전달할 수 없어요\.', \[result\.unsent\]\)/)
+  assert.match(box, /setSelected\(result\.unsent\.chats\); setSelectedContacts\(result\.unsent\.contacts\)\n\s*setError\(tr\('전달했습니다\. \{0\}개 대화에는 지금 전달할 수 없어요\.', \[left\]\)\); return\n/)
   for (const file of ['src/shared/i18n/en.json', 'src/shared/i18n/ru.json']) {
     const words = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
     // Review 11-27 10:4x ①: the three apps' words — nothing sent, as Android cd57668d and iOS say it; some not sent (Desktop

@@ -83,7 +83,7 @@ test('the preferences a chat obeys are obeyed here too', () => {
   const d = new InquiryNotifications(quiet.host, clock)
   d.observe([room({ at: 1_000 })]); d.observe([room({ at: 2_000 })])
   assert.equal(quiet.shown[0]!.title, 'Morse')
-  assert.equal(quiet.shown[0]!.body, '새 메시지가 도착했습니다.')
+  assert.equal(quiet.shown[0]!.body, '새 메시지가 도착했어요.')
   assert.equal(quiet.shown[0]!.silent, true)
 })
 

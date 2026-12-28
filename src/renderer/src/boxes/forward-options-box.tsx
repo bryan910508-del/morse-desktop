@@ -71,7 +71,7 @@ function ForwardOptionsBox({ accountUid, draft, close }: { accountUid: string; d
     <div className="forward-options-preview" ref={host}>
       <div className="forward-options-rows" inert>
       {/* Self-review ≈12-31 F6: every original gone since — said as the send would say it. */}
-      {shown && shown.length === 0 ? <p className="box-note">{tr('원본이 변경되었거나 만료되었습니다. 최신 메시지를 다시 선택해 주세요.')}</p>
+      {shown && shown.length === 0 ? <p className="box-note">{tr('전달하지 못했어요. 메시지를 다시 골라 주세요.')}</p>
         : shown ? shown.map((message, index) => <MessageView key={message.id} accountUid={accountUid} chatId={draft.sourceChatId} message={message} own
         layout={layout(index > 0, index < shown.length - 1)} read="sent" selecting={false} selected={false} highlighted={false} autoTranslate={false} translationRoom={forwardPreviewRoom(draft.sourceChatId)}
         onMenu={none} onReply={none} onJumpReply={none} onOpenMedia={none} onToggle={none} onReaction={none} />)

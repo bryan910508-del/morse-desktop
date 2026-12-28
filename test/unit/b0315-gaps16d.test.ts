@@ -6,5 +6,5 @@ import { test } from 'node:test'
 // the pointer (history_view_document.cpp:1064 · :1347 · :2022-2052, the name's tooltip) — the file being received and the one going up.
 test('G16D-1 both file rows carry the whole name as their tooltip', () => {
   const message = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
-  assert.equal([...message.matchAll(/<span className="file-message-text"><strong className="ellipsis" title=\{part\.name\}>\{part\.name\}<\/strong>/g)].length, 2)
+  assert.equal([...message.matchAll(/<span className="file-message-text">(?:<strong className="ellipsis" title=\{part\.name\}>\{part\.name\}<\/strong>|<FileName name=\{part\.name\} \/>)/g)].length, 2)
 })

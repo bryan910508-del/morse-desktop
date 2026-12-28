@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 // opens the person's panel, as the story viewer's own header does (story-viewer.tsx: close, then openPersonInfo).
 test('G79-S5 a story viewer row opens the person', () => {
   const viewer = readFileSync('src/renderer/src/stories/own-story-viewer.tsx', 'utf8')
-  assert.match(viewer, /<button key=\{row\.uid\} type="button" className="peer-row" onClick=\{\(\) => \{ close\(\); closeViewer\(\); controller\.openPersonInfo\(row\.uid, names\.get\(row\.uid\) \?\? ''\) \}\}>/)
+  assert.match(viewer, /<button key=\{row\.uid\} type="button" className="peer-row" onClick=\{\(\) => \{ close\(\); closeViewer\(\); controller\.openPersonInfo\(row\.uid, known\) \}\}>/)
   assert.match(viewer, /<ViewersBox accountUid=\{accountUid\} initial=\{views\} contacts=\{contacts\} close=\{closeBox\} closeViewer=\{close\} \/>/)
 })
 

@@ -13,7 +13,7 @@ import { ChannelPostCreationFailure, postCreationContext, validatePostCreationSo
 import { tr } from '../../shared/i18n'
 import { foreignError } from '../platform/foreign-error'
 import { backgroundImageInfo } from '../../shared/background-photo-bytes'
-import { channelPostUploadPath, maxPostVideoSeconds, postUploads, type PostMediaPart } from '../../shared/channel-post-photo'
+import { channelPostUploadPath, maxPostVideoSeconds, postUploads, type PostMediaInput, type PostMediaPart } from '../../shared/channel-post-photo'
 import { postVideoCodecsOk, postVideoSeconds, postVideoSize } from '../media/post-video-size'
 import { recordConnectionStep, recordRetry } from '../platform/connection-diagnostics'
 import { photoSizePath } from '../../shared/photo-sizes'
@@ -39,7 +39,7 @@ export class ChannelPostCreation {
   // The step that failed last and why, for connection-check.log.
   private failed: { stage: string; error: unknown } = { stage: '', error: null }
   private wake: ReturnType<typeof setTimeout> | null = null
-  private value: PostCreationSnapshot = { observation: null, canCheck: false, status: 'loading', busy: false, canSend: false, pending: null, message: '', progress: null }
+  private value: PostCreationSnapshot = { observation: null, canCheck: false, status: 'loading', busy: false, canSend: false, pending: null, message: '', progress: null, waiting: false }
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: (network: boolean) => void,
     private readonly channel: (channelId: string) => PostCreationSource,
     private readonly readScope: (channelId: string, doc?: FirestoreDocument | null) => string,
@@ -47,8 +47,8 @@ export class ChannelPostCreation {
     // The reads and the write, over Firestore; a test gives its own.
     private readonly open: () => Pick<FirestoreReader, 'getDocument' | 'createChannelPost' | 'close'> = () => new FirestoreReader(auth)) {}
   private validate(network = false): void { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); this.auth.signal.throwIfAborted(); this.allowed(network) }
-  private source(request: PostCreationRequest): PostCreationSource {
-    this.validate(true)
+  private source(request: PostCreationRequest, network = true): PostCreationSource {
+    this.validate(network)
     const source = this.channel(request.channelId); validatePostCreationSource(this.uid, request, source); return source
   }
   get snapshot(): PostCreationSnapshot {
@@ -76,7 +76,7 @@ export class ChannelPostCreation {
     const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
     const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => {
       // Review 11-21 21:4x #6: a pause's abort (or a dropped line) is said in these words, not the abort's English.
-      this.value.status = 'error'; this.value.message = tr('글 게시 기록을 다시 읽어 주세요. 저장 응답이 불확실한 동안 새 게시를 준비하지 않습니다.')
+      this.value.status = 'error'; this.value.message = tr('앞에서 한 일을 아직 확인하고 있어요. 잠시 후 다시 시도해 주세요.')
       throw foreignError(error) ? new Error(this.value.message) : error
     }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.value.progress = null; this.publish() })
     this.job = task; this.publish(); return task
@@ -85,15 +85,17 @@ export class ChannelPostCreation {
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.validate() }
       const pending = await this.store<PendingPostCreation | null>({ kind: 'post-creation-read' }, validate)
-      validate(); this.value.pending = pending; this.value.status = 'ready'
+      validate(); this.value.pending = pending; this.value.status = 'ready'; this.value.waiting = pending?.state === 'prepared' || pending?.state === 'submitted'
     }).then(() => { this.kick() })
   }
   // blurs: B561 — each photo's 24px blurred JPEG in base64 (made where Electron draws, index.ts), '' when none.
   // #545: an entry may be a video — its size read from its own MP4 track, its length as the window measured it, its
   // picture a second upload.
+  // #1085: only the device and what the open channel says of its author's right are asked; with no line it is kept here and goes later (carry),
+  // where the right is read from the server again.
   prepare(input: PostCreationPrepare, media: PostMediaPart[] = [], blurs: string[] = []): Promise<void> {
     if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('이전 글 게시 기록을 먼저 확인해 주세요.'))
-    this.validate(true)
+    this.validate()
     const hashes = (bytes: Uint8Array) => ({ sha256: createHash('sha256').update(bytes).digest('hex'), md5: createHash('md5').update(bytes).digest('base64'), size: bytes.byteLength })
     const photoInfo = media.map((part, index) => {
       const blur = blurs[index] ?? ''
@@ -110,10 +112,11 @@ export class ChannelPostCreation {
     const photos = media.flatMap(part => part.kind === 'video' ? [part.bytes, part.poster] : [part.bytes])
     const request = postCreationRequest({ ...input, photos: photoInfo, ...postCreationContext(this.uid, input.channelId, this.channel(input.channelId)) })
     return this.run(async signal => {
-      const validate = (): void => { signal.throwIfAborted(); this.source(request) }
+      const validate = (): void => { signal.throwIfAborted(); this.source(request, false) }
+      this.value.waiting = false
       this.value.pending = await this.store<PendingPostCreation>({ kind: 'post-creation-prepare', request, photos }, validate)
       this.unasked = request.id
-      this.value.status = 'ready'; this.value.message = tr('저장한 초안과 현재 채널 조건을 고정했습니다. 내용과 공개 범위를 확인한 뒤 게시해 주세요.')
+      this.value.status = 'ready'
     })
   }
   action(action: PostCreationAction): Promise<void> {
@@ -132,24 +135,34 @@ export class ChannelPostCreation {
           const doc = await reader.getDocument(`${documents}/channels/${pending.channelId}/posts/${pending.id}`, signal, access)
           access(doc); this.observation = { scope, value: observePostCreation(pending, doc) }
         } catch {
-          try { access(); this.observation = { scope, value: { outcome: 'unavailable', observedAt: Date.now(), message: tr('현재 게시물 문서를 확인하지 못했습니다. 부재·삭제·거절로 판단하지 않습니다. 제출 기록과 초안을 유지합니다.') } } } catch { this.value.message = tr('현재 채널 접근 범위가 변경되어 조회 결과를 표시하지 않습니다. 제출 기록은 유지합니다.') }
+          try { access(); this.observation = { scope, value: { outcome: 'unavailable', observedAt: Date.now() } } } catch { /* The account, the place or the record changed meanwhile: nothing is told. */ }
         } finally { reader.close() }
         if (this.observation) this.observationTimer = setTimeout(() => { this.clearObservation(); this.publish() }, 30000)
         return
       }
       if (action.action === 'dismiss') {
         this.value.pending = await this.store<null>({ kind: 'post-creation-state', id: pending.id, expected: pending.state, state: 'dismissed' }, validate)
+        this.value.waiting = false
         if (pending.state === 'prepared' && this.unasked === pending.id) void this.sweep(pending)
         recordConnectionStep('post-closed', `from ${pending.state}`)
-        this.value.message = tr('이 기기의 게시 기록을 닫았습니다. 서버 게시물이나 미러를 삭제하거나 이미 시작된 작업을 취소하지 않습니다.'); return
+        return
       }
       this.attempt = 0
       await this.carry(signal, validate)
     }).then(() => { this.kick() })
   }
-  // #658: «보내기 취소» while its photos and videos go up (minutes, for a video): the upload stops first, then the record is closed. One
+  // #658: «전송 취소» while its photos and videos go up (minutes, for a video): the upload stops first, then the record is closed. One
   // whose post was already being written is not closed here: it is looked for as ever.
   private cancelling = false
+  // #1085: what was to be shown with it, for a post taken back once its box is closed: the window gives it to the box again.
+  async media(id: string): Promise<PostMediaInput[]> {
+    this.validate()
+    const pending = this.value.pending
+    if (this.value.status !== 'ready' || pending?.id !== id) throw new Error(tr('최신 글 게시 기록을 확인해 주세요.'))
+    if (!pending.photos.length) return []
+    const kept = (await this.store<PostPhotoRecord[]>({ kind: 'post-photo-read', id }, () => this.validate())).map(photo => photo.bytes)
+    return pending.photos.map(photo => photo.kind === 'video' ? { video: kept.shift()!, poster: kept.shift()!, duration: photo.duration! } : kept.shift()!)
+  }
   private async cancel(id: string): Promise<void> {
     this.cancelling = true
     try {
@@ -195,7 +208,7 @@ export class ChannelPostCreation {
     if (!pending) return
     if (pending.state === 'submitted') {
       const seen = await this.look(pending, signal)
-      if (seen === 'retry') { if (!signal.aborted) this.later(); return }
+      if (seen === 'retry') { this.value.waiting = true; if (!signal.aborted) this.later(); return }
       if (seen === 'retired') { await this.settle(pending, 'retired', 'look', validate); return }
       if (seen !== 'absent') { await this.settle(pending, seen, 'look', validate); return }
       // The server's own copy has no such post: the attempt being checked wrote nothing, so it goes again.
@@ -205,16 +218,17 @@ export class ChannelPostCreation {
     if (outcome === 'confirmed' || outcome === 'rejected') { await this.settle(this.value.pending!, outcome, 'send', validate); return }
     // Posted once and deleted since (A1): the job is over, with nothing to report as an error, and its words stay gone.
     if (outcome === 'retired') { await this.settle(this.value.pending!, 'retired', 'send', validate); return }
+    this.value.waiting = true
     if (!signal.aborted) this.later()
-    this.value.message = outcome === 'check' ? tr('글 게시 응답을 확인하지 못했습니다. 서버에 없으면 같은 글로 다시 보냅니다.') : tr('글을 보내지 못했습니다. 연결되면 이어서 게시합니다.')
+    this.value.message = tr('글을 보내지 못했습니다. 연결되면 이어서 게시합니다.')
   }
   // How it ended is written to connection-check.log: a record that closes with no line before it was closed by a person.
   private async settle(pending: PendingPostCreation, ended: 'confirmed' | 'rejected' | 'retired', after: 'look' | 'send', validate: () => void): Promise<void> {
     const outcome = ended === 'rejected' ? 'rejected' : 'confirmed'
     this.value.pending = await this.store<PendingPostCreation>({ kind: 'post-creation-state', id: pending.id, expected: pending.state, state: outcome }, validate)
     recordConnectionStep('post-ended', `${ended} after ${after}`)
-    this.attempt = 0
-    this.value.message = ended === 'retired' ? tr('이미 삭제된 글이라 다시 올리지 않았습니다.') : (outcome === 'confirmed' ? tr('게시물 생성 응답을 확인하고 해당 기기 초안을 비웠습니다. 서버 집계·미러·알림의 완료를 확인한 것은 아닙니다.') : tr('게시를 시작하지 못했거나 서버가 거절했습니다. 초안은 유지됩니다. 최신 채널에서 다시 준비해 주세요.'))
+    this.attempt = 0; this.value.waiting = false
+    this.value.message = ended === 'retired' ? tr('이미 삭제된 글이라 다시 올리지 않았습니다.') : ''
   }
   // Whether the server has the post whose attempt went unanswered.
   private async look(pending: PendingPostCreation, signal: AbortSignal): Promise<'confirmed' | 'rejected' | 'absent' | 'retired' | 'retry'> {

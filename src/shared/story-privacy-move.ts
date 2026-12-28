@@ -7,7 +7,7 @@ export interface StoryPrivacyMovePrepare { id: string; requestId: string; storyI
 export interface StoryPrivacyMoveRequest { id: string; storyId: string; privacy: StoryPrivacy; desired: StoryPrivacy; version: string; caption: string; mediaType: 'image' | 'video'; expiresAt: number; ownerId: string }
 export type StoryPrivacyMoveState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingStoryPrivacyMove extends StoryPrivacyMoveRequest { state: StoryPrivacyMoveState }
-export interface StoryPrivacyMoveObservation { outcome: 'source-only' | 'destination-only' | 'both' | 'neither' | 'unavailable'; observedAt: number; message: string }
+export interface StoryPrivacyMoveObservation { outcome: 'source-only' | 'destination-only' | 'both' | 'neither' | 'unavailable'; observedAt: number }
 export interface StoryPrivacyMoveSnapshot { observation: StoryPrivacyMoveObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingStoryPrivacyMove | null; message: string }
 export interface StoryPrivacyMoveAction { id: string; state: StoryPrivacyMoveState; action: 'send' | 'check' | 'dismiss' }
 function version(raw: unknown): string { if (typeof raw !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(raw)) throw new Error(tr('현재 스토리 버전을 확인해 주세요.')); return raw }

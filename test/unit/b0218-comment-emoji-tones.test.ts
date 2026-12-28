@@ -23,5 +23,5 @@ test('T-1 one emoji grid for the chat\'s panel and a comment\'s: tones grouped, 
 })
 
 test('T-2 Esc: the open picker first (its own «back» above the panels\' 95), then the panel', () => {
-  assert.match(grid, /useShortcut\((?:inBox \? 96 \+ inBoxLevel : )?96, command => \{\n\s+if \(command !== 'back' \|\| !pickerOpen\.current\) return false\n\s+setPicker\(null\); return true\n\s+\}\)/)
+  assert.match(grid, /useShortcut\((?:inBox \? 96 \+ inBoxLevel : )?96, command => \{\n\s+if \(command !== 'back' \|\| !pickerOpen\.current(?: \|\| emojiBox\.current\?\.closest\('\.entity-panel\.closed'\))?\) return false\n\s+setPicker\(null\); return true\n\s+\}\)/)
 })

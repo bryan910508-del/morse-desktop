@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { groupOnlineCount, groupOnlineLimit, groupOnlinePeers, groupStatusText, type PeerPresence } from '../../src/shared/presence'
 
-// backlog #74 ② (review 11-27 21:4x): a group's header says «참여자 N명, M명 온라인», as tdesktop's does
+// backlog #74 ② (review 11-27 21:4x): a group's header says «멤버 N명, M명 온라인», as tdesktop's does
 // (info/profile/info_profile_status_label.cpp:39-62 ChatStatusText: members and online when 1 < online <= members;
 // history/view/history_view_top_bar_widget.cpp updateOnlineDisplay: the viewer counted, shown when someone else is on).
 // tdesktop counts only a group it reads whole — above chatSizeMax (mtproto/mtproto_config.h:17, 200) the count is 0
@@ -37,15 +37,15 @@ test('«hidden» counts 0: members who share their last seen with contacts only 
   const presence: Record<string, PeerPresence> = { a: { s: 'hidden' }, b: { s: 'hidden' }, c: { s: 'hidden' } }
   assert.equal(groupOnlineCount(['a', 'b', 'c'], presence), 0)
   assert.equal(groupOnlineCount(['a', 'b', 'c'], null), 0)
-  assert.equal(groupStatusText(4, groupOnlineCount(['a', 'b', 'c'], presence)), '참여자 4명')
+  assert.equal(groupStatusText(4, groupOnlineCount(['a', 'b', 'c'], presence)), '멤버 4명')
 })
 
 test('the words: members alone until two are on, then members and online (ChatStatusText)', () => {
-  assert.equal(groupStatusText(5, 0), '참여자 5명')
-  assert.equal(groupStatusText(5, 1), '참여자 5명')
-  assert.equal(groupStatusText(5, 2), '참여자 5명, 2명 온라인')
-  assert.equal(groupStatusText(5, 5), '참여자 5명, 5명 온라인')
-  assert.equal(groupStatusText(5, 6), '참여자 5명')
+  assert.equal(groupStatusText(5, 0), '멤버 5명')
+  assert.equal(groupStatusText(5, 1), '멤버 5명')
+  assert.equal(groupStatusText(5, 2), '멤버 5명, 2명 온라인')
+  assert.equal(groupStatusText(5, 5), '멤버 5명, 5명 온라인')
+  assert.equal(groupStatusText(5, 6), '멤버 5명')
   const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')) as Record<string, unknown>
   const ru = JSON.parse(readFileSync('src/shared/i18n/ru.json', 'utf8')) as Record<string, unknown>
   assert.deepEqual(en['{0}명 온라인'], { one: '{0} online', other: '{0} online' })
@@ -78,10 +78,10 @@ test('window: the chat header and the group info say members and online from the
 test('review 23:1x 2: a group with more than 48 others says its members alone, even with every one of them online', () => {
   const uids = [me, ...others(49)]
   const allOnline = Object.fromEntries(others(49).map(uid => [uid, { s: 'online' } as PeerPresence]))
-  assert.equal(groupStatusText(uids.length, groupOnlineCount(groupOnlinePeers(uids, me), allOnline)), '참여자 50명')
+  assert.equal(groupStatusText(uids.length, groupOnlineCount(groupOnlinePeers(uids, me), allOnline)), '멤버 50명')
   // At the bound the count is there.
   const bound = [me, ...others(48)]
-  assert.equal(groupStatusText(bound.length, groupOnlineCount(groupOnlinePeers(bound, me), allOnline)), '참여자 49명, 49명 온라인')
+  assert.equal(groupStatusText(bound.length, groupOnlineCount(groupOnlinePeers(bound, me), allOnline)), '멤버 49명, 49명 온라인')
   // Main asks for nobody of the larger group for its header (showChatPresence → groupOnlinePeers → []).
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.match(session, /this\.presence\.setPeers\('group', group \? groupOnlinePeers\(summary\.participantUids, this\.profile\.uid, discussionOwner\(summary\)\) : \[\]\)/)

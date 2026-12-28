@@ -2,6 +2,9 @@ import english from './en.json'
 import russian from './ru.json'
 // #105: Japanese by contracts/i18n-ja-glossary.md (§1 words, §2 tone); the list keeps its order with ja last (review 22:13).
 import japanese from './ja.json'
+// #1093 (the user 12-27 14:22): Korean said more softly than the code's words. The words in the code are the names the other languages go by, so they
+// stay as they are and only what Korean shows is here; a text that is not here is shown as the code says it.
+import korean from './ko.json'
 import { isLanguage, type Language } from './resolve'
 
 // The app's words are written in Korean and looked up here, as iOS LocalizationService keeps one dictionary per
@@ -16,7 +19,8 @@ const locales: Readonly<Record<Language, string>> = { ko: 'ko-KR', en: 'en-US', 
 // A translation that depends on a count names its plural forms (Intl.PluralRules categories).
 type Plural = Partial<Record<Intl.LDMLPluralRule, string>> & { other: string }
 type Entry = string | Plural
-const tables: Readonly<Record<Exclude<Language, 'ko'>, Readonly<Record<string, Entry>>>> = {
+const tables: Readonly<Record<Language, Readonly<Record<string, Entry>>>> = {
+  ko: korean as unknown as Record<string, Entry>,
   en: english as unknown as Record<string, Entry>,
   ru: russian as unknown as Record<string, Entry>,
   ja: japanese as unknown as Record<string, Entry>
@@ -51,7 +55,7 @@ function pluralForm(entry: Plural, args: readonly unknown[]): string {
 // the dictionary keeps it as «word\u0004context», and the word alone is the fallback.
 export function tr(key: string, args: readonly unknown[] = [], context?: string): string {
   const lang = language()
-  const entry = lang === 'ko' ? undefined : (context === undefined ? undefined : tables[lang][`${key}\u0004${context}`]) ?? tables[lang][key]
+  const entry = (context === undefined ? undefined : tables[lang][`${key}\u0004${context}`]) ?? tables[lang][key]
   const text = entry === undefined ? key : typeof entry === 'string' ? entry : pluralForm(entry, args)
   return args.length ? given(text.replace(/\{(\d+)\}/g, (whole, index: string) => { const value = args[Number(index)]; return value === undefined ? whole : String(value) })) : text
 }
@@ -69,8 +73,8 @@ export function isOwnText(text: string): boolean {
   const lang = language()
   let own = entries.get(lang)
   if (!own) {
-    own = new Set(lang === 'ko' ? Object.keys(tables.en).map(key => key.split('\u0004')[0]!)
-      : Object.values(tables[lang]).flatMap(entry => typeof entry === 'string' ? [entry] : Object.values(entry)))
+    own = new Set([...(lang === 'ko' ? Object.keys(tables.en).map(key => key.split('\u0004')[0]!) : []),
+      ...Object.values(tables[lang]).flatMap(entry => typeof entry === 'string' ? [entry] : Object.values(entry))])
     entries.set(lang, own)
   }
   return own.has(text) || filled.has(text)
@@ -81,7 +85,7 @@ export function isKey(text: string): boolean { return Object.hasOwn(tables.en, t
 // P2 gaps-27 ★ (tdesktop lang_cloud_manager.cpp:502-504): a plain sentence in another language than the window's (no values,
 // no plural forms), and the same sentence in the window's language and then that one — once when they are the same.
 export function trIn(lang: Language, key: string): string {
-  const entry = lang === 'ko' ? undefined : tables[lang][key]
+  const entry = tables[lang][key]
   return typeof entry === 'string' ? entry : key
 }
 export function inBoth(key: string, other: Language): string {
@@ -93,7 +97,6 @@ export function inBoth(key: string, other: Language): string {
 let reverse: { lang: Language; exact: Map<string, string>; patterns: [RegExp, string][] } | null = null
 export function sourceText(message: string): string {
   const lang = language()
-  if (lang === 'ko') return message
   if (reverse?.lang !== lang) {
     const exact = new Map<string, string>(), patterns: [RegExp, string][] = []
     const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

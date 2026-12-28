@@ -35,6 +35,6 @@ test('P-3 wired: asked only for a 1:1 not made yet with someone outside the cont
   assert.match(session, /callMorseFunction\(this\.credentials, 'canStartDirect', \{ peerUid \}/)
   assert.match(readFileSync('src/main/index.ts', 'utf8'), /handle\('direct-start', \(uid, chatId\) => screenLocked \? 'unknown' : /)
   const compose = readFileSync('src/renderer/src/history/compose.tsx', 'utf8')
-  assert.match(compose, /startRefused \? tr\('이 사람은 연락처에게서만 새 메시지를 받아요\.'\)/)
+  assert.match(compose, /startRefused \? tr\('이 사람은 연락처에 있는 사람에게서만 새 메시지를 받아요\.'\)/)
   assert.match(compose, /&& !startRefused/)
 })

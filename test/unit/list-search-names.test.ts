@@ -38,6 +38,6 @@ test('the wiring: the contacts carry the ID, and a 1:1 row is matched by its per
   const contacts = readFileSync('src/main/accounts/contacts.ts', 'utf8')
   assert.match(contacts, /userId: this\.profileNames\.userId\(item\.uid\)/)
   const widget = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8')
-  assert.match(widget, /if \(!peerSearchWords\(dialog\.title, directContact\(dialog\), query\)\.some\(matches\)\) continue/)
+  assert.match(widget, /if \(!\(dialog\.id === savedId \? savedNames\(dialog\.title\) : peerSearchWords\(dialog\.title, directContact\(dialog\), query\)\)\.some\(matches\)\) continue/)
   assert.match(widget, /contacts: contactItems\.map\(item => \(\{ uid: item\.uid, name: item\.displayName, originalName: item\.originalName, userId: item\.userId, idShown: item\.idShown, official: item\.official \}\)\)/)
 })

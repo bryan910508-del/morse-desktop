@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Reac
 import { Pencil, Redo2, RotateCw, Undo2 } from 'lucide-react'
 import { controller } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
+import { DiscardQuestion, sameList } from './discard-changes'
 import { letterKey } from '../../../shared/shortcuts'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
@@ -64,6 +65,7 @@ function PhotoEditor({ source, initial, close, apply }: { source: string | Blob;
   const base = useRef<HTMLCanvasElement | null>(null)
   const action = useRef<Drag | Paint | null>(null)
   const frame = useRef(0)
+  const question = useRef(new DiscardQuestion())
 
   useEffect(() => {
     let alive = true, loaded: ImageBitmap | null = null
@@ -263,9 +265,17 @@ function PhotoEditor({ source, initial, close, apply }: { source: string | Blob;
     } catch (reason) { setFailure(errorText(reason, tr('편집한 사진을 적용하지 못했습니다.'))); setSaving(false) }
     finally { output.width = 0; output.height = 0 }
   }
+  // #927 C20: against what it opened with.
+  const opened = { angle: initial?.orientation.angle ?? 0, flipped: initial?.orientation.flipped ?? false, crop: initial?.crop ?? (size && { x: 0, y: 0, ...size }), strokes: initial?.strokes ?? [] }
+  const changed = Boolean(crop && opened.crop) && (orientation.angle !== opened.angle || orientation.flipped !== opened.flipped || !sameList(strokes, opened.strokes) ||
+    (['x', 'y', 'width', 'height'] as const).some(side => crop![side] !== opened.crop![side]))
+  function leave(): void {
+    if (mode === 'paint') void question.current.leave(!sameList(strokes, paintEntry), () => leavePaint(false))
+    else void question.current.leave(changed, close)
+  }
   useShortcut(140, command => {
-    if (command !== 'back') return false
-    if (!saving) { if (mode === 'paint') leavePaint(false); else close() }
+    if (command !== 'back' || question.current.asking) return false
+    if (!saving) leave()
     return true
   })
 
@@ -283,7 +293,7 @@ function PhotoEditor({ source, initial, close, apply }: { source: string | Blob;
     </div>
     {failure && <p className="photo-editor-error" role="alert">{failure}</p>}
     <div className="photo-editor-bar">
-      <button type="button" className="photo-editor-text" disabled={saving} onClick={() => { if (mode === 'paint') leavePaint(false); else close() }}>{tr('취소')}</button>
+      <button type="button" className="photo-editor-text" disabled={saving} onClick={leave}>{tr('취소')}</button>
       {mode === 'transform' ? <div className="photo-editor-tools">
         <button type="button" disabled={!picture || saving} aria-label={tr('회전')} title={tr('회전')} onClick={() => turn(rotated)}><RotateCw size={22} /></button>
         <button type="button" disabled={!picture || saving} aria-label={tr('좌우 반전')} title={tr('좌우 반전')} onClick={() => turn(flipped)}><FlipIcon /></button>

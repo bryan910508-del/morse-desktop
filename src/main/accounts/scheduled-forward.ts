@@ -76,6 +76,8 @@ export interface ScheduledForwardInput {
   prepare(step: ShareStep, silent: boolean): Promise<PreparedForwardItem[]>
   // Self-review F2: whether the field still holds the draft these copies were made from (not closed, not changed).
   still(): boolean
+  // #355: the share box's comment — the person's own words at the time itself, the copies after it as they follow a text.
+  comment?: string
 }
 
 // Review 18:0x F4: every copy made and checked — shared, built, still the field's draft — before anything is written; a
@@ -97,7 +99,7 @@ export async function prepareForwardCopies(input: ScheduledForwardInput): Promis
       // Self-review F3: a copy that cannot be made (a reference or a value the queue refuses) is refused as one not shared.
       let wire: ReturnType<typeof forwardCopyWire> | ReturnType<typeof forwardTextWire>, fields: Record<string, WireObject>
       try {
-        wire = item.kind === 'text' ? forwardTextWire(input.uid, request, target, item.text, item.isSilent) : forwardCopyWire(input.uid, request, item.media, target)
+        wire = item.kind === 'text' ? forwardTextWire(input.uid, item.postCard ? { source: request.source } : request, target, item.text, item.isSilent, item.event) : forwardCopyWire(input.uid, request, item.media, target)
         fields = wire ? forwardQueueFields(wire as unknown as Record<string, unknown>, input.kind, at, input.recipientId) : {}
       } catch { throw onlyNow() }
       if (!wire) throw onlyNow()
@@ -114,6 +116,11 @@ export async function prepareForwardCopies(input: ScheduledForwardInput): Promis
     })
   } finally { clearForwardBatch(prepared) }
   if (!input.still()) throw new Error(tr('전달할 최신 메시지를 다시 선택해 주세요.'))
+  if (input.comment) {
+    const id = forwardCopyId(input.uid, chatId, input.draftKey, input.sourceChatId, 'comment'), at = input.kind === 'scheduled' ? input.scheduledAt : null
+    const wire = { id, chatId, senderId: input.uid, type: 'text', text: input.comment, isSilent: input.silent, isEncrypted: false, protocolVersion: 3 }
+    entries.unshift({ chatId, kind: input.kind, id, text: input.comment, scheduledAt: at, fields: forwardQueueFields(wire, input.kind, at, input.recipientId) })
+  }
   return entries
 }
 

@@ -30,3 +30,10 @@ test('every bar is the first thing of its column: one lower down would grow for 
   }
   assert.ok(bars.length >= 12, String(bars.length))
 })
+test('while messages are chosen the buttons for them stand in the same bar, so nothing under it moves', () => {
+  for (const file of ['history/history-widget.tsx', 'channels/channel-inquiry-panel.tsx']) {
+    const source = readFileSync(`src/renderer/src/${file}`, 'utf8')
+    assert.equal(source.match(/<SelectionBar\b/g)?.length, 1); assert.match(source.slice(source.lastIndexOf('<header', source.indexOf('<SelectionBar'))), /^<header className=(?:"|\{`)top-bar(?:(?!<\/header>)[\s\S])*?<SelectionBar\b/)
+  }
+  assert.match(readFileSync('src/renderer/src/styles/history.css', 'utf8'), /\.selection-bar \{ display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px \}/, 'no height of its own')
+})

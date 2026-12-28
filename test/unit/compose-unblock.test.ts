@@ -27,7 +27,10 @@ test('the field: «차단 해제» in its place, first of the closed states, tak
   const slot = compose.indexOf('className="compose-unblock"')
   assert.ok(slot > 0, 'the button')
   assert.ok(slot < compose.indexOf('<div className="compose-blocked"'), 'before the other closed states (a secret chat too)')
-  assert.match(compose, /\{blockedPeer \? <button type="button" className="compose-unblock"/)
+  assert.match(compose, /: blockedPeer \? <button type="button" className="compose-unblock"/)
+  // The hunt of 12-27: a recording under way stays in its bar, with its stop, when the person is blocked on another device meanwhile.
+  const order = ["{recording === 'voice' ? <VoiceRecordBar", "recording === 'video' ? <RoundVideoRecorder", 'blockedPeer ? <button', 'blocked ? <div'].map(each => compose.indexOf(each))
+  assert.ok(order.every((at, index) => at > (index ? order[index - 1]! : 0)), `the recording first: ${order.join(' ')}`)
   assert.match(compose, /setBlocked\(accountUid, \{ uid: peer, userId: '', displayName: dialog\?\.title \?\? '' \}, false\)/)
   assert.match(compose, /tr\('차단을 해제했습니다\.'\)/)
   assert.match(compose, /tr\('차단을 해제하지 못했습니다\.'\)/)

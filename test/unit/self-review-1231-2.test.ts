@@ -41,7 +41,7 @@ test('F5: the share box is busy before it writes the carried option', () => {
 
 // F6: every original deleted or gone since — the preview said nothing. It says so, as the send would.
 test('F6: an empty preview says the originals are gone', () => {
-  assert.match(box, /shown && shown\.length === 0 \? <p className="box-note">\{tr\('원본이 변경되었거나 만료되었습니다\. 최신 메시지를 다시 선택해 주세요\.'\)\}<\/p>/)
+  assert.match(box, /shown && shown\.length === 0 \? <p className="box-note">\{tr\('전달하지 못했어요\. 메시지를 다시 골라 주세요\.'\)\}<\/p>/)
 })
 
 // F7: the inquiry room read's 35 s running out between its steps throws the signal's own TimeoutError (firestore-rpc.ts

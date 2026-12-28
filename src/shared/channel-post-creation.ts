@@ -3,21 +3,23 @@ import { postPhotoList, type PostPhotoInfo } from './channel-post-photo'
 import { postDraftTarget, postDraftContent, type PostDraftTarget, type PostDraftContent } from './channel-post-drafts'
 import { identifier, object } from './validation'
 import { tr } from './i18n'
-export interface PostCreationPrepare extends PostDraftTarget, PostDraftContent { id: string; draftRevision: string }
+// asked (#993): its author was asked who sees it, in a private channel whose posts can be shared (post-audience.ts); the answer goes with the post.
+export interface PostCreationPrepare extends PostDraftTarget, PostDraftContent { id: string; draftRevision: string; asked?: true }
 export interface PostCreationContext { authorId: string; title: string; channelVersion: string; role: 'owner' | 'administrator'; adminVersion: string | null; publicChannel: boolean; discussionId: string | null }
 export interface PostCreationRequest extends PostCreationPrepare, PostCreationContext { photos: PostPhotoInfo[] }
 export type PostCreationState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingPostCreation extends PostCreationRequest { state: PostCreationState }
-export interface PostCreationObservation { outcome: 'matching' | 'different' | 'absent' | 'unavailable'; observedAt: number; message: string }
+export interface PostCreationObservation { outcome: 'matching' | 'different' | 'absent' | 'unavailable'; observedAt: number }
 // progress (#658): the bytes of its photos and videos that are up, of them all, while they go; null otherwise.
-export interface PostCreationSnapshot { observation: PostCreationObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingPostCreation | null; message: string; progress: { loaded: number; total: number } | null }
+// waiting (#1085): it did not go at its first try, or was here when the app opened, and goes by itself once the line is back.
+export interface PostCreationSnapshot { observation: PostCreationObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingPostCreation | null; message: string; progress: { loaded: number; total: number } | null; waiting: boolean }
 export interface PostCreationAction { id: string; state: PostCreationState; action: 'send' | 'check' | 'dismiss' }
-const prepareKeys = ['channelId', 'text', 'visibility', 'id', 'draftRevision']
+const prepareKeys = ['channelId', 'text', 'visibility', 'id', 'draftRevision', 'asked']
 export function postCreationPrepare(raw: unknown, photoCount = 0): PostCreationPrepare {
   const v = object(raw), content = postDraftContent({ text: v.text, visibility: v.visibility })
   // A post needs text or at least one photo (ChannelService.createPost keeps text optional).
-  if (Object.keys(v).some(k => !prepareKeys.includes(k)) || (!content.text.trim() && photoCount === 0)) throw new Error(tr('저장한 글 초안을 다시 확인해 주세요.'))
-  return { ...postDraftTarget({ channelId: v.channelId }), ...content, id: backgroundPhotoId(v.id), draftRevision: backgroundPhotoId(v.draftRevision) }
+  if (Object.keys(v).some(k => !prepareKeys.includes(k)) || (v.asked !== undefined && v.asked !== true) || (!content.text.trim() && photoCount === 0)) throw new Error(tr('저장한 글 초안을 다시 확인해 주세요.'))
+  return { ...postDraftTarget({ channelId: v.channelId }), ...content, id: backgroundPhotoId(v.id), draftRevision: backgroundPhotoId(v.draftRevision), ...(v.asked ? { asked: true as const } : {}) }
 }
 export function postCreationRequest(raw: unknown): PostCreationRequest {
   const v = object(raw), photos = postPhotoList(v.photos), prepare = postCreationPrepare(Object.fromEntries(prepareKeys.map(k => [k, v[k]])), photos.length)

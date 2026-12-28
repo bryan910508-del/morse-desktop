@@ -79,7 +79,7 @@ test('G-4 the wiring: the limit is the setting\'s, a lock and the room closing l
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.match(session, /\? events\.notifications\.preferences\(\)\.autoDownload\.file\.limit : null/)
   assert.match(session, /this\.locked = locked\n/)
-  assert.match(session, /if \(locked\) \{[^}]*this\.videosAhead\.clear\(\)/)
+  assert.match(session, /this\.videosAhead\.lock\(locked\)/)
   assert.match(session, /if \(locked\) this\.files\.stopAutomatic\(\)/)
   assert.doesNotMatch(session, /VideoPreloads/, 'one engine, not two fetching the same video')
 })

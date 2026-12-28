@@ -3,7 +3,8 @@ import { backgroundPhotoId } from './chat-background'
 import { storyCaptionDraftTarget, type StoryCaptionDraftTarget } from './story-caption-drafts'
 import { tr } from './i18n'
 export interface StoryViewRecordsRequest extends StoryCaptionDraftTarget { id: string; requestId: string; version: string }
-export interface StoryViewRecordRow { uid: string; viewed: boolean; reaction: string | null; reposted: boolean; forwarded: boolean; latestAt: number | null }
+// name: as this account knows the person, else their own; '' while it is not known.
+export interface StoryViewRecordRow { uid: string; name?: string; viewed: boolean; reaction: string | null; reposted: boolean; forwarded: boolean; latestAt: number | null }
 export interface StoryViewRecordData { rows: StoryViewRecordRow[]; counts: { viewers: number; reactions: number; reposts: number; forwards: number }; missing: string[] }
 export interface StoryViewRecordsResult extends StoryViewRecordsRequest {
   outcome: 'ready' | 'changed' | 'absent' | 'expired' | 'unavailable'

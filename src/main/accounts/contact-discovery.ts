@@ -22,14 +22,14 @@ export class ContactDiscovery {
       message: this.job ? tr('연락처 저장 결과를 확인해야 합니다. 연결 후 목록을 다시 불러와 주세요.') : '' }; this.publish()
   }
   async search(id: string, publicId: string): Promise<void> {
-    if (this.closed || !this.allowed() || this.job) throw new Error(tr('연결과 진행 중인 연락처 저장을 확인해 주세요.'))
+    if (this.closed || !this.allowed() || this.job) throw new Error(tr('지금은 할 수 없어요. 연결을 확인하고 잠시 후 다시 시도해 주세요.'))
     this.pause()
     const owner: Search = { id, publicId, abort: new AbortController(), result: null }; this.owner = owner
     this.value = { requestId: id, status: 'loading', result: null, adding: false, outcome: 'none', message: '' }; this.publish()
     try {
       const result = await lookupContact(this.auth, publicId, owner.abort.signal)
       if (this.owner !== owner || !this.allowed()) return
-      if (!result || result.uid === this.uid) { this.value.status = 'empty'; this.value.message = result ? tr('본인은 연락처에 추가할 수 없습니다.') : tr('검색 가능한 사용자를 찾지 못했습니다.') }
+      if (!result || result.uid === this.uid) { this.value.status = 'empty'; this.value.message = result ? tr('본인은 연락처에 추가할 수 없습니다.') : tr('검색 가능한 사용자를 찾지 못했습니다.'); if (!result) this.value.missing = true }
       else { owner.result = result; this.value.status = 'ready'; this.value.result = { uid: result.uid, displayName: result.displayName } }
     } catch (error) {
       if (this.owner !== owner) return
@@ -55,7 +55,7 @@ export class ContactDiscovery {
         if (this.owner !== owner) return
         const uncertain = error instanceof ContactWriteFailure ? error.uncertain : mayWrite
         this.value.outcome = uncertain ? 'uncertain' : 'rejected'
-        this.value.message = uncertain ? tr('저장 결과를 확인하지 못했습니다. 자동으로 다시 추가하지 않습니다. 연락처 목록을 확인해 주세요.') : tr('연락처를 추가하지 못했습니다. ID와 공개 상태를 다시 확인해 주세요.')
+        this.value.message = uncertain ? tr('연락처에 추가됐는지 확인하지 못했어요. 연락처 목록에서 확인해 주세요.') : tr('연락처를 추가하지 못했습니다. ID와 공개 상태를 다시 확인해 주세요.')
       } finally { reader?.close() }
     })()
     this.job = task

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { applyDragSelection, dragChooses, dragSelectionRange, type DragPoint, type DragRange, type DragRowBox, type DragStart } from './drag-select'
+import { overlaid } from './overlaid'
 
 // B519: the pointer side of choosing messages by dragging (tdesktop HistoryInner mouseActionStart :2238-2328,
 // mouseActionUpdate :5397-5756, mouseActionFinish :2539-2663). drag-select.ts is the reading of the range.
@@ -24,7 +25,6 @@ export interface DragSelectOptions {
 const dragDistance = 10
 // What a press acts on by itself: a link, a button, a player, a field (tdesktop: a pressed ClickHandler, :2261-2264).
 const control = 'a, button, [role="button"], input, textarea, select, video, audio, [contenteditable="true"], .voice-message-wrap'
-const overlaid = (): boolean => Boolean(document.querySelector('.layer, .popup-menu, .entity-panel'))
 
 interface Pressed { key: string; y: number; box: DragRowBox; inside: boolean; x0: number; y0: number }
 type Mode = { kind: 'prepare'; start: Pressed } | { kind: 'text'; start: Pressed } | { kind: 'range'; start: Pressed; range: DragRange | null; choose: boolean; shown: boolean }

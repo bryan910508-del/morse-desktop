@@ -89,6 +89,6 @@ test('the session and the room use the start of the room for no read position', 
   assert.doesNotMatch(body, /if \(!cursor\) return null/)
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   // Review 19:3x ② (B606 #3): a page main read around the read position itself stands there; any other is placed as before.
-  assert.match(widget, /const entry = unreadEntry\(next, owner\?\.unreadCount \?\? 0, cursor \?\? noReadPosition, accountUid, owner\?\.postReadMark\)\n(?:\s+\/\/[^\n]*\n)*\s+if \(next\.entry === 'read'\) standAtRead\(next\.focusMessageId!\)\n\s+else openAt\(entry\.kind === 'message' \? entry\.id : null\)/, 'the page around is placed from the same start')
+  assert.match(widget, /const entry = unreadEntry\(next, owner\?\.unreadCount \?\? 0, cursor \?\? noReadPosition, accountUid, owner\?\.postReadMark\)\n(?:\s+\/\/[^\n]*\n)*\s+if \(next\.entry === 'read'\) standAtRead\(next\.focusMessageId!, next\.messages\)\n\s+else openAt\(entry\.kind === 'message' \? entry\.id : null, next\.messages\)/, 'the page around is placed from the same start')
   assert.deepEqual(noReadPosition, { at: 0, id: '' })
 })

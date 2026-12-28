@@ -7,7 +7,7 @@ import { morseFetch } from './client-agent'
 import { refuseBroken, UploadCut } from './upload-again'
 
 async function json(response: Response): Promise<Record<string, unknown>> {
-  if (!response.body) throw new Error(tr('사진 업로드 응답을 확인하지 못했습니다.'))
+  if (!response.body) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
   const reader = response.body.getReader(), parts: Uint8Array[] = []
   let size = 0
   try {
@@ -15,7 +15,7 @@ async function json(response: Response): Promise<Record<string, unknown>> {
       const part = await reader.read()
       if (part.done) break
       size += part.value.byteLength
-      if (size > 64 * 1024) throw new Error(tr('사진 업로드 응답이 너무 큽니다.'))
+      if (size > 64 * 1024) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
       parts.push(part.value)
     }
     return object(JSON.parse(Buffer.concat(parts).toString('utf8')))
@@ -39,13 +39,13 @@ export async function uploadGroupPhoto(auth: ReadCredentials, uid: string, photo
   const metadata = async (): Promise<string | null> => {
     const response = await request(objectURL, { method: 'GET' })
     if (response.status === 404) { await response.body?.cancel(); return null }
-    if (response.status !== 200) { await response.body?.cancel(); throw new Error(tr('업로드된 사진 정보를 확인하지 못했습니다.')) }
+    if (response.status !== 200) { await response.body?.cancel(); throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.')) }
     const raw = await json(response), custom = object(raw.metadata)
     if (raw.bucket !== storageBucket || raw.name !== path || raw.contentType !== 'image/jpeg' || Number(raw.size) !== photo.bytes.byteLength ||
       raw.md5Hash !== photo.md5 || custom.ownerUid !== uid || custom.chatId !== photo.chatId || custom.morseUploadId !== photo.id || custom.morseSourceSHA256 !== photo.sha256 ||
       typeof raw.generation !== 'string' || !/^\d+$/.test(raw.generation)) throw new Error(tr('업로드된 사진의 내용이나 소유 정보가 다릅니다. 이 대기 작업을 정리한 뒤 다시 선택해 주세요.'))
     const token = typeof raw.downloadTokens === 'string' ? raw.downloadTokens.split(',')[0]?.trim() : ''
-    if (!token || token.length > 4096) throw new Error(tr('서버가 사진 URL을 제공하지 않았습니다. 자동으로 접근 권한을 변경하지 않습니다.'))
+    if (!token || token.length > 4096) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
     return groupPhotoUploadURL(`${objectURL}?alt=media&token=${encodeURIComponent(token)}`, photo.chatId, photo.id)
   }
   const existing = await metadata()
@@ -60,17 +60,17 @@ export async function uploadGroupPhoto(auth: ReadCredentials, uid: string, photo
     })
     const raw = start.headers.get('X-Goog-Upload-URL')
     await start.body?.cancel()
-    if (start.status !== 200 || start.headers.get('X-Goog-Upload-Status') !== 'active' || !raw) throw new Error(tr('사진 업로드 준비 결과를 확인하지 못했습니다.'))
+    if (start.status !== 200 || start.headers.get('X-Goog-Upload-Status') !== 'active' || !raw) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
     session = groupPhotoUploadSession(raw, photo.chatId, photo.id)
     await saveSession(session) // No bytes before durable resumable identity.
   }
   const query = await request(session, { method: 'POST', headers: { 'X-Goog-Upload-Command': 'query' } })
   const state = query.headers.get('X-Goog-Upload-Status'), received = query.headers.get('X-Goog-Upload-Size-Received')
   await query.body?.cancel()
-  if ([404, 410].includes(query.status)) throw new Error(tr('사진 업로드 세션이 만료되었습니다. 이 대기 작업을 정리한 뒤 사진을 다시 선택해 주세요.'))
+  if ([404, 410].includes(query.status)) throw new Error(tr('사진을 올리지 못했어요. 사진을 다시 골라 주세요.'))
   if (query.status !== 200 || !['active', 'final'].includes(state ?? '') || !received || !/^\d+$/.test(received)) throw new Error(tr('업로드 위치를 확인하지 못했습니다.'))
   let offset = Number(received)
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > photo.bytes.byteLength || (state !== 'final' && offset !== photo.bytes.byteLength && offset % (256 * 1024))) throw new Error(tr('업로드 위치가 사진 크기와 다릅니다.'))
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > photo.bytes.byteLength || (state !== 'final' && offset !== photo.bytes.byteLength && offset % (256 * 1024))) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
   progress(offset / photo.bytes.byteLength)
   if (state !== 'final') {
     while (true) {
@@ -83,7 +83,7 @@ export async function uploadGroupPhoto(auth: ReadCredentials, uid: string, photo
       offset = end; progress(offset / photo.bytes.byteLength)
       if (final) break
     }
-  } else if (offset !== photo.bytes.byteLength) throw new Error(tr('완료된 사진 크기가 다릅니다.'))
+  } else if (offset !== photo.bytes.byteLength) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
   const confirmed = await metadata()
   if (!confirmed) throw new Error(tr('업로드된 사진을 확인하지 못했습니다.'))
   validate(); signal.throwIfAborted()

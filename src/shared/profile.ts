@@ -11,6 +11,8 @@ export interface SelfProfile {
   personalChannelId: string
   premium: boolean
   hasPhoto: boolean
+  // B327: the account's personal · group · channel notification switches (shared/notify-kinds.ts).
+  notifyKinds: import('./notify-kinds').NotifyKinds
   version: string
 }
 export interface ProfileSnapshot {

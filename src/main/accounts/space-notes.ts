@@ -62,7 +62,7 @@ export class SpaceNotesReader {
     if (this.closed || this.auth.signal.aborted || !this.allowed() || !this.owner || this.owner.abort.signal.aborted || this.owner.requestId !== request.requestId || this.value.status !== 'ready' || !note || !doc || !doc.updateTime || !note.version || (exact && (note.version !== request.version || note.pinned !== request.pinned))) throw new Error(tr('현재 노트와 고정 정보를 다시 확인해 주세요.'))
     return doc
   }
-  private publish(): void { this.pin.prune(); if (!this.closed) this.changed() }
+  private publish(): void { this.pin.prune(); if (!this.closed) this.changed(); this.answer() }
   pause(): void { const owner = this.owner; this.owner = null; owner?.abort.abort(); owner?.reader.close(); if (owner) this.pin.dismiss(owner.requestId); else this.pin.pause(); this.remoteDocs.clear(); this.notes.clear(); this.selectedId = null; this.value = empty(); this.publish() }
   // #479: the first page stays live when the notes tab is left (its rows and listen), as tdesktop's lists live in Data::Session
   // for the session (Dialogs::MainList, data_session.h) — only the pin editor's request and the selection go. Another page closes.
@@ -107,10 +107,24 @@ export class SpaceNotesReader {
     this.openPage(requestId, null, [], 1)
   }
   // B503 (iOS MorseNotesListPreview.refreshFromServer): the chat list's notes row, read once when the list shows and
-  // when the notes screen closes — the 24 newest notes, and of them the first in the notes' own order. A note this
-  // build cannot read is left out, as the notes list leaves nothing half-read on screen.
+  // when the notes screen closes — and of the newest notes the first in the notes' own order.
+  // #1149: it is the notes' first page itself, opened ahead and kept (#479), so the notes tab stands ready when it is pressed; no read of its own beside it.
   async listPreview(): Promise<NotesListPreview | null> {
     if (this.closed || this.auth.signal.aborted || !this.allowed()) throw new Error(tr('현재 계정 연결과 잠금을 확인해 주세요.'))
+    if (!this.owner || (this.firstPageShown(this.owner) && !this.firstPageLive(this.owner))) this.openPage(randomUUID(), null, [], 1)
+    const owner = this.owner
+    if (owner && this.firstPageShown(owner)) {
+      while (this.owner === owner && this.value.status === 'loading') await new Promise<void>(resolve => { this.waiting.push(resolve) })
+      if (this.owner !== owner) throw new Error(tr('현재 계정 연결과 잠금을 확인해 주세요.'))
+      if (this.value.status === 'ready') return notesListPreview(this.value.rows)
+    }
+    return this.readPreview()
+  }
+  private waiting: (() => void)[] = []
+  private answer(): void { const waiting = this.waiting; this.waiting = []; for (const resolve of waiting) resolve() }
+  private firstPageShown(owner: NonNullable<SpaceNotesReader['owner']>): boolean { return owner.cursor === null && owner.history.length === 0 }
+  // The page could not be shown whole, or an older one is open: the 24 newest are read for the row alone. A note this build cannot read is left out.
+  private async readPreview(): Promise<NotesListPreview | null> {
     const reader = new FirestoreReader(this.auth)
     try {
       const rows = await reader.query(`${documents}/users/${this.uid}`, { from: [{ collectionId: 'spaceNotes' }],
@@ -155,8 +169,8 @@ export class SpaceNotesReader {
           this.notes = new Map(visible.map(note => [note.id, note]))
           this.remoteDocs = new Map(visible.map(note => [note.id, rows.get(`${documents}/users/${this.uid}/spaceNotes/${note.id}`)!]))
           if (this.selectedId && !this.notes.has(this.selectedId)) this.selectedId = null
-          this.value = { ...this.value, revision: randomUUID(), status: 'ready', page: { ...page, older: boundary?.version ? { noteId: boundary.id, version: boundary.version } : null }, limited: latest.length > 50, message: tr('현재 조회한 노트 페이지입니다.'), rows: visible.map(({ body: _body, ...row }) => row) }
-        } catch { this.remoteDocs.clear(); this.notes.clear(); this.selectedId = null; this.value = { ...empty(), page, requestId, status: 'error', message: tr('노트의 형식이나 조회 범위를 확인하지 못했습니다. 원문을 자르거나 일부 노트를 누락한 목록으로 표시하지 않습니다.') } }
+          this.value = { ...this.value, revision: randomUUID(), status: 'ready', page: { ...page, older: boundary?.version ? { noteId: boundary.id, version: boundary.version } : null }, limited: latest.length > 50, message: '', rows: visible.map(({ body: _body, ...row }) => row) }
+        } catch { this.remoteDocs.clear(); this.notes.clear(); this.selectedId = null; this.value = { ...empty(), page, requestId, status: 'error', message: tr('노트를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') } }
         this.publish()
       },
       // #1149: the line gone for a moment, the list, the note open and what is being written over it stay as they are, as the chat list's do; the next
@@ -165,10 +179,10 @@ export class SpaceNotesReader {
       state: (state, error) => {
         if (!current() || state === 'ready') return
         this.remoteDocs.clear(); this.notes.clear(); this.selectedId = null
-        this.value = { ...empty(), page, requestId, status: state, message: state === 'loading' ? tr('노트 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('노트 조회 인덱스를 확인해야 합니다.') : tr('본인 노트 조회를 완료하지 못했습니다. 계정과 연결을 확인해 주세요.') }
+        this.value = { ...empty(), page, requestId, status: state, message: state === 'loading' ? tr('노트 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('노트를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') : tr('노트를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') }
         this.publish()
       }
-    }, 51, 8 * 1024 * 1024)
+    }, 51, 8 * 1024 * 1024, undefined, { shared: true })
     this.publish()
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.pin.close() }

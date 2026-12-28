@@ -4,9 +4,8 @@ import { status } from '@grpc/grpc-js'
 import { storyRemovalRequest, type StoryRemovalRequest } from '../../shared/story-removal'
 import { database, documents, timestamp, type WireObject } from './firestore-values'
 import { object } from '../../shared/validation'
-import { tr } from '../../shared/i18n'
 export class StoryRemovalFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('스토리 삭제 결과를 확인하지 못했습니다. 같은 요청을 반복하지 말고 현재 스토리를 확인해 주세요.') : tr('스토리가 변경되었거나 쓰기 권한을 확인하지 못했습니다. 최신 스토리에서 다시 선택해 주세요.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? 'Story removal unanswered' : 'Story removal refused') }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeStoryRemoval(client: CommitClient, auth: Metadata, uid: string, input: StoryRemovalRequest, signal: AbortSignal): Promise<void> {

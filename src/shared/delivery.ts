@@ -17,6 +17,10 @@ export interface LocalOutgoing {
   // their sizes and placeholder — from the bytes already here (tdesktop addNewLocalMessage(…, local.media),
   // api_sending.cpp:1227-1240). B264's sticker is one of its kinds.
   media?: LocalMedia
+  // #963: an event's title and time, beside its words, as its message will carry them.
+  event?: import('./event-date').EventFields
+  // #993: a channel's post shared as a card.
+  postCard?: import('./post-card').PostCard
   createdAt: number
   // 'sent': the server has it and the history has not shown it yet (see OutboxPump.sent).
   state: DeliveryState | 'sent'
@@ -27,7 +31,8 @@ export interface LocalOutgoing {
   sanction?: import('./sanctions').Sanction
   // B73: the end of a restriction (ms), for the «제한 끝» line of that mail.
   sanctionUntil?: number
-  progress?: { loaded: number; total: number; current: number; count: number }
+  // partLoaded · partTotal (P2 gaps-34 #4): the share of the attachment going up (current), for an album's tile of it.
+  progress?: { loaded: number; total: number; current: number; count: number; partLoaded?: number; partTotal?: number }
 }
 export interface OutgoingSnapshot {
   revision: number

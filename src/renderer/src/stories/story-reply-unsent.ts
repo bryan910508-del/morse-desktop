@@ -1,4 +1,4 @@
-// The words written for a story that is no longer the one shown — the person went on, or closed the viewer — and were not sent. They wait, until the app is
+// The words of story replies that could not be sent once their story was no longer the one shown — gone on, or the viewer closed. They wait, until the app is
 // closed, for that story to be shown to that account again.
 const unsent = new Map<string, string>()
 const keyOf = (accountUid: string, storyId: string): string => `${accountUid}/${storyId}`

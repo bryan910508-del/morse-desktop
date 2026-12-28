@@ -138,7 +138,7 @@ test('S2: the count bounds the bar only in a window that reaches the end; a read
   assert.equal(inquiryFirstUnread(items, { at: at + 1, id: 'a1' }, 1), 'a3', 'at the end: no higher than the count')
   assert.equal(inquiryFirstUnread(items, { at: at + 1, id: 'a1' }, 1, false), 'a2', 'around the first unread: after the read position')
   const main = readFileSync('src/main/accounts/channel-inquiries.ts', 'utf8')
-  assert.match(main, /inquiryReadTarget\(state\.rows\.values\(\), this\.uid, view, state\.marked, state\.value\?\.readTill \?\? null\)/)
+  assert.match(main, /inquiryReadTarget\(state\.rows\.values\(\), this\.uid, this\.ownView\(state, view\), state\.marked, state\.value\?\.readTill \?\? null\)/)
 })
 
 test('S2: the window reads down within a screen of its bottom, follows no end it does not reach, and shows nothing while it waits', () => {

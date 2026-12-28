@@ -50,7 +50,7 @@ function owner(post: FirestoreDocument, caption: string, shareCall: (signal: Abo
     contacts: { contactPeer: (uid: string) => ({ uid, displayName: uid }) },
     channels: { shareText: () => card, forwardPost: () => ({ doc: post, text: caption }) },
     forwardDestination: (chatId: string) => ({ chatId }),
-    channelShare: () => ({ shared: async (_c: string, _p: string, _t: string[], signal: AbortSignal) => { log.push('asked'); return shareCall(signal) } }),
+    channelPostShareOn: async () => false, channelShare: () => ({ shared: async (_c: string, _p: string, _t: string[], signal: AbortSignal) => { log.push('asked'); return shareCall(signal) } }),
     delivery: {
       pendingDirect: () => false,
       findDirect: async () => null,

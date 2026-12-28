@@ -2,6 +2,10 @@ import { screen, type BrowserWindow, type Rectangle } from 'electron'
 import type { SettingsStore } from './settings'
 import { tr } from '../../shared/i18n'
 
+// P2 gaps-60 W1 (main_window.cpp:944-990): the viewer's simple full screen on macOS (setSimpleFullScreen) covers the screen as the
+// ordinary one does, though isFullScreen() misses it — neither is a window place to keep.
+const covering = (window: BrowserWindow): boolean => window.isFullScreen() || (process.platform === 'darwin' && window.isSimpleFullScreen())
+
 // Electron window and screen bounds already use device-independent pixels.
 // Keep normal geometry separate from transient minimized/fullscreen states.
 export class WindowState {
@@ -58,7 +62,7 @@ export class WindowState {
     const window = this.window
     if (!window || window.isDestroyed()) return
     this.needsRecovery = true
-    if (window.isMinimized() || window.isFullScreen() || window.isMaximized()) return
+    if (window.isMinimized() || covering(window) || window.isMaximized()) return
     this.needsRecovery = false
     const current = window.getNormalBounds()
     const { minWidth, minHeight, ...bounds } = this.fitted(current)
@@ -77,7 +81,7 @@ export class WindowState {
   async save(): Promise<void> {
     clearTimeout(this.timer)
     const window = this.window
-    if (!window || window.isDestroyed() || window.isMinimized() || window.isFullScreen()) return
+    if (!window || window.isDestroyed() || window.isMinimized() || covering(window)) return
     try { await this.settings.saveWindow({ ...window.getNormalBounds(), maximized: this.maximized }) }
     catch { this.report(tr('창 위치와 상태를 저장하지 못했습니다.')) }
   }

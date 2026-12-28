@@ -9,7 +9,7 @@ const rules = (text: string): [string, string][] => [...text.matchAll(/([^{}]+)\
 test('#512: in a chat theme the time over one\'s own picture keeps the white of its dark pill — the theme\'s weak colour is for a bubble\'s own time', () => {
   const themed = rules(css('chat-themes')).filter(([selector, body]) => /\.own\b.*\.bubble-meta$/.test(selector) && /color: var\(--theme-weak\)/.test(body))
   assert.equal(themed.length, 1)
-  assert.match(themed[0]![0], /\.bubble:not\(\.info-over, \.round\) \.bubble-meta$/)
+  assert.match(themed[0]![0], /\.bubble:not\(\.info-over, \.round, \.emoji-only\) \.bubble-meta$/)
   const pill = rules(css('history')).filter(([selector]) => /^\.bubble\.(info-over|round) \.bubble-meta$/.test(selector))
   assert.equal(pill.length, 2)
   for (const [, body] of pill) assert.match(body, /background: rgb\(0 0 0 \/ \.45\); color: #fff/)

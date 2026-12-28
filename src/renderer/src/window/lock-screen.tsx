@@ -56,7 +56,7 @@ export function LockScreen() {
     finally { setBusy(false) }
   }
   async function signOut(): Promise<void> {
-    if (!await confirmBox({ title: tr('로그아웃'), text: tr('이 컴퓨터에 저장된 모든 계정에서 로그아웃하고 로컬 암호를 꺼요. 이 컴퓨터에 있는 초안과 아직 보내지 못한 메시지는 지워져요. {0} 서버에 있는 대화는 남아요.\n\n다시 로그인하려면 계정마다 그 계정으로 로그인된 휴대폰(QR 코드 스캔용), 복구 코드, 연결해 둔 Apple이나 Google 계정 중 하나가 필요해요.', [onlyHereNote()]), confirm: tr('로그아웃'), danger: true, overLock: true })) return
+    if (!await confirmBox({ title: tr('로그아웃'), text: tr('이 컴퓨터에 저장된 모든 계정에서 로그아웃하고 앱 잠금을 꺼요. 이 컴퓨터에 있는 초안과 아직 보내지 못한 메시지는 지워져요. {0} 서버에 있는 대화는 남아요.\n\n다시 로그인하려면 계정마다 그 계정으로 로그인된 휴대폰(QR 코드 스캔용), 복구 코드, 연결해 둔 Apple이나 Google 계정 중 하나가 필요해요.', [onlyHereNote()]), confirm: tr('로그아웃'), danger: true, overLock: true })) return
     try { await window.morse.appLock.signOut() }
     catch (reason) { controller.toast(errorText(reason, tr('로그아웃하지 못했습니다.')), 'error') }
   }
@@ -64,14 +64,14 @@ export function LockScreen() {
     <form className="lock-screen-form" onSubmit={event => { event.preventDefault(); void submit() }}>
       {/* The sign-in screens' logo (auth.css .intro-logo: the same size and rounded corners), not a square one. */}
       <img src="/morse.png" alt="" className="intro-logo" />
-      <h1>{tr('로컬 암호를 입력하세요')}</h1>
+      <h1>{tr('앱 잠금 암호를 입력하세요')}</h1>
       <div className="lock-screen-field">
         <input ref={input} type="password" value={passcode} placeholder={tr('암호')} maxLength={256} aria-label={tr('암호')} autoComplete="off" aria-invalid={Boolean(error) || empty} disabled={busy}
           onChange={event => { setPasscode(event.target.value); setEmpty(false); if (error) setError('') }} />
         {allowed && <button type="button" className="icon-button" aria-label={tr('Touch ID로 잠금 해제')} onClick={() => { void systemUnlock() }}><Fingerprint size={20} /></button>}
       </div>
       <p className="lock-screen-error" role={wait.words ? 'timer' : 'alert'}>{wait.words || error}</p>
-      <button type="submit" className="button primary lock-screen-submit" disabled={busy}>{tr('확인')}</button>
+      <button type="submit" className="button primary lock-screen-submit" disabled={busy}>{tr('확인', [], 'check')}</button>
       <button type="button" className="button flat" onClick={() => { void signOut() }}>{tr('로그아웃')}</button>
       {touch && !state?.systemUnlockAllowed && <p className="lock-screen-note">{tr('Touch ID를 사용하려면 먼저 암호를 입력해야 합니다.')}</p>}
     </form>

@@ -125,11 +125,17 @@ test('a channel no longer subscribed leaves the first list with all its posts, a
 })
 
 test('the rows: not on the owner\'s posts, «구독 취소» only where the account subscribes', () => {
-  assert.deepEqual(channelPostMenuRows({ own: false, owned: false, subscribed: true }), ['hide', 'unsubscribe', 'report'])
-  assert.deepEqual(channelPostMenuRows({ own: false, owned: false, subscribed: false }), ['hide', 'report'])
-  assert.deepEqual(channelPostMenuRows({ own: true, owned: true, subscribed: false }), [])
-  assert.deepEqual(channelPostMenuRows({ own: true, owned: false, subscribed: true }), ['unsubscribe'])
-  assert.deepEqual(channelPostMenuRows({ own: false, owned: true, subscribed: false }), ['report'])
+  assert.deepEqual(channelPostMenuRows({ own: false, owned: false, subscribed: true, firstList: true }), ['hide', 'unsubscribe', 'report'])
+  assert.deepEqual(channelPostMenuRows({ own: false, owned: false, subscribed: false, firstList: true }), ['hide', 'report'])
+  assert.deepEqual(channelPostMenuRows({ own: true, owned: true, subscribed: false, firstList: true }), [])
+  assert.deepEqual(channelPostMenuRows({ own: true, owned: false, subscribed: true, firstList: true }), ['unsubscribe'])
+  assert.deepEqual(channelPostMenuRows({ own: false, owned: true, subscribed: false, firstList: true }), ['report'])
+  // #1090: hidden, a post still stands in its channel, so the channel's screen, the picture and the preview do not offer it.
+  assert.deepEqual(channelPostMenuRows({ own: false, owned: false, subscribed: true, firstList: false }), ['unsubscribe', 'report'])
+  assert.match(readFileSync('src/renderer/src/channels/channel-home.tsx', 'utf8'), /postSafetyItems\(accountUid, channel, post, true\)/)
+  for (const path of ['channels/channel-media-viewer.tsx', 'channels/channel-section.tsx', 'channels/channel-discovery-box.tsx']) assert.doesNotMatch(readFileSync(`src/renderer/src/${path}`, 'utf8'), /postSafetyItems\([^\n]*, true\)/)
+  // The menu's word is a thing to do, not a noun.
+  assert.deepEqual(['en', 'ru'].map(language => (JSON.parse(readFileSync(`src/shared/i18n/${language}.json`, 'utf8')) as Record<string, unknown>)['번역']), ['Translate', 'Перевести'])
 })
 
 test('the menu is on the list\'s rows, the enlarged picture and the channel\'s screen; a report sent hides the post too', () => {
@@ -141,4 +147,17 @@ test('the menu is on the list\'s rows, the enlarged picture and the channel\'s s
   assert.match(source('boxes/report-box.tsx'), /if \(target\.type === 'post' && target\.channelId\) hidePost\(accountUid, target\.channelId, target\.targetId, true\)/)
   const worker = readFileSync('src/main/storage/delivery-worker.ts', 'utf8')
   assert.equal(worker.split('DELETE FROM hidden_posts;').length, 3, 'signed out or purged, the list kept here goes')
+})
+
+test('#1091: a kind of chat and a privacy rule are named for all of them, not for one', () => {
+  const words = (language: string): Record<string, unknown> => JSON.parse(readFileSync(`src/shared/i18n/${language}.json`, 'utf8')) as Record<string, unknown>
+  const rows = ['개인 대화\u0004notify', '그룹\u0004notify', '채널\u0004notify', '전달된 메시지\u0004privacy']
+  assert.deepEqual(rows.map(row => words('en')[row]), ['Private chats', 'Groups', 'Channels', 'Forwarded Messages'])
+  assert.deepEqual(rows.map(row => words('ru')[row]), ['Личные чаты', 'Группы', 'Каналы', 'Пересылка сообщений'])
+  // A forwarded message's own mark stays one message.
+  assert.equal(words('en')['전달된 메시지'], 'Forwarded message')
+  const settings = readFileSync('src/renderer/src/settings/settings-box.tsx', 'utf8')
+  assert.match(settings, /tr\('채널', \[\], 'notify'\)/)
+  assert.match(settings, /tr\('전달된 메시지', \[\], 'privacy'\)/)
+  assert.match(readFileSync('src/renderer/src/settings/security-boxes.tsx', 'utf8'), /title: tr\('전달된 메시지', \[\], 'privacy'\)/)
 })

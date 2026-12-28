@@ -28,7 +28,7 @@ test('what the updater was at when it failed is what is said', () => {
   updates.fail(); assert.deepEqual([updates.value.status, updates.value.failed], ['error', 'check'])
   updates.value = update({ status: 'downloading', progress: .4 }); updates.fail(); assert.deepEqual([updates.value.status, updates.value.failed, updates.value.progress], ['error', 'download', 0])
   updates.fail(); assert.equal(updates.value.failed, 'download', 'told twice, it stays what it was')
-  assert.equal(updateWords(updates.value), download); assert.equal(updateWords(update({ status: 'error', failed: 'check' })), '업데이트 확인에 실패했습니다'); assert.equal(updateWords(update({ status: 'error' })), '업데이트 확인에 실패했습니다')
+  assert.equal(updateWords(updates.value), download); assert.equal(updateWords(update({ status: 'error', failed: 'check' })), '업데이트 확인에 실패했어요'); assert.equal(updateWords(update({ status: 'error' })), '업데이트 확인에 실패했어요')
   assert.equal(updateWords(update({ available: false, status: 'error' })), ''); assert.equal(updateWords(update({ status: 'idle' })), '')
 })
 
@@ -62,5 +62,5 @@ test('the sign-in screen shows what its button set going, and the page where tha
 
 test('a version that may no longer run does not say it cannot connect, nor that it is the latest', () => {
   show({ status: 'latest' }); const screen = renderToStaticMarkup(createElement(UpdateRequiredScreen))
-  assert.match(screen, /계속 쓰려면 최신 버전으로 업데이트해 주세요\. 보내지 않은 메시지와 초안은 그대로 있습니다\./); assert.doesNotMatch(screen, /최신 버전입니다|연결할 수/); assert.match(screen, /내려받기 페이지 열기/)
+  assert.match(screen, /계속 쓰려면 최신 버전으로 업데이트해 주세요\. 보내지 않은 메시지와 초안은 그대로 있어요\./); assert.doesNotMatch(screen, /최신 버전이에요|연결할 수/); assert.match(screen, /내려받기 페이지 열기/)
 })

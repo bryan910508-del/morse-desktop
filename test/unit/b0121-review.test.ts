@@ -25,16 +25,16 @@ test('② a round video whose bubble goes leaves the player, by the element it g
   const message = readFileSync('src/renderer/src/history/round-video.tsx', 'utf8')
   assert.match(message, /const played = useRef<HTMLVideoElement \| null>\(null\)/)
   assert.match(message, /played\.current\?\.pause\(\); endPlayback\(played\.current\)/)
-  assert.match(message, /played\.current = element; startPlayback\(\{ accountUid, chatId, messageId: message\.id, kind: 'round', element \}\)/)
+  assert.match(message, /played\.current = element; startPlayback\(\{ accountUid, chatId, messageId: message\.id, kind: 'round', element, from: playbackFrom\(message, accountUid, roomName\(chatId\)\) \}\)/)
 })
 
 // ③ A one-time voice message plays from the room's slot (no copy is made), and before #71 its bubble closed that slot
 // when it went; now nothing did — its bytes stayed served under its request until another open or the chat closing.
 test('③ a one-time voice message closes the room\'s slot it played from when it ends or fails', () => {
   const source = bar()
-  assert.match(source, /blob\?: string; room\?: string \}/)
+  assert.match(source, /blob\?: string; room\?: string; from\?: PlaybackFrom \}/)
   assert.match(source, /if \(playback\.room\) void window\.morse\.closeMedia\(playback\.accountUid, playback\.room\)\.catch\(\(\) => \{\}\)/)
-  assert.match(source, /startPlayback\(\{ accountUid, chatId, messageId: message\.id, kind: 'voice', element, blob, \.\.\.\(kept \? \{\} : \{ room: requestId \}\) \}\)/)
+  assert.match(source, /startPlayback\(\{ accountUid, chatId, messageId: message\.id, kind: 'voice', element, blob, from: playbackFrom\(message, accountUid, roomName\(chatId\)\), \.\.\.\(kept \? \{\} : \{ room: requestId \}\) \}\)/)
   assert.match(source, /if \(!kept && !started\) void window\.morse\.closeMedia\(accountUid, requestId\)\.catch\(\(\) => \{\}\)/)
 })
 
@@ -118,7 +118,7 @@ test('⑥-b a reply in the first answers that message and reads the chat to the 
 // ⑦ 55c5b8d2 (#74 ②) put the open group's other members, up to 48, in the 'chat' watch — the first surface, so a group of
 // 40–48 others took the watches from the share box's one 1:1 (its «온라인시 보내기»), an open profile and the list's and the
 // contacts' dots. Now a group's members come last (surface 'group') and are watched only when all of them fit what is left,
-// the header counting only then (else «참여자 N명» alone, never a count of some). tdesktop counts the online among the
+// the header counting only then (else «멤버 N명» alone, never a count of some). tdesktop counts the online among the
 // members it holds, a group above chatSizeMax saying its members alone (history_view_top_bar_widget.cpp:1974-1997);
 // Telegram-iOS asks the server (messages.getOnlines, ChatOnlineMembers.swift:14) — Morse's server count is the review's P3.
 type Surfaces = Map<string, string[]>

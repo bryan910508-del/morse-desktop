@@ -8,6 +8,7 @@ import { locale, tr } from '../../../shared/i18n'
 // Sunday first, named in the app's language (1 January 2023 was a Sunday).
 const weekdays = Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat(locale(), { weekday: 'narrow' }).format(new Date(2023, 0, 1 + index)))
 const monthTitle = new Intl.DateTimeFormat(locale(), { year: 'numeric', month: 'long' })
+const dayName = new Intl.DateTimeFormat(locale(), { dateStyle: 'full' })
 
 // Telegram's CalendarBox (a press on a date in the history) and iOS DateJumpOverlay: pick a day, and the chat
 // opens at its first message; a day after the last message opens the newest messages.
@@ -36,6 +37,7 @@ function DateJumpBox({ accountUid, chatId, initial, close }: { accountUid: strin
         const date = new Date(month.getFullYear(), month.getMonth(), day)
         const selected = date.getFullYear() === start.getFullYear() && date.getMonth() === start.getMonth() && day === start.getDate()
         return <button key={day} type="button" className={`date-jump-day${selected ? ' selected' : ''}${date.getTime() === today.getTime() ? ' today' : ''}`}
+          aria-label={dayName.format(date)} aria-pressed={selected} aria-current={date.getTime() === today.getTime() ? 'date' : undefined}
           disabled={date > today} onClick={() => pick(day)}>{day}</button>
       })}
     </div>

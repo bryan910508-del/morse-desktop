@@ -36,7 +36,7 @@ test('B105: the server refusing a non-owner is said as such; a channel already g
   const gone = fake(async () => { throw new MorseCallableFailure('answered', 'NOT_FOUND') })
   assert.equal(await gone.api.delete('ch1'), 'done')
   const other = fake(async () => { throw new MorseCallableFailure('answered', 'FAILED_PRECONDITION') })
-  await assert.rejects(other.api.delete('ch1'), /채널을 삭제하지 못했습니다/)
+  await assert.rejects(other.api.delete('ch1'), /채널을 삭제하지 못했어요/)
 })
 
 test('B105: a call that never left is an error to try again, without a read', async () => {
@@ -51,7 +51,7 @@ test('B105: an unknown outcome is read, never called again — gone is done, sti
   assert.equal(await gone.api.delete('ch1'), 'done')
   assert.deepEqual(gone.calls, ['call', 'read'])
   const there = fake(async () => unknown(), [channelDoc])
-  await assert.rejects(there.api.delete('ch1'), /채널을 삭제하지 못했습니다/)
+  await assert.rejects(there.api.delete('ch1'), /채널을 삭제하지 못했어요/)
   assert.deepEqual(there.calls, ['call', 'read'])
   const unreadable = fake(async () => unknown(), [new Error('offline')])
   assert.equal(await unreadable.api.delete('ch1'), 'unconfirmed')

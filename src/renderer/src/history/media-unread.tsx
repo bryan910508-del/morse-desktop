@@ -15,7 +15,7 @@ export function useMediaUnread(accountUid: string, chatId: string, message: Chat
   return useDesktop(snapshot => unreadIn(snapshot, accountUid, chatId, message))
 }
 export function MediaUnreadDot() {
-  return <span className="media-unread" role="img" aria-label={tr('재생 안 함')} />
+  return <span className="media-unread" role="img" aria-label={tr('아직 재생하지 않음')} />
 }
 // Played (playback-bar.tsx startPlayback): a received message that still has its dot is told once (tdesktop
 // media_player_instance.cpp:924-926 → data_session.cpp:2049-2060 markMediaRead — only isIncomingUnreadMedia).

@@ -96,6 +96,9 @@
   --message-font-size: 14px;
 }
 
+/* #1152: the grey words on a pinned row's darker ground (dialogs.css) — one rule for every theme, 10 % of the text's own colour in them: 5.31, 4.73, 4.87. */
+:root { --text-weak-pinned: color-mix(in srgb, var(--text) 10%, var(--text-weak)) }
+
 :root, :root[data-theme=light] {
   /* #510: the place of a photo that is not here and sent no placeholder — not see-through, so it shows on any background. */
   --media-empty: #DDE2E8;
@@ -111,6 +114,7 @@
   --text-medium: #515C68;
   /* #240 (contract chat-themes §3, told to the user 12-06 22:2x): 4.5 on cards and sheets (5.18 · 4.67). */
   --text-weak: #636E7D;
+  --self-ink: color-mix(in srgb, var(--text) 25%, var(--accent)); /* «나» after one's own name (#1150) and the «채널» marks: the accent, moved towards the text by twentieths until it reads at 4.5 on its own ground — on the list, a pinned row and the window. */
   --text-disabled: #89929D;
   --icon: #515C68;
   --icon-muted: #657180;
@@ -155,6 +159,7 @@
   --text-medium: #B0B8C1;
   /* #240: 4.81 on cards (was 3.29), 5.12 on sheets. */
   --text-weak: #86939B;
+  --self-ink: color-mix(in srgb, var(--text) 35%, var(--accent));
   --text-disabled: #4E5560;
   --icon: #B0B8C1;
   --icon-muted: #6B7684;
@@ -198,6 +203,7 @@
   --text-medium: #B8C0CA;
   /* #240: 4.72 on cards (was 4.36), 4.97 on sheets. */
   --text-weak: #7A848F;
+  --self-ink: color-mix(in srgb, var(--text) 25%, var(--accent));
   --text-disabled: #505761;
   --icon: #B8C0CA;
   --icon-muted: #747E8B;

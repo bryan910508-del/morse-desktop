@@ -20,8 +20,8 @@ test('every refusal the server sends is either final or the deleted message\'s',
 
 test('a read-only chat and a secret original are told, and not sent again by a press', () => {
   for (const code of ['READ_ONLY_CHAT', 'FORWARD_SOURCE_SECRET']) assert.ok(!retryableRejections.has(code), code)
-  assert.equal(deliveryReason('READ_ONLY_CHAT'), '이 대화에는 메시지를 보낼 수 없습니다.')
-  assert.equal(deliveryReason('FORWARD_SOURCE_SECRET'), '비밀 대화의 메시지는 전달할 수 없습니다.')
+  assert.equal(deliveryReason('READ_ONLY_CHAT'), '이 대화에는 메시지를 보낼 수 없어요.')
+  assert.equal(deliveryReason('FORWARD_SOURCE_SECRET'), '비밀 대화의 메시지는 전달할 수 없어요.')
   for (const file of ['src/shared/i18n/en.json', 'src/shared/i18n/ru.json']) {
     const words = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
     assert.ok(words['이 대화에는 메시지를 보낼 수 없습니다.'] && words['비밀 대화의 메시지는 전달할 수 없습니다.'], file)

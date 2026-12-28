@@ -33,6 +33,6 @@ test('G8D-3 the list watches the outgoing queues and jumps for a chat that is no
   const widget = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8')
   assert.match(widget, /event\.type !== 'outgoing-changed' \|\| event\.accountUid !== accountUid/)
   assert.match(widget, /if \(!sentNow\(before, ids\)\) return/)
-  assert.match(widget, /if \(query \|\| !dialog \|\| dialog\.archived \|\| dialogFlags\(dialog\)\.pinned\) return/)
+  assert.match(widget, /if \(query \|\| !dialog \|\| dialog\.archived \|\| dialogFlags\(accountUid, dialog\)\.pinned\) return/)
   assert.match(widget, /belowPinnedTop\(element\.scrollTop, element\.clientHeight, rowHeight, pinnedRange\?\.end \?\? 0\)/)
 })

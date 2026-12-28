@@ -13,7 +13,7 @@ import { childId, documents, stringField, type FirestoreDocument, type ReadDialo
 // One message a chat: the newest. A chat's notification shows its newest message and replaces the one before
 // (notifications.ts remove 'replaced'), so a run of messages that came together shows as the last of them, which is what
 // tdesktop's queue ends on for that chat (System::showNext, window/notifications_manager.cpp:795-).
-export interface ChatTop { chatId: string; top: MessagePosition | null; messageId: string | null; fromMe: boolean }
+export interface ChatTop { chatId: string; top: MessagePosition | null; messageId: string | null; fromMe: boolean; held?: true }
 
 // The list's chats as tops: not a secret chat (its messages are not read here, notifications.ts judge), and not a
 // channel's post copied into its discussion chat, which ChannelPostNotices announces as the channel's.
@@ -24,21 +24,24 @@ export function chatTopsOf(rows: Iterable<FirestoreDocument>, index: Map<string,
     try { chatId = childId(doc.name, `${documents}/chats`) } catch { continue }
     const dialog = index.get(chatId)
     if (!dialog || dialog.summary.kind === 'secret' || stringField(doc.fields, 'lastSenderType', 32) === 'channel_post') continue
-    tops.push({ chatId, top: dialog.summary.top, messageId: dialog.summary.topMessageId ?? null, fromMe: dialog.summary.topFromMe === true })
+    const messageId = dialog.summary.topMessageId ?? null
+    tops.push({ chatId, top: dialog.summary.top, messageId, fromMe: dialog.summary.topFromMe === true, ...(messageId && dialog.held?.get(messageId) ? { held: true as const } : {}) })
   }
   return tops
 }
 
 // The chats whose last message has just moved forward. The first look only remembers where every chat stands (an account
 // opening does not announce its history again, as Data::Session does not on connect); a chat seen for the first time
-// afterwards counts when its last message came after that first look — a new chat someone started meanwhile.
+// afterwards counts when its last message came after that first look — a new chat someone started meanwhile. #906: so does one kept for this account
+// alone, wherever it stands: they come by a listen of their own, which may answer after that look.
 export function advancedTops(known: Map<string, MessagePosition | null>, since: number, tops: ChatTop[]): ChatTop[] {
   const moved: ChatTop[] = []
   for (const item of tops) {
     const had = known.has(item.chatId), before = known.get(item.chatId) ?? null
     known.set(item.chatId, item.top)
     if (!item.top || !item.messageId) continue
-    if (had ? !before || comparePosition(item.top, before) > 0 : positionMilliseconds(item.top) > since) moved.push(item)
+    if ((!had || item.held) && positionMilliseconds(item.top) <= since) continue
+    if (!had || !before || comparePosition(item.top, before) > 0) moved.push(item)
   }
   const present = new Set(tops.map(item => item.chatId))
   for (const chatId of [...known.keys()]) if (!present.has(chatId)) known.delete(chatId)

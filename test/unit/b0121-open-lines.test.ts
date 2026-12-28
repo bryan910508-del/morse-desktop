@@ -182,7 +182,7 @@ test('G69-B2-B4 the files box: no outside click, Enter by the setting, the capti
   assert.match(box, /<button className="button flat" data-autofocus=\{draft\.kind === 'file' \? true : undefined\}/)
   const ui = readFileSync('src/renderer/src/app/ui.ts', 'utf8'), layers = readFileSync('src/renderer/src/ui/layers.tsx', 'utf8')
   assert.match(ui, /keepOnOutsideClick: options\.keepOnOutsideClick/)
-  assert.match(layers, /onMouseDown=\{event => \{ if \(top && dismissible && !keepOnOutsideClick && event\.target === event\.currentTarget\) onDismiss\(\) \}\}/)
+  assert.match(layers, /onMouseDown=\{event => \{ if \(top && dismissible && event\.target === event\.currentTarget && !\(typeof keepOnOutsideClick === 'function' \? keepOnOutsideClick\(\) : keepOnOutsideClick\)\) onDismiss\(\) \}\}/)
 })
 
 // 8d9151a6
@@ -278,12 +278,12 @@ test('G35-S3 the chosen messages are let go once the forward is made, not when i
 // (data/data_histories.cpp:541 · :341-343). The counts read the row's shown unread (dialogFlags), the override included.
 test('G40-R2 a row marked read or unread moves the folder counts, the unread tab and the archive badge at once', () => {
   const overrides = readFileSync('src/renderer/src/dialogs/dialog-overrides.ts', 'utf8')
-  assert.match(overrides, /export function shownUnreadCount\(dialog: DialogSummary\): number \{ const flags = dialogFlags\(dialog\); return Math\.max\(flags\.unread, flags\.marked \? 1 : 0\) \}/)
+  assert.match(overrides, /export function shownUnreadCount\(accountUid: string, dialog: DialogSummary\): number \{ const flags = dialogFlags\(accountUid, dialog\); return Math\.max\(flags\.unread, flags\.marked \? 1 : 0\) \}/)
   const widget = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8')
   assert.doesNotMatch(widget, /effectiveUnreadCount\(/, 'every count reads what the row shows')
-  assert.match(widget, /if \(folder === 'unread'\) return shownUnreadCount\(dialog\) > 0/)
-  assert.match(widget, /const archive = archiveLine\(listed, inquiryRows, rowState, hiddenStories, shownUnreadCount\)/)
-  assert.match(widget, /\}, \[listed, overridesVersion\]\)/)
+  assert.match(widget, /if \(folder === 'unread'\) return shownUnreadCount\(accountUid, dialog\) > 0/)
+  assert.match(widget, /const archive = useMemo\(\(\) => archiveLine\(listed, channelRows, rowState, hiddenStories, dialog => shownUnreadCount\(accountUid, dialog\)\), \[listed, channelRows, rowState, hiddenStories, accountUid, overridesVersion\]\)/)
+  assert.match(widget, /\}, \[withChannels, foldered, overridesVersion\]\)/)
   assert.match(readFileSync('src/renderer/src/dialogs/archive-placement.ts', 'utf8'), /hiddenStories: number, unreadOf: \(dialog: DialogSummary\) => number = effectiveUnreadCount\): ArchiveLine \| null/)
 })
 

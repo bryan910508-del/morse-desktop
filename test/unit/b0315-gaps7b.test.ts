@@ -15,7 +15,7 @@ const mod = zoom as unknown as Record<string, unknown>
 
 test('G7B-1 a channel\'s description is linked text; InfoRow takes it', () => {
   const panel = readFileSync('src/renderer/src/channels/channel-info-panel.tsx', 'utf8')
-  assert.match(panel, /<InfoRow icon=\{<FileText size=\{20\} \/>\} value=\{<LinkedText accountUid=\{accountUid\} text=\{ready\.description\} \/>\} label=\{tr\('소개'\)\} \/>/)
+  assert.match(panel, /<InfoRow icon=\{<FileText size=\{20\} \/>\} value=\{<LinkedText accountUid=\{accountUid\} text=\{ready\.description\} \/>\} label=\{tr\('소개'\)\} (?:onMenu=[^\n]*)?\/>/)
   assert.match(readFileSync('src/renderer/src/info/info-panel.tsx', 'utf8'), /export function InfoRow\(\{ icon, value, label, onClick(?:, onMenu)? \}: \{ icon: ReactNode; value: ReactNode; label: string; onClick\?\(\): void(?:; onMenu\?\(event: ReactMouseEvent<HTMLElement>\): void)? \}\)/)
 })
 

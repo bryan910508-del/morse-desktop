@@ -35,13 +35,13 @@ test('the lock: our own drawing, 9 × 12 with a keyhole, read «비밀 대화»'
 
 test('right of the name — the list (and its search), the open chat, its info — then the official mark; white on the chosen row', () => {
   const list = read('dialogs/dialogs-widget.tsx'), css = read('styles/dialogs.css')
-  assert.match(list, /<span className=\{`dialog-row-name ellipsis\$\{secret \? ' secret' : ''\}`\}>\{dialog\.title\}<\/span>\n\s+\{secret && <SecretLock \/>\}\n\s+\{dialog\.official && /)
+  assert.match(list, /<span className=\{`dialog-row-name ellipsis\$\{secret \? ' secret' : ''\}`\}>\{dialog\.title\}<\/span>\}\n\s+\{secret && <SecretLock \/>\}\n\s+\{dialog\.official && /)
   assert.doesNotMatch(list, /<Lock size=\{13\}/); assert.doesNotMatch(css, /dialog-row-kind\.secret/)
   assert.match(css, /\.dialog-row-name\.secret \{ color: var\(--secret\) \}/)
   const chosen = css.match(/\.dialog-row\.active :is\(([^)]*)\) \{ color: #fff \}/)!; assert.ok(chosen[1]!.includes('.dialog-row-name') && chosen[1]!.includes('.secret-lock'))
   assert.ok(css.indexOf('.dialog-row-name.secret') < css.indexOf(chosen[0]), 'the chosen row wins')
   const history = read('history/history-widget.tsx')
-  assert.match(history, /<strong className=\{`top-bar-name\$\{secret \? ' secret' : ''\}`\}><span className="ellipsis">\{title\}<\/span>\{secret && <SecretLock \/>\}\{titleOfficial && /)
+  assert.match(history, /<strong className=\{`top-bar-name\$\{secret \? ' secret' : ''\}`\}>\{saved \? <SelfName name=\{title\} \/> : <span className="ellipsis">\{title\}<\/span>\}\{secret && <SecretLock \/>\}\{titleOfficial && /)
   assert.match(read('styles/window.css'), /\.top-bar-title \.top-bar-name\.secret \{ color: var\(--secret\) \}/)
   assert.match(read('info/info-panel.tsx'), /<h2 className=\{`selectable\$\{dialog\?\.kind === 'secret' \? ' secret' : ''\}`\}>\{dialog\?\.title \?\? pending\?\.displayName \?\? ''\}\{dialog\?\.kind === 'secret' && <SecretLock \/>\}\{peerOfficial && /)
 })

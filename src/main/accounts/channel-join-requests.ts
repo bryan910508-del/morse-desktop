@@ -14,6 +14,8 @@ export class ChannelJoinRequestsReader {
   idShown: ((uid: string) => boolean) | null = null
   // #596: a friend's ID where the server has emptied this list's copy of it.
   idOf: ((uid: string) => string) | null = null
+  // #993: the people this account blocked, whose requests are not shown; null until that list has been read.
+  blocked: (() => readonly string[] | null) | null = null
   private photos = new Map<string, string>()
   private reader: FirestoreReader | null = null
   private stop: (() => void) | null = null
@@ -28,14 +30,14 @@ export class ChannelJoinRequestsReader {
   }
   get snapshot(): ChannelJoinRequestsSnapshot | null {
     if (!this.value) return null
-    try { this.validate(this.value.channelId); return { ...this.value, rows: this.value.rows.map(row => ({ ...row, handle: this.idShown?.(row.uid) ? row.handle || (this.idOf?.(row.uid) ?? '') : '••••••', photo: this.people?.(row.uid, this.photos.get(row.uid) ?? null) ?? null, requested: row.requested ? { ...row.requested } : null })) } }
-    catch { return { ...this.value, status: 'blocked', rows: [], message: tr('현재 소유자 권한을 확인할 수 없습니다. 가입 요청 목록을 다시 열어 주세요.') } }
+    try { this.validate(this.value.channelId); const blocked = this.blocked?.() ?? []; return { ...this.value, rows: this.value.rows.filter(row => !blocked.includes(row.uid)).map(row => ({ ...row, handle: this.idShown?.(row.uid) ? row.handle || (this.idOf?.(row.uid) ?? '') : '••••••', photo: this.people?.(row.uid, this.photos.get(row.uid) ?? null) ?? null, requested: row.requested ? { ...row.requested } : null })) } }
+    catch { return { ...this.value, status: 'blocked', rows: [], message: tr('지금은 이 목록을 볼 수 없어요. 채널을 다시 열어 주세요.') } }
   }
   open(request: ChannelJoinRequestsSelection): void {
     this.clear(); this.value = { ...request, status: 'loading', rows: [], message: '' }
     let source: ReturnType<ChannelJoinRequestsReader['validate']>
     try { source = this.validate(request.channelId); this.reader = source.reader }
-    catch { this.value.status = 'blocked'; this.value.message = tr('현재 소유한 채널의 가입 요청만 조회할 수 있습니다.'); this.changed(); return }
+    catch { this.value.status = 'blocked'; this.value.message = tr('지금은 이 목록을 볼 수 없어요. 채널을 다시 열어 주세요.'); this.changed(); return }
     const parent = `${documents}/channels/${request.channelId}`, generation = this.generation
     const current = () => generation === this.generation && this.value?.requestId === request.requestId
     // A single equality retains pending records even when requestedAt is absent.
@@ -65,7 +67,7 @@ export class ChannelJoinRequestsReader {
             values.sort((a, b) => a.requested && b.requested ? comparePosition(b.requested, a.requested) : a.requested ? -1 : b.requested ? 1 : a.uid.localeCompare(b.uid))
             this.value.status = 'ready'; this.value.rows = values; this.photos = photos; this.value.message = ''
           }
-        } catch { this.value.status = 'error'; this.value.rows = []; this.value.message = tr('가입 요청 데이터나 소유자 권한을 확인하지 못했습니다. 다시 조회해 주세요.') }
+        } catch { this.value.status = 'error'; this.value.rows = []; this.value.message = tr('불러오지 못했어요. 잠시 후 다시 시도해 주세요.') }
         this.changed()
       },
       // What was read stays while the stream is started again (it is every channel's: channels.ts), as the comments do.
@@ -73,7 +75,7 @@ export class ChannelJoinRequestsReader {
       state: (state, error) => {
         if (!current() || !this.value || state === 'ready') return
         this.value.status = state; this.value.rows = []
-        this.value.message = state === 'loading' ? tr('가입 요청 목록 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('가입 요청 조회에 필요한 서버 인덱스를 확인해야 합니다.') : tr('가입 요청을 읽지 못했습니다. 연결·소유자 권한을 확인한 뒤 다시 조회해 주세요.')
+        this.value.message = state === 'loading' ? tr('구독 요청 목록 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('불러오지 못했어요. 잠시 후 다시 시도해 주세요.') : tr('불러오지 못했어요. 잠시 후 다시 시도해 주세요.')
         this.changed()
       }
     }, 101, 1024 * 1024, undefined, { shared: true })
@@ -84,7 +86,7 @@ export class ChannelJoinRequestsReader {
     try { this.validate(this.value.channelId) }
     catch {
       const request = this.value; this.clear()
-      this.value = { requestId: request.requestId, channelId: request.channelId, status: 'blocked', rows: [], message: tr('채널 정보나 소유자 권한이 변경되었습니다. 가입 요청 목록을 다시 열어 주세요.') }
+      this.value = { requestId: request.requestId, channelId: request.channelId, status: 'blocked', rows: [], message: tr('지금은 이 목록을 볼 수 없어요. 채널을 다시 열어 주세요.') }
     }
   }
   dismiss(requestId: string): void { if (this.value?.requestId === requestId) { this.clear(); this.changed() } }

@@ -93,3 +93,25 @@ test('the stored list keeps well-formed entries only, once each, at most 64', ()
   const many = Array.from({ length: 70 }, (_, index) => ({ ...good, sessionId: `session-${String(index).padStart(4, '0')}` }))
   assert.deepEqual(endingList(many).map(item => item.sessionId), many.slice(-64).map(item => item.sessionId))
 })
+
+// The hunt of 12-27: the keychain does not answer for a moment.
+test('a list that cannot be read now loses nothing: what was told meanwhile is written down and ended with the next try', async () => {
+  const m = memory([entry('old-session-1')]), a = api()
+  let shut = true
+  const enders = make({ ...m.store, read: async () => { if (shut) throw new AuthenticationFailure('storage'); return m.store.read() } }, a.value, async () => null)
+  await assert.rejects(enders.add(entry('old-session-2', 'u2')))
+  enders.runNow(); await settle()
+  assert.deepEqual(a.ended, []); assert.equal(m.state.writes, 0, 'nothing is written over it')
+  assert.ok((enders as unknown as { timer: unknown }).timer, 'tried again by itself')
+  shut = false; enders.runNow(); await settle()
+  assert.deepEqual(a.ended, ['old-session-1', 'old-session-2']); assert.deepEqual(m.state.list, [])
+})
+test('the sign-in in use is not ended because its record could not be read now', async () => {
+  const m = memory([entry('session-in-use')]), a = api()
+  let answer = async (): Promise<string | null> => { throw new AuthenticationFailure('storage') }
+  const enders = make(m.store, a.value, () => answer())
+  enders.runNow(); await settle()
+  assert.deepEqual(a.ended, []); assert.equal(m.state.list.length, 1)
+  answer = async () => 'session-in-use'; enders.runNow(); await settle()
+  assert.deepEqual(a.ended, []); assert.deepEqual(m.state.list, [], 'in use after all: only off the list')
+})

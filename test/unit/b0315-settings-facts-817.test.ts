@@ -12,15 +12,15 @@ const notice = (kind: string): SystemNotice => ({ kind, deviceLabel: 'iPhone', p
 
 test('a security notice names the way this app has, and a recovery code nobody asked for leads to the sessions', () => {
   setLanguage('ko')
-  assert.equal(systemNoticeText(notice('newLogin'), ''), '새 로그인이 있었습니다: iPhone. 본인이 아니면 설정 › 개인정보 › 활성 세션에서 그 세션을 종료하세요.')
-  assert.equal(systemNoticeText(notice('backupCodeReset'), ''), '복구 코드를 새로 만들었습니다. 만든 기기: iPhone. 본인이 아니면 설정 › 개인정보 › 활성 세션에서 로그인된 기기를 확인하세요.')
-  assert.match(systemNoticeText(notice('passwordResetRequested'), ''), /설정 › 개인정보 › 2단계 인증에서 취소하세요\.$/)
+  assert.equal(systemNoticeText(notice('newLogin'), ''), '새 로그인이 있었어요: iPhone. 본인이 아니면 설정 › 개인 계정 및 보안 › 활성 세션에서 그 세션을 종료하세요.')
+  assert.equal(systemNoticeText(notice('backupCodeReset'), ''), '복구 코드를 새로 만들었어요. 만든 기기: iPhone. 본인이 아니면 설정 › 개인 계정 및 보안 › 활성 세션에서 로그인된 기기를 확인하세요.')
+  assert.match(systemNoticeText(notice('passwordResetRequested'), ''), /설정 › 개인 계정 및 보안 › 2단계 인증에서 취소하세요\.$/)
   assert.equal(systemNoticeShortcut(notice('backupCodeReset')), 'sessions')
   // Each language names the menus as its own settings do.
   for (const code of ['en', 'ru', 'ja'] as const) {
-    const table = tables[code]!, words = Object.entries(table).filter(([key]) => key.includes('설정 › 개인정보 ›'))
-    assert.equal(words.length, 3, code)
-    for (const [key, value] of words) for (const menu of ['설정', '개인정보', key.includes('활성 세션') ? '활성 세션' : '2단계 인증']) assert.ok(value.includes(table[menu]!), `${code}: ${table[menu]}`)
+    const table = tables[code]!, words = Object.entries(table).filter(([key]) => key.includes('설정 › 개인 계정 및 보안 ›') && !key.includes('데스크톱 연결')) // the phone's own way, qr-sign-in.tsx
+    assert.equal(words.length, 5, code) // S2 (12-25): a sign-in stopped at the password, with and without its device
+    for (const [key, value] of words) for (const menu of ['설정', '개인 계정 및 보안', key.includes('활성 세션') ? '활성 세션' : key.includes('복구 코드에서') ? '복구 코드' : '2단계 인증']) assert.ok(value.includes(table[menu]!), `${code}: ${table[menu]}`)
   }
 })
 

@@ -121,8 +121,8 @@ test('JA-7 account deletion, leaving, members and menu paths read as the glossar
 test('JA-8 leaving a channel or its discussion keeps 退出; leaving a group is 退会', () => {
   assert.equal(ja['나가기'], '退会')
   assert.equal(ja['나가기\u0004channel'], '退出')
-  for (const file of ['src/renderer/src/channels/post-menu.tsx', 'src/renderer/src/channels/discussion-leave.ts'])
-    assert.match(readFileSync(file, 'utf8'), /confirm: tr\('나가기', \[\], 'channel'\)/, file)
+  assert.match(readFileSync('src/renderer/src/channels/discussion-leave.ts', 'utf8'), /confirm: tr\('나가기', \[\], 'channel'\)/)
+  assert.match(readFileSync('src/renderer/src/channels/post-menu.tsx', 'utf8'), /confirm: tr\('구독 취소'\)/, '#1090: a channel is unsubscribed from')
 })
 
 test('JA-9 the glossary addenda (12-04 23:3x · 12-05): no カバー, 原本, セッション or 参加者; a round video is a 動画メッセージ; a story view count in the app language (#188)', () => {
@@ -133,7 +133,7 @@ test('JA-9 the glossary addenda (12-04 23:3x · 12-05): no カバー, 原本, �
   assert.equal(ja['영상 메시지'], '動画メッセージ')
   assert.equal(ja['채널 커버'], 'チャンネルの背景')
   assert.equal(ja['활성 세션'], 'ログイン中の端末')
-  assert.equal(ja['참여자 {0}명'], 'メンバー{0}人')
+  assert.equal(ja['멤버 {0}명'], 'メンバー{0}人')
   assert.equal(ja['원본을 불러오는 중…'], '元のメッセージを読み込み中…')
   // A number in a sentence reads in the app's language, not the system's (tdesktop Lang::FormatCountDecimal).
   const stories = readFileSync('src/renderer/src/channels/channel-stories.tsx', 'utf8')
@@ -158,7 +158,7 @@ test('JA-10 the words decided by data (12-05 11:5x)', () => {
     '최근에 접속함': '最終接続：最近',
     '아무도 없음': '公開しない',
     '새 메시지가 도착했습니다.': '新着メッセージがあります。',
-    '읽지 않은 메시지': '未読メッセージ'
+    '새 메시지\u0004divider': '未読メッセージ'
   }
   for (const [key, value] of Object.entries(expected)) assert.equal(ja[key], value, key)
   const values = Object.values(ja).filter((value): value is string => typeof value === 'string')
@@ -192,7 +192,7 @@ test('JA-12 Desktop takes the value iOS and Android share', () => {
     '{0}의 캐시를 정리해요.\n메시지는 삭제되지 않으며, 필요할 때 다시 다운로드돼요.': '{0}のキャッシュを消去します。\nメッセージは削除されず、必要なときに再ダウンロードされます。',
     '메시지가 {0} 후 삭제됨': 'メッセージの自動削除：{0}',
     '📢 [{0}] 채널을 공유했어요\n{1}': '📢 [{0}]チャンネルを共有しました\n{1}',
-    '누군가 이 계정에 로그인해 2단계 인증 비밀번호 단계까지 왔습니다: {0}. 본인이 아니면 다른 로그인 수단을 확인하세요.': '誰かがこのアカウントにログインし、2段階認証のパスワード入力まで進みました：{0}。本人でない場合は、ほかのログイン方法を確認してください。',
+    '이 계정에 로그인하려는 기기({0})에 2단계 인증 비밀번호를 물었습니다. 본인이 아니면 설정 › 개인 계정 및 보안 › 복구 코드에서 새 코드를 만드세요. Apple·Google 계정을 연결했다면 그 계정의 비밀번호도 바꾸세요.': 'このアカウントにログインしようとした端末（{0}）に、2段階認証のパスワードの入力を求めました。心当たりがない場合は、「設定」>「アカウントとセキュリティ」>「復旧コード」で新しいコードを作成してください。AppleやGoogleのアカウントを連携している場合は、そのパスワードも変更してください。',
     '지금은 다른 사람에게 아이디 @{0}(으)로 보여요. 이름을 정하면 대화와 알림에 이름이 보여요.': '現在、ほかの人にはID @{0}で表示されています。名前を設定すると、チャットと通知に名前が表示されます。',
     '지금은 서로 연락처인 사람에게만 보낼 수 있습니다({0}까지).': '現在は、お互いに友だちになっている人にのみ送信できます（{0}まで）。'
   }

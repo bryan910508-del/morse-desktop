@@ -116,7 +116,7 @@ test('(4) an inquiry photo is cancelled while it goes up: the upload stops, noth
   await q.sends.discard(stuck); await wait(60)
   assert.equal(stopped, true); assert.deepEqual(q.sent, [next]); assert.equal(q.sends.items().some(entry => entry.id === stuck), false)
   // The window offers it, with the words the chats have.
-  assert.match(readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8'), /tr\('보내기 취소'\)/)
+  assert.match(readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8'), /tr\('전송 취소'\)/)
 })
 test('(5) the same after the app starts again, and each message once; on a good line [photo, text] arrive in order', async () => {
   const db = database(), stuck = id(), later = id()

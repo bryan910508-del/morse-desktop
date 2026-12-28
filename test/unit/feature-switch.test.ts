@@ -40,6 +40,8 @@ test('the server\'s names', () => {
     group_add_privacy: 'groupAddPrivacy',
     // #903: links to groups in people's messages are not offered until the server says so.
     group_invite_links: 'groupInviteLinks',
+    // #477 (contracts/group-invite-link.md §10-1): group_new_member_history ↔ groupNewMemberHistory.
+    group_new_member_history: 'groupNewMemberHistory',
     // #181 (contracts/chat-media-token.md 끝 덧): the server's name for gs:// chat objects.
     chat_media_gs_send: 'chatMediaGsSend',
     // #179 (server plan 2026-12-04 §3): voice_listened ↔ voiceListened.
@@ -47,7 +49,9 @@ test('the server\'s names', () => {
     // #100 ③ (contracts/group-permissions.md §3): group_member_rights ↔ groupMemberRights.
     group_member_rights: 'groupMemberRights',
     // #818 (contracts/818-channel-new-post-push.md): channel_new_post_push ↔ channelNewPostPush (server morse-feature-switch.js).
-    channel_new_post_push: 'channelNewPostPush',
+    channel_new_post_push: 'channelNewPostPush', channel_post_share: 'channelPostShare',
+    // #414 (contracts/414-edit-command.md): message_edit_command ↔ messageEditCommand (server morse-message-edit.js SWITCH_FIELD).
+    message_edit_command: 'messageEditCommand', wider_block: 'widerBlock', inquiry_block_hide: 'inquiryBlockHide',
     // #170 B · C (reports/desktop/2026-12-02-plan-170c-desktop.md §7): the name the server is asked to add beside profilePhotosFor.
     profile_photo_privacy: 'profilePhotoPrivacy',
     // #173 (contracts/message-privacy.md §4): the name the server is asked to add beside the messages rule.

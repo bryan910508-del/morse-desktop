@@ -44,5 +44,5 @@ test('the room carries this account\'s read position, opens once at the first un
   // Review 22:4x: the bar drawn is the entry's, kept or followed by one over what comes while the room is not read
   // (inquiry-bar-arrival.test.ts).
   assert.match(panel, /bar\.current = inquiryBarAtEntry\(entry\.current\.id, items, openedAt\.current \?\? null\)/)
-  assert.match(panel, /\{barId === item\.id && <div className="history-unread-bar">\{tr\('읽지 않은 메시지'\)\}<\/div>\}/)
+  assert.match(panel, /\{barId === item\.id && <div className="history-unread-bar">\{tr\('새 메시지', \[\], 'divider'\)\}<\/div>\}/)
 })

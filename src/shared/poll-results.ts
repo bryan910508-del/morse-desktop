@@ -24,6 +24,18 @@ export function pollBars(counts: readonly number[], totalVoters: number): PollBa
   return safe.map((count, index) => ({ index, count, percent: percent[index] ?? 0 }))
 }
 
+/** How full each bar is drawn: the most voted answer to the end, the rest against it — as on the phones (PollWire.kt shares(), MorsePollBubble). The number beside it stays the share of the voters. */
+export function pollShares(counts: readonly number[]): number[] {
+  const safe = counts.map(count => Math.max(0, Math.trunc(count) || 0)), highest = Math.max(0, ...safe)
+  return safe.map(count => highest > 0 ? count / highest : 0)
+}
+/** The mark beside an answer once results show: one's own choice; in a quiz the right answer, and one's own wrong one (iOS marker(for:poll:)). */
+export function pollMark(poll: Pick<MessagePoll, 'quiz' | 'correctOption' | 'mine'>, index: number): 'chosen' | 'correct' | 'wrong' | null {
+  const chosen = poll.mine?.includes(index) ?? false
+  if (poll.quiz && poll.correctOption !== null) return index === poll.correctOption ? 'correct' : chosen ? 'wrong' : null
+  return chosen ? 'chosen' : null
+}
+
 /** 결과를 보여줄 때인가. 내가 표를 넣었거나, 닫혔거나, 퀴즈에서 답을 골랐을 때다. */
 export function pollShowsResults(mine: readonly number[] | null, closed: boolean): boolean {
   return closed || (mine !== null && mine.length > 0)
@@ -35,4 +47,15 @@ export function pollShowsResults(mine: readonly number[] | null, closed: boolean
  */
 export function pollTakesVote(poll: Pick<MessagePoll, 'closed' | 'mine'>, sent: boolean): boolean {
   return sent && !poll.closed && !(poll.mine ?? []).length
+}
+
+// #927 C22 (tdesktop Poll::Options::checkQuizAnswered and Poll::bubbleRoll, history_view_poll.cpp:2976-3000 · :4441-4465, :92-96 @be80088b6;
+// the phones have it): a wrong answer to a quiz rolls its bubble 3° each way twice, a little smaller in the middle, in 0.4 s.
+export function quizAnswerWrong(poll: Pick<MessagePoll, 'quiz' | 'correctOption'>, index: number): boolean {
+  return poll.quiz && poll.correctOption !== null && poll.correctOption !== index
+}
+export const wrongAnswerRollMs = 400
+export function wrongAnswerRoll(): { transform: string }[] {
+  const turns = [0, -3, 0, 3]
+  return Array.from({ length: 9 }, (_, step) => ({ transform: `rotate(${turns[step % 4]}deg) scale(${Number((1 - 0.03 * (4 - Math.abs(4 - step)) / 4).toFixed(4))})` }))
 }

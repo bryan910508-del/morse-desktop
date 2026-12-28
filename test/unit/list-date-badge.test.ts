@@ -24,14 +24,14 @@ test('the clock for today and for the last twenty hours; the weekday within the 
   assert.notEqual(format.dialogTime(at('2026-11-20T09:00:00'), now), weekday.format(at('2026-11-20T09:00:00')), 'seven days back: the date')
 })
 
-test('the list writes the whole unread count, as Telegram\'s wide list does', () => {
+test('a room\'s ↓ writes the whole unread count, a list\'s row the short one (#1096)', () => {
   const counter = (format as Record<string, unknown>).unreadCounterText as ((count: number) => string) | undefined
   assert.equal(typeof counter, 'function', 'unreadCounterText')
   assert.deepEqual([0, 1, 999, 1000, 12345].map(counter!), ['', '1', '999', '1000', '12345'])
   const widget = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8'), panel = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')
   for (const [name, source] of [['dialogs-widget', widget], ['channel-inquiry-panel', panel]] as const) assert.doesNotMatch(source, /'999\+'/, name)
-  assert.match(widget, /\{unreadCounterText\(inquiry\.unread\)\}<\/span>/)
-  assert.match(widget, /\{unreadCounterText\(flags\.unread\)\}<\/span>/)
-  assert.match(panel, /\{unreadCounterText\(discussion\.unreadCount\)\}<\/span>/)
-  assert.match(panel, /\{unreadCounterText\(item\.unread\)\}<\/span>/)
+  assert.match(widget, /\{rowUnreadText\(inquiry\.unread\)\}<\/span>/)
+  assert.match(widget, /\{rowUnreadText\(flags\.unread\)\}<\/span>/)
+  assert.match(panel, /\{rowUnreadText\(discussion\.unreadCount\)\}<\/span>/)
+  assert.match(panel, /\{rowUnreadText\(item\.unread\)\}<\/span>/)
 })

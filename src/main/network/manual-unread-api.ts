@@ -5,8 +5,8 @@ import { tr } from '../../shared/i18n'
 
 export class ManualUnreadFailure extends Error {
   constructor(readonly uncertain: boolean, message?: string) { super(message ?? (uncertain
-    ? tr('읽음 표시의 저장 결과를 확인하지 못했습니다. 자동으로 다시 요청하지 않습니다. 현재 상태를 확인해 주세요.')
-    : tr('읽음 표시를 변경하지 못했습니다. 연결·권한과 최신 대화를 확인해 주세요.'))) }
+    ? tr('읽음 표시가 바뀌었는지 확인하지 못했어요. 대화 목록에서 확인해 주세요.')
+    : tr('읽음 표시를 바꾸지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))) }
 }
 // readToEnd false (B104, server round 2/2): only the mark goes — the read position stays and the count is taken again
 // behind it — as Telegram's changeDialogUnreadMark(false) touches the mark alone. Left out, clearing the mark also reads

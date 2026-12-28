@@ -34,7 +34,7 @@ test('a jump that cannot find its message says so and keeps the history it shows
   assert.equal(history.snapshot.status, 'ready')
   const before = history.snapshot.revision
   const target = { seconds: 1_750_000_000, nanoseconds: 0, id: 'missing' }
-  await assert.rejects(history.jump(target), /^Error: 메시지를 찾을 수 없습니다\.$/)
+  await assert.rejects(history.jump(target), /^Error: 메시지를 찾을 수 없어요\.$/)
   await tick()
   assert.notEqual(history.snapshot.status, 'error', 'history must not be wiped to an error')
   assert.equal(watches.length, 1, 'the live page it had is kept, not listened to again')

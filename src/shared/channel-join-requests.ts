@@ -13,6 +13,6 @@ export interface ChannelJoinRequestsSnapshot extends ChannelJoinRequestsSelectio
 }
 export function channelJoinRequestsSelection(raw: unknown): ChannelJoinRequestsSelection {
   const value = object(raw)
-  if (Object.keys(value).some(key => !['requestId', 'channelId'].includes(key))) throw new Error(tr('가입 요청 목록을 다시 열어 주세요.'))
+  if (Object.keys(value).some(key => !['requestId', 'channelId'].includes(key))) throw new Error(tr('구독 요청 목록을 다시 열어 주세요.'))
   return { requestId: identifier(value.requestId), channelId: identifier(value.channelId) }
 }

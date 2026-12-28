@@ -39,7 +39,7 @@
 .intro-step .button.intro-apple { gap: 8px; background: var(--composer-fill); color: var(--text) }
 .intro-step .button.intro-apple:hover:not(:disabled) { background: var(--card-pressed) }
 .intro-link { padding: 6px; font-size: var(--t-caption); color: var(--text-weak) }
-.intro-link:hover { color: var(--danger) }
+.intro-link:hover { color: var(--accent) }
 /* B324 (iOS·Android the same): signing in with a recovery code is a way in like Apple's or Google's, drawn in their
    colour and weight — not as the grey small print of «도움» or «업데이트». Its place stays. */
 .intro-link.recovery { color: var(--text); font-weight: 600 }

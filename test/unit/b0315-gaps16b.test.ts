@@ -7,7 +7,7 @@ import { test } from 'node:test'
 // known size it says «업로드 중» as before.
 test('G16B-1 an uploading file row shows the bytes sent and the whole', () => {
   const message = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
-  assert.match(message, /local\?: \{ progress: number \| null; going: boolean; bytes\?: \{ loaded: number; total: number \}; cancel\?\(\): void \}/)
+  assert.match(message, /local\?: \{ progress: number \| null; going: boolean; bytes\?: \{ loaded: number; total: number \}; (?:upload\?: LocalOutgoing\['progress'\]; )?cancel\?\(\): void \}/)
   assert.match(message, /local\.going \? local\.bytes \? `\$\{bytes\(local\.bytes\.loaded\)\} \/ \$\{bytes\(local\.bytes\.total\)\}` : (?:part\.size \? `[^`]*` : )?tr\('업로드 중'\)/)
   assert.match(message, /bytes: local\.progress && local\.progress\.total > 0 \? \{ loaded: Math\.min\(local\.progress\.loaded, local\.progress\.total\), total: local\.progress\.total \} : undefined/)
 })

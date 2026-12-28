@@ -3,7 +3,7 @@ import { BellOff, Lock, Pause, Play, Save, Send, Square, Trash2, X } from 'lucid
 import type { LocalOutgoing } from '../../../shared/delivery'
 import type { ReplyBinding, ReplyDraftSnapshot } from '../../../shared/reply-draft'
 import { maxVoiceCaptureBytes, voiceCaptureMime, type VoiceCapturePreview, type VoiceCaptureTarget } from '../../../shared/voice-capture'
-import { startVoiceRecorder, voiceAudioConstraints } from './voice-capture-format'
+import { startVoiceRecorder, unheardContext, voiceAudioConstraints } from './voice-capture-format'
 import type { VoiceDraftRecord, VoiceDraftWrite } from '../../../shared/voice-draft'
 import type { VoiceQueueView } from '../../../shared/voice-queue-preview'
 import type { VoiceSendRequest } from '../../../shared/voice-send'
@@ -12,7 +12,8 @@ import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { Spinner } from '../ui/controls'
 import { confirmBox } from '../ui/layers'
-import { longestVoice, recordTips, takeHold, useRecordEscape, type HeldRef } from './record-button'
+import { longestVoice, recordTips, takeHold, useLeaveQuestion, useRecordEscape, type HeldRef } from './record-button'
+import { useRecordingHere } from './recording-now'
 import { tr } from '../../../shared/i18n'
 import { captureMessage } from '../app/capture-message'
 import { popupMenu, pointFor } from '../ui/popup-menu'
@@ -46,7 +47,7 @@ function mediaDuration(url: string): Promise<number> {
 const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 
 function replyBinding(reply: ReplyDraftSnapshot): ReplyBinding | null {
-  if (reply.status !== 'none' && reply.status !== 'ready') throw new Error(tr('답장 원본을 확인한 뒤 보내 주세요.'))
+  if (reply.status !== 'none' && reply.status !== 'ready') throw new Error(tr('답장할 메시지를 불러오는 중이에요. 잠시 후 보내거나 답장을 취소해 주세요.'))
   return reply.selection
 }
 
@@ -152,6 +153,7 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
   const [locked, setLocked] = useState(!held)
   const [elapsed, setElapsed] = useState(0), [level, setLevel] = useState(0)
   const [phase, setPhase] = useState<'starting' | 'recording' | 'finishing' | 'preview'>('starting')
+  useRecordingHere(phase === 'starting' || phase === 'recording')
   const [preview, setPreview] = useState<{ capture: VoiceCapturePreview; duration: number } | null>(null)
   const [busy, setBusy] = useState<'send' | 'save' | null>(null)
   // #532: the range to keep, between the waveform's handles, and the waveform read from the recording.
@@ -203,7 +205,7 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
       const kept = await cut(capture, duration); if (!kept) { sending.current = false; laterAttempt.current = undefined; if (keeping.current) void keep(null, duration); else if (alive.current) setBusy(null); return }
       sending.current = false; capture = kept.capture; duration = kept.duration
       try { request = { id: target.current.id, chatId, duration: Math.min(60, duration), sha256: capture.sha256, reply: replyBinding(reply()), ...(silent ? { silent: true as const } : {}) } }
-      catch (reason) { controller.toast(errorText(reason, tr('답장 원본을 확인해 주세요.')), 'error'); if (alive.current) setBusy(null); setPreview({ capture, duration }); setPhase('preview'); return }
+      catch (reason) { controller.toast(errorText(reason, tr('답장할 메시지를 불러오는 중이에요. 잠시 후 보내거나 답장을 취소해 주세요.')), 'error'); if (alive.current) setBusy(null); setPreview({ capture, duration }); setPhase('preview'); return }
     }
     sendAttempt.current = request; sending.current = true
     setBusy('send'); player.pause()
@@ -300,6 +302,7 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
     } catch (reason) { if (!keeping.current) controller.toast(errorText(reason, tr('음성을 보관하지 못했습니다.')), 'error') }
     finally { if (keeping.current && !finished.current) void keep(null, preview.duration); else if (alive.current) setBusy(null) }
   }
+  useLeaveQuestion((locked && phase === 'recording') || (phase === 'preview' && !busy), tr('녹음한 음성 메시지를 버릴까요?'))
   useRecordEscape(phase === 'preview', Boolean(busy), tr('녹음한 음성 메시지를 버릴까요?'), () => cancel())
   const heldActions = useRef({ stop, cancel }); heldActions.current = { stop, cancel }
   useEffect(() => {
@@ -362,7 +365,7 @@ export function VoiceRecordBar({ accountUid, chatId, reply, held, onSaved, onClo
         // #754 · #857 (the user, 12-24): at its longest length a recording stops, to be listened to and sent by hand — its button still held or not, its window in
         // front or left (tdesktop history_view_voice_record_bar.cpp:2652-2658, StopType::Listen): nothing goes by itself.
         timer = setTimeout(() => { if (stopping.current) return; stop('review'); controller.toast(longestVoice()) }, 60000)
-        const context = new AudioContext(), analyser = context.createAnalyser(), samples = new Float32Array(1024)
+        const context = unheardContext(), analyser = context.createAnalyser(), samples = new Float32Array(1024)
         analyser.fftSize = samples.length
         context.createMediaStreamSource(input).connect(analyser)
         meter = { context, interval: setInterval(() => {
@@ -477,7 +480,7 @@ export function VoiceDraftBar({ accountUid, chatId, record, reply, onChange }: {
     if (!request) {
       laterAttempt.current = later
       try { request = { id: voice.id, chatId, duration: voice.duration, sha256: voice.sha256, reply: replyBinding(reply()), draftRevision: revision, ...(silent ? { silent: true as const } : {}) } }
-      catch (reason) { controller.toast(errorText(reason, tr('답장 원본을 확인해 주세요.')), 'error'); return }
+      catch (reason) { controller.toast(errorText(reason, tr('답장할 메시지를 불러오는 중이에요. 잠시 후 보내거나 답장을 취소해 주세요.')), 'error'); return }
     }
     setBusy('send'); player.pause()
     try {

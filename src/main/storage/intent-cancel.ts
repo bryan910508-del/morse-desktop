@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3-multiple-ciphers'
 import { forgetSent } from './sent-times'
 
-// Review 12-22 23:5x ③ (#551, «보내기 취소»): what a cancel does is decided here, in one step with the row as it is then —
+// Review 12-22 23:5x ③ (#551, «전송 취소»): what a cancel does is decided here, in one step with the row as it is then —
 // the worker runs one command at a time, so a claim is wholly before or wholly after it. A row claimed ('uncertain': its
 // send is out or going out) is kept as 'revoking', for the revoke to go after a copy the server may hold; any other row
 // still holding its message is dropped from this device, and its claim then finds nothing to send.

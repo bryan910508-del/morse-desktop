@@ -55,7 +55,7 @@ const read = (path: string) => readFileSync(join(__dirname, '../../src/renderer/
 test('both viewers hold on a cover and keep the person\'s own pause apart; no box pauses by hand any more', () => {
   const own = read('stories/own-story-viewer.tsx'), peer = read('stories/story-viewer.tsx'), hook = read('stories/story-covered.ts')
   assert.match(own, /const stopped = paused (?:\|\| held )?\|\| hidden \|\| busy \|\| covered\n/)  // backlog #191: a hold joins it
-  assert.match(peer, /const stopped = paused (?:\|\| held )?\|\| hidden \|\| reacting \|\| typing \|\| replying \|\| Boolean\(reply\) \|\| covered\n/)
+  assert.match(peer, /const stopped = paused (?:\|\| held )?\|\| hidden \|\| reacting \|\| typing \|\| (?:replying \|\| )?Boolean\(reply\) \|\| covered\n/)
   assert.match(hook, /usePopupMenuOpen\(\)/)
   // A paused story stays paused when a menu or a box goes: covered only adds to the person's pause.
   const stopped = (paused: boolean, covered: boolean) => paused || covered

@@ -38,5 +38,5 @@ test('2-18 (34) a whole notify document gets contactJoined.muted alone, with the
   assert.deepEqual(writes[0]!.updateMask.fieldPaths, ['contactJoined.muted'])
   assert.deepEqual(writes[0]!.currentDocument, { exists: true })
   const rpc = readFileSync('src/main/network/firestore-rpc.ts', 'utf8')
-  assert.match(rpc, /writeContactJoined\(this\.client, metadata\(authorization\), uid, muted, bounded, path => this\.getDocument\(path, bounded\)\)/)
+  assert.match(rpc, /writeContactJoined\(this\.writing\(\), metadata\(authorization\), uid, muted, bounded, path => this\.getDocument\(path, bounded\)\)/)
 })

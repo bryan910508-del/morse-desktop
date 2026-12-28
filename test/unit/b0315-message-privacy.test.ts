@@ -22,7 +22,7 @@ test('M-2 a first message refused by the rule: final, said so, never sent again 
   assert.equal(definiteRejections.has('MESSAGE_PRIVACY'), true)
   assert.equal(retryableRejections.has('MESSAGE_PRIVACY'), false)
   assert.equal(sendRefusalFinal('MESSAGE_PRIVACY'), true)
-  assert.equal(deliveryReason('MESSAGE_PRIVACY'), '이 사람은 연락처에게서만 새 메시지를 받아요.')
+  assert.equal(deliveryReason('MESSAGE_PRIVACY'), '이 사람은 연락처에 있는 사람에게서만 새 메시지를 받아요.')
 })
 
 test('M-3 a first media refused by the rule (prepareMorseChatMedia, answered as the server will) says the same', () => {
@@ -42,6 +42,6 @@ test('M-4 wired: the switch, my rule read and saved, the row only while the serv
   assert.match(main, /handle\('set-message-privacy', \(uid, value\) => \{/)
   assert.match(main, /handle\('message-privacy-on', uid => /)
   const settings = readFileSync('src/renderer/src/settings/settings-box.tsx', 'utf8')
-  assert.match(settings, /\{messageRule && <Entry icon=\{<MessageSquare size=\{20\} \/>\} label=\{tr\('메시지'\)\}/)
+  assert.match(settings, /\n    <Entry icon=\{<MessageSquare size=\{20\} \/>\} label=\{tr\('메시지'\)\} detail=\{messageRule \?\? /)
   assert.match(readFileSync('src/main/network/media-upload-api.ts', 'utf8'), /const reason = uploadRefusalOf\(error\)[\s\S]{0,700}throw new UploadFailure\(reason, callableWaitMs\(error\)\)/)
 })

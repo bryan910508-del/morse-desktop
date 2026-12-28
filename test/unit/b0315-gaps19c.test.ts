@@ -10,7 +10,7 @@ test('G19C-1 the comments panel takes one back to its post in the feed beside it
   const panel = readFileSync('src/renderer/src/channels/channel-comments-panel.tsx', 'utf8')
   assert.match(panel, /const postRow = \(channelId: string, postId: string\): HTMLElement \| null =>\s*document\.querySelector<HTMLElement>\(`\.channel-cards \.channel-post-row\[data-channel-id="\$\{CSS\.escape\(channelId\)\}"\]\[data-post-id="\$\{CSS\.escape\(postId\)\}"\]`\)/)
   assert.match(panel, /useEffect\(\(\) => \{ setInFeed\(Boolean\(post && postRow\(channelId, postId\)\)\) \}, \[channelId, postId, post, posts\]\)/)
-  assert.match(panel, /\{inFeed && <button className="icon-button" aria-label=\{tr\('게시물로 이동'\)\} title=\{tr\('게시물로 이동'\)\}\s*onClick=\{\(\) => postRow\(channelId, postId\)\?\.scrollIntoView\(\{ block: 'center', behavior: 'smooth' \}\)\}><CornerLeftUp size=\{20\} \/><\/button>\}/)
+  assert.match(panel, /\{inFeed && <button className="icon-button" aria-label=\{tr\('게시물로 이동'\)\} title=\{tr\('게시물로 이동'\)\}\s*onClick=\{\(\) => \{ postRow\(channelId, postId\)\?\.scrollIntoView\(\{ block: 'center', behavior: 'smooth' \}\); controller\.uncover\(\) \}\}><CornerLeftUp size=\{20\} \/><\/button>\}/)
   const section = readFileSync('src/renderer/src/channels/channel-section.tsx', 'utf8')
   assert.match(section, /<div className="channel-post-row" data-channel-id=\{channelId\} data-post-id=\{post\.id\}>/)
 })

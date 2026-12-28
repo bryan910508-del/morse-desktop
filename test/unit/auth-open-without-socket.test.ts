@@ -43,16 +43,17 @@ function rig(session: () => [number, object] = () => [200, { result: { sessionId
   const removed: string[] = []
   const vault = { location: mkdtempSync(join(tmpdir(), 'morse-a15-5-')), ready: async () => {}, read: async () => ({ ...saved }), save: async () => {},
     remove: async (who: string) => { removed.push(who) }, flush: async () => {} } as unknown as CredentialVault
-  const asked: string[] = []
+  const asked: string[] = [], order: string[] = []
   globalThis.fetch = (async (url: string) => {
+    if (String(url).startsWith('https://securetoken.googleapis.com/')) order.push('token')
     if (String(url).startsWith('https://securetoken.googleapis.com/')) return new Response(JSON.stringify({ id_token: idToken(), refresh_token: 'r2', expires_in: '3600',
       user_id: uid, project_id: '123713400904', token_type: 'Bearer' }), { status: 200 })
-    if (String(url).endsWith('/startMorseDeviceSession')) { asked.push('startMorseDeviceSession'); const [status, body] = session(); return new Response(JSON.stringify(body), { status }) }
+    if (String(url).endsWith('/startMorseDeviceSession')) { asked.push('startMorseDeviceSession'); order.push('session'); const [status, body] = session(); return new Response(JSON.stringify(body), { status }) }
     throw new TypeError('fetch failed')
   }) as typeof fetch
   const opened: AccountAuthorization[] = [], states: ConnectionState[] = [], closed: [string, boolean][] = []
   const hooks: AuthenticatedAccountHooks = { activated: (_profile, credentials) => { opened.push(credentials) }, connection: (_uid, state) => { states.push(state) },
-    closed: (who, purge) => { closed.push([who, purge]) }, notificationHint: () => {}, reactionUpdated: () => {} }
+    opening: who => { order.push(`lines ${who}`) }, closed: (who, purge) => { closed.push([who, purge]) }, notificationHint: () => {}, reactionUpdated: () => {} }
   const sockets: FakeSocket[] = []
   let ask: ((reason: string) => void) | null = null
   const seams: AuthenticationSeams = {
@@ -60,7 +61,7 @@ function rig(session: () => [number, object] = () => [200, { result: { sessionId
     watchSignIn: ((_reader, _uid, _session, _authTime, _signal, onAsk) => { ask = onAsk }) as typeof watchSignIn
   }
   const controller = new AuthenticationController(configuration, vault, '0.241.6', () => {}, hooks, uid, null, seams)
-  return { controller, opened, states, closed, removed, sockets, asked, ask: (reason: string) => ask!(reason) }
+  return { controller, opened, states, closed, removed, sockets, asked, order, ask: (reason: string) => ask!(reason) }
 }
 const until = async (done: () => boolean, ms = 3000) => { const end = Date.now() + ms; while (!done() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10)) }
 
@@ -100,6 +101,9 @@ test('a socket that connects later registers and the account says it is connecte
 
 const revokedAnswer = (): [number, object] => [400, { error: { status: 'FAILED_PRECONDITION', message: 'session-revoked', details: { reason: 'session-revoked' } } }]
 
+test('the lines to what an opening account asks next are made before its token is asked for, and again before its session', async () => {
+  const { controller, order } = rig(); await controller.restore(); assert.deepEqual(order, [`lines ${uid}`, 'token', `lines ${uid}`, 'session']); await controller.close()
+})
 test('a revoked sign-in noticed on Firestore ends the account as the socket\'s refusal does: asked first, then cleared', async () => {
   let revoked = false
   const { controller, closed, removed, asked, ask } = rig(() => revoked ? revokedAnswer() : [200, { result: { sessionId } }])

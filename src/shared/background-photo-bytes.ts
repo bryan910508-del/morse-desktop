@@ -7,7 +7,7 @@ export const maxAccountBackgroundBytes = 64 * 1024 * 1024
 
 // Container inspection only; decoding is confined to a disposable web worker.
 export function backgroundImageInfo(bytes: Uint8Array, normalized = false): { width: number; height: number; type: string } {
-  const fail = (): never => { throw new Error(tr('지원하는 JPEG 또는 PNG 사진을 선택해 주세요. 원본은 20 MB·2,621만 화소 이하, 저장 사본은 2 MB 이하입니다.')) }
+  const fail = (): never => { throw new Error(tr('이 사진은 쓸 수 없어요. 20 MB보다 작은 JPEG 또는 PNG 사진을 골라 주세요.')) }
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < 24 || bytes.byteLength > (normalized ? maxBackgroundPhotoBytes : maxBackgroundInputBytes)) return fail()
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const dimensions = (width: number, height: number, type: string) => {

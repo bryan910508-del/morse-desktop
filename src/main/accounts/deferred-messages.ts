@@ -1,7 +1,7 @@
 import { onlineRefusals, type DeferredItem, type DeferredKind, type DeferredMedia, type DeferredMessagesSnapshot, type DeferredSendRequest, type OnlineRefusal } from '../../shared/deferred-send'
 import { positionMilliseconds } from '../../shared/model'
 import type { FirestoreReader } from '../network/firestore-rpc'
-import { boolField, documents, numberField, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
+import { boolField, documents, messageEvent, numberField, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
 
 export const deferredCollections: Record<DeferredKind, 'scheduledMessages' | 'pendingOnlineMessages'> = { scheduled: 'scheduledMessages', online: 'pendingOnlineMessages' }
 export type DeferredWireValue = { stringValue: string } | { booleanValue: boolean } | { timestampValue: { seconds: string; nanos: number } }
@@ -109,7 +109,7 @@ export class DeferredMessages {
         }
         const media = deferredMedia(f), refusal = kind === 'online' && status === 'failed' ? owner.refusals.get(id) : null
         items.push({ id, kind, text: stringField(f, 'text', 30000), scheduledAt, status: status === 'failed' ? 'failed' : 'waiting', retry: false, ...(voice ? { voice } : {}),
-          ...(media ? { media } : {}), ...(boolField(f, 'isForwarded') ? { forwarded: true as const } : {}), ...(refusal ? { refusal } : {}),
+          ...messageEvent(f), ...(media ? { media } : {}), ...(boolField(f, 'isForwarded') ? { forwarded: true as const } : {}), ...(refusal ? { refusal } : {}),
           ...(boolField(f, 'isSilent') ? { silent: true as const } : {}) })
       } catch { /* An unreadable queue document is left out. */ }
     }
@@ -118,7 +118,7 @@ export class DeferredMessages {
       if (entry.chatId !== owner.chatId || entry.cancelled || queued.has(`${entry.kind}:${entry.id}`)) continue
       items.push({ id: entry.id, kind: entry.kind, text: entry.text, scheduledAt: entry.scheduledAt,
         status: entry.state === 'failed' || entry.state === 'rejected' ? 'failed' : 'checking', retry: entry.state === 'unknown' || entry.state === 'failed',
-        ...(entry.media ? { media: entry.media } : {}), ...(entry.voice ? { voice: entry.voice } : {}), ...(entry.forwarded ? { forwarded: true as const } : {}),
+        ...messageEvent(entry.fields as Record<string, WireObject>), ...(entry.media ? { media: entry.media } : {}), ...(entry.voice ? { voice: entry.voice } : {}), ...(entry.forwarded ? { forwarded: true as const } : {}),
         ...(boolField(entry.fields as Record<string, WireObject>, 'isSilent') ? { silent: true as const } : {}) })
     }
     return items.sort((a, b) => (a.scheduledAt ?? Number.MAX_SAFE_INTEGER) - (b.scheduledAt ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id))

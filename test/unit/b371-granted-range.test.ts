@@ -8,7 +8,7 @@ import { MorseCallableFailure } from '../../src/main/network/morse-callable'
 import { storageBucket } from '../../src/main/media/media-document'
 import { partBytes, RangedVideo, RangedVideoFailure } from '../../src/main/media/ranged-video'
 import { downloading, sharedDownload } from '../../src/main/media/shared-downloads'
-import type { ReadCredentials } from '../../src/main/network/firestore-rpc'
+import { FirestoreReader, type ReadCredentials } from '../../src/main/network/firestore-rpc'
 
 // B371 2판 (contracts/B371-video-range-download.md §7-6): a channel post's or a story's video read by ranges through
 // authorizeMorseMediaRead — one grant for the parts asked within ≈50 s of it, a new one after that or after a 403.
@@ -129,7 +129,7 @@ test('the channel and story viewers stream, the preloader reads whole, and a cha
 })
 
 // B371 2판: a channel story's video plays while it downloads, through the same grantedRange path.
-test('a channel story video is answered from Storage ranges, not read whole first', async () => {
+test('a channel story video is answered from Storage ranges, not read whole first', async t => {
   const { ChannelStories } = await import('../../src/main/accounts/channel-stories')
   const { documents } = await import('../../src/main/network/firestore-values')
   const now = Date.now(), storyPath = `${documents}/channels/ch1/stories/c1`, object = 'stories/channel/ch1/c1.mp4'
@@ -138,6 +138,8 @@ test('a channel story video is answered from Storage ranges, not read whole firs
     mediaURL: `gs://${storageBucket}/${object}`, thumbnailURL: null, audioURL: null, version: '1:0' } as never
   const feed = { feedStories: () => [story], mark: () => undefined, noteRead: () => false, inFeed: () => true, storyDeleted: () => {} }
   const stories = new ChannelStories('me', auth, () => true, () => {}, feed as never)
+  // The channel's stories and their numbers are asked of nobody: this story comes from the feed.
+  for (const ask of ['query', 'getDocument'] as const) t.mock.method(FirestoreReader.prototype, ask, async () => { throw new Error('no line') })
   stories.setVisible(['ch1'])
   for (let i = 0; i < 50 && !stories.snapshot()?.ch1; i++) await new Promise(resolve => setTimeout(resolve, 5))
   const original = globalThis.fetch, log: string[] = []

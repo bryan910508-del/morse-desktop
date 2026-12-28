@@ -4,10 +4,9 @@ import { noteCreationRequest, type NoteCreationRequest } from '../../shared/spac
 import { database, documents, timestamp, type WireObject } from './firestore-values'
 import { object } from '../../shared/validation'
 import { grpcDelivery, serverAnswered, type WriteDelivery } from './grpc-delivery'
-import { tr } from '../../shared/i18n'
 export class NoteCreationFailure extends Error {
   // answered: the server spoke, so what became of the note can be looked at now.
-  constructor(readonly delivery: WriteDelivery, readonly answered = false) { super(delivery === 'refused' ? tr('노트 생성을 시작하지 못했거나 서버가 거절했습니다.') : tr('노트 생성 응답 미확인')) }
+  constructor(readonly delivery: WriteDelivery, readonly answered = false) { super(delivery === 'refused' ? 'Note creation refused' : 'Note creation unanswered') }
 }
 // #742: one that is there already, or lost a race, is looked for and not taken as refused: an earlier attempt may have made it.
 const refusals = [status.INVALID_ARGUMENT, status.NOT_FOUND, status.PERMISSION_DENIED, status.UNAUTHENTICATED]

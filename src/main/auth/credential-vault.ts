@@ -62,7 +62,11 @@ export function endingList(value: unknown): EndingSession[] {
   }
   return list.slice(-64)
 }
-interface AccountIndex { version: 1; order: string[]; active: string | null }
+interface AccountIndex { version: 1; order: string[]; active: string | null; unread?: true }
+// The keychain does not answer at this moment (Electron: «safeStorage.decryptStringAsync is temporarily unavailable. Please try again.»): what is
+// sealed is as good as before, and is asked for again. Anything else it says of a record is that record's own damage.
+const notNow = (error: unknown): boolean => error instanceof Error && /temporarily unavailable/i.test(error.message)
+const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
 const uidPattern = /^[A-Za-z0-9_-]{1,160}$/
 
 // Main::Domain keeps each account's own credential: one encrypted file per account. The
@@ -100,13 +104,17 @@ export class CredentialVault {
   async ready(): Promise<void> { await this.requireEncryption() }
   private file(uid: string): string { return join(this.accounts, `${identifier(uid)}.bin`) }
   private async readIndex(): Promise<AccountIndex> {
+    let contents: string
+    // One that is there and cannot be read now is not written anew (writeIndex).
+    try { contents = await readFile(this.indexFile, 'utf8') } catch (error) { return { version: 1, order: [], active: null, ...(missing(error) ? {} : { unread: true as const }) } }
     try {
-      const raw = object(JSON.parse(await readFile(this.indexFile, 'utf8')))
+      const raw = object(JSON.parse(contents))
       const order = Array.isArray(raw.order) ? [...new Set(raw.order.filter((value): value is string => typeof value === 'string' && uidPattern.test(value)))] : []
       return { version: 1, order, active: typeof raw.active === 'string' && order.includes(raw.active) ? raw.active : null }
     } catch { return { version: 1, order: [], active: null } }
   }
   private async writeIndex(index: AccountIndex): Promise<void> {
+    if (index.unread) return
     try {
       await mkdir(this.directory, { recursive: true, mode: 0o700 })
       const pending = `${this.indexFile}.pending`, file = await open(pending, 'w', 0o600)
@@ -130,7 +138,7 @@ export class CredentialVault {
         if (encrypted.byteLength > 131072) throw new Error('too large')
         const decoded = await safeStorage.decryptStringAsync(encrypted)
         credential = decodeCredential(JSON.parse(decoded.result)); reencrypt = decoded.shouldReEncrypt
-      } catch { throw new AuthenticationFailure('vault-unreadable') }
+      } catch (error) { throw new AuthenticationFailure(notNow(error) ? 'storage' : 'vault-unreadable') }
       // It opened: sealing it anew waits for the next write (#587, a full disk).
       if (reencrypt) await this.writeNow(credential).catch(() => {})
       return credential
@@ -285,7 +293,7 @@ export class CredentialVault {
     })
   }
   // auth/session-enders.ts: sessions this device still has to end, each with its own credential (tdesktop writes its
-  // keys to destroy with the others). Not an account: nothing here is ever restored. Unreadable reads as none.
+  // keys to destroy with the others). Not an account: nothing here is ever restored. Damaged reads as none.
   endingSessions(): Promise<EndingSession[]> { return this.ordered(() => this.readList(this.ending, endingList)) }
   saveEndingSessions(list: EndingSession[]): Promise<void> { return this.ordered(() => this.writeList(this.ending, endingList(list))) }
   // #579: kept from before the server is asked until the person presses the box's button (dropShown), so a lock, another account
@@ -307,10 +315,11 @@ export class CredentialVault {
     let encrypted: Buffer
     try { encrypted = await readFile(path) }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw new AuthenticationFailure('storage') }
+    // Its writers write the whole list again: one that cannot be read now must not be taken for an empty one. Only a damaged one is none.
     try {
       await this.requireEncryption()
       return checked(JSON.parse((await safeStorage.decryptStringAsync(encrypted)).result))
-    } catch { return [] }
+    } catch (error) { if (error instanceof AuthenticationFailure || notNow(error)) throw new AuthenticationFailure('storage'); return [] }
     finally { encrypted.fill(0) }
   }
   private async writeList(path: string, value: readonly unknown[]): Promise<void> {

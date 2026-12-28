@@ -108,6 +108,8 @@ export class ContactNamesSync {
       }
     })()
   }
+  // The line is back (reachability.ts): what waits goes now, and the waits start over.
+  retryNow(): void { this.attempt = 0; this.unschedule(); this.kick() }
   private unschedule(): void { if (this.wake) { clearTimeout(this.wake); this.wake = null } }
   close(): void { this.closed = true; this.bind(null, new AbortController().signal) }
 }

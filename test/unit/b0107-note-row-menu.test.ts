@@ -11,7 +11,7 @@ const read = (path: string): string => { try { return readFileSync(path, 'utf8')
 
 test('N-1 a note row opens a menu on right-click with pin and delete', () => {
   const widget = read('src/renderer/src/notes/notes-widget.tsx')
-  assert.match(widget, /className=\{`note-row\$\{selected === row\.id \? ' active' : ''\}`\} onClick=\{\(\) => controller\.openNote\(row\.id\)\}\s*onContextMenu=\{event => \{ event\.preventDefault\(\); noteRowMenu\(accountUid, requestId, row, pointFor\(event, event\.currentTarget\)\) \}\}/)
+  assert.match(widget, /className=\{`note-row\$\{row\.pinned === true \? ' pinned' : ''\}\$\{selected === row\.id \? ' active' : ''\}`\} onClick=\{\(\) => controller\.openNote\(row\.id\)\}\s*onContextMenu=\{event => \{ event\.preventDefault\(\); noteRowMenu\(accountUid, requestId, row, pointFor\(event, event\.currentTarget\)\) \}\}/)
   const actions = read('src/renderer/src/notes/note-actions.tsx')
   assert.match(actions, /export function noteRowMenu\(/)
   assert.match(actions, /label: row\.pinned \? tr\('고정 해제'\) : tr\('고정'\)/)

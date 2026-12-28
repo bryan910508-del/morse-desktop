@@ -146,6 +146,6 @@ export async function writeChannelMetadata(client: MetadataClient, auth: Metadat
     if (error instanceof ChannelMetadataWriteFailure) throw error
     const code = error && typeof error === 'object' ? (error as { code?: number }).code : undefined
     const uncertain = committing && (code === undefined || !definite.has(code))
-    throw new ChannelMetadataWriteFailure(uncertain, uncertain ? tr('{0} 결과를 확인하지 못했습니다. 자동 재저장하지 않고 현재 서버 정보를 확인해 주세요.', [label]) : tr('채널이나 관련 정보가 변경되었거나 권한을 확인하지 못했습니다. 저장하지 않았습니다. 최신 정보에서 다시 편집해 주세요.'))
+    throw new ChannelMetadataWriteFailure(uncertain, uncertain ? tr('저장됐는지 확인하지 못했어요. 다시 열어 확인해 주세요.') : tr('저장하지 못했어요. 그사이 바뀌었거나 권한이 없어졌을 수 있어요. 다시 열어 확인해 주세요.'))
   }
 }

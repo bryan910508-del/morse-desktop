@@ -60,7 +60,9 @@ export class PhotoAddresses {
   // or the screen lock (null) never turns the rule off (bundle 0315 security pass P2).
   private lastOn: boolean | undefined
   constructor(readonly accountUid: string, private readonly call: (uids: string[]) => Promise<unknown>, private readonly on: () => Promise<boolean | null>,
-    private readonly now: () => number = Date.now, private readonly memory?: SwitchMemory) {}
+    private readonly now: () => number = Date.now, private readonly memory?: SwitchMemory,
+    // Backlog #275: each answer as it comes, kept on this device so a start draws before the rule is asked again.
+    private readonly keep?: (uid: string, address: PhotoAddress) => void) {}
   private remembered: Promise<boolean> | null = null
 
   async get(uid: string): Promise<PhotoAddress | null> {
@@ -121,6 +123,7 @@ export class PhotoAddresses {
         const address: PhotoAddress = path ? { kind: 'signed', url: row.url, path, version: row.version } : { kind: 'hidden' }
         answers.set(row.uid, address)
         if (this.closed) continue
+        try { this.keep?.(row.uid, address) } catch { /* Kept only to draw sooner. */ }
         this.held.delete(row.uid)
         this.held.set(row.uid, { address, until: Math.min(row.expiresAt, now + signedLife) - keepBefore })
         while (this.held.size > heldMax) this.held.delete(this.held.keys().next().value!)

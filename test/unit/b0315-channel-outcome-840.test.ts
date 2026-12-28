@@ -21,26 +21,26 @@ const run = async (id: string, request: Parameters<ReturnType<typeof pressed>>[0
 
 test('a joining is told as what became of it: in, asked for, or not', async () => {
   show()
-  assert.equal(await run('c1', joinOutcome(uid, 'c1', false), ['joined']), '채널에 가입했습니다.')
-  assert.equal(await run('c1', joinOutcome(uid, 'c1', false), ['pending']), '가입 요청을 보냈어요. 채널 소유자 승인 후 입장됩니다.')
-  assert.equal(await run('c1', joinOutcome(uid, 'c1', false), ['none', 'none']), '채널에 가입하지 못했어요. 연결을 확인하고 다시 시도해 주세요.'); assert.equal(asked, 2)
-  assert.equal(await run('c1', joinOutcome(uid, 'c1', false), ['none', 'joined']), '채널에 가입했습니다.', 'it came in between')
-  assert.equal(await run('c1', joinOutcome(uid, 'c1', true), ['pending', 'pending', 'joined']), '채널에 가입했습니다.', 'a request seen waiting behind an invitation is an older one')
+  assert.equal(await run('c1', joinOutcome(uid, 'c1', false), ['joined']), '채널을 구독했어요.')
+  assert.equal(await run('c1', joinOutcome(uid, 'c1', false), ['pending']), '구독 요청을 보냈어요. 채널 소유자 승인 후 입장돼요.')
+  assert.equal(await run('c1', joinOutcome(uid, 'c1', false), ['none', 'none']), '채널을 구독하지 못했어요. 연결을 확인하고 다시 시도해 주세요.'); assert.equal(asked, 2)
+  assert.equal(await run('c1', joinOutcome(uid, 'c1', false), ['none', 'joined']), '채널을 구독했어요.', 'it came in between')
+  assert.equal(await run('c1', joinOutcome(uid, 'c1', true), ['pending', 'pending', 'joined']), '채널을 구독했어요.', 'a request seen waiting behind an invitation is an older one')
   assert.equal(await run('c1', joinOutcome(uid, 'c1', false), [null, null, null, null, null, 'joined']), '—', 'what cannot be read is not guessed at'); assert.equal(asked, 5)
 })
 
 test('a leaving and a deletion', async () => {
   show(); let left = 0
-  assert.equal(await run('c2', leaveOutcome(uid, 'c2'), ['none']), '채널에서 나갔습니다.')
-  assert.equal(await run('c2', leaveOutcome(uid, 'c2'), ['joined', 'gone']), '채널에서 나갔습니다.')
-  assert.equal(await run('c2', leaveOutcome(uid, 'c2'), ['joined', 'joined']), '채널에서 나가지 못했습니다. 잠시 후 다시 시도해 주세요.')
-  assert.equal(await run('c2', deleteOutcome(uid, 'c2', () => { left++ }), ['joined', 'none']), '채널을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.'); assert.equal(left, 0)
-  assert.equal(await run('c2', deleteOutcome(uid, 'c2', () => { left++ }), ['gone']), '채널을 삭제했습니다.'); assert.equal(left, 1)
+  assert.equal(await run('c2', leaveOutcome(uid, 'c2'), ['none']), '구독을 취소했어요.')
+  assert.equal(await run('c2', leaveOutcome(uid, 'c2'), ['joined', 'gone']), '구독을 취소했어요.')
+  assert.equal(await run('c2', leaveOutcome(uid, 'c2'), ['joined', 'joined']), '구독을 취소하지 못했어요. 잠시 후 다시 시도해 주세요.')
+  assert.equal(await run('c2', deleteOutcome(uid, 'c2', () => { left++ }), ['joined', 'none']), '채널을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.'); assert.equal(left, 0)
+  assert.equal(await run('c2', deleteOutcome(uid, 'c2', () => { left++ }), ['gone']), '채널을 삭제했어요.'); assert.equal(left, 1)
 })
 
 test('an inquiry: gone as the server says, there while the lists show it, else not known', async () => {
   show(); let forgot = 0; const request = () => inquiryDeleteOutcome(uid, 'i1', () => { forgot++ })
-  gone = { answered: true, gone: ['i1'] }; assert.equal(await run('i1', request(), []), '문의를 삭제했습니다.'); assert.equal(forgot, 1)
+  gone = { answered: true, gone: ['i1'] }; assert.equal(await run('i1', request(), []), '문의를 삭제했어요.'); assert.equal(forgot, 1)
   gone = { answered: true, gone: [] }; assert.equal(await run('i1', request(), []), '—', 'an answer that names nothing may be a read that failed')
   show([{ inquiryId: 'i1' }]); assert.equal(await run('i1', request(), []), '문의를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.'); assert.equal(forgot, 1)
   gone = { answered: true, gone: [], waiting: ['i1'] }; assert.equal(await run('i1', request(), []), '—', 'this device is still at it: not called failed')
@@ -51,7 +51,7 @@ test('pressed again about the same channel, the older one is not told of any mor
   show(); controller.toast('—'); standings = ['joined', 'joined']; asked = 0
   const leaving = pressed(uid, 'c3'); void pressed(uid, 'c3')
   await leaving(leaveOutcome(uid, 'c3'), now); assert.deepEqual([toast(), asked], ['—', 0], 'left, then joined again: «나가지 못했습니다» would be wrong')
-  const other = pressed(uid, 'c4'); void pressed(uid, 'c5'); standings = ['none']; await other(leaveOutcome(uid, 'c4'), now); assert.equal(toast(), '채널에서 나갔습니다.')
+  const other = pressed(uid, 'c4'); void pressed(uid, 'c5'); standings = ['none']; await other(leaveOutcome(uid, 'c4'), now); assert.equal(toast(), '구독을 취소했어요.')
 })
 
 test('main reads the channel first, then this account\'s own two documents; what cannot be read is not known', async () => {

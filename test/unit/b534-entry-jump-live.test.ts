@@ -59,7 +59,7 @@ const doc = (sender: string, extra: Record<string, unknown> = {}): FirestoreDocu
 async function pressed(message: FirestoreDocument): Promise<unknown[][]> {
   const opened: unknown[][] = []
   let click: (() => void) | null = null
-  const reader = { query: async () => [message], watch: () => () => {} } as unknown as FirestoreReader
+  const reader = { query: async () => [message], watch: () => () => {}, getDocument: async (name: string) => name.includes('scheduled_') ? { name, fields: { state: { stringValue: 'sent' }, reason: { stringValue: 'accepted' } } } : null } as unknown as FirestoreReader
   const notifications = new AccountNotifications('me', new AbortController().signal, () => ({ ready: true, reader, dialogs: new Map([['c1', room]]) }), {
     preferences: () => defaultPreferences, locked: () => false, foreground: () => false, appActive: () => false,
     show: (_content, onClick) => { click = onClick; return () => {} }, open: (...args: unknown[]) => { opened.push(args) }, report: () => {}
@@ -72,6 +72,6 @@ async function pressed(message: FirestoreDocument): Promise<unknown[][]> {
 }
 
 test('my own message\'s notice opens that message; another person\'s opens the chat', async () => {
-  assert.deepEqual(await pressed(doc('me', { wasScheduled: { booleanValue: true } })), [['c1', 'm1']])
+  assert.deepEqual(await pressed(doc('me')), [['c1', 'm1']])
   assert.deepEqual(await pressed(doc('peer')), [['c1', undefined]])
 })

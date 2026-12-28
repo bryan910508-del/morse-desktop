@@ -46,7 +46,10 @@ import type { ContentReadCommand } from './content-read-table'
 import type { ContactFlagCommand } from './contact-flag-table'
 import type { HiddenPostCommand } from './hidden-post-table'
 import type { FieldDraftCommand } from './field-draft-table'
+import type { DialogChoiceCommand } from './dialog-choice-table'
 import type { LeftNameCommand } from './left-name-table'
+import type { WiderBlockCommand } from './wider-block-table'
+import type { FolderChangeCommand } from './folder-change-table'
 import type { StickerCommand } from './sticker-table'
 import type { StickerReferenceCommand } from './sticker-reference-table'
 import type { UserpicCommand } from './userpic-cache-table'
@@ -103,7 +106,10 @@ export type DeliveryCommand =
   | ContactFlagCommand
   | HiddenPostCommand
   | FieldDraftCommand
+  | DialogChoiceCommand
   | LeftNameCommand
+  | WiderBlockCommand
+  | FolderChangeCommand
   | StickerCommand
   | StickerReferenceCommand
   | UserpicCommand
@@ -126,11 +132,12 @@ export type DeliveryCommand =
   | { kind: 'save-draft'; chatId: string; text: string }
   // B530: what a draft last matched of its cloud copy (cloud-drafts.ts).
   | { kind: 'draft-sync'; chatId: string }
-  | { kind: 'draft-synced'; chatId: string; synced: string }
-  | { kind: 'adopt-draft'; chatId: string; text: string }
+  | { kind: 'draft-synced'; chatId: string; synced: string; replyTo?: string | null }
+  | { kind: 'adopt-draft'; chatId: string; text: string; replyTo?: string | null; selectionId: string }
   | { kind: 'unsynced-drafts' }
   // #166 G16: every chat's draft and reply target on this device gone at once; answers the chats that had one.
   | { kind: 'drafts-clear'; mark: number | null }
+  | { kind: 'channel-drafts-forget'; channelId: string; postId: string | null }
   // Review 12-03 16:2x: the mark of a clear made before the account's first listing, once that listing answers.
   | { kind: 'drafts-clear-mark'; at: number }
   // The time of the last «모든 초안 지우기» on this device (null: never).

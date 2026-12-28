@@ -16,7 +16,7 @@ import ru from '../../src/shared/i18n/ru.json'
 // once on the next live snapshot unless the person moved or left, and a listen that has ended with an error does not
 // hold the entry for 15 s.
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
-const waitText = '메시지로 이동하지 못했습니다. 연결되면 그 메시지로 이동합니다.'
+const waitKey = '메시지로 이동하지 못했습니다. 연결되면 그 메시지로 이동합니다.', waitText = '메시지로 이동하지 못했어요. 연결되면 그 메시지로 이동해요.'
 const position: MessagePosition = { seconds: 1_750_000_000, nanoseconds: 0, id: 'target' }
 
 function fakeHistory(options: { target?: () => Promise<MessagePosition | null> } = {}) {
@@ -161,7 +161,7 @@ test('moves: a jump and the newest again count; a jump that met no network says 
   assert.equal(room.history.moves, 0)
   const failure = await room.history.jump({ seconds: 1_749_999_000, nanoseconds: 0, id: 'old' }).then(() => null, error => error)
   assert.ok(failure instanceof JumpFailure); assert.equal(failure.code, 'network')
-  assert.equal(failure.message, '메시지로 이동하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.', 'in-room jumps say what they said (B597)')
+  assert.equal(failure.message, '메시지로 이동하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.', 'in-room jumps say what they said (B597)')
   assert.equal(room.history.moves, 1)
   room.history.latest()
   assert.equal(room.history.moves, 2)
@@ -189,6 +189,6 @@ test('the session arms the wait for the network only, and the person\'s scrollin
 })
 
 test('the notice is said in each language', () => {
-  assert.equal((en as Record<string, string>)[waitText], 'Couldn\'t go to the message. It will open once you\'re connected.')
-  assert.equal((ru as Record<string, string>)[waitText], 'Не удалось перейти к сообщению. Оно откроется, когда появится подключение.')
+  assert.equal((en as Record<string, string>)[waitKey], 'Couldn\'t go to the message. It will open once you\'re connected.')
+  assert.equal((ru as Record<string, string>)[waitKey], 'Не удалось перейти к сообщению. Оно откроется, когда появится подключение.')
 })

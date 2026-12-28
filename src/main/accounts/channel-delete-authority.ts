@@ -23,4 +23,12 @@ export function channelPinsMessages(uid: string, channel: FirestoreDocument, adm
     (admin.fields.userId === undefined || stringField(admin.fields, 'userId', 160) === uid) &&
     mapField(admin.fields, 'permissions').canPinMessages?.booleanValue === true)
 }
+// #761: whether this account takes people out of a channel's discussion and lets them back — its owner, or an admin of it with canManageSubscribers stored true,
+// as the server asks (morse-discussion-bans.js managerOf).
+export function channelManagesPeople(uid: string, channel: FirestoreDocument, admin: FirestoreDocument | undefined): boolean {
+  if (stringField(channel.fields, 'ownerId', 160) === uid) return true
+  return Boolean(admin && admin.name === `${channel.name}/admins/${uid}` && documentVersion(admin) &&
+    (admin.fields.userId === undefined || stringField(admin.fields, 'userId', 160) === uid) &&
+    mapField(admin.fields, 'permissions').canManageSubscribers?.booleanValue === true)
+}
 export const adminPath = (channelId: string, uid: string): string => `${documents}/channels/${channelId}/admins/${uid}`

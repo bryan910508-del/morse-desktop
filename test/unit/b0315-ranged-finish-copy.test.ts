@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { partBytes, RangedVideo, sliceBytes, type RangeFetch } from '../../src/main/media/ranged-video'
+import { keptBytes, partBytes, RangedVideo, sliceBytes, type RangeFetch } from '../../src/main/media/ranged-video'
 
 // Review 12-04 09:1x (security pass of rehearsal 0315 -7 … -12, P1): finish() gathers every part and joins them. The
 // parts it gathers are the slices' own buffers; a video past three slices (24 MiB) makes unload() let the oldest slice
@@ -36,7 +36,10 @@ for (const digested of [false, true]) {
     assert.equal(await video.start(), 'stream')
     const whole = Buffer.from(await video.finish())
     assert.equal(firstDiff(whole, bytes), -1, `first differing byte at ${firstDiff(whole, bytes)} of ${bytes.length}`)
-    assert.ok(store.kept.get(`chat_videos/c1/big${digested ? 'd' : ''}.mp4`)?.equals(bytes), 'the file kept under the object\'s key is the object')
+    // #1211: over 32 MiB it stays in its slices, and is put together from them without the server.
+    assert.equal(store.kept.has(`chat_videos/c1/big${digested ? 'd' : ''}.mp4`), false)
     video.close()
+    const kept = await keptBytes(store, `chat_videos/c1/big${digested ? 'd' : ''}.mp4`)
+    assert.ok(kept?.equals(bytes), 'what is kept is the object')
   })
 }

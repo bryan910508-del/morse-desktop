@@ -38,7 +38,8 @@ test('the box says both refusals, and can be left while it sends', () => {
   const box = readFileSync('src/renderer/src/boxes/report-box.tsx', 'utf8')
   assert.doesNotMatch(box, /setBlocked\([^\n]*\.catch\(\(\) => \{\}\)/, 'a failed block is not swallowed')
   assert.match(box, /outcome\.blockError \? errorText\(outcome\.blockError/)
-  assert.match(box, /onClose=\{leave\}/)
+  // ✕ and Esc ask first when words were added (words-box.ts, #1145), and then it is left the same way.
+  assert.match(box, /onClose=\{\(\) => words\.leave\(\)\}/); assert.match(box, /words\.drop = \(\) => \{ left\.current = true \}/)
   assert.match(box, /<button className="button flat" onClick=\{leave\}>/)
   assert.match(box, /if \(left\.current\) controller\.toast\(refused, 'error'\)/)
 })

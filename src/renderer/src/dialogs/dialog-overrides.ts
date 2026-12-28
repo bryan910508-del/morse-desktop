@@ -18,7 +18,9 @@ import { tr } from '../../../shared/i18n'
 // account's dialogStates document for a pin (writeDialogPin) — so a newer copy always follows the answer.
 interface Flag { value: boolean; id: string; version: string; answered?: boolean; at?: number }
 interface Override { pinned?: Flag; unread?: Flag }
+// Under the account that asked, as a message's waiting change is (history/message-overlay.ts): two of one computer may be in the same chat.
 const overrides = new Map<string, Override>()
+const keyOf = (accountUid: string, chatId: string): string => `${accountUid}\n${chatId}`
 const checked = new Set<string>()
 let version = 0
 const listeners = new Set<() => void>()
@@ -26,11 +28,11 @@ function touch(): void { version++; for (const listener of [...listeners]) liste
 const subscribe = (listener: () => void): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 export function useDialogOverrides(): number { return useSyncExternalStore(subscribe, () => version) }
 
-function clear(chatId: string, key: keyof Override, id?: string): void {
-  const current = overrides.get(chatId)
+function clear(at: string, key: keyof Override, id?: string): void {
+  const current = overrides.get(at)
   if (!current?.[key] || (id && current[key]!.id !== id)) return
   const next = { ...current }; delete next[key]
-  if (next.pinned || next.unread) overrides.set(chatId, next); else overrides.delete(chatId)
+  if (next.pinned || next.unread) overrides.set(at, next); else overrides.delete(at)
   touch()
 }
 
@@ -40,14 +42,14 @@ function overtaken(override: Override | undefined, key: keyof Override, dialog: 
   const flag = override?.[key]
   return Boolean(flag?.answered && versionNewer(copy(key, dialog), flag.version))
 }
-function answered(chatId: string, key: keyof Override, id: string): void {
-  const current = overrides.get(chatId), flag = current?.[key]
+function answered(at: string, key: keyof Override, id: string): void {
+  const current = overrides.get(at), flag = current?.[key]
   if (!current || !flag || flag.id !== id || flag.answered) return
-  overrides.set(chatId, { ...current, [key]: { ...flag, answered: true } }); touch()
+  overrides.set(at, { ...current, [key]: { ...flag, answered: true } }); touch()
 }
 
-export function dialogFlags(dialog: DialogSummary): { pinned: boolean; unread: number; marked: boolean } {
-  const override = overrides.get(dialog.id)
+export function dialogFlags(accountUid: string, dialog: DialogSummary): { pinned: boolean; unread: number; marked: boolean } {
+  const override = overrides.get(keyOf(accountUid, dialog.id))
   const pinned = override?.pinned && !overtaken(override, 'pinned', dialog) ? override.pinned.value : dialog.pinned
   if (override?.unread && !overtaken(override, 'unread', dialog)) return { pinned, unread: override.unread.value ? dialog.unreadCount : 0, marked: override.unread.value && dialog.unreadCount === 0 }
   return { pinned, unread: dialog.unreadCount, marked: dialog.markedUnread && dialog.unreadCount === 0 }
@@ -55,30 +57,30 @@ export function dialogFlags(dialog: DialogSummary): { pinned: boolean; unread: n
 
 // P2 gaps-40 R2 (data_histories.cpp:541 · :341-343): the unread a row shows, its «읽음 / 읽지 않음» override included — the folder
 // counts, the unread tab and the archive badge read this, so they move with the row.
-export function shownUnreadCount(dialog: DialogSummary): number { const flags = dialogFlags(dialog); return Math.max(flags.unread, flags.marked ? 1 : 0) }
+export function shownUnreadCount(accountUid: string, dialog: DialogSummary): number { const flags = dialogFlags(accountUid, dialog); return Math.max(flags.unread, flags.marked ? 1 : 0) }
 
 export async function setPinned(accountUid: string, dialog: DialogSummary, pinned: boolean): Promise<void> {
-  const id = crypto.randomUUID()
-  overrides.set(dialog.id, { ...overrides.get(dialog.id), pinned: { value: pinned, id, version: dialog.pinVersion, at: Date.now() / 1000 } }); touch()
+  const id = crypto.randomUUID(), at = keyOf(accountUid, dialog.id)
+  overrides.set(at, { ...overrides.get(at), pinned: { value: pinned, id, version: dialog.pinVersion, at: Date.now() / 1000 } }); touch()
   try { await window.morse.setDialogPin(accountUid, { id, chatId: dialog.id, pinned, version: dialog.pinVersion }) }
-  catch (error) { clear(dialog.id, 'pinned', id); controller.toast(errorText(error, tr('고정 상태를 바꾸지 못했습니다.')), 'error') }
+  catch (error) { clear(at, 'pinned', id); controller.toast(errorText(error, tr('고정 상태를 바꾸지 못했습니다.')), 'error') }
 }
 
 export async function setUnread(accountUid: string, dialog: DialogSummary, markedUnread: boolean): Promise<void> {
-  const id = crypto.randomUUID()
-  overrides.set(dialog.id, { ...overrides.get(dialog.id), unread: { value: markedUnread, id, version: dialog.version } }); touch()
+  const id = crypto.randomUUID(), at = keyOf(accountUid, dialog.id)
+  overrides.set(at, { ...overrides.get(at), unread: { value: markedUnread, id, version: dialog.version } }); touch()
   try { await window.morse.setManualUnread(accountUid, { id, chatId: dialog.id, markedUnread, version: dialog.version }) }
-  catch (error) { clear(dialog.id, 'unread', id); controller.toast(errorText(error, tr('읽음 표시를 바꾸지 못했습니다.')), 'error') }
+  catch (error) { clear(at, 'unread', id); controller.toast(errorText(error, tr('읽음 표시를 바꾸지 못했습니다.')), 'error') }
 }
 
 // gaps-3 #8: a list's «모두 읽음으로 표시» reads its chats one at a time, each as the row's «읽음으로 표시» does (read to the
 // newest, the mark gone), and stops at the first refusal with one toast — false then — rather than a toast a chat.
 export async function markAllRead(accountUid: string, dialogs: DialogSummary[]): Promise<boolean> {
   for (const dialog of dialogs) {
-    const id = crypto.randomUUID()
-    overrides.set(dialog.id, { ...overrides.get(dialog.id), unread: { value: false, id, version: dialog.version } }); touch()
+    const id = crypto.randomUUID(), at = keyOf(accountUid, dialog.id)
+    overrides.set(at, { ...overrides.get(at), unread: { value: false, id, version: dialog.version } }); touch()
     try { await window.morse.setManualUnread(accountUid, { id, chatId: dialog.id, markedUnread: false, version: dialog.version }) }
-    catch (error) { clear(dialog.id, 'unread', id); controller.toast(errorText(error, tr('읽음 표시를 바꾸지 못했습니다.')), 'error'); return false }
+    catch (error) { clear(at, 'unread', id); controller.toast(errorText(error, tr('읽음 표시를 바꾸지 못했습니다.')), 'error'); return false }
   }
   return true
 }
@@ -89,25 +91,26 @@ interface Order { rank: number; id: string; version: string; answered?: boolean 
 const orders = new Map<string, Order>()
 function clearOrder(id: string): void {
   let changed = false
-  for (const [chatId, order] of orders) if (order.id === id) { orders.delete(chatId); changed = true }
+  for (const [at, order] of orders) if (order.id === id) { orders.delete(at); changed = true }
   if (changed) touch()
 }
 // Where a chat stands among the pinned rows, highest first, on the clock inquiry rows use (pinnedAt).
-export function pinRank(dialog: DialogSummary): number {
-  const order = orders.get(dialog.id)
+export function pinRank(accountUid: string, dialog: DialogSummary): number {
+  const at = keyOf(accountUid, dialog.id), order = orders.get(at), override = overrides.get(at)
   if (order) return order.rank
-  const flag = overrides.get(dialog.id)?.pinned
-  if (flag?.value && !dialog.pinned && !overtaken(overrides.get(dialog.id), 'pinned', dialog)) return flag.at ?? Infinity
+  const flag = override?.pinned
+  if (flag?.value && !dialog.pinned && !overtaken(override, 'pinned', dialog)) return flag.at ?? Infinity
   return dialog.pinRank ?? 0
 }
 // A pin or an order of this chat not yet settled keeps a new drag from starting over it.
-export function pinUnsettled(dialog: DialogSummary): boolean {
-  return Boolean(overrides.get(dialog.id)?.pinned || orders.has(dialog.id))
+export function pinUnsettled(accountUid: string, dialog: DialogSummary): boolean {
+  const at = keyOf(accountUid, dialog.id)
+  return Boolean(overrides.get(at)?.pinned || orders.has(at))
 }
 export async function setPinOrder(accountUid: string, chats: readonly { dialog: DialogSummary; rank: number }[]): Promise<void> {
   if (!chats.length) return
   const id = crypto.randomUUID()
-  for (const { dialog, rank } of chats) orders.set(dialog.id, { rank, id, version: dialog.pinVersion })
+  for (const { dialog, rank } of chats) orders.set(keyOf(accountUid, dialog.id), { rank, id, version: dialog.pinVersion })
   touch()
   try {
     await window.morse.setDialogPinOrder(accountUid, { id, chats: chats.map(({ dialog, rank }) => ({ chatId: dialog.id, version: dialog.pinVersion, rank })) })
@@ -117,37 +120,37 @@ export async function setPinOrder(accountUid: string, chats: readonly { dialog: 
   } catch (error) { clearOrder(id); controller.toast(errorText(error, tr('고정 순서를 바꾸지 못했습니다.')), 'error') }
 }
 
-export function reconcileDialogs(dialogs: readonly DialogSummary[]): void {
+export function reconcileDialogs(accountUid: string, dialogs: readonly DialogSummary[]): void {
   for (const dialog of dialogs) {
-    const order = orders.get(dialog.id)
-    if (order && (!dialog.pinned || (order.answered && versionNewer(dialog.pinVersion, order.version)))) { orders.delete(dialog.id); touch() }
-    const override = overrides.get(dialog.id)
+    const at = keyOf(accountUid, dialog.id), order = orders.get(at)
+    if (order && (!dialog.pinned || (order.answered && versionNewer(dialog.pinVersion, order.version)))) { orders.delete(at); touch() }
+    const override = overrides.get(at)
     if (!override) continue
-    if (override.pinned && (override.pinned.value === dialog.pinned || overtaken(override, 'pinned', dialog))) clear(dialog.id, 'pinned')
-    if (override.unread && ((effectiveUnreadCount(dialog) > 0) === override.unread.value || overtaken(override, 'unread', dialog))) clear(dialog.id, 'unread')
+    if (override.pinned && (override.pinned.value === dialog.pinned || overtaken(override, 'pinned', dialog))) clear(at, 'pinned')
+    if (override.unread && ((effectiveUnreadCount(dialog) > 0) === override.unread.value || overtaken(override, 'unread', dialog))) clear(at, 'unread')
   }
 }
 
 export function reconcilePin(accountUid: string, state: DialogPinSnapshot | null): void {
-  const flag = state && overrides.get(state.chatId)?.pinned
+  const at = state ? keyOf(accountUid, state.chatId) : '', flag = state && overrides.get(at)?.pinned
   if (!state || !flag || flag.id !== state.id) return
-  if (state.state === 'rejected') { clear(state.chatId, 'pinned', state.id); controller.toast(state.message || tr('고정 상태를 바꾸지 못했습니다.'), 'error') }
-  else if (state.state === 'observed') clear(state.chatId, 'pinned', state.id)
-  else if (state.state === 'saved') answered(state.chatId, 'pinned', state.id)
+  if (state.state === 'rejected') { clear(at, 'pinned', state.id); controller.toast(state.message || tr('고정 상태를 바꾸지 못했습니다.'), 'error') }
+  else if (state.state === 'observed') clear(at, 'pinned', state.id)
+  else if (state.state === 'saved') answered(at, 'pinned', state.id)
   else if (state.state === 'uncertain' && !state.checking && !checked.has(state.id)) {
     checked.add(state.id)
-    void window.morse.checkDialogPin(accountUid, state.chatId).catch(() => clear(state.chatId, 'pinned', state.id))
+    void window.morse.checkDialogPin(accountUid, state.chatId).catch(() => clear(at, 'pinned', state.id))
   }
 }
 
 export function reconcileUnread(accountUid: string, state: ManualUnreadSnapshot | null): void {
-  const flag = state && overrides.get(state.chatId)?.unread
+  const at = state ? keyOf(accountUid, state.chatId) : '', flag = state && overrides.get(at)?.unread
   if (!state || !flag || flag.id !== state.id) return
-  if (state.state === 'rejected') { clear(state.chatId, 'unread', state.id); controller.toast(state.message || tr('읽음 표시를 바꾸지 못했습니다.'), 'error') }
-  else if (state.state === 'observed') clear(state.chatId, 'unread', state.id)
-  else if (state.state === 'saved') answered(state.chatId, 'unread', state.id)
+  if (state.state === 'rejected') { clear(at, 'unread', state.id); controller.toast(state.message || tr('읽음 표시를 바꾸지 못했습니다.'), 'error') }
+  else if (state.state === 'observed') clear(at, 'unread', state.id)
+  else if (state.state === 'saved') answered(at, 'unread', state.id)
   else if (state.state === 'uncertain' && !state.checking && !checked.has(state.id)) {
     checked.add(state.id)
-    void window.morse.checkManualUnread(accountUid, state.chatId).catch(() => clear(state.chatId, 'unread', state.id))
+    void window.morse.checkManualUnread(accountUid, state.chatId).catch(() => clear(at, 'unread', state.id))
   }
 }

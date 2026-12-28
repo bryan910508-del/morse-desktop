@@ -21,7 +21,7 @@ export type DeferredMedia = { kind: 'image' | 'video' | 'file' | 'sticker'; name
 export type OnlineRefusal = 'recipientHidden' | 'recipientGone' | 'notDirect'
 export const onlineRefusals: readonly OnlineRefusal[] = ['recipientHidden', 'recipientGone', 'notDirect']
 // silent (P2 gaps-37 ④, history_view_bottom_info.cpp:301-312): the message goes without a sound — marked in the list.
-export interface DeferredItem { id: string; kind: DeferredKind; text: string; scheduledAt: number | null; status: DeferredStatus; retry: boolean; silent?: true; voice?: { seconds: number }; media?: DeferredMedia; forwarded?: true; refusal?: OnlineRefusal }
+export interface DeferredItem { id: string; kind: DeferredKind; text: string; event?: import('./event-date').EventFields; scheduledAt: number | null; status: DeferredStatus; retry: boolean; silent?: true; voice?: { seconds: number }; media?: DeferredMedia; forwarded?: true; refusal?: OnlineRefusal }
 export interface DeferredMessagesSnapshot { chatId: string; items: DeferredItem[] }
 // late (review 11:3x Q6) is a note on a row the server's queue holds as waiting — never over its own state: a refusal the
 // server records (failed) shows as failed (night queue 11-26 Desktop 1, iOS lateMessageIds).

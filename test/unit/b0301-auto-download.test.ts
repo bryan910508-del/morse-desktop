@@ -86,6 +86,6 @@ test('A-5 the wiring: main decides every kind — photos as before, files as the
   assert.match(settings, /<AutoDownloadPage kind=\{page\.slice\('auto-'\.length\) as AutoDownloadKind\} preferences=\{preferences\} \/>/)
   for (const lang of ['en', 'ru']) {
     const words = JSON.parse(readFileSync(`src/shared/i18n/${lang}.json`, 'utf8')) as Record<string, string>
-    for (const key of ['자동 미디어 다운로드', '자동으로 받기', '받을 대화', '최대 영상 크기', '최대 파일 크기', '최대 {0}']) assert.ok(words[key], `${lang}: ${key}`)
+    for (const key of ['자동 미디어 다운로드', '자동으로 받기', '자동으로 받을 대화', '최대 영상 크기', '최대 파일 크기', '최대 {0}']) assert.ok(words[key], `${lang}: ${key}`)
   }
 })

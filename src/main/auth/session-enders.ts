@@ -41,6 +41,8 @@ export class SessionEnders {
   private timer: ReturnType<typeof setTimeout> | null = null
   private attempt = 0
   private closed = false
+  // Told of while the list could not be read or written: kept here and written down with the next try, so a sign-in left behind is still ended.
+  private held: EndingSession[] = []
   private readonly controller = new AbortController()
   constructor(private readonly store: EndingStore, private readonly api: EndingApi | null, private readonly current: CurrentSession) {}
 
@@ -48,9 +50,13 @@ export class SessionEnders {
   add(entry: EndingSession): Promise<void> {
     if (!valid(entry)) return Promise.resolve()
     return this.serial(async () => {
-      const list = (await this.store.read()).filter(item => item.sessionId !== entry.sessionId)
-      await this.store.write([...list, entry])
+      try { await this.keep(entry) }
+      catch (error) { this.held = [...this.held.filter(item => item.sessionId !== entry.sessionId), entry]; this.later(); throw error }
     })
+  }
+  private async keep(entry: EndingSession): Promise<void> {
+    const list = (await this.store.read()).filter(item => item.sessionId !== entry.sessionId)
+    await this.store.write([...list, entry])
   }
   // At start and when the network is back: what waits goes now, its wait started over.
   runNow(): void {
@@ -72,31 +78,35 @@ export class SessionEnders {
     this.tail = task.catch(() => {})
     return task
   }
-  private run(): Promise<void> {
-    return this.serial(async () => {
-      if (this.closed || !this.api) return
-      let left = false
-      for (const entry of await this.store.read()) {
-        if (this.closed) return
-        let outcome: 'ended' | 'later'
-        if (await this.current(entry.uid).catch(() => null) === entry.sessionId) outcome = 'ended'
-        else {
-          try {
-            const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(35000)])
-            const { idToken } = await this.api.refresh(entry.refreshToken, entry.uid, entry.authTime, signal)
-            await this.api.signOutSession(idToken, entry.sessionId, signal)
-            outcome = 'ended'
-          } catch (error) {
-            outcome = endingOutcome(error)
-            if (outcome === 'later') recordRetry('session-end', 'send', error, endingRetryDelay(this.attempt + 1))
-          }
+  // A list that cannot be read or written now is tried again as a request that did not get through is (the hunt of 12-27).
+  private run(): Promise<void> { return this.serial(() => this.round().catch(error => { recordRetry('session-end', 'store', error, endingRetryDelay(this.attempt + 1)); this.later() })) }
+  private async round(): Promise<void> {
+    if (this.closed || !this.api) return
+    while (this.held.length) { await this.keep(this.held[0]!); this.held = this.held.slice(1) }
+    let left = false
+    for (const entry of await this.store.read()) {
+      if (this.closed) return
+      let outcome: 'ended' | 'later', current: string | null
+      // Not known now whether it is the sign-in in use: not ended on a guess. One whose record will never open is not in use.
+      try { current = await this.current(entry.uid) }
+      catch (error) { if (!(error instanceof AuthenticationFailure && error.code === 'vault-unreadable')) { left = true; continue } current = null }
+      if (current === entry.sessionId) outcome = 'ended'
+      else {
+        try {
+          const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(35000)])
+          const { idToken } = await this.api.refresh(entry.refreshToken, entry.uid, entry.authTime, signal)
+          await this.api.signOutSession(idToken, entry.sessionId, signal)
+          outcome = 'ended'
+        } catch (error) {
+          outcome = endingOutcome(error)
+          if (outcome === 'later') recordRetry('session-end', 'send', error, endingRetryDelay(this.attempt + 1))
         }
-        if (outcome === 'later') { left = true; continue }
-        await this.store.write((await this.store.read()).filter(item => item.sessionId !== entry.sessionId))
       }
-      if (left) this.later()
-      else this.attempt = 0
-    })
+      if (outcome === 'later') { left = true; continue }
+      await this.store.write((await this.store.read()).filter(item => item.sessionId !== entry.sessionId))
+    }
+    if (left) this.later()
+    else this.attempt = 0
   }
   private later(): void {
     if (this.closed) return

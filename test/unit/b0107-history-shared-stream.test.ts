@@ -155,3 +155,17 @@ test('the wiring: the room history rides the reader\'s history stream, warmed wh
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.match(session, /reader\.warmHistory\(\)/)
 })
+
+// Names, pins, notes and rooms share the stream (2026-12-25): what one of them cannot take ends that one, as its own stream's end did, and not the room open beside it.
+test('a watcher that cannot take its rows, or a row that is no document, ends that target alone', async end => {
+  const { reader, streams } = listenReader(), a = recorder(), b = recorder(), c = recorder(); end.after(() => reader.close())
+  const targets = reader.historyTargets(); targets.add(room('a'), { ...a.events, snapshot: () => { throw new Error('not one of mine') } }, 81); targets.add(room('b'), b.events, 81); targets.add(room('c'), c.events, 81); await tick()
+  const stream = streams[0]!, id = (chat: string): number => stream.added(chat)!.targetId, change = (chat: string, document: unknown) => stream.emit('data', { documentChange: { document, targetIds: [id(chat)] } })
+  for (const chat of ['a', 'b', 'c']) { change(chat, message(chat, 'm1')); stream.emit('data', { targetChange: { targetChangeType: 'CURRENT', targetIds: [id(chat)] } }) }
+  consistent(stream, [], 't')
+  const said = (one: typeof a): string[] => one.seen.states.filter((state, index, all) => state !== all[index - 1])
+  assert.deepEqual([said(a), said(b), said(c), b.seen.snapshots], [['loading', 'error:data'], ['loading', 'ready'], ['loading', 'ready'], [['m1']]])
+  change('c', { name: 'elsewhere' })
+  assert.deepEqual([said(b), said(c), stream.cancelled, stream.written.filter(item => item.removeTarget).map(item => item.removeTarget)], [['loading', 'ready'], ['loading', 'ready', 'error:data'], false, [id('a'), id('c')]])
+  change('b', message('b', 'm2')); consistent(stream, [], 'u'); assert.deepEqual(b.seen.snapshots.at(-1), ['m1', 'm2'])
+})

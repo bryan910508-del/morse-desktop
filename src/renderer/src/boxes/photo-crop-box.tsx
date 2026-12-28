@@ -8,6 +8,7 @@ import { prepareBackgroundPhoto } from '../photos/prepare-background-photo'
 import { cropProfilePhoto } from '../photos/prepare-profile-photo'
 import { channelCoverShape } from '../../../shared/channel-photo-bytes'
 import { tr } from '../../../shared/i18n'
+import { cropFrameWidth } from './photo-crop-frame'
 
 interface Prepared { bytes: Uint8Array; preview: string; width: number; height: number }
 
@@ -27,7 +28,7 @@ function CropBox({ source, shape, title, done }: { source: Prepared; shape: 'squ
   useEffect(() => () => abort.current.abort(), [])
   // Same crop rectangle as profile-photo-worker: offset = (size - crop) * position.
   const ratio = shape === 'cover' ? channelCoverShape.width / channelCoverShape.height : 1
-  const frameWidth = shape === 'cover' ? 300 : 280, frameHeight = Math.round(frameWidth / ratio)
+  const [frameWidth] = useState(() => cropFrameWidth(shape, ratio, window.innerHeight)), frameHeight = Math.round(frameWidth / ratio)
   const cropWidth = Math.min(source.width, source.height * ratio) / zoom, cropHeight = cropWidth / ratio
   function drag(event: ReactPointerEvent<HTMLDivElement>): void {
     if (busy) return

@@ -27,6 +27,7 @@ export type MediaCacheCommand =
 
 export const maxMediaCacheBytes = 1024 * 1024 * 1024
 export const maxMediaCacheEntries = 20000
+const usedAgainMs = 10 * 60 * 1000
 export const maxMediaCacheAge = 31 * 24 * 60 * 60 * 1000
 // B308: a received video of up to 200 MiB is kept like any other (shared/media-limits.ts).
 export const maxMediaEntryBytes = maxReceivedMediaBytes
@@ -58,10 +59,13 @@ export class MediaCacheStore {
     try {
       chmodSync(this.file, 0o600)
       db.pragma('journal_mode = WAL'); db.pragma('synchronous = NORMAL'); db.pragma('busy_timeout = 5000')
-      db.exec(`CREATE TABLE IF NOT EXISTS media_files (key TEXT PRIMARY KEY, data BLOB NOT NULL, size INTEGER NOT NULL, used_at INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS media_files_used ON media_files(used_at);`)
+      db.exec(`CREATE TABLE IF NOT EXISTS media_files (key TEXT PRIMARY KEY, data BLOB NOT NULL, size INTEGER NOT NULL, used_at INTEGER NOT NULL)`)
       // #161 stage 2: each object's type; rows from before it are «other».
       if (!(db.pragma('table_info(media_files)') as { name: string }[]).some(column => column.name === 'type')) db.exec("ALTER TABLE media_files ADD COLUMN type TEXT NOT NULL DEFAULT 'other'")
+      // #1211: a row's size, time and type stand after its bytes, and SQLite reaches them only through every page of them: each write added the sizes up,
+      // reading the whole cache — 3 to 4 seconds a picture with 800 MB kept, in the thread that sends messages too. One index
+      // answers them all; making it reads the cache once, as each write did.
+      db.exec('CREATE INDEX IF NOT EXISTS media_files_kept ON media_files(used_at, key, size, type); DROP INDEX IF EXISTS media_files_used')
       return db
     } catch (error) { db.close(); throw error }
   }
@@ -75,12 +79,13 @@ export class MediaCacheStore {
         if (!row) return null
         // totalTimeLimit: an entry older than a month is treated as absent and removed.
         if (row.used_at < stale) { db.prepare('DELETE FROM media_files WHERE key=?').run(key); return null }
-        db.prepare('UPDATE media_files SET used_at=? WHERE key=?').run(this.now(), key)
+        // The whole row is read again to change its time: for a large one, once in ten minutes is enough to say what was used last.
+        if (row.data.length < 1024 * 1024 || this.now() - row.used_at > usedAgainMs) db.prepare('UPDATE media_files SET used_at=? WHERE key=?').run(this.now(), key)
         return new Uint8Array(row.data)
       }
       // F2: a file's bubble asks whether it is here without the bytes coming over (tdesktop DocumentMedia::loaded).
       case 'media-cache-has': {
-        const row = db.prepare('SELECT used_at FROM media_files WHERE key=?').get(validKey(command.key)) as { used_at: number } | undefined
+        const row = db.prepare('SELECT used_at FROM media_files INDEXED BY media_files_kept WHERE key=?').get(validKey(command.key)) as { used_at: number } | undefined
         return Boolean(row && row.used_at >= this.now() - this.limits.age)
       }
       case 'media-cache-write': {
@@ -100,7 +105,7 @@ export class MediaCacheStore {
         return Object.fromEntries((db.prepare('SELECT type, SUM(size) AS bytes FROM media_files GROUP BY type').all() as { type: string; bytes: number }[]).filter(row => row.bytes > 0).map(row => [row.type, row.bytes]))
       case 'media-cache-clear-type':
         if (!isMediaCacheType(command.type)) throw new Error('Invalid media cache type')
-        db.prepare('DELETE FROM media_files WHERE type=?').run(command.type); return null
+        db.prepare('DELETE FROM media_files WHERE rowid IN (SELECT rowid FROM media_files INDEXED BY media_files_kept WHERE type=?)').run(command.type); return null
       case 'media-cache-limits': {
         // #161 (settings_local_storage.cpp applyLimits :2093-): smaller or shorter takes effect now — what no longer fits or
         // has gone unused too long leaves at once, not at the next write.

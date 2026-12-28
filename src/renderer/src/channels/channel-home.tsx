@@ -3,6 +3,7 @@ import { inlineJpegSrc } from '../../../shared/media-metadata'
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { usePostReads } from './post-reads'
+import { PostShareButton, postShare, useSharesPosts } from './post-share'
 import { useFeedMore } from './feed-more'
 import { ArrowLeft, ChevronRight, CircleDashed, Compass, Copy, Download, Film, Heart, Image as ImageIcon, Megaphone, MessageCircle, MoreHorizontal, PenSquare, Play, Plus, Search } from 'lucide-react'
 import { channelCategories, type ChannelCategoryId, type ChannelHomeChannel, type ChannelHomePost, type ChannelHomeSnapshot } from '../../../shared/channel-home'
@@ -14,6 +15,7 @@ import { channelContentProtected } from '../../../shared/copy-protection'
 import { postSafetyItems } from './post-menu'
 import { controller, useUi } from '../app/ui'
 import { onScaleChange } from '../app/screen-scale'
+import { useLineBack } from '../app/line-back'
 import { retainChannels } from '../app/channel-visibility'
 import { AvatarScope, Avatar, PeerAvatar } from '../ui/avatar'
 import { Spinner } from '../ui/controls'
@@ -22,7 +24,9 @@ import { popupMenu, pointFor } from '../ui/popup-menu'
 import { showChannelCreateBox } from '../boxes/channel-create-box'
 import { openChannelOrPreview as openChannel } from './channel-discovery-box'
 import { openComments } from './channel-ui'
+import { FeedFilm, FilmScreens, type FilmOf } from './feed-film'
 import { FeedPages } from './feed-pages'
+import { FilmScreen } from './film-chooser'
 import { decodingOf, keepFeed, keptFeed, shownPictures } from './kept-channels'
 import { feedMediaPosts, showFeedMedia } from './channel-media-viewer'
 import { ChannelStoryRing, showChannelStoryComposer, useChannelStoryVisibility } from './channel-stories'
@@ -53,7 +57,7 @@ export function ChannelAvatar({ channel, size }: { channel: Pick<ChannelHomeChan
   return <PeerAvatar id={channel.id} name={channel.name || tr('채널')} image={channel.avatar} size={size} kind="channel" surface="channels" />
 }
 
-function PostCard({ accountUid, post, channel }: { accountUid: string; post: ChannelHomePost; channel: ChannelHomeChannel }) {
+function PostCard({ accountUid, post, channel, shares }: { accountUid: string; post: ChannelHomePost; channel: ChannelHomeChannel; shares: boolean }) {
   const time = positionMilliseconds(post.position)
   const open = (): void => { void window.morse.openedChannelHomePost(accountUid, post.channelId, post.id).catch(() => {}); openChannel(accountUid, post.channelId, channel.listed, post.id) }
   // #621: a picture or video opens over the feed, at the one shown; its name opens the channel, its words the post. One this app cannot show opens the post.
@@ -62,6 +66,9 @@ function PostCard({ accountUid, post, channel }: { accountUid: string; post: Cha
     if (shown?.from && item?.available) showFeedMedia(accountUid, { ...shown, text, from: shown.from }, item.index); else open()
   }
   const pages = post.pages && post.pages.length > 1 ? post.pages : null
+  // #453: its film plays in the card.
+  const filmOf = (page: number): FilmOf | null => { const item = post.media[page]; return item?.kind === 'video' && item.videoAvailable ? { surface: 'home', channelId: post.channelId, postId: post.id, revision: post.revision, index: item.index } : null }
+  const film = pages ? null : filmOf(0)
   // P2 gaps-82 E1 (iOS ChannelFeedView.swift:523-528,549-554 initialFocus .comments): the comment button opens the post's comments too.
   const openThread = (): void => { open(); if (channel.listed) openComments(post.channelId, post.id) }
   const image = post.image
@@ -84,10 +91,11 @@ function PostCard({ accountUid, post, channel }: { accountUid: string; post: Cha
   }
   // #451 §2: «•••» at the end of the name's line, and the right button anywhere on the post, without opening it.
   const copyProtected = channel.listed && channelContentProtected(desktop.value?.channels?.items.find(item => item.id === post.channelId)?.type)
+  const share = postShare(shares, accountUid, useDesktop(state => shares ? state?.channels?.items.find(item => item.id === post.channelId) ?? null : null), post)
   const menuRows = Boolean(text && !copyProtected) || !post.own || (channel.listed && !channel.owned)
   const menu = (point: { x: number; y: number }): void => { if (menuRows) popupMenu.open(point, [
     text && !copyProtected ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
-    ...postSafetyItems(accountUid, channel, post)
+    ...postSafetyItems(accountUid, channel, post, true)
   ]) }
   return <article className="channel-home-post" data-copy-protected={copyProtected || undefined} data-channel-id={post.channelId} data-post-id={post.id}
     onContextMenu={event => { event.preventDefault(); menu(pointFor(event)) }}>
@@ -100,13 +108,12 @@ function PostCard({ accountUid, post, channel }: { accountUid: string; post: Cha
     </button>
     {menuRows && <button type="button" className="icon-button small channel-home-post-more" aria-label={tr('더 보기', [], 'menu')} title={tr('더 보기', [], 'menu')} aria-haspopup="menu" onClick={event => menu(pointFor(event, event.currentTarget))}><MoreHorizontal size={18} /></button>}
     </div>
-    {pages && <FeedPages accountUid={accountUid} channelId={post.channelId} postId={post.id} pages={pages} onOpen={view} />}
-    {!pages && post.mediaCount > 0 && <button type="button" className="channel-home-post-body" onClick={press} aria-label={held ? tr('사진 내려받기') : image?.video ? tr('동영상 {0} 열기', [1]) : image ? tr('사진 {0} 열기', [1]) : tr('게시물 열기')}>
+    {pages && <FeedPages accountUid={accountUid} channelId={post.channelId} postId={post.id} pages={pages} onOpen={view} filmOf={filmOf} />}
+    {!pages && post.mediaCount > 0 && <div className="film-place"><button type="button" className="channel-home-post-body" onClick={press} aria-label={held ? tr('사진 내려받기') : image?.video ? tr('동영상 {0} 열기', [1]) : image ? tr('사진 {0} 열기', [1]) : tr('게시물 열기')}>
       {image?.status === 'ready' && image.url
         ? <span className="channel-home-post-image" style={{ aspectRatio: String(aspect(image.width, image.height)) }}>
           <img src={image.url} alt="" draggable={false} decoding={decodingOf(image.url)} />
           {image.video && <span className="channel-home-post-video"><Play size={18} fill="currentColor" /></span>}
-          {post.mediaCount > 1 && <span className="channel-home-post-count">1/{post.mediaCount}</span>}
         </span>
         : image && image.status !== 'error'
           // immediateThumbnailData: the post's own blurred thumb holds the place, at the picture's own shape.
@@ -115,7 +122,9 @@ function PostCard({ accountUid, post, channel }: { accountUid: string; post: Cha
             {held ? <span className="channel-home-post-video media-download"><Download size={20} /></span> : image.status === 'held' && <span className="channel-home-post-video"><Play size={18} fill="currentColor" /></span>}
           </span>
           : <span className="channel-home-post-media">{image?.video ? <Film size={16} /> : <ImageIcon size={16} />}{tr('첨부 {0}개', [post.mediaCount])}</span>}
-    </button>}
+    </button>
+    {film && <FeedFilm accountUid={accountUid} film={film} />}
+    {post.mediaCount > 1 && image?.status === 'ready' && image.url && <span className="channel-home-post-count">1/{post.mediaCount}</span>}</div>}
     {text && <button type="button" className={`channel-home-post-body${post.mediaCount > 0 && !pages ? ' under' : ''}`} onClick={open} aria-label={tr('게시물 열기')}>
       <span className="channel-home-post-text">{text}</span>
     </button>}
@@ -124,6 +133,7 @@ function PostCard({ accountUid, post, channel }: { accountUid: string; post: Cha
         <Heart size={17} fill={liked ? 'currentColor' : 'none'} />{likeCount ? likeCount.toLocaleString(locale()) : ''}
       </button>
       <button type="button" className="channel-home-post-action" onClick={openThread} aria-label={comments ? tr('댓글 {0}개', [comments.toLocaleString(locale())]) : tr('댓글')}><MessageCircle size={17} />{comments ? comments.toLocaleString(locale()) : ''}</button>
+      <PostShareButton onShare={share} className="channel-home-post-action" size={17} />
     </div>
   </article>
 }
@@ -134,7 +144,7 @@ function Feed({ accountUid, home }: { accountUid: string; home: ChannelHomeSnaps
   // locally: tdesktop Histories::deleteMessages); the tab's copy is read again once the server has it (channel-home.ts).
   const operations = useChannelOperations(accountUid, null)
   const posts = useMemo(() => home.posts.filter(post => !removedPosts(operations.filter(item => item.channelId === post.channelId)).has(post.id)), [home.posts, operations])
-  const mine = home.mine
+  const mine = home.mine, shares = useSharesPosts(accountUid)
   // ChannelFeedView.presentChannelPlusAnchorMenu: one channel per account, a post goes to it.
   function plusMenu(point: { x: number; y: number }): void {
     popupMenu.open(point, [
@@ -158,16 +168,15 @@ function Feed({ accountUid, home }: { accountUid: string; home: ChannelHomeSnaps
     return () => { const left = page(); if (left) keepFeed(accountUid, { scrollTop: left.scrollTop, pictures: shownPictures(left) }) }
   }, [accountUid])
   useChannelStoryVisibility(accountUid, [...(mine ? [mine.id] : []), ...home.subscribed.map(channel => channel.id)])
+  const strip = home.subscribed.map(channel => ({ channel, owned: channel.owned }))
+  const [films] = useState(() => new FilmScreen())
   return <>
     <div className="channel-home-actions">
       <button type="button" className="channel-home-chip" onClick={() => controller.setChannelExplore(true)}><Compass size={16} />{tr('채널 탐색')}</button>
       <button type="button" className="icon-button small" aria-label={tr('만들기')} title={tr('만들기')} onClick={event => plusMenu(pointFor(event, event.currentTarget))}><Plus size={20} /></button>
     </div>
     {home.status === 'loading' && empty ? <div className="dialogs-empty" role="status"><Spinner size={22} /></div>
-      : home.status === 'error' && empty ? <div className="dialogs-empty" role="alert">
-        <p>{tr('채널 목록을 불러오지 못했습니다.')}</p>
-        <button type="button" className="button secondary" onClick={() => { void window.morse.refreshChannelHome(accountUid).catch(() => {}) }}>{tr('다시 시도')}</button>
-      </div>
+      : home.status === 'error' && empty ? <Unread again={() => { void window.morse.refreshChannelHome(accountUid).catch(() => {}) }} />
       : empty ? <div className="dialogs-empty">
         <Megaphone size={40} />
         <strong>{tr('아직 채널이 없어요')}</strong>
@@ -187,14 +196,14 @@ function Feed({ accountUid, home }: { accountUid: string; home: ChannelHomeSnaps
           <span className="channel-home-label">{tr('구독 중', [], 'strip')}</span>
           <div className="channel-home-strip-row">
             {home.subscribed.map(channel => <div key={channel.id} className="channel-home-strip-item" title={channel.name}>
-              <ChannelStoryRing accountUid={accountUid} channel={channel} owned={channel.owned} size={52} onOpen={() => openChannel(accountUid, channel.id, channel.listed)} />
+              <ChannelStoryRing accountUid={accountUid} channel={channel} owned={channel.owned} size={52} order={strip} onOpen={() => openChannel(accountUid, channel.id, channel.listed)} />
               <button type="button" className="ellipsis" onClick={() => openChannel(accountUid, channel.id, channel.listed)}>{channel.name}</button>
             </div>)}
           </div>
         </section>}
         {/* MorseChannelFeedReadTracker: a post of the feed on screen is read in its channel. */}
         <div ref={feedPosts} style={{ display: 'contents' }}>
-          {posts.map(post => { const channel = byId.get(post.channelId); return channel ? <PostCard key={`${post.promoted ? 'p' : 'f'}:${post.id}`} accountUid={accountUid} post={post} channel={channel} /> : null })}
+          <FilmScreens.Provider value={films}>{posts.map(post => { const channel = byId.get(post.channelId); return channel ? <PostCard key={`${post.promoted ? 'p' : 'f'}:${post.id}`} accountUid={accountUid} post={post} channel={channel} shares={shares} /> : null })}</FilmScreens.Provider>
           {home.more === 'loading' && <div className="channel-home-more" role="status"><Spinner size={20} /></div>}
           {home.more === 'error' && <div className="channel-home-more" role="alert">
             <span>{tr('게시물을 불러오지 못했습니다.')}</span>
@@ -218,13 +227,24 @@ function ChannelRow({ channel, onOpen }: { channel: { id: string; name: string; 
   </button>
 }
 
+// A list that could not be read is not an empty one.
+function Unread({ again }: { again(): void }) {
+  useLineBack(true, again)
+  return <div className="dialogs-empty" role="alert">
+    <p>{tr('채널 목록을 불러오지 못했습니다.')}</p>
+    <button type="button" className="button secondary" onClick={again}>{tr('다시 시도')}</button>
+  </div>
+}
+
 function Explore({ accountUid, home, query }: { accountUid: string; home: ChannelHomeSnapshot | null; query: string }) {
   const [tab, setTab] = useState<'trending' | 'new'>('trending')
   const [searchId, setSearchId] = useState<string | null>(null)
   const search = useDesktop(state => searchId && state?.channelDiscovery?.requestId === searchId ? state.channelDiscovery : null)
   const listed = useDesktop(state => state?.channels?.items)
   const listedIds = useMemo(() => new Set((listed ?? []).filter(item => item.status === 'ready').map(item => item.id)), [listed])
-  const text = query.trim()
+  const text = query.trim(), [again, setAgain] = useState(0)
+  // What the dropped line left unanswered is asked again once it is back.
+  useLineBack(search?.status === 'error', () => setAgain(value => value + 1))
   // ChannelExplorePane.runSearch: public channels by name prefix and tag, 150 ms after typing stops.
   useEffect(() => {
     if (!text) { setSearchId(null); return }
@@ -235,7 +255,7 @@ function Explore({ accountUid, home, query }: { accountUid: string; home: Channe
       void window.morse.searchPublicChannels(accountUid, request).catch(() => {})
     }, 150)
     return () => { clearTimeout(timer); void window.morse.closeChannelDiscovery(accountUid, request.requestId).catch(() => {}) }
-  }, [accountUid, text])
+  }, [accountUid, text, again])
   const back = (): void => { controller.setQuery(''); controller.setChannelExplore(false); void window.morse.closeChannelCategory(accountUid).catch(() => {}) }
   const category = home?.category ?? null
   const categoryInfo = category ? channelCategories.find(item => item.id === category.id) : undefined
@@ -247,7 +267,8 @@ function Explore({ accountUid, home, query }: { accountUid: string; home: Channe
       : search.status === 'ready' && search.rows.length ? <div className="channel-home-list">
         {search.rows.map((row: ChannelDiscoveryRow) => <ChannelRow key={row.id} channel={row} onOpen={() => openChannel(accountUid, row.id, listedIds.has(row.id))} />)}
       </div>
-      : <div className="dialogs-empty"><Search size={36} /><p>{search.status === 'ready' ? tr('검색 결과가 없어요') : search.message || tr('채널을 찾지 못했습니다.')}</p></div>}
+      : <div className="dialogs-empty"><Search size={36} /><p>{search.status === 'ready' ? tr('검색 결과가 없어요')
+        : search.nameResult === 'permission' || search.tagResult === 'permission' ? search.message : tr('검색하지 못했어요. 잠시 후 다시 시도해 주세요.')}</p></div>}
   </div>
 
   if (category) return <div className="channel-home-explore">
@@ -257,7 +278,8 @@ function Explore({ accountUid, home, query }: { accountUid: string; home: Channe
       : category.channels.length ? <div className="channel-home-list">
         {category.channels.map(channel => <ChannelRow key={channel.id} channel={channel} onOpen={() => openChannel(accountUid, channel.id, channel.listed)} />)}
       </div>
-      : <div className="dialogs-empty"><Search size={36} /><p>{category.status === 'error' ? tr('채널 목록을 불러오지 못했습니다.') : tr('이 카테고리에 아직 채널이 없어요')}</p></div>}
+      : category.status === 'error' ? <Unread again={() => { void window.morse.openChannelCategory(accountUid, category.id).catch(() => {}) }} />
+      : <div className="dialogs-empty"><Search size={36} /><p>{tr('이 카테고리에 아직 채널이 없어요')}</p></div>}
   </div>
 
   // ChannelExplorePane.railChannels: promoted channels first, then the chosen list without them.
@@ -282,6 +304,7 @@ function Explore({ accountUid, home, query }: { accountUid: string; home: Channe
       </span>
     </div>
     {!home || home.discover.status === 'loading' ? <div className="dialogs-empty" role="status"><Spinner size={22} /></div>
+      : !rail.length && home.discover.status === 'error' ? <Unread again={() => { void window.morse.refreshChannelHome(accountUid).catch(() => {}) }} />
       : !rail.length ? <p className="channel-home-note">{tr('이 카테고리에 아직 채널이 없어요')}</p>
       : <div className="channel-home-rail">
         {rail.map(channel => <button key={channel.id} type="button" className="channel-home-card" onClick={() => openChannel(accountUid, channel.id, channel.listed)}>

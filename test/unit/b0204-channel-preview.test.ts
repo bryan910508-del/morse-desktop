@@ -28,10 +28,10 @@ test('C-1 the answer is read as the server sends it and nothing else', () => {
 })
 
 test('C-2 a refusal is «not found», and nothing else is tried', () => {
-  assert.equal(previewMorseChannelFailure(new MorseCallableFailure('answered', 'NOT_FOUND', '')).message, '채널을 찾지 못했습니다.')
+  assert.equal(previewMorseChannelFailure(new MorseCallableFailure('answered', 'NOT_FOUND', '')).message, '채널을 찾지 못했어요.')
   assert.equal(previewMorseChannelFailure(new MorseCallableFailure('answered', 'RESOURCE_EXHAUSTED', '')).message, '잠시 후 다시 시도해 주세요.')
   // A page of some other server on the way: an error too, never the document read it replaces.
-  assert.equal(previewMorseChannelFailure(new MorseCallableFailure('unknown', 'UNKNOWN', '', 'non-json')).message, '채널 링크를 열지 못했습니다.')
+  assert.equal(previewMorseChannelFailure(new MorseCallableFailure('unknown', 'UNKNOWN', '', 'non-json')).message, '채널 링크를 열지 못했어요.')
 })
 
 function linkOwner(reply: typeof answer | null) {
@@ -58,7 +58,7 @@ test('C-3 a closed channel\'s link asks the server and never reads the channel d
 test('C-4 a public channel, or one this account is in, is read as before', async () => {
   for (const reply of [{ ...answer, isPublic: true, requestNeeded: false }, { ...answer, joined: true }]) {
     const { owner, calls } = linkOwner(reply)
-    await assert.rejects(openLink(owner), /채널을 찾지 못했습니다/)
+    await assert.rejects(openLink(owner), /채널을 찾지 못했어요/)
     assert.deepEqual(calls, ['ask:c1', 'read:c1'], 'the document read follows the answer (the stub reads none)')
   }
 })
@@ -70,7 +70,7 @@ test('C-7 a server without the function: the channel\'s document is read, as bef
   assert.throws(() => callableAnswer(false, '<!DOCTYPE html><title>404 Page not found</title>', 404), (error: MorseCallableFailure) => noSuchFunction(error) && error.delivery === 'unknown')
   assert.throws(() => callableAnswer(false, JSON.stringify({ error: { status: 'NOT_FOUND', message: 'none' } }), 404), (error: MorseCallableFailure) => !noSuchFunction(error) && error.status === 'NOT_FOUND')
   const { owner, calls } = linkOwner(null)
-  await assert.rejects(openLink(owner), /채널을 찾지 못했습니다/)
+  await assert.rejects(openLink(owner), /채널을 찾지 못했어요/)
   assert.deepEqual(calls, ['ask:c1', 'read:c1'], 'the document read (the stub reads none)')
 })
 

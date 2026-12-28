@@ -5,7 +5,7 @@ import { database, documents, documentVersion, timestamp, type FirestoreDocument
 import { tr } from '../../shared/i18n'
 
 export class GroupPhotoWriteFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('그룹 사진 해제 결과를 확인하지 못했습니다. 다시 해제하지 않고 현재 그룹 정보를 확인해 주세요.') : tr('그룹 정보가 변경되었거나 사진 변경 권한을 확인하지 못했습니다. 최신 정보에서 다시 편집해 주세요.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? tr('저장됐는지 확인하지 못했어요. 다시 열어 확인해 주세요.') : tr('저장하지 못했어요. 그사이 바뀌었거나 권한이 없어졌을 수 있어요. 다시 열어 확인해 주세요.')) }
 }
 interface CommitClient {
   commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall

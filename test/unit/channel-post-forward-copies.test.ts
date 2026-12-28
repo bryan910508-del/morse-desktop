@@ -135,7 +135,7 @@ test('main: the chats with a room are asked, the post read as it is; a 1:1 not m
     contacts: { contactPeer: (uid: string) => ({ uid, displayName: uid }) },
     channels: { shareText: () => card, forwardPost: () => ({ doc: post, text: '글귀' }) },
     forwardDestination: (chatId: string) => ({ chatId }),
-    channelShare: () => ({ shared: async (channelId: string, postId: string, targets: string[]) => { asked.push([channelId, postId, targets]); return new Map([['c1', answered]]) } }),
+    channelPostShareOn: async () => false, channelShare: () => ({ shared: async (channelId: string, postId: string, targets: string[]) => { asked.push([channelId, postId, targets]); return new Map([['c1', answered]]) } }),
     delivery: {
       pendingDirect: (chatId: string) => chatId.startsWith('new_'),
       findDirect: async () => null, openDirect: async (peer: { uid: string }) => `new_${peer.uid}`,

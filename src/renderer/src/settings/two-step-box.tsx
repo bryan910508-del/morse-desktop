@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { KeyRound, ShieldOff } from 'lucide-react'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
+import { useRead } from '../app/line-back'
 import { ListButton, Spinner, TextField } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
 import { hintMaximum, hintProblem, newPasswordProblem, resetDateText, type TwoStepRequest, type TwoStepSettings } from '../../../shared/two-step'
@@ -25,21 +26,21 @@ type Step =
 
 const idleMs = 10 * 60 * 1000
 
-function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(): void; changed?(settings: TwoStepSettings): void }) {
+export function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(): void; changed?(settings: TwoStepSettings): void }) {
   const [settings, setSettings] = useState<TwoStepSettings | null>(null)
   const [step, setStep] = useState<Step>({ kind: 'loading' })
   const [current, setCurrent] = useState(''), [first, setFirst] = useState(''), [second, setSecond] = useState(''), [hint, setHint] = useState('')
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  // P2 gaps-75 S2 (input.cpp:356-358): each wrong current password gives its field focus again.
+  const [wrong, setWrong] = useState(0)
   const [now, setNow] = useState(() => Date.now())
   // The settings row beside it shows on / off from the same state.
   useEffect(() => { if (settings) changed?.(settings) }, [settings])
 
-  useEffect(() => {
-    let alive = true
-    void window.morse.twoStepSettings(accountUid).then(next => { if (alive) { setSettings(next); setStep({ kind: next.enabled ? 'current' : 'start' }) } })
-      .catch(reason => { if (alive) setError(errorText(reason, tr('2단계 인증을 처리하지 못했어요. 잠시 뒤에 다시 해 주세요.'))) })
-    return () => { alive = false }
-  }, [accountUid])
+  useRead(accountUid, step.kind === 'loading', live => {
+    void window.morse.twoStepSettings(accountUid).then(next => { if (live()) { setSettings(next); go({ kind: next.enabled ? 'current' : 'start' }) } })
+      .catch(reason => { if (live()) setError(errorText(reason, tr('2단계 인증을 처리하지 못했어요. 잠시 뒤에 다시 해 주세요.'))) })
+  })
   // manage.cpp: the section closes after ten idle minutes, so a password typed does not stay on screen.
   useEffect(() => {
     const timer = setTimeout(close, idleMs)
@@ -61,9 +62,9 @@ function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(
       const outcome = await window.morse.updateTwoStep(accountUid, request)
       if (outcome.ok) { setSettings(outcome.settings); return outcome.settings }
       // A wrong current password goes back to asking for it (input.cpp PASSWORD_HASH_INVALID).
-      if (outcome.reason === 'password-wrong' && (request.action === 'verify' || request.action === 'change' || request.action === 'disable')) { setCurrent(''); setStep({ kind: 'current' }) }
+      if (outcome.reason === 'password-wrong' && (request.action === 'verify' || request.action === 'change' || request.action === 'disable')) { setCurrent(''); setStep({ kind: 'current' }); setWrong(count => count + 1) }
       // #751: which password it is now is not known: it is asked for, and the new one is tried first.
-      if (outcome.reason === 'password-maybe-changed') { setCurrent(''); setStep({ kind: 'current' }) }
+      if (outcome.reason === 'password-maybe-changed') { setCurrent(''); setStep({ kind: 'current' }); setWrong(count => count + 1) }
       if (outcome.reason === 'password-off') { setCurrent(''); setStep({ kind: 'start' }); setSettings(state => state && { ...state, enabled: false, hint: '', resetAt: null }) }
       setError(outcome.message)
       return null
@@ -98,7 +99,8 @@ function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(
     const done = await send({ action: 'disable', current })
     if (!done) return
     controller.toast(tr('2단계 인증을 껐어요.'))
-    setCurrent(''); go({ kind: 'start' })
+    // P2 gaps-75 S5 (manage.cpp:219-223 · iOS MorseTwoStepSettingsView.swift:272-274): turned off, the box goes.
+    close()
   }
   async function forgot(): Promise<void> {
     if (busy) return
@@ -140,12 +142,12 @@ function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(
       break
     case 'current':
       body = <>
-        <TextField type="password" label={tr('현재 비밀번호를 입력해 주세요.')} value={current} maxLength={1024} autoFocus disabled={busy} invalid={Boolean(error)}
+        <TextField type="password" label={tr('현재 비밀번호를 입력해 주세요.')} value={current} maxLength={1024} autoFocus refocus={wrong} disabled={busy} invalid={Boolean(error)}
           onChange={value => { setCurrent(value); setError('') }} onSubmit={() => { void enterCurrent() }} />
         {settings?.hint && <p className="box-note">{tr('힌트: {0}', [settings.hint])}</p>}
         {resetLine}
       </>
-      buttons = <>{cancel}<button className="button flat" disabled={busy || !current} onClick={() => { void enterCurrent() }}>{working}{tr('확인')}</button></>
+      buttons = <>{cancel}<button className="button flat" disabled={busy || !current} onClick={() => { void enterCurrent() }}>{working}{tr('확인', [], 'next')}</button></>
       break
     case 'manage':
       body = <>
@@ -163,14 +165,14 @@ function TwoStepBox({ accountUid, close, changed }: { accountUid: string; close(
           onChange={value => { setSecond(value); setError('') }} onSubmit={() => enterNew(step.purpose)} />
         <p className="box-note">{tr('6자 이상. 이 비밀번호를 잊으면 7일을 기다려야 재설정할 수 있어요.')}</p>
       </>
-      buttons = <>{cancel}<button className="button flat" disabled={busy || !first || !second} onClick={() => enterNew(step.purpose)}>{tr('확인')}</button></>
+      buttons = <>{cancel}<button className="button flat" disabled={busy || !first || !second} onClick={() => enterNew(step.purpose)}>{tr('확인', [], 'next')}</button></>
       break
     case 'hint':
       body = <TextField label={tr('비밀번호 힌트')} value={hint} maxLength={hintMaximum} counter autoFocus disabled={busy} invalid={Boolean(error)}
-        onChange={value => { setHint(value); setError('') }} onSubmit={() => { void finish(step.purpose, step.password, hint) }} />
+        onChange={value => { setHint(value); setError('') }} onSubmit={() => { if (hint.trim()) void finish(step.purpose, step.password, hint) }} />
       buttons = <>
         <button className="button flat" disabled={busy} onClick={() => { void finish(step.purpose, step.password, '') }}>{tr('건너뛰기')}</button>
-        <button className="button flat" disabled={busy || !hint.trim()} onClick={() => { void finish(step.purpose, step.password, hint) }}>{working}{tr('확인')}</button>
+        <button className="button flat" disabled={busy || !hint.trim()} onClick={() => { void finish(step.purpose, step.password, hint) }}>{working}{tr('확인', [], 'next')}</button>
       </>
       break
   }
@@ -188,11 +190,7 @@ export function showTwoStepBox(accountUid: string, changed?: (settings: TwoStepS
 // every app has the sign-in password step, no app offers to turn it on).
 export function TwoStepEntry({ accountUid, render }: { accountUid: string; render(detail: string, open: () => void): ReactNode }) {
   const [settings, setSettings] = useState<TwoStepSettings | null>(null)
-  useEffect(() => {
-    let alive = true
-    void window.morse.twoStepSettings(accountUid).then(next => { if (alive) setSettings(next) }).catch(() => {})
-    return () => { alive = false }
-  }, [accountUid])
+  useRead(accountUid, !settings, live => { void window.morse.twoStepSettings(accountUid).then(next => { if (live()) setSettings(next) }).catch(() => {}) })
   if (!settings || (!settings.enabled && !settings.available)) return null
   return <>{render(settings.enabled ? tr('켜짐') : tr('꺼짐'), () => showTwoStepBox(accountUid, setSettings))}</>
 }

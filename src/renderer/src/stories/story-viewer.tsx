@@ -1,7 +1,7 @@
 import { OwnWords } from '../../../shared/own-words'
 import { Link as LinkIcon } from 'lucide-react'
 import { firstStoryCaptionLink } from '../../../shared/story-caption-link'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { ChevronLeft, ChevronRight, Flag, Pause, Play, Send, Volume2, VolumeX, X } from 'lucide-react'
 import { showReportBox } from '../boxes/report-box'
 import { useStoryCovered } from './story-covered'
@@ -23,6 +23,7 @@ import { tr } from '../../../shared/i18n'
 import { serverTimeNow } from '../app/server-time'
 import { viewerPlayKey } from '../media/viewer-keys'
 import { keepMuted, soundButtonShown, storedMuted } from '../media/viewer-volume'
+import { inReplyLine } from './story-reply-line'
 import { StoryTaps } from './story-taps'
 import { keepUnsentReply, takeUnsentReply } from './story-reply-unsent'
 
@@ -78,6 +79,16 @@ export function useStoryProgress(key: string | null, duration: number | null, st
   return { progress, setProgress }
 }
 
+// Gone back at the very first story: it starts again, its sound with it (tdesktop media_stories_controller.cpp:1428-1436, subjumpTo(0)). `replay` counts those.
+export function useFromStart(replay: number, paused: boolean, ...players: RefObject<HTMLMediaElement | null>[]): void {
+  const last = useRef(replay)
+  useEffect(() => {
+    if (last.current === replay) return
+    last.current = replay
+    for (const { current } of players) if (current) { current.currentTime = 0; if (!paused) void current.play().catch(() => {}) }
+  }, [replay])
+}
+
 export function useStoryProblem(problem: string, paused: boolean, video: boolean, onDuration: (milliseconds: number | null) => void, onEnded: () => void): void {
   const ended = useRef(onEnded); ended.current = onEnded
   useEffect(() => { if (problem) onDuration(storyPhotoDuration) }, [problem])
@@ -91,8 +102,8 @@ export function StoryProblem({ text, onRetry }: { text: string; onRetry?: () => 
   return <div className="media-viewer-loading" role="alert"><p>{text}</p>{onRetry && <button type="button" className="button secondary" onClick={event => { event.stopPropagation(); onRetry() }}>{tr('다시 시도')}</button>}</div>
 }
 
-export function StoryMediaView({ kind, source, paused, muted, onDuration, onTime, onEnded, onShown }: {
-  kind: StoryKind; source: StoryMediaSource; paused: boolean; muted: boolean
+export function StoryMediaView({ kind, source, paused, muted, replay = 0, onDuration, onTime, onEnded, onShown }: {
+  kind: StoryKind; source: StoryMediaSource; paused: boolean; muted: boolean; replay?: number
   onDuration(milliseconds: number | null): void; onTime(fraction: number): void; onEnded(): void; onShown(): void
 }) {
   const [error, setError] = useState('')
@@ -111,6 +122,7 @@ export function StoryMediaView({ kind, source, paused, muted, onDuration, onTime
       if (paused) player.pause(); else void player.play().catch(() => {})
     }
   }, [paused, media?.url, media?.audioUrl])
+  useFromStart(replay, paused, video, audio)
   const show = (): void => { if (!shown.current) { shown.current = true; onShown() } }
   const problem = error || (media?.status === 'error' ? media.message || tr('스토리를 불러오지 못했습니다.') : '')
   // #619 S22: a story that could not be read is asked for again when the line is back or it is pressed for, and else goes on to the next
@@ -195,7 +207,7 @@ function preloadStory(accountUid: string, peer: PeerStories, item: PeerStoryRow)
   return Promise.resolve()
 }
 
-function PeerStoryMedia({ accountUid, peer, item, ...props }: { accountUid: string; peer: PeerStories; item: PeerStoryRow; paused: boolean; muted: boolean; onDuration(milliseconds: number): void; onTime(fraction: number): void; onEnded(): void; onShown(): void }) {
+function PeerStoryMedia({ accountUid, peer, item, ...props }: { accountUid: string; peer: PeerStories; item: PeerStoryRow; paused: boolean; muted: boolean; replay: number; onDuration(milliseconds: number): void; onTime(fraction: number): void; onEnded(): void; onShown(): void }) {
   const kind = storyKind(item)
   const [source] = useState(() => peerSource(accountUid, peer, item, kind))
   return <StoryMediaView kind={kind} source={source} {...props} />
@@ -203,7 +215,9 @@ function PeerStoryMedia({ accountUid, peer, item, ...props }: { accountUid: stri
 
 // Story replies go through the StoryReplyDraft record: prepare from the open
 // story, store the text revision, then send it as a direct message.
-async function sendStoryReply(accountUid: string, peer: PeerStories, item: PeerStoryRow, text: string): Promise<string> {
+// One after another (story-reply-line.ts): the record holds one, and a reply waiting its turn is work the app is not closed over.
+const sendStoryReply = (accountUid: string, peer: PeerStories, item: PeerStoryRow, text: string): Promise<string> => trackWrite(inReplyLine(accountUid, () => sendOneReply(accountUid, peer, item, text)))
+async function sendOneReply(accountUid: string, peer: PeerStories, item: PeerStoryRow, text: string): Promise<string> {
   const waiting = tr('이전 답장 기록을 확인하고 있습니다. 잠시 후 다시 시도해 주세요.')
   const idle = () => { const value = desktop.value?.storyReplyDraft; return value && value.status !== 'loading' && !value.busy ? value : null }
   const initial = desktop.value?.storyReplyDraft
@@ -226,16 +240,18 @@ function StoryViewer({ accountUid, peers, startIndex, close }: { accountUid: str
   const [peer, setPeer] = useState<PeerStories | null>(null)
   const [itemIndex, setItemIndex] = useState(0)
   const [error, setError] = useState('')
+  const [round, setRound] = useState(0)
   const [duration, setDuration] = useState<number | null>(null)
   const [paused, setPaused] = useState(false), [muted, setMuted] = useState(storedMuted), [reacting, setReacting] = useState(false)
   // backlog #191: held under the pointer (StoryTaps).
   const [held, setHeld] = useState(false)
-  const [reply, setReply] = useState(''), [typing, setTyping] = useState(false), [replying, setReplying] = useState(false)
+  const [reply, setReply] = useState(''), [typing, setTyping] = useState(false)
   // P2 gaps-9 ★2 (media_stories_reply.cpp:1026-1027 → compose_controls.cpp:6133-6137): a letter typed in the story goes to its reply.
   const replyField = useRef<HTMLInputElement>(null)
   const [myReaction, setMyReaction] = useState<string | null>(null)
   const [shownIndex, setShownIndex] = useState(-1)
   const hidden = usePageHidden()
+  const [replay, setReplay] = useState(0)
   const current = useRef<PeerStories | null>(null)
   const seen = useRef(new Set<string>())
   const uid = peers[peerIndex]
@@ -244,29 +260,31 @@ function StoryViewer({ accountUid, peers, startIndex, close }: { accountUid: str
   const chatName = useDesktop(state => uid ? state?.dialogs?.find(dialog => (dialog.kind === 'direct' || dialog.kind === 'secret') && dialog.participantUids.includes(uid))?.title ?? '' : '')
   const item = peer?.items[itemIndex] ?? null
   const key = item ? `${peer!.requestId}:${item.id}` : null
-  // #967: what is written belongs to the story it is written for, and waits for it there: also when the person goes on, or closes the viewer, before it
-  // is sent (tdesktop empties the field for another story, media_stories_reply.cpp:877-881). Words on their way wait only if they could not be sent.
-  const shownStory = useRef<string | null>(null), written = useRef(''), sending = useRef<string | null>(null); shownStory.current = item?.id ?? null; written.current = reply
+  // What is written belongs to the story it is written for, and waits for it there: also when the person goes on, or closes the viewer, before it is
+  // sent (tdesktop empties the field for another story, media_stories_reply.cpp:877-881). So do the words of a reply that failed after that (story-reply-unsent.ts).
+  const shownStory = useRef<string | null>(null), written = useRef(''); shownStory.current = item?.id ?? null; written.current = reply
   useEffect(() => () => { shownStory.current = null }, [])
   useEffect(() => {
     const story = item?.id
     setReply(story ? takeUnsentReply(accountUid, story) : '')
-    return () => { if (story && written.current && sending.current !== story) keepUnsentReply(accountUid, story, written.current) }
+    return () => { if (story && written.current) keepUnsentReply(accountUid, story, written.current) }
   }, [item?.id])
   // B497: a menu or a box over the viewer holds the story, and letting go of it carries on (story-covered.ts).
   const covered = useStoryCovered()
-  const stopped = paused || held || hidden || reacting || typing || replying || Boolean(reply) || covered
+  const stopped = paused || held || hidden || reacting || typing || Boolean(reply) || covered
 
   const next = (): void => {
-    if (!peer) return
+    // Someone whose stories could not be opened is gone past: they are not the end of the row.
+    if (!peer) { if (error) setPeerIndex(peerIndex + 1); return }
     if (itemIndex + 1 < peer.items.length) setItemIndex(itemIndex + 1)
     else setPeerIndex(peerIndex + 1)
   }
   const previous = (): void => {
     if (itemIndex > 0) setItemIndex(itemIndex - 1)
     else if (peerIndex > 0) setPeerIndex(peerIndex - 1)
+    else if (item) setReplay(replay + 1)
   }
-  const { progress, setProgress } = useStoryProgress(key, duration, stopped, item ? storyKind(item) !== 'video' : false, next)
+  const { progress, setProgress } = useStoryProgress(key && `${key}:${replay}`, duration, stopped, item ? storyKind(item) !== 'video' : false, next)
   // B423: stories of this list main found deleted (peer-stories.ts applyDeleted). The one on screen closes the viewer, as
   // tdesktop's Controller does on Destroyed (media_stories_controller.cpp:1025-1032); the others only leave the list.
   const deleted = useDesktop(state => peer && state?.peerStoriesDeleted?.requestId === peer.requestId ? state.peerStoriesDeleted.storyIds.join(',') : '')
@@ -305,7 +323,10 @@ function StoryViewer({ accountUid, peers, startIndex, close }: { accountUid: str
       current.current = null
       if (value) void window.morse.closePeerStories(accountUid, value.requestId).catch(() => {})
     }
-  }, [uid])
+  }, [uid, round])
+  // Asked for again when the line is back or it is pressed for, as one story is (StoryMediaView).
+  const again = (): void => setRound(value => value + 1)
+  useLineBack(Boolean(error), again)
 
   // Controller::preloadNext, run once this story is on screen: fetching the next ones must not take
   // the connection away from the one the viewer is waiting for.
@@ -355,19 +376,16 @@ function StoryViewer({ accountUid, peers, startIndex, close }: { accountUid: str
     finally { setReacting(false) }
   }
 
-  async function submitReply(): Promise<void> {
+  // Decide-67 T5 (media_stories_reply.cpp:323-327 · :492-498 finishSending → unfocusReply): the field empties and the story plays on
+  // at once; the toast follows the send, and a failed one gives the words back — under the story they were written for, never another's.
+  function submitReply(): void {
     const text = reply.trim()
-    if (!peer || !item || replying || !text) return
+    if (!peer || !item || !text) return
     const story = item.id
-    sending.current = story; setReplying(true)
-    try {
-      const chatId = await sendStoryReply(accountUid, peer, item, text)
-      if (shownStory.current === story) setReply('')
-      controller.toast(tr('답장을 보냈습니다.'), 'default', { label: tr('대화 열기'), run: () => { close(); controller.openChat(chatId) } })
-    } catch (reason) {
-      if (shownStory.current !== story) keepUnsentReply(accountUid, story, text); else if (!written.current) setReply(text)
-      controller.toast(errorText(reason, tr('답장을 보내지 못했습니다.')), 'error')
-    } finally { sending.current = null; setReplying(false) }
+    setReply(''); replyField.current?.blur()
+    void sendStoryReply(accountUid, peer, item, text)
+      .then(chatId => controller.toast(tr('답장을 보냈습니다.'), 'default', { label: tr('대화 열기'), run: () => { close(); controller.openChat(chatId) } }))
+      .catch(reason => { if (shownStory.current === story && !written.current) setReply(text); else keepUnsentReply(accountUid, story, text); controller.toast(errorText(reason, tr('답장을 보내지 못했습니다.')), 'error') })
   }
 
   const openLink = (url: string): void => {
@@ -379,7 +397,7 @@ function StoryViewer({ accountUid, peers, startIndex, close }: { accountUid: str
   }
 
   const name = contact?.displayName ?? chatName
-  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={tr('스토리')} tabIndex={-1} data-autofocus
+  return <div className="story-viewer" role="dialog" aria-modal="true" aria-label={name ? tr('{0} 스토리{1}', [name, '']) : tr('스토리')} tabIndex={-1} data-autofocus
     onKeyDown={event => {
       if (contact && typesIntoComposer(event.nativeEvent, event.target as Element)) { event.preventDefault(); setReply(value => value + event.key); replyField.current?.focus(); return }
       if (event.key === 'ArrowLeft') previous()
@@ -403,29 +421,31 @@ function StoryViewer({ accountUid, peers, startIndex, close }: { accountUid: str
         {peer && item && <button className="icon-button small" aria-label={tr('스토리 신고')} onClick={() => { showReportBox(accountUid, { type: 'story', targetId: item.id, ownerType: 'user', ownerId: peer.uid }, tr('스토리 신고')) }}><Flag size={18} /></button>}
       </header>
       <div className="story-stage">
-        {error ? <div className="media-viewer-loading" role="alert"><p>{error}</p></div>
+        {error ? <StoryProblem text={error} onRetry={again} />
           : !peer || !item ? <div className="media-viewer-loading" role="status"><Spinner size={30} /></div>
-            : <PeerStoryMedia key={key!} accountUid={accountUid} peer={peer} item={item} paused={stopped} muted={muted}
+            : <PeerStoryMedia key={key!} accountUid={accountUid} peer={peer} item={item} paused={stopped} muted={muted} replay={replay}
               onDuration={setDuration} onTime={setProgress} onEnded={next} onShown={() => { setShownIndex(itemIndex); markViewed(peer, item) }} />}
       </div>
       <StoryTaps previous={previous} next={next} onHeld={setHeld} field={replyField} />
-      {item?.caption && <p className="story-caption with-reply selectable">{item.caption}{firstStoryCaptionLink(item.caption) && <button type="button" className="story-caption-link" onClick={() => openLink(firstStoryCaptionLink(item.caption)!)}><LinkIcon size={14} />{tr('링크 열기')}</button>}</p>}
-      {item && <div className="story-bottom">
-        {/* A reply is a message to them; this account messages its contacts (story-reply-draft sendAllowed). */}
-        {contact && <div className="story-reply">
-          <input ref={replyField} className="story-reply-field" value={reply} maxLength={1000} placeholder={tr('{0}님에게 답장', [name])} aria-label={tr('스토리 답장')} disabled={replying}
-            onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} onChange={event => setReply(event.target.value)}
-            onKeyDown={event => {
-              event.stopPropagation()
-              if (event.key === 'Escape') { event.currentTarget.blur(); return }
-              if (event.key === 'Enter' && !composingKey(event.nativeEvent)) { event.preventDefault(); void submitReply() }
-            }} />
-          <button type="button" className="story-reply-send" aria-label={tr('답장 보내기')} disabled={replying || !reply.trim()} onClick={() => { void submitReply() }}>{replying ? <Spinner size={16} /> : <Send size={18} />}</button>
+      <div className="story-foot">
+        {item?.caption && <div className="story-words"><UserAvatar uid={uid ?? null} name={name || '?'} size={28} /><p className="story-caption selectable">{item.caption}{firstStoryCaptionLink(item.caption) && <button type="button" className="story-caption-link" onClick={() => openLink(firstStoryCaptionLink(item.caption)!)}><LinkIcon size={14} />{tr('링크 열기')}</button>}</p></div>}
+        {item && <div className="story-bottom">
+          {/* A reply is a message to them; this account messages its contacts (story-reply-draft sendAllowed). */}
+          {contact && <div className="story-reply">
+            <input ref={replyField} className="story-reply-field" value={reply} maxLength={1000} placeholder={tr('{0}님에게 답장', [name])} aria-label={tr('스토리 답장')}
+              onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} onChange={event => setReply(event.target.value)}
+              onKeyDown={event => {
+                event.stopPropagation()
+                if (event.key === 'Escape') { event.currentTarget.blur(); return }
+                if (event.key === 'Enter' && !composingKey(event.nativeEvent)) { event.preventDefault(); submitReply() }
+              }} />
+            <button type="button" className="story-reply-send" aria-label={tr('답장 보내기')} disabled={!reply.trim()} onClick={submitReply}><Send size={18} /></button>
+          </div>}
+          <div className="story-reactions" role="group" aria-label={tr('반응')}>
+            {storyReactions.map(choice => <button key={choice} type="button" className={myReaction === choice ? 'selected' : undefined} aria-pressed={myReaction === choice} disabled={reacting} aria-label={tr('{0} 반응', [choice])} onClick={() => { void react(choice) }}>{choice}</button>)}
+          </div>
         </div>}
-        <div className="story-reactions" role="group" aria-label={tr('반응')}>
-          {storyReactions.map(choice => <button key={choice} type="button" className={myReaction === choice ? 'selected' : undefined} aria-pressed={myReaction === choice} disabled={reacting} aria-label={tr('{0} 반응', [choice])} onClick={() => { void react(choice) }}>{choice}</button>)}
-        </div>
-      </div>}
+      </div>
     </div>
     <button className="story-nav" aria-label={tr('다음 스토리')} onClick={next}><ChevronRight size={32} /></button>
   </div>

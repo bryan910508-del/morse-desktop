@@ -7,18 +7,22 @@ import { hidePost } from '../channels/hide-post'
 import { errorText } from '../app/format'
 import { Spinner, Switch } from '../ui/controls'
 import { Box } from '../ui/layers'
+import { discardWritten, showWordsBox, type BoxWords } from '../ui/words-box'
 import { sendReport, type ReportProgress } from './report-send'
 import { tr } from '../../../shared/i18n'
 
 // iOS UserReportView and ChannelReportView: a reason, an optional description, and for a person the choice to
 // block them as well (off unless turned on: Telegram's report does not block, R-62·R-64).
-function ReportBox({ accountUid, target, title, block, initialExtra, close }: { accountUid: string; target: ReportTarget; title: string; block: BlockTarget | null; initialExtra: string; close(): void }) {
+function ReportBox({ accountUid, target, title, block, initialExtra, words, close }: { accountUid: string; target: ReportTarget; title: string; block: BlockTarget | null; initialExtra: string; words: BoxWords; close(): void }) {
   const user = target.type === 'user'
   const [category, setCategory] = useState(''), [extra, setExtra] = useState(initialExtra), [alsoBlock, setAlsoBlock] = useState(reportAlsoBlocksByDefault)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   // Closed while it was on its way: what comes of it is told where the person is by then.
   const done = useRef<ReportProgress>({ reported: false, blocked: false }), left = useRef(false)
   const leave = (): void => { left.current = true; close() }
+  // On its way it may be left: what comes of it is told above.
+  words.state = !busy && extra !== initialExtra ? 'changed' : 'same'
+  words.drop = () => { left.current = true }
   async function submit(): Promise<void> {
     if (!category || busy) return
     setBusy(true); setError('')
@@ -35,7 +39,7 @@ function ReportBox({ accountUid, target, title, block, initialExtra, close }: { 
     if (left.current) controller.toast(refused, 'error')
     else { setError(refused); setBusy(false) }
   }
-  return <Box title={title} width={420} onClose={leave} buttons={<>
+  return <Box title={title} width={420} className="settings-list-box" onClose={() => words.leave()} buttons={<>
     <button className="button flat" onClick={leave}>{busy ? tr('닫기') : tr('취소')}</button>
     <button className="button flat danger" disabled={!category || busy} onClick={() => { void submit() }}>{busy ? <><Spinner size={14} />{tr('제출 중...')}</> : tr('신고 제출')}</button>
   </>}>
@@ -54,7 +58,7 @@ function ReportBox({ accountUid, target, title, block, initialExtra, close }: { 
 }
 
 // `initialExtra`: 신고 대상을 가리키는 좌표를 미리 적어 둔다. 이제 메시지·댓글·스토리는 그 자체로 신고하므로
-// (A10 §3-1) 쓰는 곳은 서버가 방 참여를 확인할 수 없는 메시지(비밀 대화·참여자가 아닌 토론방)뿐이다.
+// (A10 §3-1) 쓰는 곳은 서버가 방 참여를 확인할 수 없는 메시지(비밀 대화·멤버가 아닌 토론방)뿐이다.
 export function showReportBox(accountUid: string, target: ReportTarget, title: string, block: BlockTarget | null = null, initialExtra = ''): void {
-  controller.showLayer(close => <ReportBox accountUid={accountUid} target={target} title={title} block={block} initialExtra={initialExtra} close={close} />)
+  showWordsBox((close, words) => <ReportBox accountUid={accountUid} target={target} title={title} block={block} initialExtra={initialExtra} words={words} close={close} />, discardWritten)
 }

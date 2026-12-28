@@ -245,7 +245,7 @@ test('#854 a lock stops a chat\'s voice and keeps it: recorded, listened to, or 
   shown = await fresh(); tell('voice-capture-locked', id); shown.end(); await settle(); assert.equal(keptWith.length, 1); assert.ok(!calls.includes('release') && calls.includes('device off'))
   // Not kept: closed, and said.
   const keep = morse.keepVoiceCapture; morse.keepVoiceCapture = async () => { throw new Error('full') }
-  shown = await fresh(); tell('voice-capture-locked', id); await settle(); assert.deepEqual(toasts, ['녹음을 더 이상 사용할 수 없어 닫았습니다.']); assert.ok(calls.includes('closed') && calls.includes('release')); shown.end()
+  shown = await fresh(); tell('voice-capture-locked', id); await settle(); assert.deepEqual(toasts, ['녹음을 더 이상 사용할 수 없어 닫았어요.']); assert.ok(calls.includes('closed') && calls.includes('release')); shown.end()
   Object.assign(morse, { keepVoiceCapture: keep, beginVoiceCapture: before.begin }); mock.timers.reset()
 })
 
@@ -256,8 +256,8 @@ test('#854 the computer\'s lock leaves an inquiry\'s voice and a video message s
   const spoken = mount(inquiry.InquiryVoiceBar, { accountUid: 'me', requestId: 'r1', inquiryId: 'i1', onSend: (async () => { sent.push('voice') }) as never, onClose() { calls.push('closed') } }); await settle(); await pass(5000)
   tell('voice-capture-locked', id); await settle(); assert.ok(calls.includes('device off') && calls.includes('finish') && !calls.includes('closed')); assert.deepEqual(sent, [])
   await pass(3_600_000); assert.ok(!calls.includes('closed'), 'an hour under the lock takes nothing away')
-  tell('voice-capture-back', id, { expiresAt: Date.now() + 600000 }); await pass(500000); assert.ok(!calls.includes('closed')); assert.ok(spoken.labels.includes('음성 메시지 보내기'))
-  await pass(200000); assert.ok(calls.includes('closed'), 'its time runs again'); spoken.end()
+  assert.ok(spoken.labels.includes('음성 메시지 보내기'))
+  await pass(3_600_000); assert.ok(!calls.includes('closed'), '#320: it waits as long as its room is open'); tell('voice-capture-revoked', id); assert.ok(calls.includes('closed'), 'the main process ends it'); spoken.end()
   calls.length = 0; toasts.length = 0; const videos: number[] = [], circle = mount(round.RoundVideoRecorder, { target: { ...surface(videos), begin: async (captureId: string) => { id = captureId } }, onClose() { calls.push('closed') } }); await settle(); await pass(5000)
   tell('voice-capture-locked', id); await settle(); assert.ok(calls.includes('rest') && calls.includes('device off') && !calls.includes('closed')); assert.deepEqual(videos, []); assert.deepEqual(toasts, [])
   ;(circle.all.find(each => each.props['aria-label'] === '영상 메시지 보내기')!.props.onClick as () => void)(); await settle(); assert.deepEqual(videos, [5]); circle.end()
@@ -281,15 +281,15 @@ test('#869 an inquiry\'s voice waits through the app\'s lock and is there with i
     const first = open(); await settle(); await pass(5000); if (told) tell('voice-capture-locked', id)
     await desk(true); first.end(); if (!told) tell('voice-capture-locked', id); await settle()
     assert.ok(calls.includes('device off') && calls.includes('finish') && !calls.includes('release') && !calls.includes('closed'), where); assert.deepEqual([sent, toasts], [[], []], where)
-    const waits = resting.restingAt(place); assert.ok(waits?.kind === 'voice' && waits.id === id && waits.held && Math.abs(waits.duration - 5) < .01, where); assert.equal(resting.restingAt(resting.restingPlace('me', 'inquiry', 'i2')), null)
+    const waits = resting.restingAt(place); assert.ok(waits?.kind === 'voice' && waits.id === id && Math.abs(waits.duration - 5) < .01, where); assert.equal(resting.restingAt(resting.restingPlace('me', 'inquiry', 'i2')), null)
     await pass(3_600_000); assert.ok(resting.restingAt(place), `${where}: an hour under the lock takes nothing away`)
-    tell('voice-capture-back', id, { expiresAt: Date.now() + 600000 }); await desk(false); calls.length = 0
+    await desk(false); calls.length = 0
     const second = open('r2'); await settle(); assert.ok(!calls.includes('device on') && !calls.includes('begin'), `${where}: nothing is recorded anew`); assert.match(second.text, /0:05/, where); assert.ok(second.labels.includes('미리 듣기') && second.labels.includes('녹음 삭제'), where)
     // Its sound was asked for before the room was back, and refused: pressed, it is asked for again.
     const sound = Sound.last; pressed(second, '미리 듣기'); await settle(); assert.deepEqual([sound.loads, sound.plays], [0, 1], where); sound.error = {}; pressed(second, '미리 듣기'); await settle(); assert.deepEqual([sound.loads, sound.plays], [1, 2], where)
     // Refused, then locked again: the same message is what goes the next time.
     refuse = true; pressed(second, '음성 메시지 보내기'); await settle(); assert.equal(toasts.length, 1, where); refuse = false
-    tell('voice-capture-locked', id); await desk(true); second.end(); await settle(); tell('voice-capture-back', id, { expiresAt: Date.now() + 600000 }); await desk(false)
+    tell('voice-capture-locked', id); await desk(true); second.end(); await settle(); await desk(false)
     const third = open('r3'); await settle(); await pass(500000); assert.ok(!calls.includes('closed'), `${where}: its time started over`); pressed(third, '음성 메시지 보내기'); await settle()
     assert.equal(sent.length, 2, where); assert.equal(sent[0]!.messageId, sent[1]!.messageId, where); assert.equal(sent[1]!.captureId, id, where); assert.ok(calls.includes('closed'), where); assert.equal(resting.restingAt(place), null, where); third.end(); await settle(); assert.equal(resting.restingAt(place), null, where)
   }
@@ -299,7 +299,7 @@ test('#869 an inquiry\'s voice waits through the app\'s lock and is there with i
   pressed(going, '음성 메시지 보내기'); await settle(); tell('voice-capture-locked', id); await desk(true); going.end(); await settle(); assert.equal(resting.restingAt(place), null, 'it is still on its way'); answer(); await settle()
   const refused = resting.restingAt(place); assert.ok(refused?.kind === 'voice' && refused.attempt?.messageId === sent[0]!.messageId); assert.deepEqual(toasts, [], 'nothing is said over the lock screen'); assert.ok(!calls.includes('release'))
   // Thrown away by the person.
-  tell('voice-capture-back', id, { expiresAt: Date.now() + 600000 }); await desk(false); const thrown = open('r2'); await settle(); pressed(thrown, '녹음 삭제'); await settle(); assert.equal(resting.restingAt(place), null); assert.ok(calls.includes('release') && calls.includes('closed')); thrown.end()
+  await desk(false); const thrown = open('r2'); await settle(); pressed(thrown, '녹음 삭제'); await settle(); assert.equal(resting.restingAt(place), null); assert.ok(calls.includes('release') && calls.includes('closed')); thrown.end()
   // Its time ran out while its room was not opened, the person signed out, or another account is shown.
   for (const end of [async () => { tell('voice-capture-revoked', id) }, () => desk(true, null), () => desk(false, 'other')]) {
     await desk(false); const bar = open(); await settle(); await pass(3000); tell('voice-capture-locked', id); await desk(true); bar.end(); await settle(); assert.ok(resting.restingAt(place)); await end(); assert.equal(resting.restingAt(place), null)

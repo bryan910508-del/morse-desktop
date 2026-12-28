@@ -1,5 +1,6 @@
 import { identifier, object } from './validation'
 import { language, locale, tr } from './i18n'
+import { eventDateSaid } from './event-date'
 
 // MorseMessenger iOS "일정 만들기": the chat receives a text message and the sender's device keeps a
 // reminder (EventAlarmOption / NotificationService.scheduleChatEventReminder).
@@ -30,12 +31,19 @@ export function eventDateLine(ms: number): string {
   return `${p.day} ${p.month} ${p.hour}:${p.minute}`
 }
 export function eventMessageText(title: string, start: number): string { return `📅 ${title}\n${eventDateLine(start)}` }
-// NotificationService.formatEventDateLine: medium date, short time.
-const reminderFormat = new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeStyle: 'short' })
-export function eventReminderBody(title: string, start: number): string { return tr('{0}\n시작 {1}', [title, reminderFormat.format(start)]) }
+// NotificationService.formatEventDateLine: medium date, short time — as its message says it (event-date.ts).
+export function eventReminderBody(title: string, start: number): string { return tr('{0}\n시작 {1}', [title, eventDateSaid(start)]) }
 export function eventFireAt(start: number, alarm: EventAlarm): number | null {
   const before = eventAlarmOptions.find(option => option.id === alarm)?.before
   return before === null || before === undefined ? null : start - before
+}
+// #1073: a reminder whose time is already past (or within two seconds) never rang and nothing said so. It is not offered, and one
+// chosen before the start moved closer shows as «없음». A start still being typed leaves the choices as they are.
+export function eventAlarmsLeft(start: number, now: number): (typeof eventAlarmOptions)[number][] {
+  return eventAlarmOptions.filter(option => option.before === null || !Number.isFinite(start) || start - option.before > now + 2000)
+}
+export function eventAlarmShown(alarm: EventAlarm, start: number, now: number): EventAlarm {
+  return eventAlarmsLeft(start, now).some(option => option.id === alarm) ? alarm : 'none'
 }
 
 export interface EventReminderRequest { id: string; chatId: string; title: string; eventStart: number; fireAt: number }

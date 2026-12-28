@@ -19,10 +19,10 @@ test('a picked video is compressed with the preset iOS uses for its send quality
 
 // Telegram Desktop's tg:// links; iOS MorseDeepLinkParsing reads talky://channel/{id}.
 test('morse:// and talky:// links become the web addresses the app already opens', () => {
-  assert.equal(schemeLinkTarget('morse://channel/abc123'), 'https://talky-a38c3.web.app/channel/abc123')
-  assert.equal(schemeLinkTarget('talky://channel/abc123'), 'https://talky-a38c3.web.app/channel/abc123')
-  assert.equal(schemeLinkTarget('morse://channel/abc123/post/p_1'), 'https://talky-a38c3.web.app/channel/abc123/post/p_1')
-  assert.equal(schemeLinkTarget('morse://i/abcdefgh12345678'), 'https://talky-a38c3.web.app/i/abcdefgh12345678')
+  assert.equal(schemeLinkTarget('morse://channel/abc123'), 'https://morsemessenger.web.app/channel/abc123')
+  assert.equal(schemeLinkTarget('talky://channel/abc123'), 'https://morsemessenger.web.app/channel/abc123')
+  assert.equal(schemeLinkTarget('morse://channel/abc123/post/p_1'), 'https://morsemessenger.web.app/channel/abc123/post/p_1')
+  assert.equal(schemeLinkTarget('morse://i/abcdefgh12345678'), 'https://morsemessenger.web.app/i/abcdefgh12345678')
   for (const bad of ['morse://channel/post', 'morse://channel/a b', 'morse://i/short', 'https://talky-a38c3.web.app/channel/x', 'morse://channel/x?y=1', 'morse://settings'])
     assert.equal(schemeLinkTarget(bad), null, bad)
 })

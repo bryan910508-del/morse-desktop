@@ -19,10 +19,10 @@ test('from the nearest chosen one to this one, both ways, at most 100 in all; no
   assert.equal(selectUpTo(many, ['m0'], 'm149')!.length, 100)
 })
 
-test('the chosen messages’ menu, on one not chosen: «여기까지 선택» at its end', () => {
+test('while messages are chosen, the menu on one not chosen: «여기까지 선택» at its end', () => {
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(history, /const upTo = selectionRef\.current\.includes\(message\.id\) \? null : selectUpTo\(selectable, selectionRef\.current, message\.id\)/)
-  assert.match(history, /\.concat\(upTo \? \[\{ label: tr\('여기까지 선택'\), icon: <CheckCheck size=\{18\} \/>, onSelect: \(\) => setSelection\(upTo\) \}\] : \[\]\)\)/)
+  assert.match(history, /const upTo = choosing \? selectUpTo\(selectable, selectionRef\.current!, message\.id\) : null/)
+  assert.match(history, /selectUpTo: upTo \? \{ label: tr\('여기까지 선택'\), icon: <CheckCheck size=\{18\} \/>, onSelect: \(\) => setSelection\(upTo\) \} : null/)
   const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')) as Record<string, string>
   const ru = JSON.parse(readFileSync('src/shared/i18n/ru.json', 'utf8')) as Record<string, string>
   assert.ok(en['여기까지 선택'] && ru['여기까지 선택'])

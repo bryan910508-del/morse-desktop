@@ -3,9 +3,8 @@ import { status } from '@grpc/grpc-js'
 import { closeFriendChangeRequest, type CloseFriendChangeRequest } from '../../shared/close-friend-change'
 import { database, documents, timestamp, type WireObject } from './firestore-values'
 import { object } from '../../shared/validation'
-import { tr } from '../../shared/i18n'
 export class CloseFriendChangeFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('친한 친구 변경 응답 미확인') : tr('친한 친구 변경을 시작하지 못했거나 서버가 거절했습니다.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? 'Close friend change unanswered' : 'Close friend change refused') }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeCloseFriendChange(client: CommitClient, auth: Metadata, uid: string, input: CloseFriendChangeRequest, signal: AbortSignal): Promise<void> {

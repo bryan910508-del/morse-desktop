@@ -8,8 +8,8 @@ import { bannedNotice, rejectionCode, rejectionUntil, restrictedNotice } from '.
 // IDs and transport flags are excluded.
 const stringFields = ['stickerId', 'stickerKind', 'stickerSetId', 'encryptedMediaMetadata', 'fileName', 'mediaUrl', 'thumbnailUrl', 'thumbData', 'videoCaption', 'imageCaption', 'categoryId', 'replyToId',
   'replyStoryOwnerName', 'replyStoryThumbData', 'replyStoryOwnerType', 'replyStoryId', 'replyStoryOwnerId', 'replyStoryThumbnailUrl', 'replyStoryMediaType',
-  'replyStoryText', 'replyStoryChannelId', 'iv', 'contactShareId', 'pollQuestion'] as const
-const numberFields = ['replyStoryExpiresAt', 'fileSize', 'videoDuration', 'videoWidthPx', 'videoHeightPx', 'mediaWidthPx', 'mediaHeightPx', 'voiceDuration'] as const
+  'replyStoryText', 'replyStoryChannelId', 'iv', 'contactShareId', 'pollQuestion', 'locationName', 'eventTitle'] as const
+const numberFields = ['replyStoryExpiresAt', 'fileSize', 'videoDuration', 'videoWidthPx', 'videoHeightPx', 'mediaWidthPx', 'mediaHeightPx', 'voiceDuration', 'eventDate'] as const
 const arrayFields = ['mediaKeys', 'imageWidthsPx', 'imageHeightsPx', 'voiceWaveform'] as const
 
 export function textDigest(wire: SendWire): string {
@@ -136,21 +136,21 @@ export function deliveryReason(reason: string): string {
   return ({ ACCOUNT_BANNED: bannedNotice(), CHAT_RESTRICTED: tr('이 대화는 Morse 운영 정책 위반으로 이용할 수 없습니다.'),
     // #906 (the user, 12-24 «차단 당한 사람이 알면 안 된다»): BLOCKED, and an inquiry room's one name for «blocked» and «gone» (PEER_UNAVAILABLE, server 2-02, #574),
     // are not told as such — they read as any failure that has no reason to give.
-    BLOCKED: tr('보내지 못했어요'), PEER_UNAVAILABLE: tr('보내지 못했어요'), MESSAGE_PRIVACY: tr('이 사람은 연락처에게서만 새 메시지를 받아요.'), PEER_GONE: tr('삭제된 계정이라 보내지 못했어요'),
+    BLOCKED: tr('보내지 못했어요'), PEER_UNAVAILABLE: tr('보내지 못했어요'), MESSAGE_PRIVACY: tr('이 사람은 연락처에 있는 사람에게서만 새 메시지를 받아요.'), PEER_GONE: tr('삭제된 계정이라 보내지 못했어요'),
     'upload-network': tr('첨부 업로드가 중단되었습니다. 다시 전송을 누르면 수신 위치를 확인합니다.'),
     // #906: refused with no name (a server before 2-02, or a name not known here) may be a block too, so it says no more than one does; what the server
     // answered is in the log (media-upload-api.ts).
     'upload-permission': tr('보내지 못했어요'),
     // Review 12-04 16:3x ④: the prepare said resource-exhausted with no wait the queue can keep — the server is busy.
     'upload-busy': tr('요청이 많습니다. 잠시 후 다시 시도해 주세요.'),
-    'upload-conflict': tr('서버 첨부와 보관한 원본이 일치하지 않아 전송을 중단했습니다.'),
-    'upload-expired': tr('업로드 세션이 만료되었습니다. 이 대기를 정리하고 파일을 다시 첨부해 주세요.'),
+    'upload-conflict': tr('파일을 보내지 못했어요. 지우고 다시 보내 주세요.'),
+    'upload-expired': tr('파일을 보내지 못했어요. 파일을 다시 첨부해 주세요.'),
     'upload-metadata': tr('첨부 완료 정보를 확인하지 못했습니다. 다시 확인해 주세요.'),
     POSTING_RESTRICTED: tr('이 대화에 글을 쓸 권한이 없어요.'), NOT_PARTICIPANT: tr('더 이상 참여하지 않는 대화라 보내지 못했어요.'),
     CHAT_MISSING: tr('더 이상 참여하지 않는 대화라 보내지 못했어요.'), SUSPENDED: suspendedNotice(),
-    REPLY_MESSAGE_NOT_FOUND: tr('답장 원본이 없어 전송되지 않았습니다. 최신 대화에서 다시 작성해 주세요.'),
+    REPLY_MESSAGE_NOT_FOUND: tr('답장할 메시지가 지워져 보내지 못했어요.'),
     UNAUTHORIZED: tr('로그인 상태를 다시 확인해 주세요.'), INVALID_PAYLOAD: tr('전송할 수 없는 내용입니다.'),
-    CONFLICT: tr('서버 기록과 전송 정보가 일치하지 않습니다.'),
+    CONFLICT: tr('보내졌는지 확인하지 못했어요. 대화를 확인해 주세요.'),
     READ_ONLY_CHAT: tr('이 대화에는 메시지를 보낼 수 없습니다.'),
     FORWARD_SOURCE_SECRET: tr('비밀 대화의 메시지는 전달할 수 없습니다.'),
     // A forward whose original is a private channel's post (morse-forward-info.js channelPostHeader; the 1-19 server's
@@ -163,7 +163,7 @@ export function deliveryReason(reason: string): string {
     DIRECT_CHAT_EXISTS: tr('이 상대와의 대화가 이미 있습니다. 대화 목록의 기존 대화에서 다시 보내 주세요.'),
     'ack-pending': tr('전송 결과를 확인하고 있습니다.'),
     'not-found': tr('전송 여부를 확인할 수 없습니다. 대화 기록을 확인해 주세요.'),
-    'lookup-failed': tr('서버 기록을 확인하지 못했습니다. 다시 확인해 주세요.') } as Record<string, string>)[reason] ??
+    'lookup-failed': tr('보내졌는지 확인하지 못했어요. 대화를 확인해 주세요.') } as Record<string, string>)[reason] ??
     // A server's code these words do not name (sendRefusalFinal) failed all the same.
     (/^[A-Z][A-Z0-9_]*$/.test(rejectionCode(reason)) ? tr('보내지 못했어요') : tr('전송 결과를 확인해야 합니다.'))
 }

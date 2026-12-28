@@ -3,9 +3,8 @@ import { status } from '@grpc/grpc-js'
 import { channelCreationRequest, type ChannelCreationRequest } from '../../shared/channel-creation'
 import { database, documents, timestamp, type WireObject } from './firestore-values'
 import { object } from '../../shared/validation'
-import { tr } from '../../shared/i18n'
 export class ChannelCreationFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('채널 생성 응답 미확인') : tr('채널 생성을 시작하지 못했거나 서버가 거절했습니다.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? 'Channel creation unanswered' : 'Channel creation refused') }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeChannelCreation(client: CommitClient, auth: Metadata, uid: string, input: ChannelCreationRequest, signal: AbortSignal): Promise<void> {

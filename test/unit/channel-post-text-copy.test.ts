@@ -78,7 +78,7 @@ const owner = (doc: FirestoreDocument, caption: string, asked: unknown[], queued
   contacts: { contactPeer: (uid: string) => ({ uid, displayName: uid }) },
   channels: { shareText: () => card, forwardPost: () => ({ doc, text: caption }) },
   forwardDestination: (chatId: string) => ({ chatId }),
-  channelShare: () => ({ shared: async (...args: unknown[]) => { asked.push(args); return new Map() } }),
+  channelPostShareOn: async () => false, channelShare: () => ({ shared: async (...args: unknown[]) => { asked.push(args); return new Map() } }),
   delivery: {
     pendingDirect: (chatId: string) => chatId.startsWith('new_'),
     findDirect: async () => null, openDirect: async (peer: { uid: string }) => `new_${peer.uid}`,

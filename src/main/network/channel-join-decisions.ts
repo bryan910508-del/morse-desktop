@@ -3,9 +3,8 @@ import { identifier } from '../../shared/validation'
 import { FirestoreReader, type ReadCredentials } from './firestore-rpc'
 import { callMorseFunction, MorseCallableFailure } from './morse-callable'
 import { documents, stringField, documentVersion } from './firestore-values'
-import { tr } from '../../shared/i18n'
 
-export class ChannelJoinDecisionFailure extends Error { constructor(readonly uncertain: boolean) { super(uncertain ? tr('가입 처리 결과를 확인해야 합니다.') : tr('가입 처리를 시작하지 못했거나 서버가 거절했습니다.')) } }
+export class ChannelJoinDecisionFailure extends Error { constructor(readonly uncertain: boolean) { super(uncertain ? 'Join decision unanswered' : 'Join decision refused') } }
 export async function decideChannelJoin(auth: ReadCredentials, uid: string, request: ChannelJoinDecisionRequest, signal: AbortSignal, validate: () => void): Promise<void> {
   const bounded = AbortSignal.any([auth.signal, signal, AbortSignal.timeout(150000)])
   const reader = new FirestoreReader(auth)

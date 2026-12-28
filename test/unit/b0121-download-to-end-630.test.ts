@@ -70,7 +70,7 @@ test('#630: a line cut again and again still brings it to its end while some of 
   await serving((ask, count) => { if (count === 1) return first(ask, 400, 'cut'); throw new TypeError('fetch failed') }, async asks => {
     await assert.rejects(fetched(), /fetch failed/); assert.deepEqual(asks.map(ask => ask.range), [null, 'bytes=400-', 'bytes=400-', 'bytes=400-'])
   })
-  await serving((ask, count) => count === 1 ? first(ask, 400, 'cut') : new Response(null, { status: 404 }), async asks => { await assert.rejects(fetched(), /삭제되었거나 없습니다/); assert.equal(asks.length, 2, 'refused: not asked again') })
+  await serving((ask, count) => count === 1 ? first(ask, 400, 'cut') : new Response(null, { status: 404 }), async asks => { await assert.rejects(fetched(), /파일이 없어졌어요/); assert.equal(asks.length, 2, 'refused: not asked again') })
 })
 
 test('#630: the pieces of two different files are never put together', async () => {

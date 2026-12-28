@@ -20,7 +20,7 @@ test('① the media viewer opened from a protected room copies no photo and no f
 test('② a channel story viewer of a channel not public carries the copy mark', () => {
   const stories = readFileSync('src/renderer/src/channels/channel-stories.tsx', 'utf8')
   assert.match(stories, /const copyProtected = useDesktop\(state => channelContentProtected\(state\?\.channels\?\.items\.find\(item => item\.id === channel\.id\)\?\.type\)\)/)
-  assert.match(stories, /<div className="story-viewer" data-copy-protected=\{copyProtected \|\| undefined\}/)
+  assert.match(stories, /<div ref=\{root\} className="story-viewer" data-copy-protected=\{copyProtected \|\| undefined\}/)
 })
 
 // ③ The channel post forward: the box's «취소» (or the box gone: Escape, a lock, another account) cancels what is not queued
@@ -43,7 +43,7 @@ function owner(shareCall: (signal: AbortSignal) => Promise<Map<string, unknown>>
     contacts: { contactPeer: (uid: string) => ({ uid, displayName: uid }) },
     channels: { shareText: () => 'card', forwardPost: () => ({ doc: post, text: 'hi' }) },
     forwardDestination: (chatId: string) => ({ chatId }),
-    channelShare: () => ({ shared: async (_c: string, _p: string, _t: string[], signal: AbortSignal) => { log.push('asked'); return shareCall(signal) } }),
+    channelPostShareOn: async () => false, channelShare: () => ({ shared: async (_c: string, _p: string, _t: string[], signal: AbortSignal) => { log.push('asked'); return shareCall(signal) } }),
     delivery: {
       pendingDirect: () => false, findDirect: async () => null,
       openDirect: async (peer: { uid: string }) => { log.push(`made ${peer.uid}`); return `new_${peer.uid}` },

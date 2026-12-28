@@ -15,7 +15,8 @@ import { desktop, useDesktop } from './app/store'
 import { installShortcuts } from './app/shortcuts'
 import { pageFailed, putAwayForClose } from './app/page-close'
 import { showWaitingCodes } from './boxes/shown-codes'
-import { controller } from './app/ui'
+import { controller, preventOrInvoke } from './app/ui'
+import { errorText } from './app/format'
 import { preventFileDropNavigation } from './app/drop'
 import { MainWindow } from './window/main-window'
 import { InstallingUpdate } from './window/installing-update'
@@ -29,6 +30,7 @@ import { showProblemReportBox } from './settings/problem-report-box'
 import { accountSettled, CrashNotice, crashNoticeWait } from './app/crash-notice'
 import { takeForgottenAccounts } from './app/account-window-values'
 import { listenReadingInput, readingResumed, setReadingIdle } from './app/reading-window'
+import { shownTheme } from '../../shared/shown-theme'
 
 function takeOpenLink(): void {
   void window.morse.takeOpenLink().then(url => {
@@ -40,7 +42,7 @@ function takeOpenLink(): void {
 // A notification of another account opens its chat or inquiry room after the window switches to that account.
 let pendingNotification: PendingNotification | null = null
 function openNotificationTarget(target: NotificationTarget | null, accountUid: string | null): void {
-  if (target?.kind === 'chat') { if (target.messageId && accountUid) controller.openChatAt(accountUid, target.chatId, target.messageId); else controller.openChat(target.chatId) }
+  if (target?.kind === 'chat') { if (target.messageId && accountUid) controller.openChatAt(accountUid, target.chatId, target.messageId); else controller.openChatFromNotification(target.chatId) }
   else if (target?.kind === 'inquiry') controller.openInquiryRoom(target.channelId, target.inquiryId)
   else if (target?.kind === 'channel') controller.openChannel(target.channelId)
 }
@@ -58,13 +60,14 @@ class ErrorBoundary extends Component<PropsWithChildren, { failed: boolean }> {
 function useAppearance(): void {
   const theme = useDesktop(snapshot => snapshot?.preferences.theme ?? 'system')
   const systemDark = useDesktop(snapshot => snapshot?.systemDark ?? true)
+  const nightTheme = useDesktop(snapshot => snapshot?.preferences.nightTheme ?? 'dark')
   const fontSize = useDesktop(snapshot => snapshot?.preferences.messageFontSize ?? 14)
   const platform = useDesktop(snapshot => snapshot?.platform ?? 'unsupported')
   const glass = useDesktop(snapshot => snapshot?.windowGlass === true)
   const chatTheme = useDesktop(snapshot => snapshot?.preferences.chatTheme ?? 'classic')
   useLayoutEffect(() => {
     const root = document.documentElement
-    root.dataset.theme = theme === 'black' ? 'black' : theme === 'dark' || (theme === 'system' && systemDark) ? 'dark' : 'light'
+    root.dataset.theme = shownTheme(theme, nightTheme, systemDark)
     // Chat themes ④ (user 12-06 21:4x): a picture theme's colours and picture for the mode in force («블랙» takes the dark
     // picture), read inside the chat column only (styles/chat-themes.css); «클래식» takes them off.
     const variables = chatThemeVariables(chatTheme, root.dataset.theme !== 'light')
@@ -73,7 +76,7 @@ function useAppearance(): void {
     root.dataset.platform = platform
     root.dataset.glass = String(glass)
     root.style.setProperty('--message-font-size', `${fontSize}px`)
-  }, [theme, systemDark, fontSize, platform, glass, chatTheme])
+  }, [theme, nightTheme, systemDark, fontSize, platform, glass, chatTheme])
 }
 
 function App() {
@@ -136,9 +139,16 @@ function App() {
       // A 1:1 inquiry room opens the way its row in the list opens it; an approved join request opens its channel (B515).
       const target: NotificationTarget = event.type === 'open-notification-chat' ? { kind: 'chat', chatId: event.chatId, ...event.messageId ? { messageId: event.messageId } : {} }
         : event.type === 'open-notification-channel' ? { kind: 'channel', channelId: event.channelId } : { kind: 'inquiry', channelId: event.channelId, inquiryId: event.inquiryId }
-      const next = notificationArrived(desktop.value?.activeAccountUid ?? null, event.accountUid, target, Date.now())
-      if (next.pending) pendingNotification = next.pending
-      openNotificationTarget(next.open, desktop.value?.activeAccountUid ?? null)
+      // P2 gaps-63 (main_domain.cpp:557-565): another account's notification switches as the accounts list does — a recording is asked about first; the
+      // open waits for that account, from the moment the switch goes.
+      const open = (): void => {
+        const shown = desktop.value?.activeAccountUid ?? null, next = notificationArrived(shown, event.accountUid, target, Date.now())
+        if (!next.pending) { openNotificationTarget(next.open, shown); return }
+        pendingNotification = next.pending
+        void window.morse.authentication.switchAccount(event.accountUid).catch(reason => { pendingNotification = null; controller.toast(errorText(reason, tr('계정을 전환하지 못했습니다.')), 'error') })
+      }
+      if (event.accountUid !== (desktop.value?.activeAccountUid ?? null)) void preventOrInvoke(open)
+      else open()
     }
   }), [])
   if (!ready) return <div className="boot"><img src="/morse.png" alt="" />{failure ? <p>{failure}</p> : <span className="spinner" style={{ width: 22, height: 22 }} />}</div>

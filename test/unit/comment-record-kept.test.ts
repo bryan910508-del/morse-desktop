@@ -19,6 +19,7 @@ const post: FirestoreDocument = { name: `${documents}/channels/${channelId}/post
 const until = async (done: () => boolean): Promise<void> => {
   for (let i = 0; i < 100 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 20))
 }
+const item = (queue: ChannelCommentCreation): { id: string; state: string } | undefined => queue.snapshot.items[0]
 
 test('a comment whose answer was lost keeps its record through a lost connection and a reopened queue, and ends when the server has it', async () => {
   const db = new Database(':memory:')
@@ -37,30 +38,30 @@ test('a comment whose answer was lost keeps its record through a lost connection
   }
   const auth = { signal: new AbortController().signal, authorize: async () => ({ idToken: 'id', appCheckToken: 'check', expiresAt: Date.now() + 60000 }) }
   const queue = (): ChannelCommentCreation => new ChannelCommentCreation(uid, auth, () => {}, () => post, () => ({ authorId: uid, authorName: '나', authorPhotoURL: null, profileVersion: '1:0' }),
-    () => '', () => 'scope', async (command, validate) => { validate(); return executeCommentCreation(db, command as never, uid) as never }, () => {}, () => reader as never)
+    () => '', async (command, validate) => { validate(); return executeCommentCreation(db, command as never, uid) as never }, () => {}, () => reader as never)
   const revision = randomUUID()
   executeCommentDraft(db, { kind: 'comment-draft-write', request: { channelId, postId, text: '답을 잃은 댓글', expected: null, revision } })
   const first = queue()
   await first.refresh()
   const id = randomUUID()
   await first.prepare({ channelId, postId, id, draftRevision: revision, text: '답을 잃은 댓글' })
-  await first.action({ id, state: 'prepared', action: 'send' })
-  assert.equal(first.snapshot.pending?.state, 'submitted')
+  await until(() => writes.length === 1 && item(first)?.state === 'submitted')
+  assert.equal(item(first)?.state, 'submitted')
   first.pause()
-  assert.equal(first.snapshot.pending?.state, 'submitted', 'the connection going leaves it')
+  assert.equal(item(first)?.state, 'submitted', 'the connection going leaves it')
   await first.close()
 
   const second = queue()
   await second.refresh()
-  assert.equal(second.snapshot.pending?.id, id)
-  assert.equal(second.snapshot.pending?.state, 'submitted', 'a queue opened again reads it back as it was')
-  await until(() => !second.snapshot.busy)
-  assert.equal(second.snapshot.pending?.state, 'submitted', 'a look that cannot reach the server does not end it')
+  assert.equal(item(second)?.id, id)
+  assert.equal(item(second)?.state, 'submitted', 'a queue opened again reads it back as it was')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(item(second)?.state, 'submitted', 'a look that cannot reach the server does not end it')
 
   online = true
   second.resume()
-  await until(() => second.snapshot.pending?.state === 'confirmed')
-  assert.equal(second.snapshot.pending?.state, 'confirmed', 'the server has it: over')
+  await until(() => item(second)?.state === 'confirmed')
+  assert.equal(item(second)?.state, 'confirmed', 'the server has it: over')
   assert.equal(writes.length, 1, 'and it was not sent again')
   await second.close()
 })

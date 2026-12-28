@@ -7,7 +7,7 @@ export interface StoryCaptionSavePrepare extends StoryCaptionDraftTarget { id: s
 export interface StoryCaptionSaveRequest extends StoryCaptionSavePrepare { ownerId: string }
 export type StoryCaptionSaveState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingStoryCaptionSave extends StoryCaptionSaveRequest { state: StoryCaptionSaveState }
-export interface StoryCaptionSaveObservation { outcome: 'matching' | 'original' | 'different' | 'expired' | 'absent' | 'unavailable'; observedAt: number; message: string }
+export interface StoryCaptionSaveObservation { outcome: 'matching' | 'original' | 'different' | 'expired' | 'absent' | 'unavailable'; observedAt: number }
 export interface StoryCaptionSaveSnapshot { observation: StoryCaptionSaveObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingStoryCaptionSave | null; message: string }
 export interface StoryCaptionSaveAction { id: string; state: StoryCaptionSaveState; action: 'send' | 'check' | 'dismiss' }
 const prepareKeys = ['id', 'storyId', 'privacy', 'draftRevision', 'draft']

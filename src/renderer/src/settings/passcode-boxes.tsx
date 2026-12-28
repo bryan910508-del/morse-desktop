@@ -10,7 +10,7 @@ import { tr } from '../../../shared/i18n'
 import { usePasscodeWait } from './passcode-wait'
 
 const floodText = tr('시도 횟수가 너무 많습니다. 잠시 후 다시 시도해 주세요.')
-const aboutText = tr('로컬 암호를 설정하면 대화 목록 위에 자물쇠 아이콘이 나타납니다. 아이콘을 누르면 Morse Desktop이 잠깁니다.')
+const aboutText = tr('앱 잠금 암호를 설정하면 대화 목록 위에 자물쇠 아이콘이 나타납니다. 아이콘을 누르면 Morse Desktop이 잠깁니다.')
 
 // Settings::LocalPasscode create / check / change steps.
 function PasscodeFormBox({ mode, close, onDone }: { mode: 'create' | 'check' | 'change'; close(): void; onDone?(): void }) {
@@ -35,17 +35,17 @@ function PasscodeFormBox({ mode, close, onDone }: { mode: 'create' | 'check' | '
       } else if (mode === 'create') await window.morse.appLock.create(first)
       else if (await window.morse.appLock.change(first) === 'same') { setError(tr('암호가 바뀌지 않았습니다')); return }
       close(); onDone?.()
-    } catch (reason) { setError(errorText(reason, tr('로컬 암호를 저장하지 못했습니다.'))) }
+    } catch (reason) { setError(errorText(reason, tr('앱 잠금 암호를 저장하지 못했습니다.'))) }
     finally { setBusy(false) }
   }
-  return <Box title={mode === 'create' ? tr('로컬 암호 만들기') : tr('암호 입력')} width={360} onClose={close} buttons={<>
+  return <Box title={mode === 'create' ? tr('앱 잠금 암호 만들기') : tr('암호 입력')} width={360} onClose={close} buttons={<>
     <button className="button flat" onClick={close}>{tr('취소')}</button>
-    <button className="button flat" disabled={busy} onClick={() => { void submit() }}>{mode === 'check' ? tr('확인') : tr('암호 저장')}</button>
+    <button className="button flat" disabled={busy} onClick={() => { void submit() }}>{mode === 'check' ? tr('확인', [], 'check') : tr('암호 저장')}</button>
   </>}>
     {mode === 'create' && <p className="box-note">{aboutText}</p>}
-    <TextField type="password" label={mode === 'check' ? tr('로컬 암호를 입력하세요') : mode === 'create' ? tr('암호 입력') : tr('새 암호 입력')} value={first} maxLength={256} autoFocus
+    <TextField type="password" label={mode === 'check' ? tr('앱 잠금 암호를 입력하세요') : mode === 'create' ? tr('암호 입력') : tr('새 암호 입력')} value={first} maxLength={256} autoFocus
       invalid={bad === 'first' || (Boolean(error) && bad === null)} onChange={value => { setFirst(value); setError(''); setBad(null) }} onSubmit={() => { void submit() }} />
-    {mode !== 'check' && <TextField type="password" label={tr('새 암호 다시 입력')} value={second} maxLength={256} invalid={bad === 'second'} autoFocus={bad === 'second'}
+    {mode !== 'check' && <TextField type="password" label={mode === 'create' ? tr('암호 다시 입력') : tr('새 암호 다시 입력')} value={second} maxLength={256} invalid={bad === 'second'} autoFocus={bad === 'second'}
       onChange={value => { setSecond(value); setError(''); setBad(null) }} onSubmit={() => { void submit() }} />}
     {mode === 'create' && <p className="box-note">{tr('암호를 잊으면 모든 계정에서 로그아웃해야 하고, 이 컴퓨터의 초안과 보내지 못한 메시지는 지워져요. 복구 코드가 있는지 먼저 확인해 두세요.')}</p>}
     {wait.words ? <p className="box-error" role="timer">{wait.words}</p> : error && <p className="box-error" role="alert">{error}</p>}
@@ -54,7 +54,7 @@ function PasscodeFormBox({ mode, close, onDone }: { mode: 'create' | 'check' | '
 
 function AutoLockBox({ close }: { close(): void }) {
   const current = useDesktop(snapshot => snapshot?.appLock?.autoLock ?? 3600)
-  return <Box title={tr('자동 잠금')} width={320} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('확인')}</button>}>
+  return <Box title={tr('자동 잠금')} width={320} className="settings-list-box" onClose={close} buttons={<button className="button flat" onClick={close}>{tr('확인')}</button>}>
     {autoLockChoices.map(seconds => <label key={seconds} className="settings-radio">
       <input type="radio" name="auto-lock" checked={current === seconds}
         onChange={() => { void window.morse.appLock.setAutoLock(seconds).catch(reason => controller.toast(errorText(reason, tr('자동 잠금 시간을 저장하지 못했습니다.')), 'error')) }} />
@@ -69,11 +69,11 @@ function PasscodeManageBox({ close }: { close(): void }) {
   useEffect(() => { if (state && !state.enabled) close() }, [state?.enabled])
   if (!state?.enabled) return null
   async function remove(): Promise<void> {
-    if (!await confirmBox({ title: tr('로컬 암호 끄기'), text: tr('로컬 암호를 끄면 자물쇠 아이콘과 자동 잠금도 꺼집니다.'), confirm: tr('끄기'), danger: true })) return
+    if (!await confirmBox({ title: tr('앱 잠금 끄기'), text: tr('앱 잠금을 끄면 자물쇠 아이콘과 자동 잠금도 꺼집니다.'), confirm: tr('끄기'), danger: true })) return
     try { await window.morse.appLock.remove() }
-    catch (reason) { controller.toast(errorText(reason, tr('로컬 암호를 끄지 못했습니다.')), 'error') }
+    catch (reason) { controller.toast(errorText(reason, tr('앱 잠금을 끄지 못했습니다.')), 'error') }
   }
-  return <Box title={tr('로컬 암호')} width={400} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
+  return <Box title={tr('앱 잠금')} width={400} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
     <ListButton icon={<KeyRound size={20} />} label={tr('암호 변경')} onClick={() => { controller.showLayer(closeForm => <PasscodeFormBox mode="change" close={closeForm} />) }} />
     <ListButton icon={<Timer size={20} />} label={tr('자리를 비우면 자동 잠금')} detail={autoLockLabel(state.autoLock)} onClick={() => { controller.showLayer(closeBox => <AutoLockBox close={closeBox} />) }} />
     {state.systemUnlock === 'touch-id' && <label className="settings-toggle">
@@ -81,8 +81,8 @@ function PasscodeManageBox({ close }: { close(): void }) {
       <Switch label={tr('Touch ID로 잠금 해제')} checked={state.systemUnlockEnabled}
         onChange={value => { void window.morse.appLock.setSystemUnlock(value).catch(reason => controller.toast(errorText(reason, tr('설정을 저장하지 못했습니다.')), 'error')) }} />
     </label>}
-    <ListButton icon={<Trash2 size={20} />} label={tr('로컬 암호 끄기')} danger onClick={() => { void remove() }} />
-    <p className="box-note">{tr('{0}\n\n참고: 로컬 암호를 잊으면 Morse Desktop에서 로그아웃한 뒤 다시 로그인해야 합니다.', [aboutText])}</p>
+    <ListButton icon={<Trash2 size={20} />} label={tr('앱 잠금 끄기')} danger onClick={() => { void remove() }} />
+    <p className="box-note">{tr('{0}\n\n참고: 앱 잠금 암호를 잊으면 Morse Desktop에서 로그아웃한 뒤 다시 로그인해야 합니다.', [aboutText])}</p>
   </Box>
 }
 

@@ -26,7 +26,16 @@ export function keptChannel(accountUid: string, channelId: string): KeptChannel 
 export function dropKeptChannel(accountUid: string, channelId: string): void { channels.delete(keyOf(accountUid, channelId)) }
 export function keepFeed(accountUid: string, feed: KeptFeed): void { feeds.set(accountUid, feed) }
 export function keptFeed(accountUid: string): KeptFeed | null { return feeds.get(accountUid) ?? null }
-export function forgetKeptChannels(): void { channels.clear(); feeds.clear() }
+// #1025: which picture of a post the feed stood at, so the tab opened again shows it and not the first; the last hundred turned.
+const pages = new Map<string, number>(), mostPages = 100
+const pageKey = (accountUid: string, channelId: string, postId: string): string => `${keyOf(accountUid, channelId)}/${postId}`
+export function keepPage(accountUid: string, channelId: string, postId: string, page: number): void {
+  const key = pageKey(accountUid, channelId, postId)
+  pages.delete(key); if (page > 0) pages.set(key, page)
+  for (const oldest of pages.keys()) { if (pages.size <= mostPages) break; pages.delete(oldest) }
+}
+export function keptPage(accountUid: string, channelId: string, postId: string): number { return pages.get(pageKey(accountUid, channelId, postId)) ?? 0 }
+export function forgetKeptChannels(): void { channels.clear(); feeds.clear(); pages.clear() }
 // A picture held by one of them is painted with the frame it is put in, not one or two later.
 export function decodingOf(url: string): 'sync' | 'async' {
   for (const kept of [...channels.values(), ...feeds.values()]) if (kept.pictures.some(picture => picture.src === url)) return 'sync'
@@ -50,6 +59,11 @@ export function shownPictures(root: Element): { src: string }[] {
 export function pressedPost<T extends { id: string }>(id: string, posts: readonly T[] | null, said: Pick<ChannelPostsSnapshot, 'status' | 'kept'> | null): T | 'wait' | null {
   const post = posts?.find(item => item.id === id)
   return post ?? (posts && said?.status === 'ready' && !said.kept ? null : 'wait')
+}
+
+// #996: main knows already that only the public posts are left to this account; what it saw as a subscriber is not drawn while they come.
+export function narrowed(said: Pick<ChannelPostsSnapshot, 'status' | 'scope'> | null, last: Pick<ChannelPostsSnapshot, 'scope'> | null): boolean {
+  return said?.status === 'loading' && said.scope === 'public' && last?.scope === 'member'
 }
 
 // The posts to draw: what main says, but while it only says it is reading them, the ones drawn last — unless the account's list, which is

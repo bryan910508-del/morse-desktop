@@ -31,9 +31,9 @@ test('the session decides it once: the list’s mark, the menu’s «전달» ch
   assert.match(session, /const contentProtected = this\.roomContentProtected\(dialog\)/)
   assert.match(session, /forward: !this\.locked && !dialog\.summary\.service && canForwardMessage\(message, this\.roomContentProtected\(dialog\.summary\)\)/)
   assert.match(session, /!message\.serverConfirmed \|\| !canForwardMessage\(message, this\.roomContentProtected\(dialog\.summary\)\)\) return null/)
-  assert.match(session, /new MediaSession\(credentials, \(chatId, request\) => this\.mediaResourceFor\(chatId, request\) \?\? this\.mediaResourceNow\(chatId, request\),\n\s+\(requestId, loaded, total\) => \{ if \(!this\.closed\) events\.mediaProgress\(requestId, loaded, total\) \},\n\s+chatId => \{ const dialog = this\.index\.get\(chatId\)\?\.summary; return !dialog \|\| !this\.roomContentProtected\(dialog\) \}\)/)
+  assert.match(session, /new MediaSession\(credentials, \(chatId, request\) => this\.mediaResourceFor\(chatId, request\) \?\? this\.mediaResourceNow\(chatId, request\),\n\s+\(requestId, loaded, total\) => \{ if \(!this\.closed\) events\.mediaProgress\(requestId, loaded, total\) \},\n\s+chatId => \{ const dialog = this\.index\.get\(chatId\)\?\.summary; return !dialog \|\| !this\.roomContentProtected\(dialog\) \}/)
   const media = readFileSync('src/main/media/media-session.ts', 'utf8')
-  assert.match(media, /private readonly savable: \(chatId: string\) => boolean = \(\) => true\) \{\}/)
+  assert.match(media, /private readonly savable: \(chatId: string\) => boolean = \(\) => true,\n/)
   assert.match(media, /if \(!this\.savable\(owner\.chatId\)\) throw new MediaFailure\(tr\('이 대화의 미디어는 저장할 수 없습니다\.'\)\)/)
   const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')) as Record<string, string>
   assert.ok(en['이 대화의 미디어는 저장할 수 없습니다.'])

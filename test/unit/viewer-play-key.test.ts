@@ -44,7 +44,7 @@ test('every full-window viewer: the keyboard starts on the viewer, not on «닫�
   for (const file of viewers) {
     const source = readFileSync(file, 'utf8')
     assert.doesNotMatch(source, /aria-label=\{tr\('닫기'\)\} data-autofocus/, `${file}: «닫기» no longer takes the keyboard`)
-    assert.match(source, /role="dialog" aria-modal="true" aria-label=\{[^}]+\} tabIndex=\{-1\} data-autofocus/, `${file}: the viewer does`)
+    assert.match(source, /role="dialog" aria-modal="true" aria-label=\{[^\n]+?\} tabIndex=\{-1\} data-autofocus/, `${file}: the viewer does`)
     assert.match(source, /if \(viewerPlayKey\(event\)\) \{ event\.preventDefault\(\); event\.stopPropagation\(\);/, `${file}: Space · Enter`)
     assert.doesNotMatch(source, /event\.key === ' '/, `${file}: no Space of its own beside it`)
   }

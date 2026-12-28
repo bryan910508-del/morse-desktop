@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fieldHeight } from '../history/field-height'
 import { EndFollower, atEnd as endReached } from '../history/keep-bottom'
-import { ArrowDown, BellOff, ArrowLeft, CheckCheck, CircleAlert, Clock, Copy, Download, EllipsisVertical, File as FileIcon, Film, Flag, Forward, Image as ImageIcon, Mic, Pencil, Pin, PinOff, Plus, Reply, RotateCcw, Search, Send, Smile, Star, Timer, Trash2, UserPlus, X } from 'lucide-react'
-import { channelReactors, inquiryChatMessage, inquiryQueueChatId, maxInquiryText, ownedChannelDiscussion, type InquiryMessageItem } from '../../../shared/channel-inquiries'
+import { ArrowDown, BellOff, ArrowLeft, CheckCheck, CircleAlert, Clock, Copy, Download, EllipsisVertical, File as FileIcon, Film, Flag, Forward, Image as ImageIcon, Mic, Pencil, Pin, PinOff, Plus, Reply, RotateCcw, Search, Send, ShieldOff, Smile, Star, Timer, Trash2, UserPlus, X } from 'lucide-react'
+import { shownWords } from '../../../shared/event-date'
+import { channelReactors, inquiryChatMessage, inquiryQueueChatId, inquiryReadMark, maxInquiryText, ownedChannelDiscussion, type InquiryMessageItem } from '../../../shared/channel-inquiries'
 import type { ChatMessage } from '../../../shared/model'
-import { readCovers, readCursor, type ReadCursor } from '../../../shared/read-receipts'
+import type { ReadCursor } from '../../../shared/read-receipts'
 import { inquiryBarAfterOpen, inquiryBarAtEntry, inquiryFirstUnread, inquiryNewestPlace, type InquiryBar } from './inquiry-entry'
 import { placeOnTop, placeShift, type KeptPlace } from './inquiry-place'
 import { canForwardMessage, forwardedCopy } from '../../../shared/forward'
@@ -14,14 +15,16 @@ import { prepareChannelPostPhoto } from '../photos/prepare-channel-post-photo'
 import { composingKey } from '../../../shared/shortcuts'
 import { useDesktop } from '../app/store'
 import { controller, useUi } from '../app/ui'
-import { dialogTime, errorText, messageTime, positionTime, sameDay, serviceDate, unreadCounterText } from '../app/format'
+import { dialogTime, errorText, messageTime, positionTime, rowUnreadText, sameDay, serviceDate, unreadCounterText, withUnread } from '../app/format'
 import { copyText } from '../app/clipboard'
-import { trackWrite } from '../app/drafts'
+import { clearedFields, trackWrite } from '../app/drafts'
 import { FieldDraftKeeper } from '../app/field-draft'
-import { Spinner, TextField } from '../ui/controls'
+import { ReadFailed, Spinner, TextField } from '../ui/controls'
 import { SendingClock } from '../ui/sending-clock'
 import { Box, confirmBox } from '../ui/layers'
+import { keptWords, showWordsBox, useBoxWords, type BoxWords, type KeptWords } from '../ui/words-box'
 import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
+import { blockInquiryPerson, InquiryUnblockBar, unblockInquiryPerson, useInquiryBlocked } from './inquiry-block'
 import { deleteInquiryRoom } from './inquiry-delete'
 import { learnTranslationGates, translateOtherEntry, translationMenuEntry } from '../app/translations'
 import { showInquiryThread } from './channel-ui'
@@ -33,6 +36,7 @@ import { Avatar, PeerAvatar } from '../ui/avatar'
 import { MessageView, type MessageLayout } from '../history/message'
 import { localChatMessage } from '../history/local-media'
 import { historyEntries } from '../history/history-entries'
+import { rememberReaction } from '../app/quick-reaction'
 import { chooseDeletion, hideAnswered, ReactionStrip, saveAttachment, saveSticker, showInFolderItem } from '../history/history-widget'
 import { EntityPanel } from '../history/entity-panel'
 import { StickerSheetPlace } from '../history/sticker-sheet-target'
@@ -54,16 +58,17 @@ import { tr } from '../../../shared/i18n'
 import { windowReading } from '../app/reading-window'
 import { useShortcut } from '../app/shortcuts'
 import { selectionBarButtons, selectionBarShown } from '../../../shared/message-selection'
+import { messageMenu, type MessageMenuRows } from '../../../shared/message-menu-order'
 import { SelectionBar } from '../history/selection-bar'
 import { linkLabel, useShownConnection } from '../app/connection'
 const noScheduled: DeferredItem[] = []
 
 function InquiryList({ accountUid, channelId }: { accountUid: string; channelId: string }) {
-  const [requestId] = useState(() => crypto.randomUUID())
+  const [requestId] = useState(() => crypto.randomUUID()), [asked, setAsked] = useState(0)
   useEffect(() => {
     void window.morse.openInquiryList(accountUid, { requestId, channelId }).catch(reason => controller.toast(errorText(reason, tr('문의 목록을 불러오지 못했습니다.')), 'error'))
     return () => { void window.morse.closeInquiryList(accountUid, requestId).catch(() => {}) }
-  }, [accountUid, channelId, requestId])
+  }, [accountUid, channelId, requestId, asked])
   const list = useDesktop(state => { const value = state?.channelInquiries?.list; return value?.requestId === requestId ? value : null })
   // iOS MorseChannelInquiryFolderViewController: the channel's discussion room is the folder's first row —
   // the room has no row of its own in the chat list, and this is the way into it from there.
@@ -73,11 +78,11 @@ function InquiryList({ accountUid, channelId }: { accountUid: string; channelId:
     <span className="inquiry-row-body">
       <span className="inquiry-row-line"><strong className="ellipsis">{tr('토론방')}</strong><time>{discussion.topCleared ? '' : dialogTime(positionTime(discussion.top))}</time></span>
       <span className="inquiry-row-line"><span className="inquiry-row-preview ellipsis">{discussion.preview || tr('메시지 없음')}</span>
-        {discussion.unreadCount > 0 && <span className="inquiry-row-badge">{unreadCounterText(discussion.unreadCount)}</span>}</span>
+        {discussion.unreadCount > 0 && <span className="inquiry-row-badge">{rowUnreadText(discussion.unreadCount)}</span>}</span>
     </span>
   </button> : null
   if (!list || (list.status === 'loading' && !list.items.length)) return room ? <div className="inquiry-list">{room}</div> : <div className="empty-state"><Spinner size={22} /></div>
-  if (list.status === 'error') return <div className="empty-state">{list.message || tr('문의 목록을 불러오지 못했습니다.')}</div>
+  if (list.status === 'error') return <ReadFailed text={list.message || tr('문의 목록을 불러오지 못했습니다.')} again={() => setAsked(count => count + 1)} />
   if (!list.items.length && !room) return <div className="empty-state">{tr('아직 받은 1:1 문의가 없습니다.')}</div>
   return <div className="inquiry-list">{room}{list.items.map(item => <InquiryListRow key={item.id} accountUid={accountUid} channelId={channelId} item={item} />)}</div>
 }
@@ -95,26 +100,27 @@ function InquiryListRow({ accountUid, channelId, item }: { accountUid: string; c
         {sends.failed && <CircleAlert size={14} className="dialog-row-failed" aria-label={tr('보내지 못한 메시지가 있습니다')} />}<time>{item.cleared ? '' : dialogTime(item.lastMessageAt)}</time></span>
       <span className="inquiry-row-line"><span className="inquiry-row-preview ellipsis">{item.lastMessage || tr('메시지')}</span>
         {sends.sending && <SendingClock size={12} className="dialog-row-sending" label={tr('보내는 중')} />}
-        {item.unread > 0 && <span className="inquiry-row-badge">{unreadCounterText(item.unread)}</span>}</span>
+        {item.unread > 0 && <span className="inquiry-row-badge">{rowUnreadText(item.unread)}</span>}</span>
     </span>
   </button>
 }
 
-function EditMessageBox({ initial, close, save }: { initial: string; close(): void; save(text: string): Promise<void> }) {
-  const [value, setValue] = useState(initial), [busy, setBusy] = useState(false), [error, setError] = useState('')
+function EditMessageBox({ initial, words, kept, close, save }: { initial: string; words: BoxWords; kept: KeptWords; close(): void; save(text: string): Promise<void> }) {
+  const [value, setValue] = useState(kept.text ?? initial), [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const box = useBoxWords(words, value, initial, busy, kept), end = (): void => { box.end(); close() }
   async function submit(): Promise<void> {
     if (busy || !value.trim()) return
-    if (value === initial) { close(); return }
+    if (value === initial) { end(); return }
     setBusy(true)
-    try { await save(value); close() }
-    catch (reason) { setError(errorText(reason, tr('메시지를 수정하지 못했습니다.'))) }
+    try { await save(value); end() }
+    catch (reason) { setError(errorText(reason, tr('메시지를 편집하지 못했습니다.'))) }
     finally { setBusy(false) }
   }
-  return <Box title={tr('메시지 수정')} width={400} onClose={close} buttons={<>
-    <button className="button flat" onClick={close}>{tr('취소')}</button>
+  return <Box title={tr('메시지 편집', [], 'one')} width={400} onClose={() => words.leave()} buttons={<>
+    <button className="button flat" disabled={busy} onClick={end}>{tr('취소')}</button>
     <button className="button flat" disabled={busy || !value.trim()} onClick={() => { void submit() }}>{tr('저장')}</button>
   </>}>
-    <TextField label={tr('메시지')} value={value} maxLength={maxInquiryText} multiline rows={4} autoFocus invalid={Boolean(error)} onChange={next => { setValue(next); setError('') }} onSubmit={() => { void submit() }} />
+    <TextField label={tr('메시지')} value={value} maxLength={maxInquiryText} multiline rows={4} autoFocus invalid={Boolean(error)} onChange={next => { setValue(next); box.typed(next); setError('') }} onSubmit={() => { void submit() }} />
     {error && <p className="box-error" role="alert">{error}</p>}
   </Box>
 }
@@ -151,17 +157,27 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   const [text, setText] = useState(''), [picking, setPicking] = useState(false)
   // #713: what is typed here is written down as a chat's draft is, so leaving the room, the lock or a quit does not take it.
   const typed = useRef(''), keeper = useMemo(() => new FieldDraftKeeper(draft => window.morse.saveFieldDraft(accountUid, 'inquiry', inquiryId, draft)), [accountUid, inquiryId])
-  const write = (next: string): void => { typed.current = next; setText(next); keeper.change(next.trim() ? { messageId: '', text: next } : null) }
+  // #1145: with the message they answer, as a chat's draft has its reply; it is chosen again once the room shows it.
+  const [replyLeft, setReplyLeft] = useState<string | null>(null), replyLeftRef = useRef<string | null>(null); replyLeftRef.current = replyLeft
+  const write = (next: string): void => {
+    const answers = replyRef.current?.id ?? replyLeftRef.current ?? ''
+    typed.current = next; setText(next); keeper.change(next.trim() || answers ? { messageId: answers, text: next } : null)
+  }
+  const draftRead = useRef(false)
   useEffect(() => {
     let live = true
     void window.morse.fieldDraft(accountUid, 'inquiry', inquiryId).then(draft => {
-      if (live && draft && !keeper.touched) { keeper.loaded(draft); typed.current = draft.text; setText(draft.text) }
-    }).catch(() => {})
-    const release = keeper.hold()
-    return () => { live = false; release() }
+      if (live && draft && !keeper.touched) { keeper.loaded(draft); typed.current = draft.text; setText(draft.text); setReplyLeft(draft.messageId || null) }
+    }).catch(() => {}).finally(() => { if (live) { draftRead.current = true; if (replyRef.current) write(typed.current) } })
+    const release = keeper.hold(), empty = (): void => { replyRef.current = replyLeftRef.current = null; setReplyTo(null); setReplyLeft(null); write('') }
+    clearedFields.add(empty)
+    return () => { live = false; clearedFields.delete(empty); release() }
   }, [accountUid, inquiryId, keeper])
   const pending = useInquiryPending(accountUid, inquiryId)
   const [entities, setEntities] = useState(false)
+  // P2 gaps-47 E2: the emoji panel stays once opened, hidden while closed (its place and search kept).
+  const [entitiesSeen, setEntitiesSeen] = useState(false)
+  useEffect(() => { if (entities) setEntitiesSeen(true) }, [entities])
   // The message this send answers, as a chat's composer keeps its reply.
   const [replyTo, setReplyTo] = useState<InquiryMessageItem | null>(null)
   // A recorder holds the send it was given, so what it answers is read from here and never from that older frame.
@@ -176,6 +192,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   const record = useRecordChoice()
   const held = useRef<HeldRef | undefined>(undefined), composeArea = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null), field = useRef<HTMLTextAreaElement>(null)
+  const barred = useInquiryBlocked(accountUid, thread), person = { channelId, uid: thread?.peerUid ?? '', name: thread?.title || tr('알 수 없는 사용자') }
   const items = thread?.items ?? [], ready = thread?.status === 'ready', pinnedIds = thread?.pinnedIds ?? []
   const waiting = pending.filter(entry => !items.some(item => item.id === entry.id))
   // B372: the room follows its end as a chat does (EndFollower, keep-bottom.ts): read at the bottom it follows a message
@@ -476,7 +493,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     write('')
     try { await trackWrite(window.morse.sendInquiryMessage(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), text: value, ...(answering ? { replyToId: answering.id } : {}), ...(silent ? { silent: true } : {}) })) }
     catch (reason) {
-      write(typed.current || value); restoreReply(answering)
+      // Before what was typed since (channel-comments-panel.tsx).
+      restoreReply(answering); write(typed.current ? `${value}\n${typed.current}` : value)
       controller.toast(errorText(reason, tr('메시지를 보내지 못했습니다.')), 'error')
     }
   }
@@ -489,7 +507,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
         void window.morse.retryInquirySend(accountUid, entry.id).catch(reason => controller.toast(errorText(reason, tr('메시지를 보내지 못했습니다.')), 'error'))
       } },
       // #465: one on its way is cancelled, as a chat's is (history-widget openLocalMenu).
-      { label: entry.failed !== undefined ? tr('삭제') : tr('보내기 취소'), icon: <Trash2 size={18} />, danger: true, onSelect: () => {
+      { label: entry.failed !== undefined ? tr('삭제') : tr('전송 취소'), icon: <Trash2 size={18} />, danger: true, onSelect: () => {
         void window.morse.discardInquirySend(accountUid, entry.id).catch(reason => controller.toast(errorText(reason, tr('메시지를 삭제하지 못했습니다.')), 'error'))
       } },
     ])
@@ -512,7 +530,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
   }
   // Answering a message of this room: the composer keeps it and the field takes the caret, as a chat does.
   function beginReply(item: InquiryMessageItem): void {
-    if (!ready || item.system) return
+    if (!ready || item.system || barred) return
     setSelection(null); setReplyTo(item)
     requestAnimationFrame(() => field.current?.focus())
   }
@@ -577,6 +595,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
         try { await trackWrite(window.morse.sendInquiryAttachment(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), draftId: picked.id, itemId: itemIds[0]!, caption, ...(answering ? { replyToId: answering.id } : {}), ...(options?.silent ? { silent: true } : {}) }, video)) }
         catch (reason) { restoreReply(answering); throw reason }
       },
+      // #1145: closed unsent, its words are the room's, as a chat's are the chat's (send-files-box.tsx); after what stands in the field already.
+      giveBack: async back => { if (back?.trim()) { write(typed.current.trim() ? `${typed.current}\n${back}` : back); await keeper.flush() } },
       discard: () => { void window.morse.discardInquiryAttachment(accountUid, picked.id).catch(() => {}) }
     })
   }
@@ -612,6 +632,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     const selected = new Set(shown.filter(reaction => reaction.selected).map(reaction => reaction.emoji)), adding = !selected.has(emoji)
     if (adding) selected.add(emoji); else selected.delete(emoji)
     if (selected.size > 20) { controller.toast(tr('반응은 20개까지 선택할 수 있습니다.'), 'error'); return }
+    if (adding) rememberReaction(accountUid, emoji)
     const me = { uid: accountUid, name: tr('나') }
     const reactions = shown.map(reaction => reaction.emoji === emoji ? { ...reaction, selected: adding, count: Math.max(0, reaction.count + (adding ? 1 : -1)),
       users: adding ? [me, ...(reaction.users ?? []).filter(user => user.uid !== accountUid)] : reaction.users?.filter(user => user.uid !== accountUid) } : reaction).filter(reaction => reaction.count > 0)
@@ -631,7 +652,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     const previous = items[index - 1], next = items[index + 1], time = item.createdAt ?? 0
     const joins = (a: InquiryMessageItem | undefined, b: InquiryMessageItem | undefined): boolean => Boolean(a && b && a.own === b.own &&
       a.createdAt !== null && b.createdAt !== null && sameDay(a.createdAt, b.createdAt) && b.createdAt - a.createdAt < attachWindowMs)
-    const layout: MessageLayout = { date: !previous || !sameDay(previous.createdAt ?? 0, time), unread: false, top: joins(previous, item), bottom: joins(item, next), name: false, photo: false, gutter: false, roomOnly: false }
+    const layout: MessageLayout = { date: !previous || !sameDay(previous.createdAt ?? 0, time), unread: false, top: joins(previous, item), bottom: joins(item, next), name: false, photo: false, gutter: false, roomOnly: false, direct: true }
     const message = inquiryChatMessage(item, inquiryId), reactions = reacting[item.id]?.reactions ?? message.reactions
     return { item, message: { ...message, reactions: voice ? channelReactors(reactions, accountUid, voice) : reactions }, layout }
   }), [items, inquiryId, reacting, voice, accountUid])
@@ -647,9 +668,10 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
       { label: tr('파일'), icon: <FileIcon size={18} />, onSelect: () => { void sendAttachment('file') } }
     ])
   }
-  function edit(item: InquiryMessageItem): void {
-    controller.showLayer(close => <EditMessageBox initial={item.text} close={close}
-      save={next => trackWrite(window.morse.editInquiryMessage(accountUid, { requestId, inquiryId, messageId: item.id, text: next }))} />)
+  async function edit(item: InquiryMessageItem): Promise<void> {
+    const kept = await keptWords(accountUid, 'inquiry-edit', inquiryId, item.id)
+    showWordsBox((close, words) => <EditMessageBox initial={item.text} words={words} kept={kept} close={close}
+      save={next => trackWrite(window.morse.editInquiryMessage(accountUid, { requestId, inquiryId, messageId: item.id, text: next, base: item.text }))} />)
   }
   // A room deletes as a chat does: the sender may take a message back from both sides, anyone may drop it from
   // this device only (iOS deleteMessage hideForMe).
@@ -660,7 +682,10 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     setSelection(null)
     try {
       if (choice === 'me') { hideAnswered(await trackWrite(window.morse.hideInquiryMessages(accountUid, inquiryId, items.map(item => item.id)))); return }
-      for (const item of items) await trackWrite(window.morse.deleteInquiryMessage(accountUid, { requestId, inquiryId, messageId: item.id }))
+      // #866: all of them leave at once; several that fail are said once, as in a chat.
+      const failed = (await Promise.allSettled(items.map(item => trackWrite(window.morse.deleteInquiryMessage(accountUid, { requestId, inquiryId, messageId: item.id }))))).filter(one => one.status === 'rejected')
+      if (failed.length === 1) throw failed[0]!.reason
+      if (failed.length) controller.toast(tr('메시지를 삭제하지 못했습니다.'), 'error')
     } catch (reason) { controller.toast(errorText(reason, tr('메시지를 삭제하지 못했습니다.')), 'error') }
   }
   async function clear(): Promise<void> {
@@ -693,29 +718,44 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
     // The attachment this message can hand over, as a chat hands one over (Telegram «Save As…»).
     const savable = (item.attachments ?? []).find(part => part.available && !part.blind)
     const message = inquiryChatMessage(item, inquiryId)
-    popupMenu.open(point, [
-      item.text ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(item.text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
+    const rows: MessageMenuRows<MenuEntry> = {
+      copy: item.text ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(shownWords(item)); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
       translate,
-      otherLanguage,
-      !item.system && ready ? { label: pinned ? tr('고정 해제') : tr('모두에게 고정'), icon: pinned ? <PinOff size={18} /> : <Pin size={18} />, onSelect: () => { void setPinned(item, !pinned) } } : null,
+      translateOther: otherLanguage,
+      pin: !item.system && ready ? { label: pinned ? tr('고정 해제') : tr('모두에게 고정'), icon: pinned ? <PinOff size={18} /> : <Pin size={18} />, onSelect: () => { void setPinned(item, !pinned) } } : null,
       // MorseStickerPreview: a sticker received here can be kept in this device's library, as in a chat.
-      item.kind === 'sticker' && savable ? { label: tr('즐겨찾기에 추가'), icon: <Star size={18} />, onSelect: () => { void saveSticker(accountUid, inquiryId, message) } } : null,
-      savable && item.kind !== 'sticker' ? { label: item.kind === 'voice' ? tr('파일로 저장') : tr('저장'), icon: <Download size={18} />, onSelect: () => { void saveAttachment(accountUid, inquiryId, message, savable.index) } } : null,
-      savable ? showInFolderItem(accountUid, inquiryId, message, savable.index) : null,
+      favourite: item.kind === 'sticker' && savable ? { label: tr('즐겨찾기에 추가'), icon: <Star size={18} />, onSelect: () => { void saveSticker(accountUid, inquiryId, message) } } : null,
+      save: savable && item.kind !== 'sticker' ? { label: item.kind === 'voice' ? tr('파일로 저장') : tr('저장'), icon: <Download size={18} />, onSelect: () => { void saveAttachment(accountUid, inquiryId, message, savable.index) } } : null,
+      showInFolder: savable ? showInFolderItem(accountUid, inquiryId, message, savable.index) : null,
       // Telegram forwards by re-sending the content: a room's message goes into a chat the same way a chat's does.
-      ready && canForwardMessage(message) ? { label: tr('전달'), icon: <Forward size={18} />, onSelect: () => showShareBox(accountUid, [message], { kind: 'inquiry', inquiryId }) } : null,
-      !item.system && ready ? { label: tr('답장'), icon: <Reply size={18} />, onSelect: () => beginReply(item) } : null,
-      !item.system && ready ? { label: tr('선택'), icon: <CheckCheck size={18} />, onSelect: () => toggleSelected(item) } : null,
-      item.own && item.kind === 'text' && !forwardedCopy(item) && ready ? { label: tr('수정'), icon: <Pencil size={18} />, onSelect: () => edit(item) } : null,
-      !item.system && ready ? 'separator' : null,
-      !item.system && ready ? { label: tr('삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void remove([item]) } } : null
-    ], { header: !item.system && ready ? <ReactionStrip accountUid={accountUid} mine={(reacting[item.id]?.reactions ?? item.reactions ?? []).filter(entry => entry.selected).map(entry => entry.emoji)}
+      forward: ready && canForwardMessage(message) ? { label: tr('전달'), icon: <Forward size={18} />, onSelect: () => showShareBox(accountUid, [message], { kind: 'inquiry', inquiryId }) } : null,
+      // #1179: nothing is written here while its person is blocked («차단 해제» stands in the field's place).
+      reply: !item.system && ready && !barred ? { label: tr('답장'), icon: <Reply size={18} />, onSelect: () => beginReply(item) } : null,
+      select: !item.system && ready ? { label: tr('선택'), icon: <CheckCheck size={18} />, onSelect: () => toggleSelected(item) } : null,
+      edit: item.own && item.kind === 'text' && !forwardedCopy(item) && ready ? { label: tr('편집'), icon: <Pencil size={18} />, onSelect: () => { void edit(item) } } : null,
+      delete: !item.system && ready ? { label: tr('삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void remove([item]) } } : null
+    }
+    popupMenu.open(point, [...messageMenu(rows)], { header: !item.system && ready ? <ReactionStrip accountUid={accountUid} mine={(reacting[item.id]?.reactions ?? item.reactions ?? []).filter(entry => entry.selected).map(entry => entry.emoji)}
       onPick={emoji => { popupMenu.close(); react(item, emoji) }} /> : undefined })
   }
   // The newest pinned message rides above the room, as PinnedBar does above a chat.
   const pinnedItem = pinnedIds.length ? items.find(item => item.id === pinnedIds[pinnedIds.length - 1]) ?? null : null
   // A message that is gone (deleted, expired, hidden) is no longer the one being answered.
-  useEffect(() => { setReplyTo(current => current && items.some(item => item.id === current.id) ? current : null) }, [items])
+  // A room not read now (the lock, the line) has no messages, and takes none away.
+  useEffect(() => { if (ready) setReplyTo(current => current && items.some(item => item.id === current.id) ? current : null) }, [items, ready])
+  useEffect(() => {
+    if (!replyLeft || !ready || thread?.entryWait) return
+    const item = items.find(value => value.id === replyLeft)
+    setReplyLeft(null)
+    if (item && !item.system) setReplyTo(current => current ?? item)
+  }, [replyLeft, ready, items, thread?.entryWait])
+  const answered = useRef<string | null>(null)
+  useEffect(() => {
+    const id = replyTo?.id ?? null
+    if (answered.current === id) return
+    answered.current = id
+    if (draftRead.current) write(typed.current)
+  }, [replyTo?.id])
   // The selection in the room's own order, and what may be done with it.
   const selected = selection === null ? [] : items.filter(item => selection.includes(item.id))
   const toggleSelected = (item: InquiryMessageItem): void => setSelection(current => current === null ? [item.id]
@@ -763,6 +803,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
         { label: thread?.autoDeleteSeconds ? autoDeleteSummary(thread.autoDeleteSeconds) : tr('자동 삭제'), icon: <Timer size={18} />,
           onSelect: () => showInquiryAutoDeleteBox(accountUid, { requestId, inquiryId }, { seconds: thread?.autoDeleteSeconds ?? 0 }) },
         'separator',
+        // #626: in the owner's room, while the switch is on; the bar in the field's place undoes it too.
+        barred !== null && { label: barred ? tr('차단 해제') : tr('차단'), icon: <ShieldOff size={18} />, danger: !barred, onSelect: () => { void (barred ? unblockInquiryPerson : blockInquiryPerson)(accountUid, person) } },
         { label: tr('대화 기록 모두 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void clear() } },
         // B495: the room itself, for both sides (inquiry-delete.ts).
         { label: tr('문의 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void deleteInquiryRoom(accountUid, inquiryId, thread?.title || tr('1:1 문의')) } }
@@ -774,8 +816,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
       onClick={() => list.current?.querySelector(`[data-inquiry-message="${pinnedItem.id}"]`)?.scrollIntoView({ block: 'center' })}>
       <span className="pinned-bar-line" aria-hidden="true" />
       <span className="pinned-bar-text">
-        <span className="pinned-bar-label"><Pin size={12} />{tr('모두에게 고정')}{pinnedIds.length > 1 && <small>{pinnedIds.length}</small>}</span>
-        <span className="ellipsis">{pinnedItem.text || pinnedItem.label || tr('메시지')}</span>
+        <span className="pinned-bar-label"><Pin size={12} />{tr('모두에게 고정', [], 'label')}{pinnedIds.length > 1 && <small>{pinnedIds.length}</small>}</span>
+        <span className="ellipsis">{shownWords(pinnedItem) || pinnedItem.label || tr('메시지')}</span>
       </span>
     </button>}
     <div className="inquiry-list-area">
@@ -791,8 +833,8 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
                   (historyEntries — B409-4: one that failed keeps its place, those on their way are last). */}
               {ordered.map(entry => { if (entry.kind === 'message') { const { item, message, layout } = rowById.get(entry.key)!; return <div key={item.id} className="history-row inquiry-thread-row" data-inquiry-message={item.id}>
                 {layout.date && <div className="history-date"><span className="service-pill">{serviceDate(item.createdAt ?? 0)}</span></div>}
-                {barId === item.id && <div className="history-unread-bar">{tr('읽지 않은 메시지')}</div>}
-                <MessageView accountUid={accountUid} chatId={inquiryId} message={message} own={item.own} layout={layout} read={item.own && message.readEligible && !item.system && readCovers(thread.outboxRead, readCursor(message.position)) ? 'read' : 'sent'}
+                {barId === item.id && <div className="history-unread-bar">{tr('새 메시지', [], 'divider')}</div>}
+                <MessageView accountUid={accountUid} chatId={inquiryId} message={message} own={item.own} layout={layout} pinned={pinnedIds.includes(item.id)} read={inquiryReadMark(item, thread.outboxRead)}
                   selecting={selection !== null} selected={selection?.includes(item.id) === true} highlighted={focused === item.id}
                   autoTranslate={false} translationRoom={inquiryQueueChatId(inquiryId)} onMenu={(_message, point) => openMenu(item, point)} onReply={() => beginReply(item)} onJumpReply={() => showMessage(item.replyToId)}
                   onToggle={() => toggleSelected(item)} onReaction={(_message, emoji) => react(item, emoji)}
@@ -810,20 +852,20 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
               </div> })}
             </div>}
     </div>
-    {away && <button className="history-down" aria-label={tr('최근 메시지로 이동')} onClick={goDown}><ArrowDown size={22} />{(thread?.unread ?? 0) > 0 && <span>{thread!.unread > 99 ? '99+' : thread!.unread}</span>}</button>}
+    {away && <button className="history-down" aria-label={withUnread(tr('최근 메시지로 이동'), thread?.unread ?? 0)} onClick={goDown}><ArrowDown size={22} />{(thread?.unread ?? 0) > 0 && <span>{unreadCounterText(thread!.unread)}</span>}</button>}
     </div>
     <div className="compose" ref={composeArea}>
-      {replyTo && <div className="compose-bar">
+      {replyTo && (!barred || recording !== false) && <div className="compose-bar">
         <Reply size={20} className="compose-bar-icon" />
         <div className="compose-bar-text"><strong>{tr('{0}에게 답장', [replyTo.own ? tr('나') : thread?.title || tr('상대방')])}</strong>
-          <span className="ellipsis">{replyTo.text || replyTo.label || tr('메시지')}</span></div>
+          <span className="ellipsis">{shownWords(replyTo) || replyTo.label || tr('메시지')}</span></div>
         <button className="icon-button small" aria-label={tr('답장 해제')} onClick={() => setReplyTo(null)}><X size={18} /></button>
       </div>}
       {thread?.entryHeld === 'network' && <p className="compose-hint" role="status">{tr('안 읽은 메시지를 불러오지 못했습니다. 연결되면 다시 찾습니다.')}</p>}
       {thread?.entryHeld === 'failed' && <p className="compose-hint" role="status">{tr('안 읽은 메시지를 불러오지 못했습니다.')}</p>}
-      {thread?.role === 'owner' && thread.channelName && <p className="compose-hint">{tr('[{0}] 이름으로 답장해요', [thread.channelName])}</p>}
       {recording === 'voice' ? <InquiryVoiceBar accountUid={accountUid} requestId={requestId} inquiryId={inquiryId} resume={resting?.kind === 'voice' ? resting : undefined} held={held.current} onSend={sendVoice} onClose={endRecording} />
-        : recording === 'video' ? <RoundVideoRecorder target={roundVideo} resume={resting?.kind === 'video' ? resting : undefined} held={held.current} onClose={endRecording} /> : <div className="compose-row">
+        : recording === 'video' ? <RoundVideoRecorder target={roundVideo} resume={resting?.kind === 'video' ? resting : undefined} held={held.current} onClose={endRecording} />
+        : barred ? <InquiryUnblockBar accountUid={accountUid} person={person} /> : <div className="compose-row">
         <button className="icon-button" aria-label={tr('첨부')} title={tr('사진·동영상·파일 보내기')} disabled={!ready || picking} onClick={event => attachMenu(pointFor(event, event.currentTarget))}>
           {picking ? <Spinner size={18} /> : <Plus size={20} />}
         </button>
@@ -840,7 +882,7 @@ function InquiryThread({ accountUid, channelId, inquiryId, fromList, oneColumn }
           { drop: async item => { await trackWrite(window.morse.cancelInquiryScheduled(accountUid, { requestId, inquiryId, messageId: item.id })) } })} />}
         <button type="button" className={`icon-button compose-entities${entities ? ' active' : ''}`} data-entity-toggle aria-label={tr('이모지와 스티커')} aria-expanded={entities}
           disabled={!ready} onClick={() => setEntities(value => !value)}><Smile size={22} /></button>
-        {entities && <EntityPanel accountUid={accountUid} place={sheetPlace} onEmoji={insertEmoji} focusField={() => field.current?.focus()}
+        {(entities || entitiesSeen) && <EntityPanel accountUid={accountUid} open={entities} place={sheetPlace} onEmoji={insertEmoji} focusField={() => field.current?.focus()}
           onSticker={(item, silent) => { void sendSticker(() => window.morse.sendInquirySticker(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), ...(silent ? { silent: true } : {}) }, item.id)) }}
           onPackSticker={(setId, itemId, silent) => { void sendSticker(() => window.morse.sendInquiryPackSticker(accountUid, { requestId, inquiryId, messageId: crypto.randomUUID().toUpperCase(), ...(silent ? { silent: true } : {}) }, setId, itemId)) }}
           onClose={() => setEntities(false)} silent />}
@@ -864,6 +906,9 @@ export function InquiryPeerPanel({ accountUid, inquiryId }: { accountUid: string
   const thread = useDesktop(state => { const value = state?.channelInquiries?.thread; return value?.inquiryId === inquiryId && value.role === 'owner' ? value : null })
   const peerUid = thread?.peerUid ?? ''
   const inContacts = useDesktop(state => Boolean(peerUid && state?.contacts?.items.some(item => item.uid === peerUid)))
+  // #626 §4-1: from here a person is blocked by the channel alone; null while that is not offered, and all is as it was.
+  const barred = useInquiryBlocked(accountUid, thread)
+  const channelBlock = barred === null || !thread ? null : { barred, toggle: () => { void (barred ? unblockInquiryPerson : blockInquiryPerson)(accountUid, { channelId: thread.channelId, uid: peerUid, name: thread.title || tr('알 수 없는 사용자') }) } }
   const [adding, setAdding] = useState(false)
   async function add(): Promise<void> {
     if (adding) return
@@ -886,7 +931,7 @@ export function InquiryPeerPanel({ accountUid, inquiryId }: { accountUid: string
     </header>
     <div className="side-panel-body">
       {!thread || !peerUid ? <div className="empty-state">{tr('상대를 확인할 수 없습니다.')}</div>
-        : inContacts ? <ContactProfile key={peerUid} accountUid={accountUid} uid={peerUid} fromChat={false} />
+        : inContacts ? <ContactProfile key={peerUid} accountUid={accountUid} uid={peerUid} fromChat={false} channelBlock={channelBlock} />
           : <>
             <div className="info-cover">
               <UserAvatar uid={peerUid} name={thread.title} size={88} image={thread.photo} />
@@ -897,8 +942,9 @@ export function InquiryPeerPanel({ accountUid, inquiryId }: { accountUid: string
               <ActionRow icon={adding ? <Spinner size={20} /> : <UserPlus size={20} />} label={tr('연락처에 추가')} disabled={adding} onClick={() => { void add() }} />
             </div>
             <div className="info-section">
+              {channelBlock && <ActionRow icon={<ShieldOff size={20} />} label={channelBlock.barred ? tr('차단 해제') : tr('차단')} danger={!channelBlock.barred} onClick={channelBlock.toggle} />}
               <ActionRow icon={<Flag size={20} />} label={tr('사용자 신고')} danger
-                onClick={() => showReportBox(accountUid, { type: 'user', targetId: peerUid }, tr('사용자 신고', [], 'title'), { uid: peerUid, userId: '', displayName: thread.title })} />
+                onClick={() => showReportBox(accountUid, { type: 'user', targetId: peerUid }, tr('사용자 신고', [], 'title'), channelBlock ? null : { uid: peerUid, userId: '', displayName: thread.title })} />
             </div>
           </>}
     </div>

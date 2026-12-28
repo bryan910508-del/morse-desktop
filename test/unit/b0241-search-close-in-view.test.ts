@@ -12,3 +12,5 @@ test('a search field beside buttons gives way to them', () => {
     assert.match(body, /flex: 1;/, rule); assert.match(body, /min-width: 0/, rule)
   }
 })
+// The channels' search says «Поиск по названию и ключевым словам» in Russian: longer than the field at any width of the list, and cut inside a letter.
+test('the hint of a search field, too long for it, ends in three dots', () => { assert.match(css('base'), /\n\.search-field input \{[^}]*text-overflow: ellipsis/) })

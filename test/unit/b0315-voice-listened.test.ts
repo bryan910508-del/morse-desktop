@@ -21,7 +21,8 @@ import type { ChatMessage, DialogSummary } from '../../src/shared/model'
 // is among the items or it was sent at or before `before`; the socket event markContentRead, the callable
 // markMorseContentRead; PERSIST_FAILED is tried again.
 const s = (stringValue: string) => ({ stringValue })
-const time = (seconds: number) => ({ timestampValue: new Date(seconds * 1000).toISOString() })
+// As a document read over gRPC holds a time (longs as strings), not as letters.
+const time = (seconds: number) => ({ timestampValue: { seconds: String(seconds), nanos: 0 } })
 const room = (type: string, id: string): FirestoreDocument => ({ name: `${documents}/chats/${id}`, updateTime: { seconds: '5', nanos: 0 }, createTime: { seconds: '1', nanos: 0 },
   fields: { type: s(type), title: s('방'), participantUids: { arrayValue: { values: [s('me'), s('ann')] } },
     lastMessageAt: { timestampValue: { seconds: '1790000000', nanos: 0 } } } } as unknown as FirestoreDocument)
@@ -161,5 +162,5 @@ test('VL-6 wired: played → told; the dot drawn; nothing while locked', () => {
   assert.match(session, /if \(this\.closed \|\| this\.locked \|\| !this\.voiceListened\.on \|\| !listenedRoom\(this\.index\.get\(chatId\)\?\.summary\)\) return false/)
   assert.match(session, /if \(locked\) this\.followContentReads\(null\)/)
   for (const file of ['src/shared/i18n/en.json', 'src/shared/i18n/ru.json'])
-    assert.ok((JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>)['재생 안 함'], file)
+    assert.ok((JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>)['아직 재생하지 않음'], file)
 })

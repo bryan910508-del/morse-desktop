@@ -32,15 +32,15 @@ export class StoryReplyDraft {
   pause(): void { this.abort?.abort() }
   private publish(): void { if (!this.closed) this.changed() }
   private run<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    this.validate(); if (this.job) throw new Error(tr('진행 중인 스토리 답장 준비 기록을 확인해 주세요.'))
+    this.validate(); if (this.job) throw new Error(tr('앞서 보내던 답장을 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
     const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
-    const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => { this.value.status = 'error'; this.value.message = tr('기기의 스토리 답장 준비 기록을 다시 읽어 주세요. 확인 전 새 기록을 준비하지 않습니다.'); throw error }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
+    const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => { this.value.status = 'error'; this.value.message = tr('앞서 보내던 답장을 정리하고 있어요. 잠시 후 다시 시도해 주세요.'); throw error }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
     this.job = task; this.publish(); return task
   }
   refresh(): Promise<void> { return this.run(async signal => { const validate = (): void => { signal.throwIfAborted(); this.validate() }; const pending = await this.store<PendingStoryReplyDraft | null>({ kind: 'story-reply-draft-read' }, validate); validate(); this.value.pending = pending; this.value.status = 'ready' }) }
   prepare(input: StoryReplyDraftPrepare): Promise<void> {
     const request = storyReplyDraftPrepare(input)
-    if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('이전 스토리 답장 준비 기록을 먼저 확인해 주세요.'))
+    if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('앞서 보내던 답장을 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
     // B408 S2: the story is the one the viewer has open — this account's copy of it, or what getMorsePeerStories gave —
     // so nothing is read again here (tdesktop replies to the story it shows, Media::Stories::ReplyArea).
     this.validate(true); const selected = this.source(request)
@@ -51,7 +51,7 @@ export class StoryReplyDraft {
       validate()
       const retained = storyReplyDraftRequest({ id: request.id, viewerId: this.uid, ownerId: selected.ownerId, ownerName: selected.ownerName, storyId: request.storyId, privacy: selected.privacy, version: selected.version, expiresAt: selected.expiresAt, captionPreview: Array.from(selected.caption).slice(0, 160).join('') })
       const pending = await this.store<PendingStoryReplyDraft>({ kind: 'story-reply-draft-prepare', request: retained }, validate)
-      signal.throwIfAborted(); this.validate(); this.value.pending = pending; this.value.status = 'ready'; this.value.message = tr('답장할 스토리 출처와 작성자를 이 기기에 보관했습니다. 메시지를 보내지 않았습니다.')
+      signal.throwIfAborted(); this.validate(); this.value.pending = pending; this.value.status = 'ready'
     })
   }
   readText(input: StoryReplyTextTarget): Promise<StoryReplyTextRecord> {
@@ -89,7 +89,7 @@ export class StoryReplyDraft {
       if (!pending || pending.id !== request.id || pending.revision !== request.revision || !pending.text.length) throw new Error(tr('옮길 답장 저장본을 확인해 주세요.'))
       const validate = (): void => { local(); this.validate(true); this.sendAllowed(pending) }
       validate(); const receipt = await this.detachDraft(pending, validate)
-      local(); this.value.pending = null; this.value.status = 'ready'; this.value.message = tr('본문을 일반 메시지 초안으로 옮기고 스토리 출처를 정리했습니다. 메시지를 보내지 않았습니다.')
+      local(); this.value.pending = null; this.value.status = 'ready'
       return receipt
     })
   }
@@ -140,7 +140,7 @@ export class StoryReplyDraft {
         const doc = await reader.getDocument(feedCopyPath(this.uid, pending.ownerId, pending.storyId), signal, validate); validate()
         if (!doc || JSON.stringify(replyCurrentSource(pending, doc)) !== JSON.stringify(request.current)) throw new Error(tr('검토한 현재 스토리 출처가 변경되었습니다. 다시 비교해 주세요.'))
         const next = await this.store<PendingStoryReplyDraft>({ kind: 'story-reply-source-rebase', request }, validate)
-        local(); this.value.pending = next; this.value.status = 'ready'; this.value.message = tr('답장 본문을 유지하고 기기에 저장한 출처를 갱신했습니다. 메시지는 보내지 않았습니다.')
+        local(); this.value.pending = next; this.value.status = 'ready'
         return next
       } finally { reader.close() }
     })
@@ -170,17 +170,17 @@ export class StoryReplyDraft {
         // The story is still this account's to see while its copy is in the feed (B408 S2).
         const doc = await reader.getDocument(feedCopyPath(this.uid, pending.ownerId, pending.storyId), signal, validate); validate()
         if (!doc) throw new Error(tr('현재 스토리를 확인하지 못했습니다.'))
-        if (replyCurrentSource(pending, doc).expiresAt !== pending.expiresAt) throw new Error(tr('스토리 버전이나 접근 조건이 바뀌었습니다.'))
+        if (replyCurrentSource(pending, doc).expiresAt !== pending.expiresAt) throw new Error(tr('스토리가 바뀌었어요. 다시 열어 주세요.'))
         const receipt = await this.enqueue(pending, validate)
-        local(); this.value.pending = null; this.value.status = 'ready'; this.value.message = tr('이 기기의 전송 대기열에 답장을 등록했습니다. 서버 수신 결과는 대화의 전송 상태에서 확인해 주세요.')
+        local(); this.value.pending = null; this.value.status = 'ready'
         return receipt
       } finally { reader.close() }
     })
   }
   action(input: StoryReplyDraftAction): Promise<void> {
     const action = storyReplyDraftAction(input), pending = this.value.pending
-    if (this.value.status !== 'ready' || !pending || pending.id !== action.id || pending.state !== action.state || pending.revision !== action.revision) throw new Error(tr('최신 스토리 답장 준비 기록을 확인해 주세요.'))
-    return this.run(async signal => { const validate = (): void => { signal.throwIfAborted(); this.validate() }; const next = await this.store<null>({ kind: 'story-reply-draft-dismiss', id: pending.id, expected: pending.state, revision: action.revision }, validate); validate(); this.value.pending = next; this.value.message = tr('이 기기의 검토 기록을 닫았습니다. 메시지를 보내지 않았습니다.') })
+    if (this.value.status !== 'ready' || !pending || pending.id !== action.id || pending.state !== action.state || pending.revision !== action.revision) throw new Error(tr('앞서 보내던 답장을 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
+    return this.run(async signal => { const validate = (): void => { signal.throwIfAborted(); this.validate() }; const next = await this.store<null>({ kind: 'story-reply-draft-dismiss', id: pending.id, expected: pending.state, revision: action.revision }, validate); validate(); this.value.pending = next })
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.job?.catch(() => {}); this.value.pending = null }
 }

@@ -29,7 +29,7 @@ test('#545 the composer: a long video waits for its minute, «게시» waits for
   assert.match(section, /updateVideo\(id, each => \(\{ \.\.\.each, progress: 0, window: \{ \.\.\.each\.window!, chosen: true \} \}\)\)\n\s+makeVideo\(id\)/)
   assert.match(section, /item\.stop\.signal, item\.window\?\.start \?\? 0\)/)
   // Taken out at any point — waiting, being made — it stops and its picked file is let go.
-  assert.match(section, /item\.stop\.abort\(\)\n\s+void window\.morse\.releaseChannelPostVideo\(accountUid, item\.source\)/)
+  assert.match(section, /item\.stop\.abort\(\)\n\s+if \(item\.source\) void window\.morse\.releaseChannelPostVideo\(accountUid, item\.source\)/)
   const step = readFileSync('src/renderer/src/channels/channel-post-media-step.tsx', 'utf8')
   assert.match(step, /role="slider" tabIndex=\{0\} aria-label=\{tr\('보낼 1분'\)\}/)
   assert.match(step, /if \(event\.key === 'ArrowLeft' \|\| event\.key === 'ArrowRight'\) \{ event\.preventDefault\(\); event\.stopPropagation\(\);/, 'its arrows move the minute, not the page')

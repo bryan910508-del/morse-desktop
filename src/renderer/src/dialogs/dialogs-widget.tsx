@@ -4,11 +4,11 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { observeLiveOffset } from '../ui/live-offset'
 import { listKeyTarget } from '../../../shared/list-keys'
-import { Archive, ArchiveRestore, ArrowLeft, ArrowUpDown, Bell, BellOff, CircleAlert, FolderPlus, Lock, LogOut, Mail, MailOpen, Megaphone, Menu, Pencil, Pin, PinOff, Search, StickyNote, Trash2, Users, X, CheckCheck, ArrowUp, UserX } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, ArrowUpDown, Bell, BellOff, CircleAlert, FolderMinus, FolderPlus, Lock, LogOut, Mail, MailOpen, Megaphone, Menu, Pencil, Pin, PinOff, Search, StickyNote, Trash2, Users, X, CheckCheck, ArrowUp, UserX } from 'lucide-react'
 import type { ContactSummary } from '../../../shared/contacts'
-import { folderContains, folderTitle, type ChatFolder } from '../../../shared/chat-folders'
+import { folderContains, folderTakesKind, folderTitle, type ChatFolder } from '../../../shared/chat-folders'
 import type { DialogSummary } from '../../../shared/model'
-import { foldOwnedDiscussions, ownedChannelDiscussion, type DiscussionFold, type InquiryRow } from '../../../shared/channel-inquiries'
+import { foldOwnedDiscussions, ownDiscussions, ownedChannelDiscussion, ownerRowId, type InquiryRow } from '../../../shared/channel-inquiries'
 import { useInquirySendState } from '../channels/inquiry-sends'
 import { inquiryRowState, setInquiryRowState, useInquiryRowState, useInquiryRowStates } from './inquiry-row-state'
 import { useGoneInquiryRows } from './gone-inquiry-rows'
@@ -17,9 +17,12 @@ import type { PendingDirect } from '../../../shared/delivery'
 import { searchFold } from '../../../shared/search'
 import { desktop, useDesktop, useDesktopEvent } from '../app/store'
 import { useShortcut } from '../app/shortcuts'
-import { controller, ui, useUi, type Folder } from '../app/ui'
-import { dialogTime, errorText, positionTime, unreadCounterText } from '../app/format'
-import { Avatar, PeerAvatar } from '../ui/avatar'
+import { controller, preventOrInvoke, ui, useUi, type Folder } from '../app/ui'
+import { SwipeBack, useSwipe } from '../history/use-swipe'
+import { afterHistoryClosed } from '../history/history-closing'
+import { dialogTime, errorText, positionTime, rowUnreadText } from '../app/format'
+import { PeerAvatar } from '../ui/avatar'
+import { UserAvatar } from '../ui/user-avatar'
 import { Spinner } from '../ui/controls'
 import { SendingClock } from '../ui/sending-clock'
 import { confirmBox } from '../ui/layers'
@@ -27,7 +30,7 @@ import { ChatDeleteBox, groupLeaveText, runChatDelete, showGroupLeaveChoice } fr
 import { trackWrite } from '../app/drafts'
 import { readInquiryRow, readShownInquiryRow } from './inquiry-row-read'
 import { deleteInquiryRoom } from '../channels/inquiry-delete'
-import { showClearHistoryBox } from './clear-history-box'
+import { clearsHistory, showClearHistoryBox } from './clear-history-box'
 import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
 import { OfficialMark } from '../ui/official-mark'
 import { SecretLock } from '../ui/secret-lock'
@@ -38,7 +41,8 @@ import { learnNotesPreview, notesRowState, refreshNotesPreview, setNotesPinned, 
 import { notesListPreview } from '../../../shared/space-notes'
 import { chatListDraft, emptyRowLine } from '../../../shared/chat-list-preview'
 import { rowSendState, type RowSendState } from '../../../shared/row-send-state'
-import { loadChatFolders, receiveChatFolders, saveChatFolder, toggleChatPinnedInFolder, useChatFolders } from '../app/chat-folders'
+import { loadChatFolders, receiveChatFolders, saveChatFolder, putChatInFolder, toggleChatPinnedInFolder, useChatFolders } from '../app/chat-folders'
+import { askBlock, blockedText } from '../boxes/block-box'
 import { removeChatFolder, showFolderEditBox, showFoldersBox } from '../boxes/chat-folder-boxes'
 import { StoriesRow, useStoryBar } from '../stories/stories-row'
 // gaps-3 #6: the archive folded thin.
@@ -51,9 +55,7 @@ import { archiveRowHeight, setArchiveCollapsed, useArchiveCollapsed } from './ar
 import { archiveLine, archiveNames, publishArchiveLine, setArchiveInMainMenu, useArchiveInMainMenu, type ArchiveNames } from './archive-placement'
 import { chatFlagMenu } from './chat-flag-menu'
 import { tr } from '../../../shared/i18n'
-import { linkLabel, useShownConnection } from '../app/connection'
-import { ConnectionBar, connectionBarRoom } from './connection-bar'
-import { retrySeconds } from '../../../shared/link-shown'
+import { ColumnConnection, connectionBarRoom } from './connection-bar'
 import { RowStoryPhoto, useRowStories } from './row-story-ring'
 import { useListTyping } from '../app/typing'
 import { peerSearchWords, peopleWithoutRows, type NoChatPerson, type UnlistedDirect, wordsMatch } from '../../../shared/dialog-search'
@@ -63,6 +65,7 @@ import { bumpRecentSearch, clearRecentSearch, removeRecentSearch, useRecentSearc
 import { typesIntoComposer } from '../../../shared/compose-reach'
 import { autoDeleteTinyText, belowPinnedTop, otherAccountsUnread, scrollUpShown, sentNow, tabCountMuted } from './list-reach'
 import { loadBlockedUsers, useBlockedUids } from '../app/blocked-users'
+import { SelfAvatar, SelfName, savedChatId, savedNames, savedRow, savedRowShown, useOwnFace } from '../app/self-row'
 
 const noDialogs: DialogSummary[] = []
 const noPending: PendingDirect[] = []
@@ -89,16 +92,16 @@ function rowKey(row: Row): string {
     : row.kind === 'inquiry' ? row.inquiry.id : row.kind
 }
 
-function inFolder(dialog: DialogSummary, folder: Folder): boolean {
+function inFolder(accountUid: string, dialog: DialogSummary, folder: Folder): boolean {
   if (folder === 'personal') return dialog.kind === 'direct' || dialog.kind === 'secret'
   if (folder === 'groups') return dialog.kind === 'group'
-  if (folder === 'unread') return shownUnreadCount(dialog) > 0
+  if (folder === 'unread') return shownUnreadCount(accountUid, dialog) > 0
   return true
 }
 
 // A subscriber's inquiry room, and an owner's folder of them (which opens that channel's list). The room marks a
 // message of mine that did not go and one on its way, as iOS MorseInquiryListRowModel does; a folder is not a room.
-function InquiryDialogRow({ accountUid, inquiry, style, index, onMenu }: { accountUid: string; inquiry: InquiryRow; style: CSSProperties; index: number; onMenu(inquiry: InquiryRow, point: { x: number; y: number }): void }) {
+function InquiryDialogRow({ accountUid, inquiry, ground, style, index, onMenu }: { accountUid: string; inquiry: InquiryRow; ground: string; style: CSSProperties; index: number; onMenu(inquiry: InquiryRow, point: { x: number; y: number }): void }) {
   const sends = useInquirySendState(accountUid, inquiry.kind === 'ownerFolder' ? null : inquiry.inquiryId)
   const local = useInquiryRowState(accountUid, inquiry.id)
   // MorseChatListUIKitCells.configure: a channel of this account's is marked with the «채널» badge beside its
@@ -110,7 +113,7 @@ function InquiryDialogRow({ accountUid, inquiry, style, index, onMenu }: { accou
   const active = useUi(state => state.inquiry?.channelId === inquiry.channelId && state.channelId === null)
   // The row opens that conversation and nothing else: a channel is reached from the channels tab and
   // from a profile, so the chat list never puts one in front of the person who pressed a room.
-  return <button type="button" className={`dialog-row${active ? ' active' : ''}`} style={style} data-row={index} aria-current={active ? 'true' : undefined}
+  return <button type="button" className={`dialog-row${ground}${active ? ' active' : ''}`} style={style} data-row={index} aria-current={active ? 'true' : undefined}
     onClick={() => controller.openInquiryRoom(inquiry.channelId, inquiry.inquiryId)}
     onContextMenu={event => { event.preventDefault(); onMenu(inquiry, pointFor(event, event.currentTarget)) }}
     onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); onMenu(inquiry, pointFor(null, event.currentTarget)) } }}>
@@ -128,7 +131,7 @@ function InquiryDialogRow({ accountUid, inquiry, style, index, onMenu }: { accou
       </span>
       <span className="dialog-row-line">
         <span className="dialog-row-preview ellipsis">{inquiry.preview || tr('메시지 없음')}</span>
-        {inquiry.unread > 0 ? <span className={`dialog-row-badge${local.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [inquiry.unread])}>{unreadCounterText(inquiry.unread)}</span>
+        {inquiry.unread > 0 ? <span className={`dialog-row-badge${local.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [inquiry.unread])}>{rowUnreadText(inquiry.unread)}</span>
           : local.unread ? <span className={`dialog-row-badge mark${local.muted ? ' muted' : ''}`} aria-label={tr('읽지 않음 표시')} />
             : local.pinned ? <Pin size={14} className="dialog-row-status" aria-label={tr('고정됨')} /> : null}
       </span>
@@ -153,11 +156,23 @@ function restOn(chatId: string): void {
   clearTimeout(resting)
   resting = setTimeout(() => { const uid = desktop.value?.activeAccountUid; if (uid) void window.morse.nearRoom(uid, chatId).catch(() => {}) }, 60)
 }
-const DialogRow = memo(function DialogRow({ dialog, active, style, index, flags, onMenu, onChosen }: {
-  dialog: DialogSummary; active: boolean; style: CSSProperties; index: number; flags: ReturnType<typeof dialogFlags>; onMenu(dialog: DialogSummary, point: { x: number; y: number }): void
+// #1035: the list is drawn at every roll, a row only when something it shows is another: what it is given is compared by what it says, as the
+// list makes the flags and the place anew each time. The time is given in words, so that «오늘» turning into «어제» is one of them.
+interface DialogRowProps {
+  dialog: DialogSummary; active: boolean; ground?: string; style: CSSProperties; index: number; flags: ReturnType<typeof dialogFlags>; time: string; onMenu(dialog: DialogSummary, point: { x: number; y: number }): void
   onChosen?(dialog: DialogSummary): void
-}) {
-  const secret = dialog.kind === 'secret'
+}
+function sameFields(a: object, b: object): boolean {
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every(key => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key])
+}
+export function sameDialogRow(a: DialogRowProps, b: DialogRowProps): boolean {
+  return a.dialog === b.dialog && a.active === b.active && a.ground === b.ground && a.index === b.index && a.time === b.time && a.onMenu === b.onMenu && a.onChosen === b.onChosen
+    && sameFields(a.flags, b.flags) && sameFields(a.style, b.style)
+}
+const rowTime = (dialog: DialogSummary): string => dialog.topCleared ? '' : dialogTime(positionTime(dialog.top))
+const DialogRow = memo(function DialogRow({ dialog, active, ground = '', style, index, flags, time, onMenu, onChosen }: DialogRowProps) {
+  const secret = dialog.kind === 'secret', self = dialog.id.startsWith('memo_')
   const typing = useListTyping(dialog.id, dialog.kind === 'group')
   // RowPainter::Paint: an unsent draft stands in for the last message, while the row has nothing unread.
   const draft = chatListDraft(dialog, flags.unread, flags.marked)
@@ -168,23 +183,23 @@ const DialogRow = memo(function DialogRow({ dialog, active, style, index, flags,
     const me = snapshot?.activeAccountUid, peer = dialog.kind === 'direct' && me ? dialog.participantUids.find(uid => uid !== me) : undefined
     return Boolean(peer && snapshot?.presence?.[peer]?.s === 'online')
   })
-  return <button type="button" className={`dialog-row${active ? ' active' : ''}`} style={style} data-row={index} data-chat-id={dialog.id} aria-current={active ? 'true' : undefined}
+  return <button type="button" className={`dialog-row${ground}${active ? ' active' : ''}`} style={style} data-row={index} data-chat-id={dialog.id} aria-current={active ? 'true' : undefined}
     onPointerEnter={() => { if (!secret) restOn(dialog.id) }} onPointerLeave={() => clearTimeout(resting)}
     onClick={() => { onChosen?.(dialog); controller.openChat(dialog.id) }}
     onContextMenu={event => { event.preventDefault(); onMenu(dialog, pointFor(event, event.currentTarget)) }}
     onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); onMenu(dialog, pointFor(null, event.currentTarget)) } }}>
-    <span className="dialog-row-photo"><RowStoryPhoto dialog={dialog}><PeerAvatar id={dialog.id} name={dialog.title} image={secret ? null : dialog.avatar} surface="dialogs" kind={secret ? 'secret' : undefined} priority={active} /></RowStoryPhoto>{online && <i className="online-dot" aria-label={tr('온라인')} />}{!online && ttl && <i className="dialog-row-ttl" aria-label={tr('자동 삭제')}>{ttl}</i>}</span>
+    <span className="dialog-row-photo"><RowStoryPhoto dialog={dialog}>{self ? <SelfAvatar accountUid={dialog.id.slice('memo_'.length)} size={46} /> : <PeerAvatar id={dialog.id} name={dialog.title} image={secret ? null : dialog.avatar} surface="dialogs" kind={secret ? 'secret' : undefined} priority={active} />}</RowStoryPhoto>{online && <i className="online-dot" aria-label={tr('온라인')} />}{!online && ttl && <i className="dialog-row-ttl" aria-label={tr('자동 삭제')}>{ttl}</i>}</span>
     <span className="dialog-row-body">
       <span className="dialog-row-line">
         {dialog.kind === 'group' && <Users size={14} className="dialog-row-kind" aria-label={tr('그룹', [], 'kind')} />}
-        <span className={`dialog-row-name ellipsis${secret ? ' secret' : ''}`}>{dialog.title}</span>
+        {self ? <SelfName name={dialog.title} className="dialog-row-name" /> : <span className={`dialog-row-name ellipsis${secret ? ' secret' : ''}`}>{dialog.title}</span>}
         {secret && <SecretLock />}
         {dialog.official && <OfficialMark kind={dialog.official} className="dialog-row-official" />}
         {dialog.muted && <BellOff size={13} className="dialog-row-status" aria-label={tr('알림 꺼짐')} />}
         <span className="dialog-row-end">
           <RowStateMark state={rowSendState({ secret, draft: Boolean(draft), sending: dialog.sends?.sending, failed: dialog.sends?.failed })} />
           {/* B474: an emptied row keeps its place without a date (dialogs_layout.cpp:807). */}
-          <span className="dialog-row-time">{dialog.topCleared ? '' : dialogTime(positionTime(dialog.top))}</span>
+          <span className="dialog-row-time">{time}</span>
         </span>
       </span>
       <span className="dialog-row-line">
@@ -193,39 +208,23 @@ const DialogRow = memo(function DialogRow({ dialog, active, style, index, flags,
             : <span className="dialog-row-preview ellipsis">{secret ? tr('이 기기에서는 열 수 없는 비밀 대화') : dialog.preview ? <>{dialog.topSender && <span className="dialog-row-from">{dialog.topSender}: </span>}{dialog.preview}</> : emptyRowLine(dialog)}</span>}
         {/* iOS latestReactionEmoji: someone's newest reaction to my message, before the unread count. */}
         {!secret && dialog.unseenReaction && <span className="dialog-row-reaction" aria-label={tr('새 반응 {0}', [dialog.unseenReaction.emoji])}>{dialog.unseenReaction.emoji}</span>}
-        {flags.unread > 0 ? <span className={`dialog-row-badge${dialog.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [flags.unread])}>{unreadCounterText(flags.unread)}</span>
+        {flags.unread > 0 ? <span className={`dialog-row-badge${dialog.muted ? ' muted' : ''}`} aria-label={tr('읽지 않은 메시지 {0}개', [flags.unread])}>{rowUnreadText(flags.unread)}</span>
           : flags.marked ? <span className={`dialog-row-badge mark${dialog.muted ? ' muted' : ''}`} aria-label={tr('읽지 않음 표시')} />
             : flags.pinned ? <Pin size={14} className="dialog-row-status" aria-label={tr('고정됨')} /> : null}
       </span>
     </span>
   </button>
-})
+}, sameDialogRow)
 
 // Dialogs::Widget: search, folder tabs, then the virtualized chat list.
 // 2-04 release review ①: the last ⌘/Ctrl+F (ui searchFocus, a counter) the list answered. The list mounts again whenever it
 // comes back (one column after a chat, the channels tab, another account); only a request not yet answered focuses the
 // field, whose focus opens the recent list.
 let searchFocusTaken = 0
-// P2 gaps-20 #12: «N초 뒤 다시 연결…» and one try now (tdesktop lng_reconnecting · lng_reconnecting_try_now).
-function RetryLine({ accountUid, retryAt, now }: { accountUid: string; retryAt: number; now: number }) {
-  return <>{tr('{0}초 뒤 다시 연결…', [retrySeconds(retryAt, now)])}
-    <button type="button" className="dialogs-connection-retry" onClick={() => { void window.morse.retryLinkNow(accountUid).catch(() => {}) }}>{tr('지금 시도')}</button></>
-}
 export function DialogsWidget({ accountUid }: { accountUid: string }) {
   const dialogs = useDesktop(snapshot => snapshot?.dialogs ?? noDialogs)
   const status = useDesktop(snapshot => snapshot?.dialogStatus ?? 'loading')
   const message = useDesktop(snapshot => snapshot?.dialogMessage ?? '')
-  const shownConnection = useShownConnection()
-  // P2 gaps-20 #12 (tdesktop lng_reconnecting · «Try now», window_connecting_widget.cpp:456-476 · :636-644): while a stopped list waits
-  // to listen again, the line counts down to it and offers one try now.
-  const retryAt = useDesktop(snapshot => snapshot?.linkRetryAt ?? null)
-  const [retryNow, setRetryNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (retryAt === null) return
-    setRetryNow(Date.now())
-    const timer = setInterval(() => setRetryNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [retryAt])
   // A room whose pair already has a dialog is that dialog (PendingDirect.supersededBy): it is not a row.
   const pendingRooms = useDesktop(snapshot => snapshot?.pendingDirects ?? noPending)
   const pending = useMemo(() => pendingRooms.filter(item => !item.supersededBy), [pendingRooms])
@@ -274,9 +273,9 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   useShortcut(5, command => {
     if (command !== 'record-voice') return false
     const row = document.querySelector<HTMLElement>('.dialog-row[data-chat-id]:hover')
-    const dialog = row ? dialogs.find(item => item.id === row.dataset.chatId) : undefined
-    if (!dialog || status !== 'ready') return false
-    const flags = dialogFlags(dialog), unread = flags.unread > 0 || flags.marked, secret = dialog.kind === 'secret'
+    const dialog = row ? listed.find(item => item.id === row.dataset.chatId) : undefined
+    if (!dialog || dialog.id === savedId || status !== 'ready') return false
+    const flags = dialogFlags(accountUid, dialog), unread = flags.unread > 0 || flags.marked, secret = dialog.kind === 'secret'
     if (unread && !secret) void setUnread(accountUid, dialog, false)
     return true
   })
@@ -285,41 +284,47 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   useShortcut(5, command => {
     if (command !== 'chat-menu') return false
     const row = document.activeElement?.closest<HTMLElement>('.dialog-row[data-chat-id]') ?? document.querySelector<HTMLElement>('.dialog-row[data-chat-id]:hover')
-    const dialog = row ? dialogs.find(item => item.id === row.dataset.chatId) : undefined
+    const dialog = row ? listed.find(item => item.id === row.dataset.chatId) : undefined
     if (!row || !dialog) return false
     openMenu(dialog, pointFor(null, row)); return true
   })
-  useEffect(() => { reconcileDialogs(dialogs) }, [dialogs])
+  useEffect(() => { reconcileDialogs(accountUid, dialogs) }, [accountUid, dialogs])
   useEffect(() => { reconcilePin(accountUid, pinState) }, [accountUid, pinState])
   useEffect(() => { reconcileUnread(accountUid, unreadState) }, [accountUid, unreadState])
 
-  // «저장한 메시지» is not a chat in this list: it lives in the notes screen, where iOS keeps it
-  // (ChatListView+Table: the `.memo` row opens the notes hub, never a chat room).
-  const savedId = `memo_${accountUid}`
-  const listed = useMemo(() => dialogs.filter(dialog => dialog.id !== savedId), [dialogs, savedId])
-  const recent = useMemo(() => recentDialogs(recentStored, listed, savedId), [recentStored, listed, savedId])
+  // #1150: the messages kept for oneself stand among the chats as a 1:1 with oneself (self-row.tsx); with none, there is no row.
+  const savedId = savedChatId(accountUid), ownName = useOwnFace(accountUid).name
+  const listed = useMemo(() => dialogs.flatMap(dialog => dialog.id !== savedId ? [dialog] : savedRowShown(dialog) ? [savedRow(dialog, ownName)] : []), [dialogs, savedId, ownName])
+  const recent = useMemo(() => recentDialogs(recentStored, listed), [recentStored, listed])
   const recentShown = recentOpen && !query && recent.length > 0
   // tdesktop bumps the peer of a row chosen while a query is typed (dialogs_widget.cpp chosenRow :986-990).
   const chosenFromSearch = useCallback((dialog: DialogSummary) => { bumpRecentSearch(accountUid, dialog.id) }, [accountUid])
+  const rowState = useInquiryRowStates(accountUid)
+  // The discussion room of this account's own channel has no row in a folder: the channel's row on «전체» and «읽지 않음» carries it, unless that row is
+  // put away. A tab neither counts nor reads what it does not list: «그룹 1» and «읽지 않음 1» stood over lists with nothing unread in them.
+  const foldered = useMemo(() => listed.filter(dialog => !ownedChannelDiscussion(dialog, accountUid)), [listed, accountUid])
+  const withChannels = useMemo(() => listed.filter(dialog => { const channelId = ownedChannelDiscussion(dialog, accountUid); return !channelId || !rowState(ownerRowId(channelId)).archived }), [listed, accountUid, rowState])
+  const tabChats = (tab: Folder): DialogSummary[] => tab === 'all' || tab === 'unread' ? withChannels : foldered
+  // Decide-86c X6: a v1 secret chat, which Desktop cannot read, is out of the tabs' counts (its row keeps the server's).
   const folderCounts = useMemo(() => {
     const counts = new Map<Folder, number>()
-    for (const tab of folders) counts.set(tab.id, listed.filter(dialog => !dialog.archived && inFolder(dialog, tab.id) && shownUnreadCount(dialog) > 0).length)
+    for (const tab of folders) counts.set(tab.id, tabChats(tab.id).filter(dialog => !dialog.archived && inFolder(accountUid, dialog, tab.id) && dialog.kind !== 'secret' && shownUnreadCount(accountUid, dialog) > 0).length)
     return counts
-  }, [listed, overridesVersion])
-  const customCounts = useMemo(() => new Map(customFolders.map(item => [item.id, listed.filter(dialog => {
-    const unread = shownUnreadCount(dialog)
+  }, [withChannels, foldered, overridesVersion])
+  const customCounts = useMemo(() => new Map(customFolders.map(item => [item.id, foldered.filter(dialog => {
+    const unread = dialog.kind === 'secret' ? 0 : shownUnreadCount(accountUid, dialog)
     return unread > 0 && folderContains(dialog, item, { uid: accountUid, contacts: contactSet }, unread)
-  }).length])), [customFolders, listed, accountUid, contactSet, overridesVersion])
+  }).length])), [customFolders, foldered, accountUid, contactSet, overridesVersion])
   // P2 gaps-8 #9: how many of those unread chats are muted — a tab whose unread chats are all muted shows its count grey.
   const folderMuted = useMemo(() => {
     const counts = new Map<Folder, number>()
-    for (const tab of folders) counts.set(tab.id, listed.filter(dialog => !dialog.archived && inFolder(dialog, tab.id) && shownUnreadCount(dialog) > 0 && dialog.muted).length)
+    for (const tab of folders) counts.set(tab.id, tabChats(tab.id).filter(dialog => !dialog.archived && inFolder(accountUid, dialog, tab.id) && dialog.kind !== 'secret' && shownUnreadCount(accountUid, dialog) > 0 && dialog.muted).length)
     return counts
-  }, [listed, overridesVersion])
-  const customMuted = useMemo(() => new Map(customFolders.map(item => [item.id, listed.filter(dialog => {
-    const unread = shownUnreadCount(dialog)
+  }, [withChannels, foldered, overridesVersion])
+  const customMuted = useMemo(() => new Map(customFolders.map(item => [item.id, foldered.filter(dialog => {
+    const unread = dialog.kind === 'secret' ? 0 : shownUnreadCount(accountUid, dialog)
     return unread > 0 && dialog.muted && folderContains(dialog, item, { uid: accountUid, contacts: contactSet }, unread)
-  }).length])), [customFolders, listed, accountUid, contactSet, overridesVersion])
+  }).length])), [customFolders, foldered, accountUid, contactSet, overridesVersion])
   // #14: another account's unread on the ☰ button.
   const othersUnread = otherAccountsUnread(useDesktop(snapshot => snapshot?.accountStates) ?? [])
   // #10: the chosen tab brought into view (scrollToIndex) — by a key, the archive or a tab far along the bar.
@@ -328,25 +333,30 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
 
   const inquiryRows = useDesktop(snapshot => snapshot?.inquiryRows) ?? noInquiryRows
   useGoneInquiryRows(accountUid, inquiryRows)
+  // iOS shouldHideChannelDiscussionOnMainList: my own channel's discussion room is not a row of its own — the channel's row stands for it, and carries
+  // what it has to say: in the list, and in the archive once the row is put away.
+  const channelRows = useMemo(() => foldOwnedDiscussions(inquiryRows, ownDiscussions(listed, accountUid, dialog => shownUnreadCount(accountUid, dialog))), [inquiryRows, listed, accountUid, overridesVersion])
+  const putAway = (dialog: DialogSummary): boolean => { const channelId = ownedChannelDiscussion(dialog, accountUid); return Boolean(channelId) && rowState(ownerRowId(channelId)).archived }
   // B503 (iOS MorseNotesListPreview): the notes row's line and time are the first note, read when the list shows, when
   // the notes screen closes, and from the notes list itself while it is open on its first page; kept on this device.
   const notes = useNotesRowState(accountUid)
   const notesPage = useDesktop(snapshot => snapshot?.activeAccountUid === accountUid && snapshot.spaceNotes?.status === 'ready' && snapshot.spaceNotes.page.number === 1 ? snapshot.spaceNotes.rows : null)
   useEffect(() => { if (notesPage) learnNotesPreview(accountUid, notesListPreview(notesPage)) }, [accountUid, notesPage])
   const section = useUi(state => state.section)
-  useEffect(() => { if (section !== 'notes') refreshNotesPreview(accountUid) }, [accountUid, section])
-  const rowState = useInquiryRowStates(accountUid)
+  // #1149: once the chats are here — the notes' first page is opened ahead by it, and the chats come first.
+  const chatsShown = status === 'ready'
+  useEffect(() => { if (section !== 'notes' && chatsShown) refreshNotesPreview(accountUid) }, [accountUid, section, chatsShown])
   // B482: the chat list's story row, the archive's row of hidden stories and the archive line read one answer.
   const storyBar = useStoryBar(accountUid)
   // gaps-3 #9: the rows' story rings from this same answer (row-story-ring.tsx).
   useRowStories(accountUid, storyBar)
   const hiddenStories = storyBar.hidden.length
   // B594: the archive's line, for the row here and for the main menu's item once it is moved there.
-  const archive = archiveLine(listed, inquiryRows, rowState, hiddenStories, shownUnreadCount)
+  const archive = useMemo(() => archiveLine(listed, channelRows, rowState, hiddenStories, dialog => shownUnreadCount(accountUid, dialog)), [listed, channelRows, rowState, hiddenStories, accountUid, overridesVersion])
   const inMainMenu = useArchiveInMainMenu(accountUid)
   // P2 gaps 3 #1: the chats the row names (tdesktop ComposeFolderListEntryText).
-  const archiveList = archiveNames(listed, inquiryRows, rowState, accountUid)
-  const archiveKey = JSON.stringify(archiveList)
+  const archiveList = useMemo(() => archiveNames(listed, channelRows, rowState, accountUid), [listed, channelRows, rowState, accountUid])
+  const archiveKey = useMemo(() => JSON.stringify(archiveList), [archiveList])
   // gaps-3 #6: the archive row folded thin (archive-placement.ts archiveCollapsed).
   const collapsed = useArchiveCollapsed(accountUid)
   useEffect(() => { publishArchiveLine(accountUid, archive) }, [accountUid, archive?.count, archive?.unread, archive === null]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -364,24 +374,18 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       // (tdesktop dialogs_inner_widget.cpp:666-678 skips the archive with no unread condition).
       if (archive && !inMainMenu) result.push({ kind: 'archive', count: archive.count, unread: archive.unread, names: archiveList })
       for (const item of pending) result.push({ kind: 'pending', pending: item })
-    } else if (needle && !archived) for (const item of pending) if (matches(item.displayName)) result.push({ kind: 'pending', pending: item })
+    // P2 gaps-68 S5 (dialogs_inner_widget.cpp:4372-4379): the archive's search finds the new chats and the people with no row too.
+    } else if (needle) for (const item of pending) if (matches(item.displayName)) result.push({ kind: 'pending', pending: item })
     const context = { uid: accountUid, contacts: contactSet }, inCustom = custom && !archived && !needle ? custom : null
     // Decide-67 E3 (dialogs_inner_widget.cpp:4372-4379): a search's archived chats come after the others, as their own list's.
     const pinnedChats: Row[] = [], timedChats: Row[] = [], archivedFound: Row[] = [], listedPeers = new Set<string>()
-    // iOS shouldHideChannelDiscussionOnMainList: my own channel's discussion room is not a row of its own —
-    // the channel's row stands for it, and carries what it has to say.
-    const discussions: DiscussionFold[] = []
     for (const dialog of listed) {
-      const owned = archived ? '' : ownedChannelDiscussion(dialog, accountUid)
-      if (owned) {
-        if (!dialog.archived) discussions.push({ channelId: owned, title: dialog.title, preview: dialog.preview,
-          at: positionTime(dialog.top), ...(dialog.topCleared ? { cleared: true as const } : {}), unread: shownUnreadCount(dialog) })
-        continue
-      }
-      if (!peerSearchWords(dialog.title, directContact(dialog), query).some(matches)) continue
-      if (inCustom) { if (!folderContains(dialog, inCustom, context, shownUnreadCount(dialog))) continue }
-      else if (!needle && (dialog.archived !== archived || !inFolder(dialog, folder))) continue
-      ;(!inCustom && dialogFlags(dialog).pinned ? pinnedChats : needle && dialog.archived ? archivedFound : timedChats).push({ kind: 'dialog', dialog })
+      // The channel's row stands for it (channelRows). In the archive the room itself put away is a row, and a search there finds one whose channel is not in it.
+      if (ownedChannelDiscussion(dialog, accountUid) && !(archived && (dialog.archived || (needle && !putAway(dialog))))) continue
+      if (!(dialog.id === savedId ? savedNames(dialog.title) : peerSearchWords(dialog.title, directContact(dialog), query)).some(matches)) continue
+      if (inCustom) { if (!folderContains(dialog, inCustom, context, shownUnreadCount(accountUid, dialog))) continue }
+      else if (!needle && (dialog.archived !== archived || !inFolder(accountUid, dialog, folder))) continue
+      ;(!inCustom && dialogFlags(accountUid, dialog).pinned ? pinnedChats : needle && dialog.archived ? archivedFound : timedChats).push({ kind: 'dialog', dialog })
     }
     // B503: the notes row (MorseDialogRow.memo) stands with the pinned rows while pinned — its default — and among the
     // chats by its newest note once unpinned (MorseChatListDialogProvider makeMemoItem / sortDialogItems :516-528). It is
@@ -391,7 +395,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     // ChatListView keeps inquiry rooms beside the chats and orders them together by latest message. They
     // belong to no folder, and what this device made of them — pinned, muted, marked unread, put away —
     // is kept here (inquiry-row-state), as iOS keeps it in UserDefaults.
-    const inquiries: Row[] = !inCustom ? foldOwnedDiscussions(inquiryRows, discussions).flatMap(row => {
+    const inquiries: Row[] = !inCustom ? channelRows.flatMap(row => {
       const local = rowState(row.id)
       if (!matches(row.title) || local.archived !== archived) return []
       if (!needle && folder !== 'all' && !(folder === 'unread' && (row.unread > 0 || local.unread))) return []
@@ -402,7 +406,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       : row.kind === 'dialog' ? positionTime(row.dialog.top) ?? -Infinity : row.kind === 'notes' ? notes.at ?? -Infinity : -Infinity
     // B502: pinned chats and pinned inquiry rows stand in one order, highest rank first — a chat's pin rank and a row's
     // pinnedAt are the same clock (iOS sorts both by pinnedAt; ChatListView+Table.swift:686-699).
-    const pinRankOf = (row: Row): number => row.kind === 'dialog' ? pinRank(row.dialog) : row.kind === 'inquiry' ? rowState(row.inquiry.id).pinnedAt
+    const pinRankOf = (row: Row): number => row.kind === 'dialog' ? pinRank(accountUid, row.dialog) : row.kind === 'inquiry' ? rowState(row.inquiry.id).pinnedAt
       : row.kind === 'notes' ? notes.pinnedAt : 0
     pinnedChats.sort((a, b) => { const x = pinRankOf(a), y = pinRankOf(b); return x === y ? 0 : x > y ? -1 : 1 })
     let pinnedRange: PinnedRange | null = needle ? null : { start: result.length, end: result.length + pinnedChats.length }
@@ -410,7 +414,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     result.push(...pinnedChats, ...(besideChats.length ? [...timedChats, ...besideChats].sort((a, b) => at(b) - at(a)) : timedChats), ...archivedFound)
     // B49: searching also finds the people with no row — a 1:1 that left the list (contact or not) and a contact with
     // no 1:1 — after the chats, as Telegram's search shows its contactsNoChatsList (shared/dialog-search.ts).
-    if (needle && !archived && !inCustom) {
+    if (needle && !inCustom) {
       for (const dialog of listed) if (dialog.kind === 'direct') for (const uid of dialog.participantUids) if (uid !== accountUid) listedPeers.add(uid)
       const people = peopleWithoutRows({ matches, query, listedPeers, pendingPeers: new Set(pending.map(item => item.peerUid)), unlisted: unlistedDirects,
         contacts: contactItems.map(item => ({ uid: item.uid, name: item.displayName, originalName: item.originalName, userId: item.userId, idShown: item.idShown, official: item.official })), self: accountUid })
@@ -424,7 +428,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       pinnedRange = { start: 0, end: result.filter(row => key(row) !== Infinity).length }
     }
     return { rows: result, pinnedRange }
-  }, [listed, pending, inquiryRows, rowState, query, folder, archived, overridesVersion, custom, contactSet, accountUid, unlistedDirects, contactItems, archive?.count, archive?.unread, archiveKey, inMainMenu, notes])
+  }, [listed, pending, channelRows, rowState, query, folder, archived, overridesVersion, custom, contactSet, accountUid, unlistedDirects, contactItems, archive?.count, archive?.unread, archiveKey, inMainMenu, notes])
   // P2 gaps-54 A1 (window_session_controller.cpp:1652-1662): the archive left empty closes back to the list — empty of hidden stories too
   // (its `!folder->storiesCount()`, #662), and what is open beside it stays.
   useEffect(() => { if (archived && status === 'ready' && !query.trim() && !rows.length && !hiddenStories) controller.setArchived(false) }, [archived, status, query, rows.length, hiddenStories])
@@ -432,7 +436,12 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   // B49: a person found without a row opens as their 1:1 — the room that left the list, else a new chat with the contact.
   async function openPerson(person: NoChatPerson): Promise<void> {
     if (!person.chatId) { await openContactChat(accountUid, person.uid); return }
-    try { controller.openChat(await window.morse.openUnlistedDirect(accountUid, person.chatId)) }
+    try {
+      const chatId = await window.morse.openUnlistedDirect(accountUid, person.chatId)
+      // P2 gaps-68 S3 (dialogs_widget.cpp:986-990): a chat chosen from a search goes to the recent list.
+      if (query) bumpRecentSearch(accountUid, chatId)
+      controller.openChat(chatId)
+    }
     catch (reason) { controller.toast(errorText(reason, tr('대화를 열지 못했습니다.')), 'error') }
   }
   // B502: the pinned rows are dragged into a new order (pinned-reorder.ts); the order is saved once, when let go — in a
@@ -441,7 +450,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   // A folder's pinned list is the folder's own; elsewhere each chat's pin is written, which a secret chat or a pin not yet
   // settled cannot take.
   const inFolderPins = Boolean(custom && !archived)
-  const draggable = !query && status === 'ready' && pinned.every(row => row.kind !== 'dialog' || inFolderPins || (row.dialog.kind !== 'secret' && !pinUnsettled(row.dialog)))
+  const draggable = !query && status === 'ready' && pinned.every(row => row.kind !== 'dialog' || inFolderPins || (row.dialog.kind !== 'secret' && !pinUnsettled(accountUid, row.dialog)))
   function dropPinned(from: number, to: number): void {
     if (!pinnedRange) return
     const next = moved(rows.slice(pinnedRange.start, pinnedRange.end), from - pinnedRange.start, to - pinnedRange.start)
@@ -450,7 +459,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       void saveChatFolder(accountUid, { ...custom, pinnedChatIds: [...ids, ...custom.pinnedChatIds.filter(id => !ids.includes(id))] }, false)
       return
     }
-    const ranks = droppedRanks(next.map(row => row.kind === 'dialog' ? pinRank(row.dialog) : row.kind === 'inquiry' ? rowState(row.inquiry.id).pinnedAt
+    const ranks = droppedRanks(next.map(row => row.kind === 'dialog' ? pinRank(accountUid, row.dialog) : row.kind === 'inquiry' ? rowState(row.inquiry.id).pinnedAt
       : row.kind === 'notes' ? notes.pinnedAt : 0))
     const chats: { dialog: DialogSummary; rank: number }[] = []
     next.forEach((row, index) => {
@@ -476,10 +485,10 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     popupMenu.open(point, [
       // B521: with unread messages, «읽음으로 표시» reads them to the newest (TA markAsRead), not only this device's mark.
       { label: unread ? tr('읽음으로 표시') : tr('읽지 않음으로 표시'), icon: unread ? <MailOpen size={18} /> : <Mail size={18} />,
-        onSelect: () => { set({ unread: !unread }); if (unread && inquiry.unread > 0) void readShownInquiryRow(accountUid, inquiry, inquiryRows, listed, archived) } },
+        onSelect: () => { set({ unread: !unread }); if (unread && inquiry.unread > 0) void readShownInquiryRow(accountUid, inquiry, inquiryRows, listed) } },
       { label: local.pinned ? tr('고정 해제') : tr('고정'), icon: local.pinned ? <PinOff size={18} /> : <Pin size={18} />, onSelect: () => set({ pinned: !local.pinned }) },
       { label: local.muted ? tr('알림 켜기') : tr('알림 끄기'), icon: local.muted ? <Bell size={18} /> : <BellOff size={18} />, onSelect: () => set({ muted: !local.muted }) },
-      { label: local.archived ? tr('보관 취소') : tr('보관'), icon: local.archived ? <ArchiveRestore size={18} /> : <Archive size={18} />, onSelect: () => set({ archived: !local.archived }) },
+      { label: local.archived ? tr('보관 해제') : tr('보관'), icon: local.archived ? <ArchiveRestore size={18} /> : <Archive size={18} />, onSelect: () => set({ archived: !local.archived }) },
       // A folder stands for every room of that channel and for its discussion room; only a room is a room.
       inquiry.inquiryId ? 'separator' : null,
       inquiry.inquiryId ? { label: tr('문의 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void removeInquiry(inquiry) } } : null
@@ -503,7 +512,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
         controller.toast(tr('보관함을 메인 메뉴로 옮겼습니다. 메뉴의 보관함을 오른쪽 클릭하면 채팅 목록으로 되돌릴 수 있습니다.'))
       } },
       // gaps-3 #8: tdesktop's archive menu adds the list's mark-as-read after it (window_peer_menu.cpp:2079).
-      markAllReadEntry('archive', listed.filter(dialog => dialog.archived), inquiryRows.filter(row => rowState(row.id).archived))
+      markAllReadEntry('archive', listed.filter(dialog => dialog.archived || putAway(dialog)), inquiryRows.filter(row => rowState(row.id).archived))
     ])
   }
   // gaps-3 #8 (MarkAsReadMenu::AddChatListAction, menu_mark_as_read.cpp:199-232): the list's chats and inquiry rows with a
@@ -512,7 +521,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   function markAllReadEntry(kind: 'archive' | 'folder' | 'all', dialogs: DialogSummary[], inquiries: InquiryRow[]): MenuEntry {
     const chats = dialogs.filter(dialog => dialog.id !== savedId)
     const plan = markAllReadPlan([
-      ...chats.map(dialog => { const flags = dialogFlags(dialog); return { id: dialog.id, unread: flags.unread, marked: flags.marked, secret: dialog.kind === 'secret' } }),
+      ...chats.map(dialog => { const flags = dialogFlags(accountUid, dialog); return { id: dialog.id, unread: flags.unread, marked: flags.marked, secret: dialog.kind === 'secret' } }),
       ...inquiries.map(row => ({ id: `inquiry:${row.id}`, unread: row.unread, marked: rowState(row.id).unread }))
     ])
     if (!plan.ids.length || status !== 'ready') return null
@@ -558,13 +567,17 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     setRecentOpen(false)
   }
   async function toggleBlock(dialog: DialogSummary, peer: string, block: boolean): Promise<void> {
-    if (block && !await confirmBox({ title: tr('사용자 차단'), text: tr('{0}님을 차단할까요? 설정 → 개인정보에서 언제든 해제할 수 있어요.', [dialog.title]), confirm: tr('차단'), danger: true })) return
-    try { await trackWrite(window.morse.blockChatPeer(accountUid, dialog.id, block)); await loadBlockedUsers(accountUid).catch(() => []); controller.toast(block ? tr('차단했습니다.') : tr('차단을 해제했습니다.')) }
+    const choice = block ? await askBlock(accountUid, dialog.title) : null
+    if (block && !choice) return
+    try { const answer = await trackWrite(window.morse.blockChatPeer(accountUid, dialog.id, block, choice === 'wider')); void loadBlockedUsers(accountUid).catch(() => []); controller.toast(block ? blockedText(answer?.limited === true) : tr('차단을 해제했습니다.')) }
     catch (reason) { controller.toast(errorText(reason, tr('차단 상태를 바꾸지 못했습니다.')), 'error') }
     void peer
   }
+  // The same function for every row at every drawing; pressed, it is the latest one.
+  const menuNow = useRef(openMenu); menuNow.current = openMenu
+  const openRowMenu = useCallback((dialog: DialogSummary, point: { x: number; y: number }): void => menuNow.current(dialog, point), [])
   function openMenu(dialog: DialogSummary, point: { x: number; y: number }): void {
-    const flags = dialogFlags(dialog), secret = dialog.kind === 'secret'
+    const flags = dialogFlags(accountUid, dialog), secret = dialog.kind === 'secret', self = dialog.id === savedId
     const unread = flags.unread > 0 || flags.marked
     // Mute, archive and «add to folder» are the header menu's too (chat-flag-menu.tsx).
     const flagItems = chatFlagMenu(accountUid, dialog, status === 'ready')
@@ -572,16 +585,19 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     popupMenu.open(point, [
       custom ? { label: custom.pinnedChatIds.includes(dialog.id) ? tr('폴더 고정 해제') : tr('폴더에 고정'), icon: custom.pinnedChatIds.includes(dialog.id) ? <PinOff size={18} /> : <Pin size={18} />, onSelect: () => { void toggleChatPinnedInFolder(accountUid, custom, dialog.id) } }
         : { label: flags.pinned ? tr('고정 해제') : tr('고정'), icon: flags.pinned ? <PinOff size={18} /> : <Pin size={18} />, disabled: secret || status !== 'ready', onSelect: () => { void setPinned(accountUid, dialog, !flags.pinned) } },
-      { label: unread ? tr('읽음으로 표시') : tr('읽지 않음으로 표시'), icon: unread ? <MailOpen size={18} /> : <Mail size={18} />, disabled: secret || status !== 'ready', onSelect: () => { void setUnread(accountUid, dialog, !unread) } },
-      flagItems.mute,
+      self ? null : { label: unread ? tr('읽음으로 표시') : tr('읽지 않음으로 표시'), icon: unread ? <MailOpen size={18} /> : <Mail size={18} />, disabled: secret || status !== 'ready', onSelect: () => { if (!unread && selected === dialog.id) void preventOrInvoke(() => { const closed = afterHistoryClosed(accountUid, dialog.id); controller.closeChat(); void closed.then(() => setUnread(accountUid, dialog, true)) }); else void setUnread(accountUid, dialog, !unread) } },
+      self ? null : flagItems.mute,
       flagItems.archive,
       'separator',
+      // #1037, as on the phones: in an open folder a chat is taken out of it in one press, also one it holds by its kind.
+      custom && !secret && folderContains(dialog, custom, { uid: accountUid, contacts: contactSet }, shownUnreadCount(accountUid, dialog)) ? { label: tr('폴더에서 빼기'), icon: <FolderMinus size={18} />,
+        onSelect: () => { void putChatInFolder(accountUid, custom, dialog.id, false, folderTakesKind(dialog, custom, { uid: accountUid, contacts: contactsReady ? contactSet : null })) } } : null,
       flagItems.folder,
       // tdesktop addBlockUser (window_peer_menu.cpp:1924-1928 · :926-976): not for a contact; «차단 해제» once blocked.
       blockPeer && !contactSet.has(blockPeer) ? { label: blocked.includes(blockPeer) ? tr('차단 해제', [], 'unblock') : tr('사용자 차단'), icon: <UserX size={18} />, disabled: status !== 'ready', onSelect: () => { void toggleBlock(dialog, blockPeer, !blocked.includes(blockPeer)) } } : null,
       // Telegram's row menu keeps clearing the history and deleting the chat apart.
-      status === 'ready' && !dialog.id.startsWith('memo_') ? 'separator' : null,
-      status === 'ready' && !secret && !dialog.id.startsWith('memo_')
+      status === 'ready' ? 'separator' : null,
+      status === 'ready' && clearsHistory(dialog)
         ? { label: tr('대화 기록 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => clearHistory(dialog) } : null,
       status === 'ready' && !dialog.id.startsWith('memo_')
         ? dialog.discussion && dialog.channelId
@@ -636,7 +652,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     const participantCount = dialog.participantUids.length, owner = dialog.createdBy === accountUid
     const text = groupLeaveText(participantCount, owner)
     if (!await confirmBox({ title: tr('{0}에서 나가기', [dialog.title]), text, confirm: tr('나가기'), danger: true })) return
-    if (ui().chatId === dialog.id) controller.closeChat()
+    if (ui().chatId === dialog.id) controller.closeChat(true)
     try {
       const result = await trackWrite(window.morse.leaveGroup(accountUid,
         { id: crypto.randomUUID(), chatId: dialog.id, version: dialog.version, title: dialog.title, owner, participantCount }))
@@ -654,8 +670,9 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       item && { label: tr('폴더 편집'), icon: <Pencil size={18} />, onSelect: () => showFolderEditBox(accountUid, item) },
       // gaps-3 #8: a folder's tab (chat_filters_tabs_strip.cpp:90) and «All chats» (:106) mark their list read; a built-in tab
       // reads the chats it shows, «전체» its inquiry rows too, as it lists them.
-      item ? markAllReadEntry('folder', listed.filter(dialog => !dialog.archived && folderContains(dialog, item, { uid: accountUid, contacts: contactSet }, shownUnreadCount(dialog))), [])
-        : tab ? markAllReadEntry(tab === 'all' ? 'all' : 'folder', listed.filter(dialog => !dialog.archived && inFolder(dialog, tab)),
+      // P2 gaps-80 U4 (menu_mark_as_read.cpp:116-128): a Morse folder reads what its tab counts, archived chats it keeps too.
+      item ? markAllReadEntry('folder', foldered.filter(dialog => folderContains(dialog, item, { uid: accountUid, contacts: contactSet }, shownUnreadCount(accountUid, dialog))), [])
+        : tab ? markAllReadEntry(tab === 'all' ? 'all' : 'folder', tabChats(tab).filter(dialog => !dialog.archived && inFolder(accountUid, dialog, tab)),
           tab === 'all' || tab === 'unread' ? inquiryRows.filter(row => !rowState(row.id).archived) : []) : null,
       item && { label: tr('폴더 삭제'), icon: <Trash2 size={18} />, danger: true, onSelect: () => { void removeChatFolder(accountUid, item) } },
       item && 'separator',
@@ -675,7 +692,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     outgoingSeen.current.set(event.chatId, new Set(ids))
     if (!sentNow(before, ids)) return
     const dialog = dialogs.find(item => item.id === event.chatId), element = scroll.current
-    if (query || !dialog || dialog.archived || dialogFlags(dialog).pinned) return
+    if (query || !dialog || dialog.archived || dialogFlags(accountUid, dialog).pinned) return
     const to = element ? belowPinnedTop(element.scrollTop, element.clientHeight, rowHeight, pinnedRange?.end ?? 0) : null
     if (to !== null) element!.scrollTo({ top: to })
   })
@@ -699,8 +716,11 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     requestAnimationFrame(() => scroll.current?.querySelector<HTMLElement>(`[data-row="${next}"]`)?.focus())
   }
 
-  const connectionLabel = linkLabel(shownConnection)
-  return <div className="dialogs" aria-label={tr('대화 목록')} onBlur={focusLeft}>
+  // #1183: out of the archive, as its arrow; the list of all has nothing to go back to.
+  const column = useRef<HTMLDivElement>(null)
+  const swipe = useSwipe(column, { enabled: () => archived && !query && !recentShown, resolve: direction => direction === 'right-to-left' ? 'back' : null, finish: () => controller.setArchived(false) })
+  return <div ref={column} className="dialogs" aria-label={tr('대화 목록')} onBlur={focusLeft}>
+    <SwipeBack frames={swipe} />
     <div className="top-bar">
       <button className="icon-button dialogs-menu-button" aria-label={tr('메뉴 열기')} onClick={() => controller.setMainMenu(true)}><Menu size={22} />{othersUnread !== 'none' && <i className={`dialogs-menu-unread${othersUnread === 'muted' ? ' muted' : ''}`} aria-label={tr('다른 계정에 읽지 않은 메시지')} />}</button>
       <label className="search-field">
@@ -710,9 +730,11 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
           onChange={event => controller.setQuery(event.target.value)}
           onKeyDown={event => {
             if (event.key === 'Escape' && recentShown) { event.preventDefault(); setRecentOpen(false) }
+            // P2 gaps-66 S2 (dialogs_widget.cpp:4769-4770): words in the field — Esc clears them before anything else closes.
+            else if (event.key === 'Escape' && query && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); controller.setQuery(''); if (ui().chatId) controller.focusComposer() }
             else if (event.key === 'ArrowDown') { event.preventDefault(); scroll.current?.querySelector<HTMLElement>('[data-row="0"]')?.focus() }
             else if (event.key === 'Enter' && recentShown && !query) { setRecentOpen(false); controller.openChat(recent[0]!.id) }
-            else if (event.key === 'Enter' && rows[0]) { const row = rows[0]; if (row.kind === 'dialog') { bumpRecentSearch(accountUid, row.dialog.id); controller.openChat(row.dialog.id) } else if (row.kind === 'pending') { bumpRecentSearch(accountUid, row.pending.chatId); controller.openChat(row.pending.chatId) } else if (row.kind === 'person') void openPerson(row.person) }
+            else if (event.key === 'Enter' && rows[0]) { const row = rows[0]; if (row.kind === 'dialog') { bumpRecentSearch(accountUid, row.dialog.id); controller.openChat(row.dialog.id) } else if (row.kind === 'pending') { bumpRecentSearch(accountUid, row.pending.chatId); controller.openChat(row.pending.chatId) } else if (row.kind === 'person') void openPerson(row.person); else if (row.kind === 'inquiry') controller.openInquiryRoom(row.inquiry.channelId, row.inquiry.inquiryId) }
           }} />
         {query && <button className="icon-button small" aria-label={tr('검색어 지우기')} onClick={() => { controller.setQuery(''); search.current?.focus() }}><X size={16} /></button>}
       </label>
@@ -741,19 +763,22 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       {recentShown ? <div className="dialogs-recent" role="group" aria-label={tr('최근 검색')}>
         <div className="dialogs-recent-header"><span>{tr('최근')}</span>
           <button type="button" onClick={() => { void clearRecent() }}>{tr('지우기')}</button></div>
-        {recent.map((dialog, index) => <DialogRow key={dialog.id} dialog={dialog} active={dialog.id === selected} style={recentRowStyle} index={index} flags={dialogFlags(dialog)}
+        {recent.map((dialog, index) => <DialogRow key={dialog.id} dialog={dialog} active={dialog.id === selected} style={recentRowStyle} index={index} flags={dialogFlags(accountUid, dialog)} time={rowTime(dialog)}
           onMenu={openRecentMenu} onChosen={() => setRecentOpen(false)} />)}
-      </div> : status !== 'ready' && !rows.length ? <div className="dialogs-empty" role="status">
+      {/* Decide-86c E1 (dialogs_inner_widget.cpp:4999-5003 · :5032): the notes row alone is no list — loading and failure show. */}
+      </div> : status !== 'ready' && rows.every(row => row.kind === 'notes') ? <div className="dialogs-empty" role="status">
         {status === 'loading' ? <Spinner size={22} /> : <><p>{message || tr('대화 목록을 불러오지 못했습니다.')}</p><button className="button secondary" onClick={() => { void window.morse.refreshDialogs(accountUid).catch(() => {}) }}>{tr('다시 불러오기')}</button></>}
       </div> : !rows.length ? <div className="dialogs-empty">{query ? <p>{tr('‘{0}’에 맞는 대화가 없습니다.', [query])}</p> : <><strong>{folder === 'all' ? tr('아직 대화가 없습니다') : tr('이 폴더에 대화가 없습니다')}</strong>{openedFolder && <button type="button" className="intro-link" onClick={() => showFolderEditBox(accountUid, openedFolder)}>{tr('폴더 편집')}</button>}</>}</div>
         : <div className={`dialogs-virtual${drag ? ' reordering' : ''}`} style={{ height: virtual.getTotalSize() }} onPointerDown={onPointerDown}>
           {virtual.getVirtualItems().map(item => {
             const row = rows[item.index]!, style: CSSProperties = rowStyle(item.index, item.start)
-            if (row.kind === 'dialog') return <DialogRow key={item.key} dialog={row.dialog} active={row.dialog.id === selected} style={style} index={item.index} flags={dialogFlags(row.dialog)} onMenu={openMenu}
+            // #1152: a row pinned in the list shown, whatever it is, lies on a ground of its own.
+            const pinnedHere = pinnedRange !== null && item.index >= pinnedRange.start && item.index < pinnedRange.end, ground = pinnedHere ? ' pinned' : ''
+            if (row.kind === 'dialog') return <DialogRow key={item.key} dialog={row.dialog} active={row.dialog.id === selected} ground={ground} style={style} index={item.index} flags={dialogFlags(accountUid, row.dialog)} time={rowTime(row.dialog)} onMenu={openRowMenu}
               onChosen={query ? chosenFromSearch : undefined} />
             // A subscriber row opens its room; an owner row opens that channel's inquiry list.
-            if (row.kind === 'inquiry') return <InquiryDialogRow key={item.key} accountUid={accountUid} inquiry={row.inquiry} style={style} index={item.index} onMenu={openInquiryMenu} />
-            if (row.kind === 'pending') return <button key={item.key} type="button" className={`dialog-row${row.pending.chatId === selected ? ' active' : ''}`} style={style} data-row={item.index} onClick={() => controller.openChat(row.pending.chatId)}>
+            if (row.kind === 'inquiry') return <InquiryDialogRow key={item.key} accountUid={accountUid} inquiry={row.inquiry} ground={ground} style={style} index={item.index} onMenu={openInquiryMenu} />
+            if (row.kind === 'pending') return <button key={item.key} type="button" className={`dialog-row${row.pending.chatId === selected ? ' active' : ''}`} style={style} data-row={item.index} onClick={() => { if (query) bumpRecentSearch(accountUid, row.pending.chatId); controller.openChat(row.pending.chatId) }}>
               <PeerAvatar id={row.pending.chatId} name={row.pending.displayName} image={row.pending.avatar ?? null} surface="dialogs" />
               <span className="dialog-row-body">
                 <span className="dialog-row-line"><span className="dialog-row-name ellipsis">{row.pending.displayName}</span>{row.pending.official && <OfficialMark kind={row.pending.official} className="dialog-row-official" />}</span>
@@ -761,13 +786,14 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
               </span>
             </button>
             if (row.kind === 'person') return <button key={item.key} type="button" className="dialog-row" style={style} data-row={item.index} onClick={() => { void openPerson(row.person) }}>
-              <Avatar name={row.person.title || '?'} size={46} />
+              {/* P2 gaps-68 S1 (dialogs_inner_widget.cpp:1479-1494): the person's photo, by the photo rule, as every row. */}
+              <UserAvatar uid={row.person.uid} name={row.person.title || '?'} size={46} />
               <span className="dialog-row-body">
                 <span className="dialog-row-line"><span className="dialog-row-name ellipsis">{row.person.title}</span>{row.person.official && <OfficialMark kind={row.person.official} className="dialog-row-official" />}</span>
                 <span className="dialog-row-line"><span className="dialog-row-preview ellipsis">{row.person.chatId ? tr('지난 대화 · 다시 열기') : tr('연락처 · 대화 없음')}</span></span>
               </span>
             </button>
-            if (row.kind === 'notes') return <button key={item.key} type="button" className="dialog-row" style={style} data-row={item.index} onClick={() => controller.showNotes()}
+            if (row.kind === 'notes') return <button key={item.key} type="button" className={`dialog-row${ground}`} style={style} data-row={item.index} onClick={() => controller.showNotes()}
               onContextMenu={event => { event.preventDefault(); openNotesMenu(pointFor(event, event.currentTarget)) }}
               onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); openNotesMenu(pointFor(null, event.currentTarget)) } }}>
               <span className="avatar avatar-notes" style={{ width: 46, height: 46 }}><StickyNote size={22} /></span>
@@ -782,19 +808,18 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
               onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); openArchiveMenu(pointFor(null, event.currentTarget)) } }}>
               {/* gaps-3 #6: folded, the name and the unread counter only (tdesktop paintCollapsedRow, dialogs_inner_widget.cpp:1823-1839). */}
               {collapsed ? <><Archive size={16} className="archive-collapsed-icon" /><span className="dialog-row-name archive-collapsed-name ellipsis">{tr('보관함')}</span>
-                {row.unread > 0 && <span className="dialog-row-badge muted">{row.unread}</span>}</> : <>
+                {row.unread > 0 && <span className="dialog-row-badge muted">{rowUnreadText(row.unread)}</span>}</> : <>
               <span className="avatar avatar-archive" style={{ width: 46, height: 46 }}><Archive size={22} /></span>
               <span className="dialog-row-body">
                 <span className="dialog-row-line"><span className="dialog-row-name ellipsis">{tr('보관함')}</span></span>
-                <span className="dialog-row-line"><span className="dialog-row-preview ellipsis"><ArchiveNamesLine names={row.names} fallback={tr('대화 {0}개', [row.count])} /></span>{row.unread > 0 && <span className="dialog-row-badge muted">{row.unread}</span>}</span>
+                <span className="dialog-row-line"><span className="dialog-row-preview ellipsis"><ArchiveNamesLine names={row.names} fallback={tr('대화 {0}개', [row.count])} /></span>{row.unread > 0 && <span className="dialog-row-badge muted">{rowUnreadText(row.unread)}</span>}</span>
               </span></>}
             </button>
           })}
         </div>}
       {!recentShown && showsStartWays({ folder, archived, query, ready: status === 'ready', rows: rows.map(row => row.kind) }) && <StartWays accountUid={accountUid} />}
     </div>
-    <ConnectionBar label={connectionLabel} still={shownConnection === 'waiting-network'}
-        line={shownConnection === 'connecting' && retryAt !== null && retryAt > retryNow ? <RetryLine accountUid={accountUid} retryAt={retryAt} now={retryNow} /> : undefined} />
+    <ColumnConnection accountUid={accountUid} />
   </div>
 }
 

@@ -19,7 +19,8 @@ test('G10-1 Esc empties a search with words; a pick empties it unless Shift', ()
 
 test('G10-2 the four box searches take Esc; the pickers empty the search on a pick', () => {
   // (-46 adds Enter after it in the people picker and the forward box, so the handler may go on.)
-  const esc = /onKeyDown=\{event => \{ if \(clearsSearch\(event\.key, query\)\) \{ event\.preventDefault\(\); event\.stopPropagation\(\); setQuery\(''\) \}/
+  // (P2 gaps-65 · -67: ↑↓ and Enter choose a row in three of them, so the handler may begin with those and mark no row after it.)
+  const esc = /onKeyDown=\{event => \{(?:[^\n]*\n){0,6}?\s*if \(clearsSearch\(event\.key, query\)\) \{ event\.preventDefault\(\); event\.stopPropagation\(\); setQuery\(''\)(?:; setPicked\(null\); return)? \}/
   for (const file of ['contacts-box.tsx', 'peer-picker.tsx', 'share-box.tsx', 'channel-forward-box.tsx']) assert.match(readFileSync(`src/renderer/src/boxes/${file}`, 'utf8'), esc, file)
   assert.match(readFileSync('src/renderer/src/boxes/peer-picker.tsx', 'utf8'), /onClick=\{event => \{ if \(pickClearsSearch\(!checked, event\.shiftKey\)\) setQuery\(''\); onToggle\(contact\.uid\) \}\}/)
   for (const file of ['share-box.tsx', 'channel-forward-box.tsx']) {

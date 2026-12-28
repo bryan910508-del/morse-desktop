@@ -3,10 +3,9 @@ import { status } from '@grpc/grpc-js'
 import { channelAccessRequest, type ChannelAccessRequest } from '../../shared/channel-access-edit'
 import { database, documents, documentVersion, stringField, timestamp, type FirestoreDocument, type WireObject } from './firestore-values'
 import { object } from '../../shared/validation'
-import { tr } from '../../shared/i18n'
 // discussionFull: B581 §3 ③ — joinChannelDiscussion refused with failed-precondition, details.reason 'discussion-full'.
 export class ChannelAccessFailure extends Error {
-  constructor(readonly uncertain: boolean, readonly discussionFull = false) { super(uncertain ? tr('이 단계의 처리 결과를 확인하지 못했습니다. 다시 제출하지 않습니다.') : tr('이 단계를 시작하지 못했거나 서버가 요청을 거절했습니다.')) }
+  constructor(readonly uncertain: boolean, readonly discussionFull = false) { super(uncertain ? 'Channel access change unanswered' : 'Channel access change refused') }
 }
 interface CommitClient {
   commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall

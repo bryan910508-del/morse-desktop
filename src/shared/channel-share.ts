@@ -1,7 +1,7 @@
 import { identifier, object } from './validation'
 import { tr } from './i18n'
-import { chatTarget } from './forward'
-import { channelInviteQuery, isMorseWebHost } from './text-links'
+import { chatTarget, forwardComment } from './forward'
+import { channelInviteQuery, isMorseWebHost, morseWebHost } from './text-links'
 export interface ChannelShareRequest { requestId: string; channelId: string; channelVersion: string; post?: { id: string; revision: string } }
 export function channelShareRequest(raw: unknown): ChannelShareRequest {
   const v = object(raw)
@@ -23,10 +23,12 @@ export function channelShareRequest(raw: unknown): ChannelShareRequest {
 // server's FLOOD_WAIT slow the sends (tdesktop share_box.cpp:1593-1600 @42f8a36d4). A message forward is bound only by the
 // forward job's (forward.ts maxForwardTargets, #53 ⑤).
 export const maxChannelForwardTargets = 100
-export interface ChannelPostForwardRequest { id: string; share: ChannelShareRequest & { post: { id: string; revision: string } }; targets: { chatId: string; messageId: string }[]; contacts: { uid: string; messageId: string }[] }
+export interface ChannelPostForwardRequest { id: string; share: ChannelShareRequest & { post: { id: string; revision: string } }; targets: { chatId: string; messageId: string }[]; contacts: { uid: string; messageId: string }[]; comment?: string }
+// #993 ⑦: the chosen ones it could not go to, as the box chose them — a chat, or a contact with no chat among the rows — which stay chosen there.
+export interface ChannelPostForwarded { sent: number; unsent: { chats: string[]; contacts: string[] } }
 export function channelPostForwardRequest(raw: unknown): ChannelPostForwardRequest {
   const v = object(raw), rawContacts = v.contacts === undefined ? [] : v.contacts
-  if (Object.keys(v).some(k => !['id', 'share', 'targets', 'contacts'].includes(k)) || !Array.isArray(v.targets) || !Array.isArray(rawContacts) ||
+  if (Object.keys(v).some(k => !['id', 'share', 'targets', 'contacts', 'comment'].includes(k)) || !Array.isArray(v.targets) || !Array.isArray(rawContacts) ||
     !(v.targets.length + rawContacts.length) || v.targets.length + rawContacts.length > maxChannelForwardTargets) throw new Error(tr('전달할 수 없는 대화가 있습니다. 대상을 다시 선택해 주세요.'))
   const share = channelShareRequest(v.share), post = share.post
   if (!post) throw new Error(tr('현재 공개 게시물에서 공유 링크를 다시 선택해 주세요.'))
@@ -43,16 +45,16 @@ export function channelPostForwardRequest(raw: unknown): ChannelPostForwardReque
   const ids = [...targets, ...contacts].map(t => t.messageId)
   if (new Set(targets.map(t => t.chatId)).size !== targets.length || new Set(contacts.map(c => c.uid)).size !== contacts.length || new Set(ids).size !== ids.length || targets.some(t => !chatTarget(t.chatId)))
     throw new Error(tr('전달할 수 없는 대화가 있습니다. 대상을 다시 선택해 주세요.'))
-  return { id: identifier(v.id), share: { ...share, post }, targets, contacts }
+  return { id: identifier(v.id), share: { ...share, post }, targets, contacts, ...forwardComment(v.comment) }
 }
 export function channelShareURL(channelId: string, postId?: string): string {
   if (channelId === 'post') throw new Error(tr('이 채널 ID는 기존 공유 링크에서 지원하지 않습니다.'))
-  return `https://talky-a38c3.web.app/channel/${encodeURIComponent(identifier(channelId))}${postId === undefined ? '' : `/post/${encodeURIComponent(identifier(postId))}`}`
+  return `https://${morseWebHost}/channel/${encodeURIComponent(identifier(channelId))}${postId === undefined ? '' : `/post/${encodeURIComponent(identifier(postId))}`}`
 }
 
 // inviteCode (#590): an invitation's own, beside the plain address, for the server to show a closed channel to who holds it.
 export interface PublicChannelLinkRequest { requestId: string; url: string; inviteCode?: string }
-// #494: the code of a channel's invitation as the window hands it over with its «가입»; none is an ordinary join.
+// #494: the code of a channel's invitation as the window hands it over with its «구독»; none is an ordinary join.
 export function channelInviteCode(raw: unknown): string | undefined {
   if (raw === undefined) return undefined
   if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(raw)) throw new Error(tr('초대 링크를 확인해 주세요.'))
@@ -64,12 +66,13 @@ export function publicChannelLinkTarget(raw: unknown): { channelId: string; post
   const text = raw.trim()
   let url: URL
   try { url = new URL(text) } catch { throw new Error(tr('채널 공유 HTTPS 주소를 입력해 주세요.')) }
-  // Backlog #180: read at either of Morse's hosts; the address made from it stays on the old one (channelShareURL).
+  // Backlog #180: read at either of Morse's hosts; the address made from it is at the new one (channelShareURL).
   if (url.protocol !== 'https:' || !isMorseWebHost(url.hostname) || url.username || url.password || url.port || url.hash) throw new Error(tr('기존 채널 공유 HTTPS 주소만 열 수 있습니다.'))
-  const parts = url.pathname.split('/')
+  // Decide-86 L2 (iOS MorseDeepLinkParsing.swift:51-84): one trailing «/», as a web page may add it.
+  const parts = url.pathname.replace(/(?<=[^/])\/$/, '').split('/')
   if (parts[1] !== 'channel' || !(parts.length === 3 || (parts.length === 5 && parts[3] === 'post'))) throw new Error(tr('채널 또는 게시물 공유 주소를 입력해 주세요.'))
   const id = identifier(parts[2]), postId = parts.length === 5 ? identifier(parts[4]) : null
-  if (channelShareURL(id, postId ?? undefined).replace('https://talky-a38c3.web.app/', `https://${url.hostname}/`) !== text.replace(/\?.*$/s, '').replace(/^https:\/\/[^/]+\//i, `https://${url.hostname}/`)) throw new Error(tr('채널 공유 주소를 변경 없이 입력해 주세요.'))
+  if (channelShareURL(id, postId ?? undefined).replace(`https://${morseWebHost}/`, `https://${url.hostname}/`) !== text.replace(/\/?(?:\?.*)?$/s, '').replace(/^https:\/\/[^/]+\//i, `https://${url.hostname}/`)) throw new Error(tr('채널 공유 주소를 변경 없이 입력해 주세요.'))
   const inviteCode = channelInviteQuery(url)
   return { channelId: id, postId, ...(inviteCode ? { inviteCode } : {}) }
 }

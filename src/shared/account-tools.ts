@@ -87,13 +87,22 @@ export const privacyModes: Record<PrivacyMode, string> = { everybody: tr('모든
 // P2 gaps-5: a privacy row's value, as tdesktop's PrivacyString (settings_privacy_security.cpp:124-145): the audience, and
 // the exceptions counted as «(-never, +always)» when there are any.
 export function privacyRuleText(rule: PrivacyRule): string {
-  const add = [...(rule.neverShareWith.length ? [`-${rule.neverShareWith.length}`] : []), ...(rule.alwaysShareWith.length ? [`+${rule.alwaysShareWith.length}`] : [])]
-  return add.length ? `${privacyModes[rule.mode]} (${add.join(', ')})` : privacyModes[rule.mode]
+  const audience = rule.mode === 'everybody' ? tr('모두', [], 'privacy') : privacyModes[rule.mode]
+  const never = privacyExceptionShown(rule.mode, 'never') ? rule.neverShareWith.length : 0
+  const always = privacyExceptionShown(rule.mode, 'always') ? rule.alwaysShareWith.length : 0
+  const add = [...(never ? [`-${never}`] : []), ...(always ? [`+${always}`] : [])]
+  return add.length ? `${audience} (${add.join(', ')})` : audience
 }
 
 // P2 gaps 3 #7: the people a rule makes an exception for. The server keeps up to 200 a list (functions index.js:2797-2815)
 // and the window's check takes the same (privacyRule below).
 export type PrivacyException = 'always' | 'never'
+// P2 gaps-29 (나) (tdesktop edit_privacy_box.cpp:700-711): «항상 공개» matters only when the audience is not everybody, «항상
+// 숨김» only when it is not nobody — the other row is hidden and the row's text leaves it out. The lists are saved as they are
+// (what to keep is the three apps' data, review 12-13 14:1x).
+export function privacyExceptionShown(mode: PrivacyMode, which: PrivacyException): boolean {
+  return which === 'always' ? mode !== 'everybody' : mode !== 'nobody'
+}
 export const privacyExceptionMax = 200
 // tdesktop EditPrivacyBox::editExceptions (boxes/edit_privacy_box.cpp:668-680): the people put on one list leave the other.
 export function withPrivacyExceptions(rule: PrivacyRule, which: PrivacyException, uids: readonly string[]): PrivacyRule {

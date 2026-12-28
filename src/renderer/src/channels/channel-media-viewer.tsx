@@ -3,7 +3,6 @@ import { InViewerWindow, useViewerWindow } from '../media/viewer-surface'
 import { ViewerFullScreenButton } from '../media/viewer-full-screen-button'
 import { leaveFullScreenOnEscape, useFocusAfterFullScreen, toggleVideoFullScreen, setVideoFilled, useVideoFilled, toggleViewerPlayback, videoFullScreenKey, viewerPlayKey, useViewerKeyboard, viewerCopyKey, HeldCopy, useSpaceHold, useVideoKeys } from '../media/viewer-keys'
 import { channelVideoPlace, restoreVideoPosition, saveVideoPosition } from '../media/viewer-position'
-import { LinkedText } from '../history/linked-text'
 import { applyStoredLevel, keepVideoLevel } from '../media/viewer-volume'
 import { ZoomImage, type ZoomImageHandle } from '../media/zoom-image'
 import { ViewerVideo } from '../media/viewer-video'
@@ -27,12 +26,15 @@ import { ChannelAvatar, relativeTime } from './channel-home'
 import { commentCountFor, enqueueChannelOperation, likeView, useChannelOperations, useCommentNudges } from './channel-operations'
 import { openComments } from './channel-ui'
 import { openChannelOrPreview } from './channel-discovery-box'
+import { filmLeft, filmStood } from './feed-film'
 // 1-21 review ④: a video with sound pauses the voice player, as tdesktop's viewer does.
 import { pausePlayback } from '../history/playback-bar'
 import { usePowerSaving } from '../app/power-saving'
 import { copyText } from '../app/clipboard'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { postSafetyItems } from './post-menu'
+import { PostShareButton, postShare, useSharesPosts } from './post-share'
+import { foldingPress, PostWords } from './post-words'
 import { channelSound, channelVideoStops, stopAfterRemoval, videoStep, WheelSteps, type VideoStop } from './channel-video-steps'
 import { useControlsRest } from '../media/viewer-idle'
 
@@ -57,8 +59,9 @@ export function feedMediaPosts(home: Pick<ChannelHomeSnapshot, 'posts' | 'channe
 }
 
 // Media::View::OverlayWidget for channel posts; main keeps one media selection.
-function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, post: initialPost, initialIndex, title: openedTitle, surface, close }: {
-  accountUid: string; channelId: string; requestId: string; post: MediaPost; initialIndex: number; title: string; surface: ChannelSurface | 'feed'; close(): void
+function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, post: initialPost, initialIndex, from, title: openedTitle, surface, close }: {
+  // from: where the film stood in its card (#453).
+  accountUid: string; channelId: string; requestId: string; post: MediaPost; initialIndex: number; from: number | null; title: string; surface: ChannelSurface | 'feed'; close(): void
 }) {
   // Review 11-30 21:0x F (#140, contracts/channel-video-feed.md §3-9): the post shown may change — ↑/↓ and a wheel notch
   // move through the channel's videos (channel-video-steps.ts), over the posts the feed or the preview shows now.
@@ -88,7 +91,7 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
   const [error, setError] = useState(''), [failed, setFailed] = useState(false)
   const player = useRef<HTMLVideoElement | null>(null)
   const zoom = useRef<ZoomImageHandle>(null)
-  const stood = useRef<{ key: string; at: number } | null>(null)
+  const stood = useRef<{ key: string; at: number } | null>(from === null ? null : { key: `${initialPost.id}:${initialIndex}`, at: from })
   const viewerWindow = useViewerWindow()
   // #516: the video filling the viewer (Ctrl/⌘+F, a double-click) lets go when the viewer closes.
   const filled = useVideoFilled()
@@ -124,11 +127,15 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+  // #992: another post's words are one line again; the next picture of the same post leaves them as they are.
+  const [wordsOpen, setWordsOpen] = useState(false), wordsPress = useRef(false)
+  useEffect(() => { if (filled) setWordsOpen(false) }, [filled])
   const reelWidth = tall && stageSize && item?.width && item.height ? Math.min(stageSize[0], stageSize[1] * item.width / item.height) : null
   // #535: the post as the channel's screen holds it now — its heart and its comments follow the screen's, not the copy the
   // viewer was opened with.
   const live = useDesktop(state => surface === 'channel' && state?.channels?.posts?.channelId === channelId ? state.channels.posts.posts.find(each => each.id === post.id) ?? null : null)
   const card = home?.posts.find(each => each.id === post.id && each.channelId === channelId) ?? null
+  const share = postShare(useSharesPosts(accountUid, channelId), accountUid, useDesktop(state => surface === 'public-preview' ? null : state?.channels?.items.find(each => each.id === channelId) ?? null), post)
   const channelAvatar = useDesktop(state => (state?.channels?.items.find(each => each.id === channelId) ?? (surface === 'feed' ? state?.channelHome?.channels.find(each => each.id === channelId) : null))?.avatar ?? null)
   const operations = useChannelOperations(accountUid, surface === 'public-preview' ? null : channelId)
   useCommentNudges()
@@ -146,6 +153,7 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
     void (surface === 'feed' ? window.morse.openChannelHomeMedia(accountUid, request) : surface === 'public-preview' ? window.morse.openPublicPreviewMedia(accountUid, request) : window.morse.openChannelPostMedia(accountUid, request))
       .catch(reason => setError(errorText(reason, tr('미디어를 열지 못했습니다.'))))
     return () => {
+      filmLeft(channelId, post.id, index, played.current)
       saveVideoPosition(played.current, accountUid, channelVideoPlace(channelId, post.id, post.revision, index)); played.current = null
       player.current?.pause()
       void (surface === 'feed' ? window.morse.closeChannelHomeMedia(accountUid, selectionId) : surface === 'public-preview' ? window.morse.closePublicPreviewMedia(accountUid, selectionId) : window.morse.closeChannelPostMedia(accountUid, selectionId)).catch(() => {})
@@ -160,17 +168,12 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
     if (media || reading || had.current !== selectionId || again.current === index) return
     again.current = index; setSelectionId(crypto.randomUUID())
   }, [media, reading, selectionId, index])
-  useEffect(() => {
-    const pause = (): void => player.current?.pause()
-    // The window the viewer is in (#516): the chat window has lost the keyboard to it.
-    const own = root.current?.ownerDocument.defaultView ?? window
-    own.addEventListener('blur', pause)
-    return () => own.removeEventListener('blur', pause)
-  }, [])
+  // P2 gaps-34 ★1: a video goes on when another app or window is clicked — tdesktop pauses only for a call
+  // (media_view_overlay_widget.cpp:960-972); closing the viewer still stops it.
   const moveTo = (to: VideoStop): boolean => {
     const next = listed?.find(candidate => candidate.id === to.postId)
     if (!next) return false
-    setPost(next); setIndex(to.index); setSelectionId(crypto.randomUUID())
+    setPost(next); setIndex(to.index); setSelectionId(crypto.randomUUID()); setWordsOpen(false)
     return true
   }
   // From a video only: the stop one step away; a picture keeps ←/→ within its post.
@@ -242,7 +245,7 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
   const early = [{ src: drawn, blurred: false }, { src: presentation === 'image' ? small : null, blurred: true }].flatMap(each => each.src && each.src !== noEarly
     ? [{ src: each.src, blurred: each.blurred, size: item?.width && item.height ? { width: item.width, height: item.height } : null }] : [])[0] ?? null
   const coming = <div className="media-viewer-loading" role="status"><Spinner size={34} /><span>{percent !== null ? `${percent}%` : media?.loaded ? bytes(media.loaded) : tr('불러오는 중')}</span></div>
-  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}${filled ? ' video-fill' : ''}${resting ? ' resting' : ''}`} data-own-window={viewerWindow.toggleFullScreen ? '' : undefined} data-copy-protected={copyProtected || undefined} data-tall={tall || undefined} role="dialog" aria-modal="true" aria-label={tr('게시물 미디어')} tabIndex={-1} data-autofocus
+  return <div ref={root} className={`media-viewer${viewerWindow.fullScreen ? ' full' : ''}${filled ? ' video-fill' : ''}${resting ? ' resting' : ''}`} data-own-window={viewerWindow.toggleFullScreen ? '' : undefined} data-copy-protected={copyProtected || undefined} data-tall={tall || undefined} data-words={wordsOpen || undefined} role="dialog" aria-modal="true" aria-label={tr('게시물 미디어')} tabIndex={-1} data-autofocus
     onKeyUp={event => { if (spaceHold.release(event)) { event.preventDefault(); event.stopPropagation() } }}
     onKeyDown={event => {
       if (leaveFullScreenOnEscape(event.key)) { event.preventDefault(); event.stopPropagation(); return }
@@ -266,7 +269,7 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
       {viewerWindow.toggleFullScreen && <ViewerFullScreenButton fullScreen={viewerWindow.fullScreen} onToggle={viewerWindow.toggleFullScreen} />}
       <button className="media-viewer-button" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
     </header>
-    <div ref={stage} className="media-viewer-stage" onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
+    <div ref={stage} className="media-viewer-stage" {...foldingPress(wordsPress, wordsOpen, () => setWordsOpen(false))} onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
       {!url && !problem && !early && presentation !== 'video' && coming}
       {problem && <div className="media-viewer-loading" role="alert"><p>{problem}</p><button className="button secondary" onClick={() => setSelectionId(crypto.randomUUID())}>{tr('다시 시도')}</button></div>}
       {(still || (early && !url && !problem)) && <ZoomImage ref={zoom} key={selectionId} reel={tall} src={still} early={early} onEarlyError={() => setNoEarly(early?.src ?? '')} alt={tr('게시물 사진 {0}', [index + 1])} onError={() => setFailed(true)} onBackground={close}>{!still && coming}</ZoomImage>}
@@ -286,14 +289,14 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
         a block of fixed place at the bottom; the public preview has no heart or comments of its own here. */}
     {/* A reel (review 12-22 20:0x, iOS 2a804d786) ends on the ♥ row: the channel and the words stand over its lower part. */}
     <footer className="media-viewer-post" style={reelWidth ? { width: reelWidth } : undefined}>
-      <div className="media-viewer-post-over" ref={over}>
+      <div className="media-viewer-post-room"><div className="media-viewer-post-over" ref={over}>
         <div className="media-viewer-post-author">
           <ChannelAvatar channel={{ id: channelId, name: title, avatar: channelAvatar }} size={36} />
           <span><strong className="ellipsis">{title}</strong><small title={fullTime(positionMilliseconds(post.position))}>{relativeTime(positionMilliseconds(post.position))}</small></span>
         </div>
         {/* P2 gaps-6 #11 (tdesktop refreshCaption, media_view_overlay_widget.cpp:4252-4275): the caption's links as the post's. */}
-        {post.text && <p className="media-viewer-post-text selectable"><LinkedText accountUid={accountUid} text={post.text} /></p>}
-      </div>
+        {post.text && <PostWords accountUid={accountUid} text={post.text} open={wordsOpen} setOpen={setWordsOpen} />}
+      </div></div>
       {surface !== 'public-preview' && <div className="media-viewer-post-actions">
         <button type="button" className={`media-viewer-post-action${likes.selected ? ' liked' : ''}`} onClick={like} aria-label={likes.selected ? tr('좋아요 취소') : tr('좋아요')} aria-pressed={likes.selected === true}>
           <Heart size={22} fill={likes.selected ? 'currentColor' : 'none'} />{likes.count ? likes.count.toLocaleString(locale()) : ''}
@@ -301,13 +304,16 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
         <button type="button" className="media-viewer-post-action" aria-label={tr('댓글')} onClick={() => { close(); if (post.from) openChannelOrPreview(accountUid, channelId, post.from.listed, post.id); if (post.from?.listed !== false) openComments(channelId, post.id) }}>
           <MessageCircle size={22} />{comments ? comments.toLocaleString(locale()) : ''}
         </button>
+        {/* The box stands over the chat window, so the viewer goes first, as a chat's does (media-viewer.tsx forward). */}
+        <PostShareButton onShare={share && (() => { close(); share() })} className="media-viewer-post-action" size={22} />
       </div>}
     </footer>
   </div>
 }
 
 export function showChannelMedia(accountUid: string, channelId: string, requestId: string, post: MediaPost, index: number, title: string, surface: ChannelSurface | 'feed' = 'channel'): void {
-  controller.showLayer(close => <InViewerWindow close={close}><ChannelMediaViewer accountUid={accountUid} channelId={channelId} requestId={requestId} post={post} initialIndex={index} title={title} surface={surface} close={close} /></InViewerWindow>)
+  const from = filmStood(channelId, post.id, index)
+  controller.showLayer(close => <InViewerWindow close={close}><ChannelMediaViewer accountUid={accountUid} channelId={channelId} requestId={requestId} post={post} initialIndex={index} from={from} title={title} surface={surface} close={close} /></InViewerWindow>)
 }
 // #621: from the feed's own card, at the picture it shows; closed, the feed is where it was.
 export function showFeedMedia(accountUid: string, post: MediaPost & { from: { id: string; name: string; listed: boolean } }, index: number): void {

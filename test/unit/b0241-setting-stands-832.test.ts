@@ -23,8 +23,8 @@ test('a pick shows at once; refused, what was kept is shown again with the reaso
   const { asked, write } = answers<number>(), setting = new AccountSetting<number>(async () => 6, write, () => '못 저장함')
   await setting.load('me'); assert.equal(setting.value('me'), 6); assert.equal(setting.value('other'), null)
   void setting.pick('me', 0); assert.equal(setting.value('me'), 0); await settle(); assert.equal(asked.length, 1)
-  asked[0]!.refuse(new Error('자동 회원 탈퇴 기간을 저장하지 못했습니다.')); await settle()
-  assert.equal(setting.value('me'), 6); assert.deepEqual(said, [['자동 회원 탈퇴 기간을 저장하지 못했습니다.', 'error']])
+  asked[0]!.refuse(new Error('자동 회원 탈퇴 기간을 저장하지 못했어요.')); await settle()
+  assert.equal(setting.value('me'), 6); assert.deepEqual(said, [['자동 회원 탈퇴 기간을 저장하지 못했어요.', 'error']])
   void setting.pick('me', 0); await settle(); asked[1]!.give(0); await settle(); assert.equal(setting.value('me'), 0); assert.equal(said.length, 1)
 })
 
@@ -86,8 +86,8 @@ test('main: a write without an answer is looked up once on the server, and says 
 test('main: a refusal, and a request that never left, are refusals', async () => {
   let read = 0; const looked = () => { read++; return {} }
   for (const failure of [new MorseCallableFailure('answered', 'PERMISSION_DENIED'), new MorseCallableFailure('not-sent', 'UNAVAILABLE')])
-    await assert.rejects(async () => tools(async () => { throw failure }, looked).api.setAutoDeleteMonths(0), /자동 회원 탈퇴 기간을 저장하지 못했습니다/)
-  await assert.rejects(async () => tools(async () => { throw new DocumentWriteFailure(false, 7) }, looked).api.setPrivateMode(true), /비공개 모드를 바꾸지 못했습니다/)
+    await assert.rejects(async () => tools(async () => { throw failure }, looked).api.setAutoDeleteMonths(0), /자동 회원 탈퇴 기간을 저장하지 못했어요/)
+  await assert.rejects(async () => tools(async () => { throw new DocumentWriteFailure(false, 7) }, looked).api.setPrivateMode(true), /비공개 모드를 바꾸지 못했어요/)
   await assert.rejects(async () => tools(async () => { throw new DocumentWriteFailure(false, 7) }, looked).api.setAccountAutoDeleteDefault(0, 0), /자동 삭제 설정을 저장할 수 없어요/)
   assert.equal(read, 0)
 })

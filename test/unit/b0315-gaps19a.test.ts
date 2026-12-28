@@ -8,7 +8,7 @@ import { test } from 'node:test'
 test('G19A-1 the message menu offers everyone who reacted, each with their reaction', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(widget, /const reacted = message\.reactions\.filter\(item => item\.users\?\.length\)/)
-  assert.match(widget, /reacted\.length \? \{ label: tr\('\{0\}명 반응', \[reactedCount\(reacted\)\]\), icon: <Heart size=\{18\} \/>, onSelect: \(\) => showAllReactionPeople\(reacted, accountUid, !owner\?\.discussion\) \} : null/)
+  assert.match(widget, /reacted\.length \? \{ label: tr\('\{0\}명 반응', \[reactedCount\(reacted\)\]\), icon: <Heart size=\{18\} \/>, onSelect: \(\) => showAllReactionPeople\(reacted, accountUid, !owner\?\.discussion(?:, chatId)?\) \} : null/)
   const people = readFileSync('src/renderer/src/history/reaction-people.tsx', 'utf8')
   assert.match(people, /export function showAllReactionPeople\(/)
   assert.match(people, /export function reactedCount\(/)

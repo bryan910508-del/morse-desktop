@@ -144,7 +144,7 @@ export class InquiryHistory {
         if (state === 'ready') { this.watchFailed = false; this.releaseLive() } else if (state === 'error') { this.watchFailed = true; this.token = null; this.releaseLive() }
         this.events.state(state, error)
       }
-    }, inquiryLiveLimit, 16 * 1024 * 1024, resume)
+    }, inquiryLiveLimit, 16 * 1024 * 1024, resume, { shared: true })
   }
   get isKept(): boolean { return this.keptShown }
   // #479: the rows that came before the room document was known are drawn once it is (the room's start).
@@ -239,8 +239,7 @@ export class InquiryHistory {
     let moved = false
     const task = (async (): Promise<void> => { try {
       const cutoff = this.cutoff(), bound = cutoff === null ? null : positionAt(cutoff, '')
-      const earlier = pageQuery(this.parent, target, 'older', bound, inquiryAroundHalf + 1)
-      earlier.startAt = { before: true, values: [positionValue(target), { referenceValue: `${this.parent}/messages/${target.id}` }] }
+      const earlier = pageQuery(this.parent, target, 'older', bound, inquiryAroundHalf + 1, true)
       const signal = AbortSignal.any([this.signal, pageAbort.signal, ...(stop ? [stop] : [])])
       let olderTime: WatchReadTime | undefined, newerTime: WatchReadTime | undefined
       const [olderRows, newerRows] = await Promise.all([

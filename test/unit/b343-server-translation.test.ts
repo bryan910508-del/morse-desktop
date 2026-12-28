@@ -71,7 +71,7 @@ test('#845: the day\'s count used up and a text the model refuses are named by t
   assert.deepEqual([first.get('a'), first.get('b')], [{ status: 'refused' }, { status: 'failed' }], 'without a name, as before')
   await translator.translate('chat1', two); assert.deepEqual(requests[1]!.messageIds, ['a', 'b'], 'neither is kept: a press asks again')
   assert.deepEqual((['day-limit', 'refused', 'rate-limited', 'failed'] as const).map(status => translationMessage({ status })), ['오늘 번역할 수 있는 만큼 모두 썼어요. 내일 다시 번역할 수 있어요.', '이 메시지는 번역할 수 없어요.',
-    '번역을 너무 많이 했어요. 잠시 후 다시 시도해 주세요.', '번역할 수 없습니다. 잠시 후 다시 시도해 주세요.'])
+    '번역을 너무 많이 했어요. 잠시 후 다시 시도해 주세요.', '번역할 수 없어요. 잠시 후 다시 시도해 주세요.'])
 })
 
 test('the account\'s rate (RATE_LIMITED) answers every message still waiting so; other refusals are failures', async () => {

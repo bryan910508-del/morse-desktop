@@ -90,5 +90,5 @@ test('the words: a forward kept as one job counts its originals once, not by cha
   const kept = /tr\('보내는 중인 첨부와 전달 원본은 합쳐서 250 MB까지 보관할 수 있습니다\. 보내는 중인 것이 끝난 뒤 다시 전달해 주세요\.'\)/g
   assert.equal(outbox.match(kept)?.length, 2, 'a media forward and a forward of several messages')
   const media = readFileSync('src/main/media/forward-media.ts', 'utf8')
-  assert.equal(media.match(/copies === 1 \? tr\('전달할 원본 합계가 250 MB를 넘습니다\. 더 적은 메시지를 전달해 주세요\.'\) : tr\('대상별 원본 합계가 250 MB를 넘습니다\./g)?.length, 2)
+  assert.equal(media.match(/tr\('한 번에 250 MB까지 전달할 수 있어요\. 메시지나 대화를 줄여 주세요\.'\)/g)?.length, 2)
 })

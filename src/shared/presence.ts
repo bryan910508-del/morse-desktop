@@ -81,7 +81,7 @@ export function presenceText(presence: PeerPresence, now = Date.now(), full = fa
 // «N명 온라인» would give away when they are on.
 export function countsOnline(presence: PeerPresence | null | undefined): boolean { return presence?.s === 'online' }
 
-// #74 ② — a group's header «참여자 N명, M명 온라인» (tdesktop info_profile_status_label.cpp:39-62 ChatStatusText,
+// #74 ② — a group's header «멤버 N명, M명 온라인» (tdesktop info_profile_status_label.cpp:39-62 ChatStatusText,
 // history_view_top_bar_widget.cpp updateOnlineDisplay). tdesktop counts only a group it can read whole: above
 // chatSizeMax (mtproto_config.h:17, 200) the count is 0 (edit_participants_box.cpp:1066-1072) and the header says the
 // members alone. Morse's bound is how many people one account watches at once (main accounts/presence.ts maxWatched —
@@ -106,7 +106,7 @@ export function groupOnlineCount(peers: readonly string[], presence: Readonly<Re
 }
 // ChatStatusText: the members and how many are online when more than one is and no more than the members.
 export function groupStatusText(members: number, online: number): string {
-  const count = tr('참여자 {0}명', [members])
+  const count = tr('멤버 {0}명', [members])
   return online > 1 && online <= members ? tr('{0}, {1}', [count, tr('{0}명 온라인', [online])]) : count
 }
 // #74 ②4-2 (contracts/group-online-count.md §6 · 덧, server groupOnlineCount): a group with more others than the watch

@@ -12,7 +12,7 @@ const chunkBytes = 256 * 1024
 // was slow half, so a slow line still answers well within a request's time and how far it is keeps moving.
 const mostBytes = 4 * 1024 * 1024, quickMs = 2000, slowMs = 10000
 async function json(response: Response): Promise<Record<string, unknown>> {
-  if (!response.body) throw new Error(tr('사진 업로드 응답을 확인하지 못했습니다.'))
+  if (!response.body) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
   const reader = response.body.getReader(), parts: Uint8Array[] = []
   let size = 0
   try {
@@ -20,7 +20,7 @@ async function json(response: Response): Promise<Record<string, unknown>> {
       const part = await reader.read()
       if (part.done) break
       size += part.value.byteLength
-      if (size > 64 * 1024) throw new Error(tr('사진 업로드 응답이 너무 큽니다.'))
+      if (size > 64 * 1024) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
       parts.push(part.value)
     }
     return object(JSON.parse(Buffer.concat(parts).toString('utf8')))
@@ -54,9 +54,9 @@ export async function uploadChannelPostPhoto(auth: ReadCredentials, uid: string,
     else {
       if (query.status !== 200 || !['active', 'final'].includes(state ?? '') || !received || !/^\d+$/.test(received)) throw new Error(tr('사진 업로드 위치를 확인하지 못했습니다.'))
       offset = Number(received)
-      if (!Number.isSafeInteger(offset) || offset < 0 || offset > size || (state !== 'final' && offset !== size && offset % chunkBytes)) throw new Error(tr('사진 업로드 위치가 사진 크기와 다릅니다.'))
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > size || (state !== 'final' && offset !== size && offset % chunkBytes)) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
       if (state === 'final') {
-        if (offset !== size) throw new Error(tr('완료된 사진 크기가 다릅니다.'))
+        if (offset !== size) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
         return
       }
     }

@@ -13,7 +13,7 @@ test('B548: the upload asks the server to make the room only for a new 1:1, nami
   assert.deepEqual(prepareChatMediaRequest('dm_a_b', 'a', { peerUid: 'b', autoDeleteSeconds: 86400 }),
     { chatId: 'dm_a_b', expectedUid: 'a', peerUid: 'b', chatType: 'direct', autoDeleteSeconds: 86400, autoDeleteMyOnly: false })
   const api = readFileSync('src/main/network/media-upload-api.ts', 'utf8')
-  assert.match(api, /callMorseFunction\(auth, 'prepareMorseChatMedia', prepareChatMediaRequest\(upload\.chatId, uid, create\)/)
+  assert.match(api, /callMorseFunction\(auth, 'prepareMorseChatMedia', prepareChatMediaRequest\(chatId, uid, create\)/)
 })
 
 const outbox = readFileSync('src/main/messaging/outbox.ts', 'utf8')
@@ -33,7 +33,7 @@ test('B548: into a pending direct the message names its peer, as a first text do
   assert.match(pressed, /const pendingDirect = this\.context\(\)\.dialogs\.has\(chatId\) \? undefined : this\.pending\.get\(chatId\)/)
   assert.match(pressed, /wire\.peerUid = pendingDirect\.peerUid; wire\.chatType = 'direct'/)
   assert.match(pressed, /const policy = this\.newChatAutoDelete\(\)/)
-  assert.match(outbox, /signal, Boolean\(part\.url\), this\.directCreation\(intent\.chatId, intent\.wire\)(, address)?\)/)
+  assert.match(outbox, /const create = this\.directCreation\(intent\.chatId, intent\.wire\), room: RoomCheck = \{ ready: prepareChatMedia\(this\.auth, this\.uid, intent\.chatId, signal, create\), beside: !create \}/)
   const creation = body('  private directCreation(', '  private active(')
   assert.match(creation, /if \(!pending \|\| this\.context\(\)\.dialogs\.has\(chatId\)\) return undefined/, 'once the room is there, nothing to make')
   assert.match(outbox, /\/\/ A first message naming its peer \(text, or B548 a picture or a file\) goes only into that peer's 1:1\.\n {8}if \(intent\.wire\.peerUid && this\.context\(\)\.dialogs\.has\(intent\.chatId\) &&/)

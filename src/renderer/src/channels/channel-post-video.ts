@@ -1,6 +1,7 @@
 import { postJPEG } from '../photos/jpeg-metadata'
 import { madePostVideoEdge, maxPostPhotoEdge, maxPostVideoSeconds } from '../../../shared/channel-post-photo'
 import { tr } from '../../../shared/i18n'
+import { unheardContext } from '../history/voice-capture-format'
 
 // #545 S3: a picked video made into what a channel post sends, as iOS makes it (ChannelPostComposeView.swift:239-283:
 // AVAssetExportPreset1280x720, the picture at 0.1 s as JPEG 0.7) — its long side at most 1280, a minute at most, about
@@ -103,7 +104,8 @@ export async function makePostVideo(url: string, onProgress: (part: number) => v
     const size = postVideoFit(video.videoWidth, video.videoHeight), canvas = document.createElement('canvas')
     canvas.width = size.width; canvas.height = size.height
     const draw = canvas.getContext('2d')!
-    context = new AudioContext()
+    // At 48 kHz whatever the speakers run at: no encoder takes 96 kHz, and one at 16 kHz refuses this bitrate (voice-capture-format.ts).
+    context = unheardContext({ sampleRate: 48000 })
     const sound = context.createMediaStreamDestination()
     context.createMediaElementSource(video).connect(sound)
     stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...sound.stream.getAudioTracks()])

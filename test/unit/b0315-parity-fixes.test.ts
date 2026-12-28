@@ -56,13 +56,13 @@ test('F-4 the memory lives in the account\'s store and goes with the account', (
   const worker = src('src/main/storage/delivery-worker.ts')
   assert.match(worker, /CREATE TABLE IF NOT EXISTS switch_memory \(name TEXT PRIMARY KEY, on_at REAL NOT NULL\)/)
   assert.equal((worker.match(/DELETE FROM switch_memory;/g) ?? []).length, 2, 'both account-change wipes')
-  assert.match(src('src/main/accounts/session.ts'), /photoAddresses = new PhotoAddresses\([\s\S]{0,400}switchMemory\('profile_photo_privacy'\)\)/)
+  assert.match(src('src/main/accounts/session.ts'), /photoAddresses = new PhotoAddresses\([\s\S]{0,400}switchMemory\('profile_photo_privacy'\)(?:, \(uid, address\) => [^\n]*)?\)/)
 })
 
 test('F-5 a quick reaction with spaces at either end is refused and read as 👍', () => {
   assert.throws(() => quickReactionInput(' 🔥'))
   assert.throws(() => quickReactionInput('🔥 '))
   assert.equal(quickReactionInput('🔥'), '🔥')
-  assert.equal(quickReactionValue(' 🔥'), '👍')
+  assert.equal(quickReactionValue(' 🔥'), null)
   assert.equal(quickReactionValue('❤️'), '❤️')
 })

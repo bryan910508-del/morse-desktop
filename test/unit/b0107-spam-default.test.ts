@@ -8,5 +8,5 @@ import { readFileSync } from 'node:fs'
 test('SD-1 «스팸으로 신고» starts off; «이 대화 삭제» stays on', () => {
   const bar = readFileSync('src/renderer/src/history/peer-bar.tsx', 'utf8')
   assert.match(bar, /const \[report, setReport\] = useState\(false\), \[remove, setRemove\] = useState\(true\)/)
-  assert.match(bar, /if \(report\) try \{ await trackWrite\(window\.morse\.report\(/)
+  assert.match(bar, /const reporting = report \? refused\(window\.morse\.report\([^\n]* : null\n/)
 })

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3-multiple-ciphers'
 import { commentDraftParent, commentReplyTarget, sameCommentReply, type CommentDraftParent, commentDraftTarget, commentDraftText, commentDraftWrite, type CommentDraftRecord, type CommentDraftTarget, type CommentDraftWrite } from '../../shared/channel-comment-drafts'
 import { backgroundPhotoId } from '../../shared/chat-background'
@@ -9,6 +10,14 @@ function read(db: Database.Database, target: CommentDraftTarget): CommentDraftRe
   const parent = row && (row.parent_id !== null || row.parent_revision !== null) ? commentReplyTarget({ id: row.parent_id, revision: row.parent_revision }) : null
   return { ...target, parent, text: row ? commentDraftText(row.text) : '', revision: row ? backgroundPhotoId(row.revision) : null }
 }
+// #1146: drafts let go — all of them («쓰다 만 글 모두 지우기»), those of a channel that was left or deleted, or a deleted post's. Emptied under a
+// new version, not taken out: a field that was open cannot write its words back as if nothing had happened.
+export function blankCommentDrafts(db: Database.Database, channelId?: string, postId?: string): void {
+  const rows = db.prepare("SELECT channel_id,post_id FROM channel_comment_drafts WHERE (text<>'' OR parent_id IS NOT NULL)").all() as { channel_id: string; post_id: string }[]
+  const blank = db.prepare("UPDATE channel_comment_drafts SET text='',revision=?,parent_id=NULL,parent_revision=NULL WHERE channel_id=? AND post_id=?")
+  for (const row of rows) if ((channelId === undefined || row.channel_id === channelId) && (postId === undefined || row.post_id === postId)) blank.run(randomUUID(), row.channel_id, row.post_id)
+}
+const keptDrafts = 100
 export function executeCommentDraft(db: Database.Database, command: CommentDraftCommand): CommentDraftRecord | CommentDraftRecord[] {
   if (command.kind === 'comment-draft-read') return read(db, commentDraftTarget(command.target))
   if (command.kind === 'comment-draft-list') {
@@ -23,9 +32,14 @@ export function executeCommentDraft(db: Database.Database, command: CommentDraft
     if (current.revision === request.revision) { if (current.text === text && sameCommentReply(current.parent, parent)) return current; return conflict() }
     if (current.revision !== request.expected || db.prepare('SELECT 1 FROM channel_comment_drafts WHERE revision=?').get(request.revision)) return conflict()
     if (!current.revision && (db.prepare('SELECT COUNT(*) AS n FROM channel_comment_drafts').get() as { n: number }).n >= 10000) return capacity()
-    if ((text || parent) && !current.text && !current.parent && (db.prepare("SELECT COUNT(*) AS n FROM channel_comment_drafts WHERE (text<>'' OR parent_id IS NOT NULL)").get() as { n: number }).n >= 100) return capacity()
+    if ((text || parent) && !current.text && !current.parent && (db.prepare("SELECT COUNT(*) AS n FROM channel_comment_drafts WHERE (text<>'' OR parent_id IS NOT NULL)").get() as { n: number }).n >= keptDrafts) {
+      // The one untouched the longest makes room (#1146, as on the phones): a full list would refuse the words being typed now.
+      const oldest = db.prepare("SELECT channel_id,post_id FROM channel_comment_drafts WHERE (text<>'' OR parent_id IS NOT NULL) ORDER BY rowid LIMIT 1").get() as { channel_id: string; post_id: string }
+      blankCommentDrafts(db, oldest.channel_id, oldest.post_id)
+    }
     // Empty drafts retain a version, so an old "absent" writer cannot overwrite after clearing.
-    db.prepare('INSERT INTO channel_comment_drafts(channel_id,post_id,text,revision,parent_id,parent_revision) VALUES(?,?,?,?,?,?) ON CONFLICT(channel_id,post_id) DO UPDATE SET text=excluded.text,revision=excluded.revision,parent_id=excluded.parent_id,parent_revision=excluded.parent_revision').run(target.channelId, target.postId, text, request.revision, parent?.id ?? null, parent?.revision ?? null)
+    // Put in anew each time, so the row numbers say which was touched last.
+    db.prepare('INSERT OR REPLACE INTO channel_comment_drafts(channel_id,post_id,text,revision,parent_id,parent_revision) VALUES(?,?,?,?,?,?)').run(target.channelId, target.postId, text, request.revision, parent?.id ?? null, parent?.revision ?? null)
     return read(db, target)
   })()
 }

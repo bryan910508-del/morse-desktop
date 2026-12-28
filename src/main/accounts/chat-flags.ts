@@ -13,12 +13,14 @@ export class ChatFlags {
   private readonly flags = new Map<string, Flags>()
   private readonly touched = new Set<string>()
   private state: 'unread' | 'reading' | 'read' = 'unread'
+  // #1147: what the device holds is known; until then nothing of it is told to the account.
+  get known(): boolean { return this.state === 'read' }
   private closed = false
 
   private ending: (() => void) | null = null
 
   constructor(private readonly store: <T>(command: ChatFlagCommand) => Promise<T>, private readonly arrived: () => void, private readonly now = Date.now,
-    private readonly timer: (run: () => void, ms: number) => () => void = (run, ms) => { const id = setTimeout(run, ms); id.unref(); return () => clearTimeout(id) }) {}
+    private readonly timer: (run: () => void, ms: number) => () => void = (run, ms) => { const id = setTimeout(run, ms); id.unref(); return () => clearTimeout(id) }, private readonly read: () => void = () => {}) {}
 
   load(): void {
     if (this.closed || this.state !== 'unread') return
@@ -29,7 +31,7 @@ export class ChatFlags {
       for (const row of rows) if (!this.touched.has(row.chatId)) this.flags.set(row.chatId, { muted: row.muted, mutedUntil: row.mutedUntil ?? 0, archived: row.archived, category: row.category ?? null, silent: row.silent === true })
       this.touched.clear()
       this.state = 'read'
-      this.end()
+      this.end(); this.read()
       if (rows.length) this.arrived()
     }).catch(() => { if (!this.closed && this.state === 'reading') this.state = 'unread' })
   }

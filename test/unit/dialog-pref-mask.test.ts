@@ -135,5 +135,5 @@ test('the session says what changed: a mute, an archive, or both', () => {
   // #668: what changed goes through the queue that sends it again (dialog-preference-sends.ts).
   assert.match(session, /this\.dialogPreferenceSends\.send\(chatId, changed, extra\)/)
   assert.match(session, /\{ chatId, \.\.\.preferenceState\(flags\), \.\.\.write \}/)
-  assert.match(session, /this\.syncDialogPreference\(chatId, \['archived'\]\)/)
+  assert.match(session, /this\.syncDialogPreference\(chatId, \['archived'\], \{ before \}\)/)
 })

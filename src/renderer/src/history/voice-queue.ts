@@ -1,5 +1,13 @@
 import type { ChatMessage } from '../../../shared/model'
-import { comparePosition } from '../../../shared/model'
+import { comparePosition, positionMilliseconds } from '../../../shared/model'
+import { tr } from '../../../shared/i18n'
+
+// #927 A17 (tdesktop FormatVoiceName, ui/text/format_song_document_name.cpp:48-88 @be80088b6; the phones the same): whose voice the player's
+// bar names and when it was sent — one's own «나», a forwarded one its first sender; in a chat of two the room's name stands in.
+export interface PlaybackFrom { name: string; at: number }
+export function playbackFrom(message: ChatMessage, accountUid: string, room: string): PlaybackFrom {
+  return { name: message.senderId === accountUid ? tr('나') : message.forward?.fromName || message.senderName || room, at: positionMilliseconds(message.position) }
+}
 
 // backlog #71 (tdesktop media_player_instance.cpp:1432-1440 · :611-709 moveInPlaylist(data, 1, true)): at the end of a
 // voice message the player moves one on in the chat's voice playlist — the voice and round messages in order

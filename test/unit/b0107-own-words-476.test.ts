@@ -109,9 +109,10 @@ test('a report that has gone is sent, even when its time cannot be written down'
   assert.match(index, /problemPreviews\.delete\(token as string\)\n(?: {4}\/\/.*\n)* {4}await noteSent\(\)\.catch\(/)
 })
 
-test('the three joined words are written apart, and their old keys are gone from every table', () => {
+// #1093: the third is not said any more — a failed upload says what to do next.
+test('the joined words are written apart, and their old keys are gone from every table', () => {
   for (const [old, now] of [['계정이변경되었습니다.', '계정이 변경되었습니다.'], ['준비한 사진이2MB를 넘습니다. 다른 사진을 선택해 주세요.', '준비한 사진이 2MB를 넘습니다. 다른 사진을 선택해 주세요.'],
-    ['서버 업로드 위치가 준비 미디어과 다릅니다.', '서버 업로드 위치가 준비 미디어와 다릅니다.']])
+    ['서버 업로드 위치가 준비 미디어과 다릅니다.', '올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.']])
     for (const table of [en, ru, ja] as unknown as Record<string, unknown>[]) { assert.equal(table[old!], undefined, old); assert.ok(table[now!], now) }
 })
 

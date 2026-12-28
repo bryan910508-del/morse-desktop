@@ -24,10 +24,10 @@ test('the owner is neither asked nor counted, nor counted against the bound', ()
   assert.deepEqual(groupOnlinePeers([me, owner, ...others(48)], me, owner), others(48), '48 others besides the owner are asked')
   assert.deepEqual(groupOnlinePeers([me, owner, ...others(49)], me, owner), [])
   const peers = groupOnlinePeers([me, owner, 'a'], me, owner)
-  assert.equal(groupStatusText(3, groupOnlineCount(peers, { [owner]: online, a: online })), '참여자 3명, 2명 온라인')
-  assert.equal(groupStatusText(3, groupOnlineCount(peers, { [owner]: online })), '참여자 3명', 'the owner alone online is no one')
+  assert.equal(groupStatusText(3, groupOnlineCount(peers, { [owner]: online, a: online })), '멤버 3명, 2명 온라인')
+  assert.equal(groupStatusText(3, groupOnlineCount(peers, { [owner]: online })), '멤버 3명', 'the owner alone online is no one')
   // §4-1 kept: above 48 others, the members alone.
-  assert.equal(groupStatusText(50, groupOnlineCount(groupOnlinePeers([me, ...others(49)], me), Object.fromEntries(others(49).map(uid => [uid, online])))), '참여자 50명')
+  assert.equal(groupStatusText(50, groupOnlineCount(groupOnlinePeers([me, ...others(49)], me), Object.fromEntries(others(49).map(uid => [uid, online])))), '멤버 50명')
 })
 
 test('main and both headers leave the owner out', () => {

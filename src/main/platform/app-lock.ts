@@ -145,7 +145,7 @@ export class AppLock {
     return true
   }
   async create(passcode: string, systemUnlock: boolean): Promise<void> {
-    if (this.enabled) throw new Error(tr('로컬 암호가 이미 설정되어 있습니다.'))
+    if (this.enabled) throw new Error(tr('앱 잠금 암호가 이미 설정되어 있습니다.'))
     await this.save(passcode, defaultAutoLock, systemUnlock)
     this.enteredThisRun = true
   }
@@ -176,7 +176,7 @@ export class AppLock {
     })
   }
   private requireStored(): Stored {
-    if (!this.stored) throw new Error(tr('로컬 암호를 먼저 설정해 주세요.'))
+    if (!this.stored) throw new Error(tr('앱 잠금 암호를 먼저 설정해 주세요.'))
     return this.stored
   }
   private async save(passcode: string, autoLock: number, systemUnlock: boolean): Promise<void> {
@@ -186,7 +186,7 @@ export class AppLock {
   }
   private write(next: Stored): Promise<void> {
     return this.serial(async () => {
-      if (!['darwin', 'win32'].includes(process.platform) || !await safeStorage.isAsyncEncryptionAvailable()) throw new Error(tr('이 기기에서는 로컬 암호를 안전하게 저장할 수 없습니다.'))
+      if (!['darwin', 'win32'].includes(process.platform) || !await safeStorage.isAsyncEncryptionAvailable()) throw new Error(tr('이 기기에서는 앱 잠금 암호를 안전하게 저장할 수 없습니다.'))
       await mkdir(this.directory, { recursive: true, mode: 0o700 })
       const encrypted = await safeStorage.encryptStringAsync(JSON.stringify(next))
       try {

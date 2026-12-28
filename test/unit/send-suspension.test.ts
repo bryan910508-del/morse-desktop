@@ -57,7 +57,7 @@ test('the queue waits the end and a second more, or 2 s when the end is not know
 })
 
 test('the one notice, said in one place (text-identity), for the queue and the inquiry room', () => {
-  assert.equal(suspendedNotice(), '현재 계정의 전송이 제한되어 있습니다.')
+  assert.equal(suspendedNotice(), '현재 계정의 전송이 제한되어 있어요.')
   assert.equal(deliveryReason('SUSPENDED'), suspendedNotice())
   // A row an older version left failed as SUSPENDED is still sent again by hand.
   assert.ok(retryableRejections.has('SUSPENDED'))

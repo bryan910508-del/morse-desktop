@@ -14,7 +14,7 @@ test('#535 the block at the bottom: picture · name · time, the words, then ♥
   assert.match(viewer, /<footer className="media-viewer-post"/)
   assert.match(viewer, /<ChannelAvatar channel=\{\{ id: channelId, name: title, avatar: channelAvatar \}\} size=\{36\} \/>/)
   assert.match(viewer, /className="media-viewer-post-author"[\s\S]*?<strong className="ellipsis">\{title\}<\/strong>[\s\S]*?relativeTime\(positionMilliseconds\(post\.position\)\)/)
-  assert.match(viewer, /className="media-viewer-post-text selectable"/)
+  assert.match(viewer, /\{post\.text && <PostWords accountUid=\{accountUid\} text=\{post\.text\}/)
   assert.match(viewer, /className=\{`media-viewer-post-action\$\{likes\.selected \? ' liked' : ''\}`\}[^>]*aria-pressed=\{likes\.selected === true\}/)
   assert.match(viewer, /aria-label=\{tr\('댓글'\)\}/)
   assert.doesNotMatch(viewer, /media-viewer-caption/, 'the words have their place in the block now')
@@ -37,7 +37,7 @@ test('#535 the media between the top row and the block; a reel ends on the ♥ r
   assert.match(css, /\.media-viewer\[data-tall\] \.media-viewer-stage \{[^}]*align-items: flex-end;[^}]*padding-bottom: 0/)
   assert.match(css, /\.media-viewer-post \{[^}]*flex: none;/)
   assert.match(css, /\.media-viewer-post-author \{[^}]*height: 44px/, 'the name block one line high, so nothing moves with the post')
-  assert.match(css, /\.media-viewer-post-text \{[^}]*-webkit-line-clamp: 3/)
+  assert.match(css, /\.media-viewer-post-text \{[^}]*-webkit-line-clamp: 1/, '#992: one line of the words')
 })
 
 test('#535 the chat\'s photo viewer is not touched', () => {
@@ -48,7 +48,7 @@ test('#535 the chat\'s photo viewer is not touched', () => {
 // stand over its lower part on the foot's shade — iOS ChannelPostViewerLayout.footerShade: nothing 88 above the name row,
 // 0.6 black from 28 into it, one smooth curve. The block is as wide as the reel, so the words lie on it.
 test('#535 a reel: the channel and the words over its lower part, on iOS\'s shade; the block as wide as the reel', () => {
-  assert.match(viewer, /<div className="media-viewer-post-over" ref=\{over\}>[\s\S]*?media-viewer-post-author[\s\S]*?media-viewer-post-text[\s\S]*?<\/div>\s*\{surface !== 'public-preview' && <div className="media-viewer-post-actions">/)
+  assert.match(viewer, /<div className="media-viewer-post-over" ref=\{over\}>[\s\S]*?media-viewer-post-author[\s\S]*?<PostWords [\s\S]*?<\/div>\s*\{surface !== 'public-preview' && <div className="media-viewer-post-actions">/)
   assert.match(viewer, /const reelWidth = tall && stageSize && item\?\.width && item\.height \? Math\.min\(stageSize\[0\], stageSize\[1\] \* item\.width \/ item\.height\) : null/)
   assert.match(viewer, /style=\{reelWidth \? \{ width: reelWidth \} : undefined\}/)
   assert.match(css, /\.media-viewer\[data-tall\] \.media-viewer-post-over \{[^}]*position: absolute;[^}]*bottom: 100%/)

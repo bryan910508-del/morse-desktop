@@ -1,5 +1,5 @@
 import type { ChatMessage, ForwardInfo } from './model'
-import { identifier, object, outgoingText } from './validation'
+import { identifier, object, outgoingText, trimChatInput } from './validation'
 import { maxAlbumPhotos } from './uploads'
 import { tr } from './i18n'
 import { maxQueuedMessages } from './delivery'
@@ -34,7 +34,11 @@ export function forwardDrop(raw: unknown): ForwardDrop | null {
   if (raw === 'names' || raw === 'namesAndCaptions') return raw
   throw new Error(tr('전달 옵션을 다시 선택해 주세요.'))
 }
-export interface ForwardRequest { id: string; source: ForwardSource; targets: { chatId: string; messageId: string }[]; drop?: ForwardDrop }
+export interface ForwardRequest { id: string; source: ForwardSource; targets: { chatId: string; messageId: string }[]; drop?: ForwardDrop; comment?: string }
+// #355: the share box's comment (tdesktop lng_photos_comment) — the person's own words, sent to each chat before what is forwarded; none or blank, no field.
+export function forwardComment(raw: unknown): { comment?: string } {
+  return raw === undefined || (typeof raw === 'string' && !trimChatInput(raw)) ? {} : { comment: outgoingText(raw) }
+}
 export interface ForwardProgress { operationId: string; phase: 'preparing' | 'saving'; current: number; count: number; loaded: number; total: number | null }
 export function forwardSource(raw: unknown): ForwardSource {
   const value = object(raw)
@@ -54,7 +58,7 @@ export function forwardRequest(raw: unknown): ForwardRequest {
       targets.some(item => item.messageId === source.messageId || !chatTarget(item.chatId))) throw new Error(tr('전달할 다른 대화를 확인해 주세요.'))
   // The option is carried only when names are dropped, so a request made before it keeps its identity (its digest).
   const drop = forwardDrop(value.drop)
-  return { id: identifier(value.id), source, targets: targets.sort((a, b) => a.chatId.localeCompare(b.chatId, 'en')), ...(drop ? { drop } : {}) }
+  return { id: identifier(value.id), source, targets: targets.sort((a, b) => a.chatId.localeCompare(b.chatId, 'en')), ...(drop ? { drop } : {}), ...forwardComment(value.comment) }
 }
 // An app wire (an old memo-room note `__TALKY_MEMO__:{…}`, or any `__TALKY_` / `__MORSE_` text) is not forwarded: it
 // would arrive as its raw text, since every app draws a memo note as a note only in the memo room. Android forwards

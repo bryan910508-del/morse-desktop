@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Check, Timer, TimerOff } from 'lucide-react'
 import type { DialogSummary } from '../../../shared/model'
 import { autoDeleteOptions } from '../../../shared/chat-auto-delete'
 import { autoDeleteDefault } from '../app/account-settings'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
+import { useRead } from '../app/line-back'
 import { trackWrite } from '../app/drafts'
 import { Box } from '../ui/layers'
 import { tr } from '../../../shared/i18n'
@@ -37,7 +38,7 @@ function ChatAutoDeleteBox({ accountUid, dialog, close }: { accountUid: string; 
     <button className="button flat" onClick={close}>{tr('취소')}</button>
     <button className="button flat" onClick={save}>{tr('저장')}</button>
   </>}>
-    <p className="box-note">{tr('저장하면 참여자 모두에게 같은 알림이 표시돼요.')}</p>
+    <p className="box-note">{tr('저장하면 모두에게 같은 알림이 표시돼요.')}</p>
     <DurationList value={seconds} onChange={setSeconds} />
   </Box>
 }
@@ -49,14 +50,15 @@ function InquiryAutoDeleteBox({ accountUid, request, initial, close }: {
   const [seconds, setSeconds] = useState(initial.seconds)
   function save(): void {
     close()
+    // P2 gaps-74 A2 (menu_ttl_validator.cpp:79-83 ShowAutoDeleteToast): what the room's period is now, as a chat's save says.
     void trackWrite(window.morse.setInquiryAutoDelete(accountUid, { ...request, seconds }))
-      .catch(reason => controller.toast(errorText(reason, tr('자동 삭제 설정을 저장할 수 없어요. 연결을 확인해 주세요.')), 'error'))
+      .then(() => autoDeleteToast(seconds), reason => controller.toast(errorText(reason, tr('자동 삭제 설정을 저장할 수 없어요. 연결을 확인해 주세요.')), 'error'))
   }
   return <Box title={tr('이 문의의 자동 삭제')} width={400} onClose={close} className="auto-delete-box" buttons={<>
     <button className="button flat" onClick={close}>{tr('취소')}</button>
     <button className="button flat" onClick={save}>{tr('저장')}</button>
   </>}>
-    <p className="box-note">{tr('저장하면 참여자 모두에게 같은 알림이 표시돼요.')}</p>
+    <p className="box-note">{tr('저장하면 모두에게 같은 알림이 표시돼요.')}</p>
     <DurationList value={seconds} onChange={setSeconds} />
   </Box>
 }
@@ -65,7 +67,7 @@ function InquiryAutoDeleteBox({ accountUid, request, initial, close }: {
 // in «자동 회원 탈퇴»: a layer that draws nothing is a window gone dark.
 function AutoDeleteDefaultsBox({ accountUid, close }: { accountUid: string; close(): void }) {
   const seconds = autoDeleteDefault.use(accountUid)
-  useEffect(() => { void autoDeleteDefault.load(accountUid) }, [accountUid])
+  useRead(accountUid, seconds === null, () => { void autoDeleteDefault.load(accountUid) })
   return <Box title={tr('자동 삭제 메시지')} width={400} onClose={close} className="auto-delete-box" buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
     <div className="section-label">{tr('새 채팅 기본값')}</div>
     <DurationList value={seconds} onChange={value => { void autoDeleteDefault.pick(accountUid, value) }} />

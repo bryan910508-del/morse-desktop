@@ -31,13 +31,13 @@ export class ChannelAdminsReader {
         permissions: Object.fromEntries(Object.entries(row.permissions).map(([key, value]) => [key, { ...value }])) as ChannelAdminPermissionInfo }))
       const ids = new Set(rows.map(row => row.uid))
       return { ...this.value, rows, indexOrigin: index.origin, indexOnlyCount: this.value.status === 'ready' && index.ids ? [...index.ids].filter(uid => !ids.has(uid)).length : null }
-    } catch { return { ...this.value, status: 'blocked', rows: [], indexOrigin: 'unknown', indexOnlyCount: null, message: tr('현재 소유자 권한을 확인할 수 없습니다. 관리자 목록을 다시 열어 주세요.') } }
+    } catch { return { ...this.value, status: 'blocked', rows: [], indexOrigin: 'unknown', indexOnlyCount: null, message: tr('지금은 이 목록을 볼 수 없어요. 채널을 다시 열어 주세요.') } }
   }
   open(request: ChannelAdminsSelection): void {
     this.clear(); this.value = { ...request, status: 'loading', rows: [], indexOrigin: 'unknown', indexOnlyCount: null, message: '' }
     let source: ReturnType<ChannelAdminsReader['validate']>
     try { source = this.validate(request.channelId); this.reader = source.reader }
-    catch { this.value.status = 'blocked'; this.value.message = tr('현재 소유한 채널의 관리자만 조회할 수 있습니다.'); this.changed(); return }
+    catch { this.value.status = 'blocked'; this.value.message = tr('지금은 이 목록을 볼 수 없어요. 채널을 다시 열어 주세요.'); this.changed(); return }
     const parent = `${documents}/channels/${request.channelId}`, generation = this.generation
     const current = () => generation === this.generation && this.value?.requestId === request.requestId
     this.stop = source.reader.watch({ query: { parent, structuredQuery: { from: [{ collectionId: 'admins' }], limit: { value: 101 } } } }, this.auth.signal, {
@@ -61,7 +61,7 @@ export class ChannelAdminsReader {
             values.sort((a, b) => a.appointed && b.appointed ? comparePosition(a.appointed, b.appointed) : a.appointed ? -1 : b.appointed ? 1 : a.uid.localeCompare(b.uid))
             this.value.status = 'ready'; this.value.rows = values; this.photos = photos; this.value.message = ''
           }
-        } catch { this.value.status = 'error'; this.value.rows = []; this.value.message = tr('관리자 기록이나 소유자 권한을 확인하지 못했습니다. 다시 조회해 주세요.') }
+        } catch { this.value.status = 'error'; this.value.rows = []; this.value.message = tr('불러오지 못했어요. 잠시 후 다시 시도해 주세요.') }
         this.changed()
       },
       // What was read stays while the stream is started again (it is every channel's: channels.ts), as the comments do.
@@ -69,7 +69,7 @@ export class ChannelAdminsReader {
       state: (state, error) => {
         if (!current() || !this.value || state === 'ready') return
         this.value.status = state; this.value.rows = []
-        this.value.message = state === 'loading' ? tr('관리자 목록 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('관리자 조회에 필요한 서버 인덱스를 확인해야 합니다.') : tr('관리자를 읽지 못했습니다. 연결·소유자 권한을 확인한 뒤 다시 조회해 주세요.')
+        this.value.message = state === 'loading' ? tr('관리자 목록 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('불러오지 못했어요. 잠시 후 다시 시도해 주세요.') : tr('불러오지 못했어요. 잠시 후 다시 시도해 주세요.')
         this.changed()
       }
     }, 101, 1024 * 1024, undefined, { shared: true })
@@ -80,7 +80,7 @@ export class ChannelAdminsReader {
     try { this.validate(this.value.channelId) }
     catch {
       const request = this.value; this.clear()
-      this.value = { requestId: request.requestId, channelId: request.channelId, status: 'blocked', rows: [], indexOrigin: 'unknown', indexOnlyCount: null, message: tr('채널 정보나 소유자 권한이 변경되었습니다. 관리자 목록을 다시 열어 주세요.') }
+      this.value = { requestId: request.requestId, channelId: request.channelId, status: 'blocked', rows: [], indexOrigin: 'unknown', indexOnlyCount: null, message: tr('지금은 이 목록을 볼 수 없어요. 채널을 다시 열어 주세요.') }
     }
   }
   dismiss(requestId: string): void { if (this.value?.requestId === requestId) { this.clear(); this.changed() } }

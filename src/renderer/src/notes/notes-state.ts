@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { desktop } from '../app/store'
-import { controller } from '../app/ui'
+import { controller, ui } from '../app/ui'
 import { errorText } from '../app/format'
 import { tr } from '../../../shared/i18n'
 import { waitFor } from '../app/contacts'
@@ -49,11 +49,13 @@ export function closeNotesList(accountUid: string): void {
   void window.morse.closeSpaceNotes(accountUid, current.requestId).catch(() => {})
 }
 
-// A change is followed by the list under a new request: the kept first page (#479), whose listen brings the change.
+// A change is followed by the list under a new request: the kept first page (#479), whose listen brings the change. `select` opens then, unless the
+// person has gone elsewhere meanwhile.
 export async function reloadNotes(accountUid: string, select?: string): Promise<void> {
+  const { section, noteId } = ui()
   const requestId = await openNotesList(accountUid)
   if (!select) return
   // #479: the list may be the kept one, already ready — wait for the note itself to come into it (its listen brings it).
   const state = await waitFor(() => { const value = desktop.value?.spaceNotes; return value?.requestId === requestId && (select ? value.rows.some(row => row.id === select) : value.status !== 'loading' && value.status !== 'idle') ? value : null }, 10000).catch(() => null)
-  if (state?.rows.some(row => row.id === select)) controller.openNote(select)
+  if (state?.rows.some(row => row.id === select) && ui().section === section && ui().noteId === noteId) controller.openNote(select)
 }

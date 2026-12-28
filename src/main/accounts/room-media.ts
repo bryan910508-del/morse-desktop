@@ -4,7 +4,8 @@ import type { MediaRequest } from '../../shared/media'
 import { stripAskWithin, stripAskWithinMessages, stripIdsLimit, type RoomMediaEnds, type RoomMediaSnapshot, type StripSide } from '../../shared/media-strip'
 import { mediaResources } from '../media/media-document'
 import type { FirestoreReader } from '../network/firestore-rpc'
-import { decodeMessage, senderNameOf, documents, historyReadable, mediaPageSize, messagesQuery, newerMessagesQuery, pageSize, rawPosition, ReadFailure, roomMediaNames, roomMediaQuery, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { readMessage, watchMessages } from './held-messages'
+import { decodeMessage, senderNameOf, documents, historyReadable, mediaPageSize, messagesQuery, newerMessagesQuery, pageSize, rawPosition, ReadFailure, refusedWithoutLine, roomMediaNames, roomMediaQuery, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 
 // #387 (contracts/desktop-0121-gallery-387.md): the room's photos and videos past what the window holds, for the photo viewer —
@@ -26,7 +27,7 @@ export class RoomMedia {
   private cut = false
   private shown = true
   // The one being forwarded: read again when it was asked for, followed until the next or the room goes — not only while the viewer is open.
-  private held: { name: string; doc: FirestoreDocument | null; abort: AbortController; stop?: () => void } | null = null
+  private kept: { name: string; doc: FirestoreDocument | null; abort: AbortController; stop?: () => void } | null = null
   private closed = false
   // The server has the index for photos and videos alone: until it says it has not.
   private listed = true
@@ -47,8 +48,14 @@ export class RoomMedia {
     if (!message || message.encrypted || message.system || !message.readEligible || !message.version || message.circular || this.hidden(message.id)) return null
     return (message.kind === 'image' || message.kind === 'video') && (message.attachments ?? []).some(part => !part.blind) ? message : null
   }
+  // #906: those kept for this account alone stand among what was read; one past it comes when the reading gets there.
+  private held(): readonly FirestoreDocument[] {
+    const held = this.dialog.held?.list() ?? []; if (!held.length) return held
+    return held.filter(doc => { const at = rawPosition(doc, this.dialog.summary.id); return !this.rows.has(doc.name) && (!this.left.older || comparePosition(at, this.edge.older) >= 0) && (!this.left.newer || comparePosition(at, this.edge.newer) <= 0) })
+  }
+  private docOf(messageId: string): FirestoreDocument | undefined { return this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`) ?? this.dialog.held?.get(messageId) ?? undefined }
   get snapshot(): RoomMediaSnapshot {
-    const hits = [...this.rows.values()].flatMap(doc => {
+    const hits = [...this.rows.values(), ...this.held()].flatMap(doc => {
       const message = this.match(doc)
       return message ? [{ message, sender: message.senderId === this.dialog.accountUid ? tr('나') : senderNameOf(this.dialog, message.senderId) }] : []
     })
@@ -99,7 +106,7 @@ export class RoomMedia {
         if (more && this.bytes > byteLimit) this.cut = true
         this.left[side] = more && !this.cut
       }
-    } catch (error) { if (!signal.aborted && !(error instanceof ReadFailure)) throw error } // Not read: the next ask goes on from here.
+    } catch (error) { if (!signal.aborted && !refusedWithoutLine(this.dialog, error) && !(error instanceof ReadFailure)) throw error } // Not read: the next ask goes on from here.
     if (!signal.aborted) this.watch(found)
     return this.snapshot
   }
@@ -113,7 +120,7 @@ export class RoomMedia {
           for (const name of group) { const doc = entries.get(name); if (doc) this.rows.set(name, doc); else this.rows.delete(name) }
           this.changed(this.snapshot)
         }, state: () => {}
-      }, group.length))
+      }, group.length, undefined, undefined, { shared: true }))
     }
   }
   updateNames(names: Record<string, string>): void {
@@ -122,11 +129,11 @@ export class RoomMedia {
   }
   hiddenChanged(): void { if (this.shown && !this.closed) this.changed(this.snapshot) }
   versionOf(messageId: string): string | null {
-    const doc = this.closed || !this.shown ? undefined : this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`)
+    const doc = this.closed || !this.shown ? undefined : this.docOf(messageId)
     return doc ? this.match(doc)?.version ?? null : null
   }
   mediaResource(request: MediaRequest) {
-    const doc = this.closed || !this.shown ? undefined : this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${request.messageId}`), message = doc ? this.match(doc) : null
+    const doc = this.closed || !this.shown ? undefined : this.docOf(request.messageId), message = doc ? this.match(doc) : null
     if (!doc || !message || message.version !== request.version) return null
     return mediaResources(doc, roomMediaNames(doc, this.dialog), message.kind, false)[request.index] ?? null
   }
@@ -135,25 +142,25 @@ export class RoomMedia {
   async hold(messageId: string, version: string): Promise<boolean> {
     this.release()
     const name = `${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`
-    if (this.closed || !this.rows.has(name)) return false
-    const held: NonNullable<RoomMedia['held']> = { name, doc: null, abort: new AbortController() }; this.held = held
-    const doc = await this.reader.getDocument(name, held.abort.signal)
-    if (this.closed || this.held !== held) return false
-    if (doc) this.rows.set(name, doc); else this.rows.delete(name)
+    if (this.closed || !this.docOf(messageId)) return false
+    const held: NonNullable<RoomMedia['kept']> = { name, doc: null, abort: new AbortController() }; this.kept = held
+    const doc = await readMessage(this.reader, this.dialog, messageId, held.abort.signal)
+    if (this.closed || this.kept !== held) return false
+    if (!doc) this.rows.delete(name); else if (this.rows.has(name)) this.rows.set(name, doc)
     if (this.shown) this.changed(this.snapshot)
     const message = doc ? this.match(doc) : null
     if (!message || message.version !== version) { this.release(); return false }
     held.doc = doc
-    held.stop = this.reader.watch({ documents: { documents: [name] } }, held.abort.signal, { snapshot: entries => { held.doc = entries.get(name) ?? null }, state: () => {} }, 1)
+    held.stop = watchMessages(this.reader, this.dialog, [name], held.abort.signal, { snapshot: entries => { held.doc = entries.get(name) ?? null }, state: () => {} }, 1)
     return true
   }
-  private release(): void { this.held?.abort.abort(); this.held?.stop?.(); this.held = null }
+  private release(): void { this.kept?.abort.abort(); this.kept?.stop?.(); this.kept = null }
   forwardable(messageId: string, version: string): ChatMessage | null {
-    const message = !this.closed && this.held?.doc ? this.match(this.held.doc) : null
+    const message = !this.closed && this.kept?.doc ? this.match(this.kept.doc) : null
     return message?.id === messageId && message.version === version ? message : null
   }
   forwardResource(request: MediaRequest) {
-    const message = this.forwardable(request.messageId, request.version), doc = this.held?.doc
+    const message = this.forwardable(request.messageId, request.version), doc = this.kept?.doc
     return message && doc ? mediaResources(doc, roomMediaNames(doc, this.dialog), message.kind, false)[request.index] ?? null : null
   }
   close(): void { this.pause(); this.release(); this.closed = true; this.rows.clear() }

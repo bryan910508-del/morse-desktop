@@ -87,7 +87,10 @@ export class PeerProfiles {
     // contacts' reader given none reads only contacts.
     private readonly isContact: (uid: string) => boolean = () => kind === 'contacts',
     // #596: a person's ID or introduction came from their own place (the profile open now is drawn again).
-    private readonly named: (uid: string) => void = () => {}) {
+    private readonly named: (uid: string) => void = () => {},
+    // #908: whose public name is kept on this device for the next start: this account's contacts and its 1:1 peers, who are
+    // read again at every start. Of anyone else a name kept could grow old with nobody to correct it.
+    private readonly keepsName: (uid: string) => boolean = () => false) {
     // The picture this account may see of a person is what is drawn first next time — remembered per account
     // (UserpicCache 'user:<uid>'), the «last answer» of B153 §4.
     this.cache = userpicCacheFor(auth)
@@ -120,6 +123,7 @@ export class PeerProfiles {
   // The picture remembered as the last answer: an author's reader leaves a contact's to the contacts' own read.
   private remember(uid: string): void {
     if (this.kind === 'authors' && this.isContact(uid)) return
+    if (this.keepsName(uid)) this.cache?.keepName(uid, this.decide(uid)?.name || null)
     this.cache?.confirm(`user:${uid}`, this.decide(uid)?.photo || null)
   }
   // The contacts changed: the same answers, decided again — and remembered as such.
@@ -137,6 +141,8 @@ export class PeerProfiles {
   // contacts — the read answered and nothing refused it since. Not answered yet or refused = not sure (false).
   mutual(uid: string): boolean { return this.hasAnswer(uid) && this.profile(uid)?.mutual === true }
   name(uid: string): string { return this.profile(uid)?.name ?? '' }
+  // #908: the name last read here of a person whose profile has not answered in this run; '' once it has, or when none is kept.
+  keptName(uid: string): string { return this.closed || this.answered.has(uid) ? '' : this.cache?.keptName(uid) ?? '' }
   userId(uid: string): string { return this.profile(uid)?.userId ?? '' }
   // The person's public profile says the account was deleted.
   withdrawn(uid: string): boolean { return !this.closed && this.gone.has(uid) }
@@ -199,7 +205,7 @@ export class PeerProfiles {
       // A stream renewal or network retry reads the same documents again; what is known stays until then.
       reconnecting: () => {},
       state: (state, error) => { if (current() && state === 'error') this.fail(group, `profile-watch-error:${error?.code ?? ''}`) }
-    }, paths.length, 4 * 1024 * 1024)
+    }, paths.length, 4 * 1024 * 1024, undefined, { shared: true })
   }
   // A refused read leaves the people of that target unknown: their rows fall back to the saved name and picture. A
   // target fails as a whole when one of its documents is refused, so a shared one is split first and each person read

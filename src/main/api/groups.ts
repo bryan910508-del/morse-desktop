@@ -70,7 +70,7 @@ export class GroupApi {
         return { result: 'done', ...left }
       } catch (error) {
         if (error instanceof GroupCreateFailure && error.full !== null) throw new Error(groupFullText(error.full))
-        if (!(error instanceof GroupCreateFailure) || !error.uncertain) throw new Error(tr('그룹을 만들지 못했습니다. 이름과 참여자를 확인해 주세요.'))
+        if (!(error instanceof GroupCreateFailure) || !error.uncertain) throw new Error(tr('그룹을 만들지 못했습니다. 이름과 멤버를 확인해 주세요.'))
         const current = await this.members(request.chatId, signal)
         return { result: current && stringField(current.doc.fields, 'createdBy', 160) === this.uid ? 'done' : 'unconfirmed', missing: [], privacy: [] }
       }
@@ -86,13 +86,13 @@ export class GroupApi {
         return { result: 'done', ...left }
       } catch (error) {
         if (error instanceof GroupMembersFailure && error.full !== null) throw new Error(groupFullText(error.full))
-        if (!(error instanceof GroupMembersFailure) || !error.uncertain) throw new Error(tr('참여자를 추가하지 못했습니다. 최신 그룹 정보를 확인해 주세요.'))
+        if (!(error instanceof GroupMembersFailure) || !error.uncertain) throw new Error(tr('멤버를 추가하지 못했습니다. 최신 그룹 정보를 확인해 주세요.'))
         const current = await this.members(request.chatId, signal)
         if (!current) return { result: 'unconfirmed', missing: [], privacy: [] }
         // ③: the room read after a lost answer — those it holds were added; the others the server left out (blocked).
         const missing = request.addUids.filter(uid => !current.participants.includes(uid))
         if (missing.length < request.addUids.length) return { result: 'done', missing, privacy: [] }
-        throw new Error(tr('참여자를 추가하지 못했습니다. 다시 시도해 주세요.'))
+        throw new Error(tr('멤버를 추가하지 못했습니다. 다시 시도해 주세요.'))
       }
     })
   }
@@ -123,11 +123,11 @@ export class GroupApi {
         await removeGroupMember(this.auth, this.uid, request, signal, () => { this.allowed(); this.sources.removal(request) })
         return 'done'
       } catch (error) {
-        if (!(error instanceof GroupRemovalFailure) || !error.uncertain) throw new Error(tr('참여자를 내보내지 못했습니다.'))
+        if (!(error instanceof GroupRemovalFailure) || !error.uncertain) throw new Error(tr('멤버를 내보내지 못했습니다.'))
         const current = await this.members(request.chatId, signal)
         if (!current) return 'unconfirmed'
         if (!current.participants.includes(request.removeUid)) return 'done'
-        throw new Error(tr('참여자를 내보내지 못했습니다. 다시 시도해 주세요.'))
+        throw new Error(tr('멤버를 내보내지 못했습니다. 다시 시도해 주세요.'))
       }
     })
   }

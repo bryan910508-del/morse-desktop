@@ -25,7 +25,7 @@ export function inquiryPhotoPath(inquiryId: string, messageId: string): string {
 export const maxInquiryAttachmentBytes = 50 * 1024 * 1024
 
 async function json(response: Response): Promise<Record<string, unknown>> {
-  if (!response.body) throw new Error(tr('업로드 응답을 확인하지 못했습니다.'))
+  if (!response.body) throw new Error(tr('올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
   const reader = response.body.getReader(), parts: Uint8Array[] = []
   let size = 0
   try {
@@ -33,7 +33,7 @@ async function json(response: Response): Promise<Record<string, unknown>> {
       const part = await reader.read()
       if (part.done) break
       size += part.value.byteLength
-      if (size > 64 * 1024) throw new Error(tr('업로드 응답이 너무 큽니다.'))
+      if (size > 64 * 1024) throw new Error(tr('올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
       parts.push(part.value)
     }
     return object(JSON.parse(Buffer.concat(parts).toString('utf8')))

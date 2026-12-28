@@ -59,7 +59,7 @@ test('#2 a forward\'s download: gone or refused is «no longer viewable», a dro
 test('#4 a channel post\'s media: a post that changed under the viewer says so in words', async () => {
   const { ChannelPostMediaSession } = await import('../../src/main/accounts/channel-post-media')
   const media = new ChannelPostMediaSession({} as never, () => { throw new Error('Post changed') }, () => {})
-  await assert.rejects(media.load({ requestId: 'r', channelId: 'c', postId: 'p', revision: '1', index: 0, presentation: 'image' } as never), (error: Error) => error.message === '게시물이 바뀌었습니다. 다시 열어 주세요.')
+  await assert.rejects(media.load({ requestId: 'r', channelId: 'c', postId: 'p', revision: '1', index: 0, presentation: 'image' } as never), (error: Error) => error.message === '게시물이 바뀌었어요. 다시 열어 주세요.')
 })
 
 test('#3 the same account pressed again while it connects is the same connect; other work says what it is', () => {
@@ -86,7 +86,7 @@ test('#6 #7 #8 #9 a stop, a bad answer, a startup or a file error say the work\'
   const twoStep = readFileSync('src/main/api/two-step-settings.ts', 'utf8')
   assert.match(twoStep, /if \(foreignError\(error\)\) return \{ ok: false, reason: 'malformed', message: twoStepReasonText\('malformed'\) \}/, '#7')
   const index = readFileSync('src/main/index.ts', 'utf8')
-  assert.match(index, /dialog\.showErrorBox\(tr\('Morse를 열 수 없습니다'\), ownText\(error\) \?\? tr\('앱 초기화에 실패했습니다\.'\)\)/, '#8')
+  assert.match(index, /dialog\.showErrorBox\(tr\('Morse를 열 수 없습니다'\), ownText\(error\) \?\? tr\('앱을 열지 못했어요\. 다시 열어 주세요\.'\)\)/, '#8')
   const pick = index.slice(index.indexOf("handle('pick-inquiry-photo'"), index.indexOf("handle('pick-inquiry-attachment'"))
   assert.match(pick, /catch \(error\) \{ if \(foreignError\(error\)\) throw new Error\(fileWords\(error\) \?\? tr\('사진을 보내지 못했습니다\.'\)\); throw error \}/, '#9')
 })

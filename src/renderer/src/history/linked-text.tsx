@@ -3,27 +3,33 @@
 import { Fragment, useContext, useMemo } from 'react'
 import { ChevronRight, Link as LinkIcon } from 'lucide-react'
 import { channelShareCard, findTextLinks, linkTarget, type ChannelShareCard } from '../../../shared/text-links'
+import { foundRun } from '../../../shared/search-highlight'
 import { openLink } from '../app/links'
 import { Avatar } from '../ui/avatar'
 import { tr } from '../../../shared/i18n'
 import { StickerSheetPlace } from './sticker-sheet-target'
 
 // Message text with its links pressable, as Telegram Desktop draws url and email entities.
-export function LinkedText({ accountUid, text, disabled }: { accountUid: string; text: string; disabled?: boolean }) {
-  const links = useMemo(() => findTextLinks(text), [text])
+// find: what the room's search looks for (#342), marked where the text has it — inside an address too, which stays one link.
+export function LinkedText({ accountUid, text, disabled, find }: { accountUid: string; text: string; disabled?: boolean; find?: string | null }) {
+  const links = useMemo(() => findTextLinks(text), [text]), found = useMemo(() => find ? foundRun(text, find) : null, [text, find])
   // An inquiry room's place, so a pack link pressed there sends into the room (links.ts openLink).
   const place = useContext(StickerSheetPlace)
-  if (!links.length) return <>{text}</>
+  const plain = (from: number, to: number): React.ReactNode => {
+    const start = found ? Math.max(from, found.start) : to, end = found ? Math.min(to, found.end) : to
+    return start < end ? <>{text.slice(from, start)}<mark className="found-words">{text.slice(start, end)}</mark>{text.slice(end, to)}</> : text.slice(from, to)
+  }
+  if (!links.length) return <>{plain(0, text.length)}</>
   const parts: React.ReactNode[] = []
   let at = 0
   for (const link of links) {
-    if (link.start > at) parts.push(<Fragment key={`t${at}`}>{text.slice(at, link.start)}</Fragment>)
+    if (link.start > at) parts.push(<Fragment key={`t${at}`}>{plain(at, link.start)}</Fragment>)
     const target = linkTarget(link)
     parts.push(<a key={`l${link.start}`} className="bubble-link" href={target} data-link={target} data-email={link.kind === 'email' ? '' : undefined}
-      onClick={event => { event.preventDefault(); if (disabled) return; event.stopPropagation(); void openLink(accountUid, target, place, event.metaKey || event.ctrlKey) }}>{link.text}</a>)
+      onClick={event => { event.preventDefault(); if (disabled) return; event.stopPropagation(); void openLink(accountUid, target, place, event.metaKey || event.ctrlKey) }}>{text.slice(link.start, link.end) === link.text ? plain(link.start, link.end) : link.text}</a>)
     at = link.end
   }
-  if (at < text.length) parts.push(<Fragment key={`t${at}`}>{text.slice(at)}</Fragment>)
+  if (at < text.length) parts.push(<Fragment key={`t${at}`}>{plain(at, text.length)}</Fragment>)
   return <>{parts}</>
 }
 

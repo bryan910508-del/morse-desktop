@@ -4,11 +4,13 @@ import type { MessageActionRequest, MessageActionsSnapshot } from '../../shared/
 import { messageContent } from '../../shared/message-content'
 import { DeliveryCommandFailure } from '../storage/delivery-client'
 import type { MessageActionCommand, MessageActionStore, StoredMessageAction } from '../storage/message-action-protocol'
-import { boolField, decodeMessage, historyReadable, documentVersion, documents, mapField, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { boolField, decodeMessage, withOwnWords, historyReadable, documentVersion, documents, mapField, stringField, unlessBeforeMyLine, ReadFailure, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import type { FirestoreReader } from '../network/firestore-rpc'
-import { MessageMutationFailure, NotEmitted } from '../network/contracts'
+import { FloodWaited, MessageMutationFailure, NotEmitted } from '../network/contracts'
+import { editMessageText } from '../network/message-edit-api'
 import { selectionDigest, setMessageReaction } from '../network/message-reaction-api'
 import { setMessagePollVote } from '../network/attachment-api'
+import { heldMessage, readHeld, readHeldEdit, requestsOf } from '../accounts/held-messages'
 import type { AccountAuthorization } from './outbox'
 import { recordRetry } from '../platform/connection-diagnostics'
 import { tr } from '../../shared/i18n'
@@ -17,8 +19,9 @@ import { forwardedCopy } from '../../shared/forward'
 // #456: the digest the queue keeps of what the person saw. An edit, a delete or a reaction goes on over a newer document whose
 // message is still that; an action an earlier build left has none and needs its own version, as before.
 const contentDigest = (content: string): string => createHash('sha256').update(content).digest('hex')
-const unchanged = (action: Pick<StoredMessageAction, 'version' | 'seen'>, doc: FirestoreDocument, message: ChatMessage | null): boolean =>
-  documentVersion(doc) === action.version || Boolean(message && action.seen !== undefined && contentDigest(messageContent(message)) === action.seen)
+// #906: words kept for this account alone change without the message's version, so an edit over them goes by what was seen only.
+const unchanged = (action: Pick<StoredMessageAction, 'kind' | 'messageId' | 'version' | 'seen'>, doc: FirestoreDocument, message: ChatMessage | null, dialog?: ReadDialog): boolean =>
+  (documentVersion(doc) === action.version && !(action.kind === 'edit' && dialog?.held?.edit?.(action.messageId))) || Boolean(message && action.seen !== undefined && contentDigest(messageContent(message)) === action.seen)
 const changedReason = (): string => tr('메시지가 변경되었습니다. 최신 메시지에서 다시 선택해 주세요.')
 
 interface Context { ready: boolean; reader: FirestoreReader | null; dialogs: Map<string, ReadDialog> }
@@ -29,7 +32,7 @@ export function canApplyAction(request: Pick<MessageActionRequest, 'kind'>, mess
   // (TelegramMediaPoll: only `isClosed` closes it), and the server draws the same line.
   if (request.kind === 'poll-vote') return message.kind === 'poll' && Boolean(message.poll) && !message.poll!.closed
   // Saved Messages holds one copy, on the server, so deleting a note there deletes it — firestore.rules
-  // says so for this room by name («1:1/메모 채팅 참여자라면 모든 메시지 삭제 가능»:
+  // says so for this room by name («1:1/메모 채팅 멤버라면 모든 메시지 삭제 가능»:
   // `isOneOnOneChatParticipant(chatId)` is true of a room whose only participant is me). Refusing it
   // here left the window with nothing but a local hide, so a note a person had deleted was still on
   // their phone, and came back to this window on the next install.
@@ -43,7 +46,9 @@ export function canApplyAction(request: Pick<MessageActionRequest, 'kind'>, mess
 // is unsettled, instead of stopping on the account (user decision 2026-09-29; Telegram resends under the same
 // random_id, iOS MorsePendingReactionSync doubles from a second). Only the server's own refusal ends it.
 // An edit or a delete is a conditional write on the version just read, and is never sent again on its own — but for one
-// more reading when the document moved between that reading and the write (#456).
+// more reading when the document moved between that reading and the write (#456), and but for one of which nothing left yet (#1126: the app's proof or the
+// line was not there for a moment): that is no answer, and it is read and decided anew when it goes. One that goes as a command (#414) names its revision and the words it
+// started from, so it goes again as a reaction does.
 // The wait starts again from a second after each reconnection — pause() clears it — as MTProto resends what it holds
 // as soon as the connection is back.
 export function reactionRetryDelay(attempt: number): number { return Math.min(60000, 1000 * 2 ** (attempt - 1)) }
@@ -69,7 +74,10 @@ export class MessageActions {
   private revision = 0
 
   constructor(private readonly uid: string, private readonly auth: AccountAuthorization, private readonly storage: MessageActionStore,
-    private readonly context: () => Context, private readonly changed: (chatId: string, snapshot: MessageActionsSnapshot) => void) {}
+    private readonly context: () => Context, private readonly changed: (chatId: string, snapshot: MessageActionsSnapshot) => void,
+    // #414: whether this account's edits go as one command; null while that could not be read. Written the old way an edit is read by somebody who blocked
+    // this account (#906), so that is only for a switch that was read as off, or a server that says so.
+    private readonly editCommand: () => Promise<boolean | null> = async () => false) {}
   private active(signal: AbortSignal): boolean {
     return !this.closed && !this.failed && !signal.aborted && !this.auth.signal.aborted && this.auth.sender.ready && this.context().ready
   }
@@ -90,7 +98,7 @@ export class MessageActions {
       message: this.failed ? tr('메시지 작업을 저장하지 못했습니다. 앱을 다시 열어 주세요.') : '',
       items: visible ? rows.filter(row => row.chatId === chatId).map(row => ({ id: row.id, messageId: row.messageId,
         kind: row.kind, preview: row.preview, state: row.state, reason: row.reason, busy: row.id === this.busy,
-        ...(row.state === 'failed' && row.reason === changedReason() ? { changed: true as const } : {}) })) : [] }
+        ...(row.state === 'failed' && row.kind === 'edit' ? { words: row.text ?? '' } : {}) })) : [] }
   }
   async snapshot(chatId: string): Promise<MessageActionsSnapshot> {
     this.views.add(chatId)
@@ -151,11 +159,20 @@ export class MessageActions {
     const context = this.context(), reader = context.reader
     if (!reader || !this.active(signal) || !context.dialogs.get(action.chatId) || !historyReadable(context.dialogs.get(action.chatId)!)) throw new Error(tr('계정 연결이 변경되었습니다.'))
     const name = `${documents}/chats/${action.chatId}/${collection}/${action.messageId}`
-    const rows = await reader.query(`${documents}/chats/${action.chatId}`, { from: [{ collectionId: collection }],
+    const asked = reader.query(`${documents}/chats/${action.chatId}`, { from: [{ collectionId: collection }],
       where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }, limit: { value: 1 } }, signal)
+    const rows = await (collection === 'messages' ? unlessBeforeMyLine(context.dialogs.get(action.chatId), asked, []) : asked)
     if (!this.active(signal) || !this.context().dialogs.get(action.chatId) || !historyReadable(this.context().dialogs.get(action.chatId)!)) throw new Error(tr('계정 연결이 변경되었습니다.'))
-    if (rows.length > 1 || (rows[0] && rows[0].name !== name)) throw new Error(tr('메시지 식별자가 다릅니다.'))
+    if (rows.length > 1 || (rows[0] && rows[0].name !== name)) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
     return rows[0] ?? null
+  }
+  // The message where it is: among the room's own, or kept for this account alone (#906, held-messages.ts). `doc` is read as any message of the room is;
+  // `held` is the one written to.
+  private async target(action: StoredMessageAction, signal: AbortSignal): Promise<{ doc: FirestoreDocument; held: FirestoreDocument | null } | null> {
+    const doc = await this.exact(action, signal); if (doc) return { doc, held: null }
+    const held = await readHeld(this.context().reader!, this.uid, action.chatId, action.messageId, signal), named = held ? heldMessage(held, this.uid) : null
+    if (!this.active(signal)) throw new Error(tr('계정 연결이 변경되었습니다.'))
+    return held && named ? { doc: named.doc, held } : null
   }
   // This account's own vote, read one document at a time: firestore.rules allows the reader to `get`
   // their own pollVotes/{uid} and refuses `list` outright, so the query `exact` uses cannot be used here.
@@ -167,11 +184,27 @@ export class MessageActions {
       const current = this.context().dialogs.get(action.chatId)
       if (!this.active(signal) || !current || !historyReadable(current)) throw new Error(tr('계정 연결이 변경되었습니다.'))
     })
-    if (doc && doc.name !== path) throw new Error(tr('메시지 식별자가 다릅니다.'))
+    if (doc && doc.name !== path) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
     return doc
   }
+  // The words kept for this account alone, as the server has them: asked for once while the listen that brings them is not current, and after the server said
+  // they are others. They are on the screen from then on too, so an edit made over older ones is refused as any other is, and the next press goes.
+  private async learnWords(action: StoredMessageAction, dialog: ReadDialog, signal: AbortSignal): Promise<void> {
+    const held = dialog.held
+    if (!held?.learn || dialog.summary.kind !== 'direct' || (held.known?.() !== false && !this.reread.has(action.id))) return
+    const before = held.edit?.(action.messageId) ?? null, own = await readHeldEdit(this.context().reader!, this.uid, action.chatId, action.messageId, signal)
+    if ((held.edit?.(action.messageId) ?? null) === before) held.learn(action.messageId, own)
+  }
+  // Whether the server took this very edit: the words are those, the message says so (editRequest: its last request and those before it), or what it
+  // keeps of it for this account alone does (#906).
+  private async edited(action: StoredMessageAction, doc: FirestoreDocument, signal: AbortSignal): Promise<boolean> {
+    const read = withOwnWords(doc, this.context().dialogs.get(action.chatId)?.held).fields, request = mapField(doc.fields, 'editRequest')
+    if (stringField(read, 'text', 100000) === action.text && boolField(read, 'isEdited')) return true
+    if (requestsOf(request).includes(action.id)) return true
+    return (await readHeldEdit(this.context().reader!, this.uid, action.chatId, action.messageId, signal))?.revisions.includes(action.id) === true
+  }
   private async resolve(action: StoredMessageAction, signal: AbortSignal): Promise<'done' | 'same' | 'unknown'> {
-    const doc = await this.exact(action, signal)
+    const doc = (await this.target(action, signal))?.doc
     if (!doc) { await this.store({ kind: 'action-finish', id: action.id }); return 'done' }
     if (action.kind === 'reaction') {
       const receipt = mapField(mapField(doc.fields, 'reactionRequestByUid'), this.uid)
@@ -196,7 +229,8 @@ export class MessageActions {
     if (action.kind === 'edit' && documentVersion(doc) !== action.version && stringField(doc.fields, 'text', 100000) === action.text && boolField(doc.fields, 'isEdited')) {
       await this.store({ kind: 'action-finish', id: action.id }); return 'done'
     }
-    if (!unchanged(action, doc, message)) {
+    if (action.kind === 'edit' && await this.edited(action, doc, signal)) { await this.store({ kind: 'action-finish', id: action.id }); return 'done' }
+    if (!unchanged(action, doc, message, dialog)) {
       await this.store({ kind: 'action-state', id: action.id, state: 'failed', reason: changedReason() })
       return 'done'
     }
@@ -222,15 +256,22 @@ export class MessageActions {
         // Left unsettled by an app that ended mid-send (or by an earlier version): read once. A reaction or a vote the
         // server does not show as applied goes back into the queue under its revision.
         try {
-          if (await this.resolve(action, signal) !== 'done' && resendable(action) && this.active(signal)) await this.store({ kind: 'action-state', id: action.id, state: 'queued', reason: '' })
+          if (await this.resolve(action, signal) !== 'done' && (resendable(action) || (action.kind === 'edit' && await this.editCommand())) && this.active(signal)) await this.store({ kind: 'action-state', id: action.id, state: 'queued', reason: '' })
         } catch (error) { recordRetry(action.kind, 'check', error) /* keep the durable uncertainty */ }
         continue
       }
-      let attempted = false
+      const command = action.kind === 'edit' && await this.editCommand() !== false
+      if (!this.active(signal)) return
+      let attempted = false, again = resendable(action) || command
       try {
-        const doc = await this.exact(action, signal), dialog = this.context().dialogs.get(action.chatId)
+        const found = await this.target(action, signal), doc = found?.doc, held = found?.held ?? null, dialog = this.context().dialogs.get(action.chatId)
+        if (command && doc && dialog) await this.learnWords(action, dialog, signal)
         const message = doc && dialog ? decodeMessage(doc, dialog) : null
         if (!doc || !message) { await this.store({ kind: 'action-finish', id: action.id }); continue }
+        // An edit sent before whose answer was lost, and the look for it too: it is there.
+        if (action.kind === 'edit' && !unchanged(action, doc, message, dialog) && await this.edited(action, doc, signal)) {
+          this.retries.delete(action.id); this.reread.delete(action.id); await this.store({ kind: 'action-finish', id: action.id }); continue
+        }
         // A vote is the one action that does not need the message to have stood still: the tally lives on
         // the message, so anyone else voting moves its version, and an edit or a delete is a conditional
         // write where a vote is not — the server applies one clientRevision once
@@ -238,9 +279,20 @@ export class MessageActions {
         // vote with «메시지가 변경되었습니다» whenever someone else answered first, which in a busy poll
         // is most of the time.
         // The others need only that it still is what the person saw (#456); the write is made on the version read here.
-        if (!dialog || (action.kind !== 'poll-vote' && !unchanged(action, doc, message)) || !canApplyAction(action, message, dialog)) throw new MessageMutationFailure(changedReason(), true)
-        if (action.kind === 'delete' && await this.exact(action, signal, 'revokedForAll')) throw new MessageMutationFailure(tr('이미 삭제 기록이 있는 메시지입니다. 대화를 새로 불러와 주세요.'), true)
+        if (!dialog || (action.kind !== 'poll-vote' && !unchanged(action, doc, message, dialog)) || !canApplyAction(action, message, dialog)) throw new MessageMutationFailure(changedReason(), true)
+        if (action.kind === 'delete' && !held && await this.exact(action, signal, 'revokedForAll')) throw new MessageMutationFailure(tr('이미 삭제 기록이 있는 메시지입니다. 대화를 새로 불러와 주세요.'), true)
         if (!this.active(signal)) return
+        if (command) {
+          attempted = true
+          if (await editMessageText(this.auth, this.uid, action, stringField(withOwnWords(doc, dialog.held).fields, 'text', 100000), signal)) {
+            if (!this.active(signal)) return
+            this.retries.delete(action.id); this.reread.delete(action.id)
+            await this.store({ kind: 'action-finish', id: action.id }); continue
+          }
+          // There is no such command for this account after all: it is written as before.
+          again = attempted = false
+          if (!this.active(signal)) return
+        }
         // An edit or a delete is marked as possibly sent before it goes, so one an ended app left mid-send is checked
         // rather than repeated. A reaction or a vote needs no such mark — whatever became of it, it goes again under
         // its revision — so it stays 'queued' and is never shown as unsettled before anything was sent.
@@ -248,7 +300,8 @@ export class MessageActions {
         if (!this.active(signal)) return
         const reader = this.context().reader!
         attempted = true
-        if (action.kind === 'edit') await reader.editText(doc, action.text!, signal)
+        if (action.kind === 'edit') await reader.editText(held ?? doc, action.text!, signal)
+        else if (action.kind === 'delete' && held) await reader.deleteHeld(action.chatId, action.messageId, signal)
         else if (action.kind === 'delete') await reader.deleteMessage(doc, action.chatId, action.messageId, this.uid, signal)
         else if (action.kind === 'poll-vote') await setMessagePollVote(this.auth, this.uid, action.chatId, action.messageId, action.options!, action.id, signal)
         else await setMessageReaction(this.auth, this.uid, action, signal)
@@ -258,7 +311,8 @@ export class MessageActions {
       } catch (error) {
         // A reaction or a vote interrupted by the connection going is still 'queued' and goes when it is back.
         if (!this.active(signal)) return
-        if (resendable(action) && !(error instanceof MessageMutationFailure && error.definitive)) {
+        const unsent = attempted ? error instanceof NotEmitted : error instanceof ReadFailure && error.code === 'network'
+        if (unsent || (again && !(error instanceof MessageMutationFailure && error.definitive))) {
           // NotEmitted: the request never left (morse-callable.ts 'not-sent'), so there is nothing to look for.
           await this.retried(action, attempted && !(error instanceof NotEmitted), signal, attempted ? 'send' : 'read', error); continue
         }
@@ -287,9 +341,9 @@ export class MessageActions {
       catch (error) { recordRetry(action.kind, 'check', error) /* the canonical read may be unavailable too; treat it as one more unsettled attempt */ }
       if (!this.active(signal)) return
     }
-    const attempt = (this.retries.get(action.id)?.attempt ?? 0) + 1
-    recordRetry(action.kind, stage, failure, reactionRetryDelay(attempt))
-    this.retries.set(action.id, { attempt, at: Date.now() + reactionRetryDelay(attempt) })
+    const attempt = (this.retries.get(action.id)?.attempt ?? 0) + 1, wait = Math.max(reactionRetryDelay(attempt), failure instanceof FloodWaited ? failure.waitMs : 0)
+    recordRetry(action.kind, stage, failure, wait)
+    this.retries.set(action.id, { attempt, at: Date.now() + wait })
     // 'queued' and no reason: the account is told nothing while the app is still trying, as on iOS and Android.
     await this.store({ kind: 'action-state', id: action.id, state: 'queued', reason: '' })
     this.busy = null; void this.publish()

@@ -12,7 +12,7 @@ export function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 export function identifier(value: unknown): string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(value)) throw new Error(tr('잘못된 식별자입니다.'))
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(value)) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
   return value
 }
 // What one message carries and the field holds (P2 gaps-6 #5: a paste past it goes as a file).

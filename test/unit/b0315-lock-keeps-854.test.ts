@@ -12,7 +12,7 @@ const target = { id: '0bf88632-7166-4c75-9c45-da9fb406aefa', chatId: 'c1' }
 const sound = recording(141)
 function rig(drafts: boolean) {
   const log: string[] = [], state = { locked: false, room: true, account: true }
-  const captures = new VoiceCaptures(() => { log.push('revoked') }, () => {}, () => {}, (_id, expiresAt) => { log.push(expiresAt === null ? 'locked' : 'back') })
+  const captures = new VoiceCaptures(() => { log.push('revoked') }, () => {}, () => {}, () => { log.push('locked') })
   const owner = { validate() { if (state.locked || !state.room || !state.account) throw new Error('no') }, same() { if (!state.account) throw new Error('other') }, drafts }
   const record = (media: 'audio' | 'video' = 'audio'): void => { captures.reserve(owner, target, captures.generationToken(), media); captures.permissionReady(target); captures.activate(target) }
   const lock = (): void => { state.locked = true; captures.lock(); captures.prune() }, unlock = (): void => { state.locked = false; captures.unlock(); captures.prune() }
@@ -40,12 +40,12 @@ test('what it was cut to is what is kept', () => {
 test('an inquiry\'s waits through a lock, the app\'s own too (#869), till its room is open again', () => {
   const one = rig(false); one.record(); one.lock(); assert.equal(one.captures.isHeld(target), true); const preview = one.captures.finish(target, sound)
   assert.throws(() => one.captures.keep(target, null, whole()), 'no kept voice of its own'); one.captures.prune()
-  one.state.room = false; one.unlock(); one.captures.prune(); assert.deepEqual(one.log, ['locked', 'back'], 'its room is still coming back')
+  one.state.room = false; one.unlock(); one.captures.prune(); assert.deepEqual(one.log, ['locked'], 'its room is still coming back')
   one.state.room = true; one.captures.prune(); assert.deepEqual(one.captures.forSend(target, preview.sha256), sound)
-  one.state.room = false; one.captures.prune(); assert.deepEqual(one.log, ['locked', 'back', 'revoked'], 'and from then on as before')
+  one.state.room = false; one.captures.prune(); assert.deepEqual(one.log, ['locked', 'revoked'], 'and from then on as before')
   // Locked once more before its room was back: it waits again, and its time starts over with the next unlock.
   const again = rig(false); again.record(); const heard = again.captures.finish(target, sound); again.state.room = false; again.lock(); again.unlock(); again.lock(); again.unlock(); again.captures.prune()
-  assert.deepEqual(again.log, ['locked', 'back', 'locked', 'back']); again.state.room = true; assert.deepEqual(again.captures.forSend(target, heard.sha256), sound)
+  assert.deepEqual(again.log, ['locked', 'locked']); again.state.room = true; assert.deepEqual(again.captures.forSend(target, heard.sha256), sound)
   const video = rig(false); video.record('video'); video.lock(); video.captures.complete(target); assert.equal(video.captures.completed(target), true)
   // #869: it may still be sent after another room's was recorded; what was never recorded there may not.
   const next = { id: '3c1f3f0e-8c4d-4a59-9f0d-2f7a55b1d2aa', chatId: 'c2' }; video.unlock(); video.captures.reserve({ validate() {} }, next, video.captures.generationToken(), 'video'); video.captures.permissionReady(next); video.captures.activate(next); video.captures.complete(next)
@@ -57,7 +57,7 @@ test('not begun, no longer the same account, never handed over: it ends as befor
   const other = rig(true); other.record(); other.lock(); other.state.account = false; other.captures.prune(); assert.deepEqual(other.log, ['locked', 'revoked'])
   context.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const stuck = rig(true); stuck.record(); stuck.lock(); context.mock.timers.tick(10001); assert.deepEqual(stuck.log, ['locked', 'revoked'])
-  const waits = rig(false); waits.record(); waits.captures.finish(target, sound); waits.lock(); context.mock.timers.tick(3_600_000); waits.captures.prune(); assert.deepEqual(waits.log, ['locked']); waits.unlock(); context.mock.timers.tick(600001); assert.deepEqual(waits.log, ['locked', 'back', 'revoked'])
+  const waits = rig(false); waits.record(); waits.captures.finish(target, sound); waits.lock(); context.mock.timers.tick(3_600_000); waits.captures.prune(); assert.deepEqual(waits.log, ['locked']); waits.unlock(); context.mock.timers.tick(600001); assert.deepEqual(waits.log, ['locked', 'revoked'])
 })
 
 test('the chat\'s kept voice takes it whatever is open, once, and never over another', async () => {

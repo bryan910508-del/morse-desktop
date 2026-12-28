@@ -32,7 +32,7 @@ export class ChannelIntroductionEditor {
     try {
       reader = new FirestoreReader(this.auth)
       await reader.setChannelIntroduction(request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('채널 소개 저장 응답을 확인했습니다. 최신 서버 목록에 반영됩니다.') }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof ChannelIntroductionWriteFailure && error.uncertain ? 'uncertain' : 'rejected',
         message: error instanceof ChannelIntroductionWriteFailure ? error.message : tr('채널 소개 저장을 시작하지 못했습니다. 연결과 최신 채널 정보를 확인해 주세요.') }

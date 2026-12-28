@@ -32,7 +32,7 @@ export class ChannelAdminRemovalEditor {
     try {
       reader = new FirestoreReader(this.auth)
       await reader.setChannelAdminRemoval(this.uid, request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('관리자 해제 응답을 확인했습니다. 현재 목록은 이후 변경될 수 있습니다.') }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof ChannelAdminRemovalWriteFailure && error.uncertain ? 'uncertain' : 'rejected',
         message: error instanceof ChannelAdminRemovalWriteFailure ? error.message : tr('관리자 해제를 시작하지 못했습니다. 연결과 최신 채널 정보를 확인해 주세요.') }

@@ -69,7 +69,7 @@ export const chatThemePalettes: Record<PictureThemeId, { light: ChatThemePalette
 // Chat themes ④: what the window puts on its root while a picture theme is in force (main.tsx useAppearance), read only
 // inside the chat column (styles/chat-themes.css). The dark received bubble is drawn at the contract's inAlpha over the
 // picture. «클래식» puts nothing, so the chat looks as it did.
-export const chatThemeVariableNames = ['--theme-out', '--theme-in', '--theme-text', '--theme-weak', '--theme-accent', '--theme-accent-text',
+export const chatThemeVariableNames = ['--theme-out', '--theme-in', '--theme-text', '--theme-weak', '--theme-read', '--theme-accent', '--theme-accent-text',
   '--theme-on-accent', '--theme-bar', '--theme-bar-text', '--theme-chip', '--chat-image'] as const
 export type ChatThemeVariables = Record<typeof chatThemeVariableNames[number], string>
 
@@ -78,11 +78,18 @@ function withAlpha(hex: string, alpha: number): string {
   return `rgb(${r} ${g} ${b} / ${alpha})`
 }
 
+// #997 (the user 12-26 «응 파란색으로 통일해라»): the read mark is one blue in every theme — tokens.css --read-check, and a deeper one on a light bubble,
+// where that has a contrast of 1.7. The phones measure the bubble the same way (over .705 is light).
+function readMark(out: string): string {
+  const [r, g, b] = [1, 3, 5].map(at => parseInt(out.slice(at, at + 2), 16) / 255)
+  return .299 * r! + .587 * g! + .114 * b! > .705 ? '#1F74DB' : '#64B5FF'
+}
+
 export function chatThemeVariables(id: ChatThemeId, dark: boolean): ChatThemeVariables | null {
   if (id === 'classic') return null
   const mode = dark ? 'dark' : 'light', p = chatThemePalettes[id][mode]
   return {
-    '--theme-out': p.out, '--theme-in': p.inAlpha === undefined ? p.in : withAlpha(p.in, p.inAlpha), '--theme-text': p.text, '--theme-weak': p.weak,
+    '--theme-out': p.out, '--theme-in': p.inAlpha === undefined ? p.in : withAlpha(p.in, p.inAlpha), '--theme-text': p.text, '--theme-weak': p.weak, '--theme-read': readMark(p.out),
     '--theme-accent': p.accent, '--theme-accent-text': p.accentText, '--theme-on-accent': p.onAccent, '--theme-bar': p.bar,
     '--theme-bar-text': p.barText, '--theme-chip': p.chip, '--chat-image': `url(/themes/${id}-${mode}.webp)`
   }

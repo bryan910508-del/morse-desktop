@@ -32,10 +32,10 @@ export class ChannelPostPinEditor {
     try {
       reader = new FirestoreReader(this.auth)
       await reader.saveChannelPostPin(this.uid, request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('채널 고정 대상과 변경 대상 게시물 표시를 함께 저장한 응답을 확인했습니다. 현재 값은 이후 다른 변경을 포함할 수 있습니다.') }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof ChannelPostPinFailure && error.uncertain ? 'uncertain' : 'rejected',
-        message: error instanceof ChannelPostPinFailure ? error.message : tr('게시물 고정 변경을 시작하지 못했습니다. 현재 게시물과 접근 권한을 확인해 주세요.') }
+        message: error instanceof ChannelPostPinFailure ? error.message : tr('고정을 바꾸지 못했어요. 채널을 다시 열어 확인해 주세요.') }
     } finally { reader?.close() }
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.active?.task; this.attempts.clear(); this.selection = null }

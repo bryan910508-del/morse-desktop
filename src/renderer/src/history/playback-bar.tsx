@@ -1,12 +1,12 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { Check, Pause, Play, X } from 'lucide-react'
-import { duration as formatDuration } from '../app/format'
+import { duration as formatDuration, savedFromTime } from '../app/format'
 import { desktop } from '../app/store'
 import { controller } from '../app/ui'
 import type { ChatMessage } from '../../../shared/model'
 import { tr } from '../../../shared/i18n'
 import { keepPlaybackRate, nextPlaybackRate, playbackRateNames, playbackRateText, readPlaybackRate } from './playback-rate'
-import { mediaKeysHeld, nextVoice, previousVoice, removedFromWindow } from './voice-queue'
+import { mediaKeysHeld, nextVoice, playbackFrom, previousVoice, removedFromWindow, type PlaybackFrom } from './voice-queue'
 import { popupMenu } from '../ui/popup-menu'
 import { listenedNow } from './media-unread'
 
@@ -16,7 +16,8 @@ import { listenedNow } from './media-unread'
 // the open room into `blob`, so it plays on when its bubble leaves the screen or another chat opens. A one-time voice
 // message is not copied — it stays the room's and ends with its bubble. A round video plays in its bubble.
 // `room`: the request a one-time voice message plays from — the room's slot, closed when it leaves the player.
-export interface Playback { accountUid: string; chatId: string; messageId: string; kind: 'voice' | 'round'; element: HTMLMediaElement; blob?: string; room?: string }
+export interface Playback { accountUid: string; chatId: string; messageId: string; kind: 'voice' | 'round'; element: HTMLMediaElement; blob?: string; room?: string; from?: PlaybackFrom }
+export const roomName = (chatId: string): string => chatId.startsWith('memo_') ? tr('저장한 메시지') : desktop.value?.dialogs.find(dialog => dialog.id === chatId)?.title ?? ''
 
 let current: Playback | null = null
 // The voice message being fetched for the player, and those that could not be played (their bubbles say so).
@@ -187,7 +188,7 @@ export async function playVoice(accountUid: string, chatId: string, message: Cha
     const element = new Audio(blob ?? ready.url)
     element.addEventListener('error', () => { failed.add(key); if (current?.element === element) endPlayback(element); else notify() })
     loading = null
-    startPlayback({ accountUid, chatId, messageId: message.id, kind: 'voice', element, blob, ...(kept ? {} : { room: requestId }) })
+    startPlayback({ accountUid, chatId, messageId: message.id, kind: 'voice', element, blob, from: playbackFrom(message, accountUid, roomName(chatId)), ...(kept ? {} : { room: requestId }) })
     started = true
     await element.play()
   } catch {
@@ -226,6 +227,11 @@ export function useRoundPlayback(messageId: string): boolean {
   return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener) } }, () => current?.kind === 'round' && current.messageId === messageId)
 }
 
+// #453: whether something of the player's sounds now.
+export function usePlaybackOn(): boolean {
+  return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener) } }, () => Boolean(current && !current.element.paused))
+}
+
 // ⑨: whether this element is the voice message or round video now in the player (playing, or paused there).
 export function isCurrentPlayback(element: HTMLMediaElement): boolean { return current?.element === element }
 
@@ -252,14 +258,14 @@ export function PlaybackBar({ accountUid, chatId }: { accountUid: string; chatId
       {playingNow ? <Pause size={16} /> : <Play size={16} />}
     </button>
     <div className="playback-bar-body">
-      <button type="button" className="playback-bar-title ellipsis" onClick={focus}>{playback.kind === 'voice' ? tr('음성 메시지') : tr('📹 영상 메시지')}</button>
+      <button type="button" className="playback-bar-title ellipsis" onClick={focus}>{playback.from?.name ? <>{playback.from.name}<small>{savedFromTime(playback.from.at)}</small></> : playback.kind === 'voice' ? tr('음성 메시지') : tr('📹 영상 메시지')}</button>
       <div className="playback-bar-track">
         <input type="range" min={0} max={length || 1} step={0.1} value={Math.min(element.currentTime, length || 1)} aria-label={tr('재생 위치')}
           onChange={event => { element.currentTime = Number(event.target.value) }} />
         <small>{formatDuration(Math.floor(element.currentTime))} / {formatDuration(Math.round(length))}</small>
       </div>
     </div>
-    <button type="button" className={`playback-bar-rate${rate !== 1 ? ' active' : ''}`} aria-label={tr('재생 속도')} aria-haspopup="menu" onClick={() => {
+    <button type="button" className={`playback-bar-rate${rate !== 1 ? ' active' : ''}`} aria-label={tr('재생 속도 {0}배', [Number(rate.toFixed(1))])} aria-haspopup="menu" onClick={() => {
       rate = nextPlaybackRate(rate)
       keepPlaybackRate(rate)
       element.defaultPlaybackRate = rate; element.playbackRate = rate

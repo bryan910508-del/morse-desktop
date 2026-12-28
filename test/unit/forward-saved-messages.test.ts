@@ -26,7 +26,7 @@ test('the room a message is already in is a target too, in both shapes', () => {
   assert.deepEqual(forwardRequest({ id: 'f3', source, targets: [{ chatId: source.chatId, messageId: 'n1' }] }).targets, [{ chatId: source.chatId, messageId: 'n1' }])
   assert.deepEqual(forwardBatchRequest({ id: 'f4', sources: [source], targets: [{ chatId: source.chatId, messageIds: ['n1'] }] }).targets, [{ chatId: source.chatId, messageIds: ['n1'] }])
   assert.throws(() => forwardRequest({ id: 'f3b', source, targets: [{ chatId: source.chatId, messageId: source.messageId }] }), /전달할 다른 대화/)
-  assert.throws(() => forwardBatchRequest({ id: 'f4b', sources: [source], targets: [{ chatId: source.chatId, messageIds: [source.messageId] }] }), /전달 식별자가 중복/)
+  assert.throws(() => forwardBatchRequest({ id: 'f4b', sources: [source], targets: [{ chatId: source.chatId, messageIds: [source.messageId] }] }), /지금은 할 수 없어요/)
 })
 
 test('a target named twice is still refused', () => {

@@ -8,6 +8,9 @@
 export const groupWidthMax = 430
 export const groupWidthMin = 100
 export const groupSkip = 4
+// #1099: not tdesktop's. Two very tall photos (long screenshots) between two wide ones left the third no width at all, less than none, and it was not
+// seen. Of three in a row each has at least this much; what is missing comes from the others alike, none of them going under it.
+export const groupTileLeast = 58
 
 export interface GroupSize { width: number; height: number }
 export interface GroupSides { top: boolean; right: boolean; bottom: boolean; left: boolean }
@@ -15,6 +18,22 @@ export interface GroupRect { x: number; y: number; width: number; height: number
 
 const round = (value: number): number => Math.round(value)
 const sides = (top: boolean, right: boolean, bottom: boolean, left: boolean): GroupSides => ({ top, right, bottom, left })
+
+// Whole numbers only: with a fraction left in `over` the loop would not end. Every width and gap given to layoutMediaGroup is a whole number.
+function withRoom(parts: readonly [number, number, number], least = groupTileLeast): [number, number, number] {
+  const all: [number, number, number] = [Math.max(parts[0], least), Math.max(parts[1], least), Math.max(parts[2], least)]
+  let over = all[0] + all[1] + all[2] - parts[0] - parts[1] - parts[2]
+  while (over > 0) {
+    const rich = [0, 1, 2].filter(index => all[index]! > least)
+    if (!rich.length) break
+    rich.forEach((index, at) => {
+      const taken = Math.min(all[index]! - least, Math.trunc(over / (rich.length - at)))
+      all[index]! -= taken
+      over -= taken
+    })
+  }
+  return all
+}
 
 // LayoutMediaGroup (:569-575) → Layouter::layout (:123-146).
 export function layoutMediaGroup(sizes: readonly GroupSize[], maxWidth = groupWidthMax, minWidth = groupWidthMin, spacing = groupSkip): GroupRect[] {
@@ -83,9 +102,9 @@ export function layoutMediaGroup(sizes: readonly GroupSize[], maxWidth = groupWi
     const w = maxWidth
     const h0 = round(Math.min(w / ratios[0]!, (maxHeight - spacing) * 0.66))
     const h = round((maxWidth - 2 * spacing) / (ratios[1]! + ratios[2]! + ratios[3]!))
-    const w0 = Math.max(minWidth, round(Math.min((maxWidth - 2 * spacing) * 0.4, h * ratios[1]!)))
-    const w2 = round(Math.max(Math.max(minWidth, (maxWidth - 2 * spacing) * 0.33), h * ratios[3]!))
-    const w1 = w - w0 - w2 - 2 * spacing
+    const left = Math.max(minWidth, round(Math.min((maxWidth - 2 * spacing) * 0.4, h * ratios[1]!)))
+    const right = round(Math.max(Math.max(minWidth, (maxWidth - 2 * spacing) * 0.33), h * ratios[3]!))
+    const [w0, w1, w2] = withRoom([left, w - left - right - 2 * spacing, right])
     const h1 = Math.min(maxHeight - h0 - spacing, h)
     return [{ x: 0, y: 0, width: w, height: h0, sides: sides(true, true, false, true) },
       { x: 0, y: h0 + spacing, width: w0, height: h1, sides: sides(false, false, true, true) },
@@ -94,9 +113,10 @@ export function layoutMediaGroup(sizes: readonly GroupSize[], maxWidth = groupWi
   }
   // layoutFourLeftAndOther (:381-418).
   const h = maxHeight
-  const w0 = round(Math.min(h * ratios[0]!, (maxWidth - spacing) * 0.6))
+  const w0 = Math.max(groupTileLeast, round(Math.min(h * ratios[0]!, (maxWidth - spacing) * 0.6)))
   const w = round((maxHeight - 2 * spacing) / (1 / ratios[1]! + 1 / ratios[2]! + 1 / ratios[3]!))
-  const h0 = round(w / ratios[1]!), h1 = round(w / ratios[2]!), h2 = h - h0 - h1 - 2 * spacing
+  const upper = round(w / ratios[1]!), middle = round(w / ratios[2]!)
+  const [h0, h1, h2] = withRoom([upper, middle, h - upper - middle - 2 * spacing])
   const w1 = Math.max(minWidth, Math.min(maxWidth - w0 - spacing, w))
   return [{ x: 0, y: 0, width: w0, height: h, sides: sides(true, false, true, true) },
     { x: w0 + spacing, y: 0, width: w1, height: h0, sides: sides(true, true, false, false) },

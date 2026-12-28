@@ -37,7 +37,7 @@ test('the room is read to the lowest message on screen, and to the newest only a
 test('the room reads by that rule on every snapshot and focus, with the view its window last gave', () => {
   const source = readFileSync('src/main/accounts/channel-inquiries.ts', 'utf8')
   const mark = source.slice(source.indexOf('  private markRead(state: ThreadState): void {'), source.indexOf('  private markRead(state: ThreadState): void {') + 900)
-  assert.match(mark, /inquiryReadTarget\(state\.rows\.values\(\), this\.uid, view, state\.marked, state\.value\?\.readTill \?\? null\)/)
+  assert.match(mark, /inquiryReadTarget\(state\.rows\.values\(\), this\.uid, this\.ownView\(state, view\), state\.marked, state\.value\?\.readTill \?\? null\)/)
   assert.doesNotMatch(mark, /newestFromOther\(state\.rows/, 'not the newest whatever is shown')
   assert.match(source, /  readView\(request: InquiryThreadRequest, view: InquiryReadView\): void \{/)
   const main = readFileSync('src/main/index.ts', 'utf8'), preload = readFileSync('src/preload/index.ts', 'utf8')

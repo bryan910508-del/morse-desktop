@@ -7,13 +7,15 @@ import { runJournal } from '../app/channel-publish'
 import { retainChannels } from '../app/channel-visibility'
 import { Spinner, TextField } from '../ui/controls'
 import { Box } from '../ui/layers'
+import { discardWritten, showWordsBox, type BoxWords } from '../ui/words-box'
 import { tr } from '../../../shared/i18n'
 import { clampChatTitle, maxChatTitle } from '../../../shared/chat-title'
 
 // Telegram "New Channel": name and description, created in one step.
-function ChannelCreateBox({ accountUid, close }: { accountUid: string; close(): void }) {
+function ChannelCreateBox({ accountUid, words, close }: { accountUid: string; words: BoxWords; close(): void }) {
   const [name, setName] = useState(''), [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  words.state = busy ? 'busy' : name.trim() || description.trim() ? 'changed' : 'same'
   async function create(): Promise<void> {
     if (busy || !name.trim()) return
     setBusy(true); setError('')
@@ -54,5 +56,5 @@ function ChannelCreateBox({ accountUid, close }: { accountUid: string; close(): 
 }
 
 export function showChannelCreateBox(accountUid: string): void {
-  controller.showLayer(close => <ChannelCreateBox accountUid={accountUid} close={close} />)
+  showWordsBox((close, words) => <ChannelCreateBox accountUid={accountUid} words={words} close={close} />, discardWritten)
 }

@@ -85,7 +85,7 @@ test('㉢ a pin the server refuses leaves the room as it is, and one that ran ou
   await with_(server, async account => {
     const bar = () => account.session.pinnedMessages()?.items.map(item => [item.status, item.preview])
     await later(1200); const seen = told(account, 'r0'), page = await account.session.history('r0'); await later(500)
-    assert.deepEqual(bar(), [['unavailable', '']]); neverEmpty([page.messages.length, ...seen], 'beside a refused pin'); assert.equal(account.shown.get('r0')!.status, 'ready')
+    assert.deepEqual(bar(), [['loading', '']], '#1186: not known, so in no bar, and asked for again'); neverEmpty([page.messages.length, ...seen], 'beside a refused pin'); assert.equal(account.shown.get('r0')!.status, 'ready')
     server.put('r0', 'new', Date.now(), 'peer'); server.publish(); await later(300); assert.equal(account.shown.get('r0')!.messages.at(-1)!.id, 'new', 'and goes on being told')
     account.session.closeHistory('r0'); await account.session.history('r1'); await later(200); assert.deepEqual(bar(), [['ready', 'r1m2']]); account.session.closeHistory('r1')
     await later(Math.max(0, ends - Date.now()) + 50); await account.session.history('r1'); assert.equal(bar()![0]![1], '', 'its words are gone with it')

@@ -76,10 +76,10 @@ test('(다) inquiry room: the room open in front notifies nothing while the pers
 
 test('(다) main: both notices ask the one read gate, and that gate is closed while the person is away', () => {
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /const host = \{ \.\.\.events\.notifications, foreground: \(chatId: string\) => events\.canRead\(\) && this\.selected\?\.dialog\.summary\.id === chatId \}/,
+  assert.match(session, /const host = \{ \.\.\.events\.notifications,(?: preferences: \(\) => this\.accountPreferences\(\),)? foreground: \(chatId: string\) => events\.canRead\(\) && this\.selected\?\.dialog\.summary\.id === chatId(?:,\n\s+channelOnView: \(chatId: string\) => events\.canRead\(\) && this\.channelScreenOf\(chatId\))? \}/,
     'a chat\'s notice is held back only while the read gate is open on it')
   assert.match(session, /this\.notifications = new AccountNotifications\([^;]*\bhost\b/, 'the chat notices take that host')
-  assert.match(session, /new InquiryNotifications\(\{ \.\.\.events\.notifications,\s*foreground: inquiryId => events\.canRead\(\) && this\.channelInquiries\.openThreadId === inquiryId,/,
+  assert.match(session, /new InquiryNotifications\(\{ \.\.\.events\.notifications,(?: preferences: \(\) => this\.accountPreferences\(\),)?\s*foreground: inquiryId => events\.canRead\(\) && this\.channelInquiries\.openThreadId === inquiryId,/,
     'an inquiry room\'s notice is held back only while the read gate is open on it')
   const index = readFileSync('src/main/index.ts', 'utf8')
   assert.match(index, /canRead: \(\) => accountMayRead\(canReadWindow\(\), /, 'the session\'s read gate is the window\'s')

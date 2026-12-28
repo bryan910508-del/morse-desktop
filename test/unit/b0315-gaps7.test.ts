@@ -30,7 +30,7 @@ test('G7-2 the group info: a row opens the profile, the right button the menu, t
   assert.match(panel, /onClick=\{event => \{ if \(profileOf\(member\)\) controller\.openPersonInfo\(member\.uid, member\.displayName\); else openMember\(member, pointFor\(event, event\.currentTarget\)\) \}\}/)
   assert.match(panel, /onContextMenu=\{event => \{ event\.preventDefault\(\); openMember\(member, pointFor\(event, event\.currentTarget\)\) \}\}/)
   assert.match(panel, /\{memberSearchShown\(members\.length\) && /)
-  assert.match(panel, /membersMatching\(sorted, memberQuery\)\.map\(member =>/)
+  assert.match(panel, /membersMatching\((?:sorted|shown), memberQuery\)\.map\(member =>/)
 })
 
 test('G7-3 shared media sections: by month for media · files · voice, by day for links, in the list\'s order', () => {

@@ -9,7 +9,7 @@ import { test } from 'node:test'
 test('G12C-1 the end of the shared media list reads more when it shows; the button is gone', () => {
   const media = readFileSync('src/renderer/src/info/shared-media.tsx', 'utf8')
   assert.doesNotMatch(media, /tr\('더 오래된 항목 보기'\)/)
-  assert.match(media, /const end = useRef<HTMLDivElement>\(null\), reading = value\?\.status === 'ready' && value\.hasMore && !value\.limited/)
+  assert.match(media, /const end = useRef<HTMLDivElement>\(null\), reading = own\?\.status === 'ready' && own\.hasMore && !own\.limited/)
   assert.match(media, /const observer = new IntersectionObserver\(entries => \{ if \(entries\.some\(entry => entry\.isIntersecting\)\) void more\(\) \}\)/)
   assert.match(media, /\}, \[reading, value\?\.revision\]\)/)
   assert.match(media, /\{reading && <div ref=\{end\} className="shared-media-end" aria-hidden="true" \/>\}/)

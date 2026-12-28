@@ -1,7 +1,8 @@
 import { identifier, object } from './validation'
 import { backgroundPhotoId } from './chat-background'
+import { isPostAudience, type PostAudience } from './post-audience'
 import { tr } from './i18n'
-export type PostDraftVisibility = 'public' | 'subscribers'
+export type PostDraftVisibility = PostAudience
 export interface PostDraftTarget { channelId: string }
 export interface PostDraftContent { text: string; visibility: PostDraftVisibility }
 export interface PostDraftRecord extends PostDraftTarget, PostDraftContent { revision: string | null }
@@ -13,8 +14,8 @@ export function postDraftTarget(raw: unknown): PostDraftTarget {
 }
 export function postDraftContent(raw: unknown): PostDraftContent {
   const v = object(raw)
-  if (Object.keys(v).some(k => !['text', 'visibility'].includes(k)) || typeof v.text !== 'string' || v.text.length > 5000 || (v.visibility !== 'public' && v.visibility !== 'subscribers')) throw new Error(tr('본문은 5,000자 이내로 입력하고 공개 범위를 선택해 주세요.'))
-  return { text: v.text, visibility: v.visibility as PostDraftVisibility }
+  if (Object.keys(v).some(k => !['text', 'visibility'].includes(k)) || typeof v.text !== 'string' || v.text.length > 5000 || !isPostAudience(v.visibility)) throw new Error(tr('본문은 5,000자 이내로 입력하고 공개 범위를 선택해 주세요.'))
+  return { text: v.text, visibility: v.visibility }
 }
 export function postDraftWrite(raw: unknown): PostDraftWrite {
   const v = object(raw)

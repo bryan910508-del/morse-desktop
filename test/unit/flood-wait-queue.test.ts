@@ -117,7 +117,7 @@ test('the queue sends one of a room at a time (#427: four rooms at once, rooms-a
   const outbox = readFileSync('src/main/messaging/outbox.ts', 'utf8')
   assert.match(outbox, /if \(this\.task\) \{ this\.rerun = true; this\.nudge\?\.\(\); return \}/, 'one drain at a time')
   assert.match(outbox, /const signal = this\.generation\.signal\s*\n\s*const task = this\.drain\(signal\)/, 'the drain\'s signal is the account generation\'s, no timer')
-  assert.match(outbox, /await this\.auth\.sender\.send\(intent\.wire, signal\)/, 'each row\'s send is awaited before its room\'s next')
+  assert.match(outbox, /await this\.auth\.sender\.send\(sentWire\(intent\.wire\), signal\)/, 'each row\'s send is awaited before its room\'s next')
   const controller = readFileSync('src/main/auth/controller.ts', 'utf8')
   assert.match(controller, /return sendWithFallback\(wire, AbortSignal\.any\(\[signal, controller\.signal\]\), socket, callable, pathNote\)/, 'no AbortSignal.timeout on a send: a long wait is not cut')
 })
@@ -155,12 +155,12 @@ test('(f) a chat copy told to wait by the callable comes back unconfirmed — no
   assert.ok(!(outcome instanceof ServerRejection), 'not a refusal that fails the row')
   assert.ok(!(outcome instanceof NotEmitted))
   // The outbox: an unconfirmed send waits (backoff, at most a minute, never failed by count), is looked up by its id,
-  // and goes back to the queue under the same id when the server has none.
+  // and goes back to the queue under the same id when the server has none — at once, its wait being over (12-25; the account's own FLOOD_WAIT holds it still, floodUntil).
   const outbox = readFileSync('src/main/messaging/outbox.ts', 'utf8')
   assert.match(outbox, /\} else \{\s*this\.backoff\(intent\.id\)\s*await this\.store\(\{ kind: 'state', id: intent\.id, state: 'uncertain', reason: 'ack-pending' \}\)/)
-  assert.match(outbox, /if \(result === 'missing' \|\| result === 'unavailable'\) \{\s*this\.backoff\(intent\.id\)\s*await this\.store\(\{ kind: 'state', id: intent\.id, state: 'queued', reason: '' \}\)/)
+  assert.match(outbox, /if \(!this\.active\(signal\) \|\| \(result !== 'missing' && result !== 'unavailable'\)\) return\s*const tried = this\.retryAt\.get\(intent\.id\)\s*if \(result === 'unavailable'\) this\.backoff\(intent\.id\); else if \(tried\) tried\.at = 0\s*await this\.store\(\{ kind: 'state', id: intent\.id, state: 'queued', reason: '' \}\)/)
   // Review 12-04 16:3x ④: the backoff's rule lives in uploadRetryAfter (a wait the server told first, else 2 s doubling to 60 s).
-  assert.match(outbox, /const attempts = Math\.min\(6, [^\n]*\n\s*(?:this\.retryAt\.set\(id, \{ at: Date\.now\(\)|return \{ at: now) \+ Math\.min\(60000, 2000 \* 2 \*\* \(attempts - 1\)\), attempts \}/)
+  assert.match(outbox, /const attempts = Math\.min\(6, [^\n]*\n\s*return \{ at: now \+ failedWait\(attempts\), attempts \}\n\}\nconst failedWait = \(attempts: number\): number => Math\.min\(60000, 2000 \* 2 \*\* \(attempts - 1\)\)\n/)
   assert.match(outbox, /private backoff\(id: string\): void \{\s*(?:this\.retryAt\.set\(id, uploadRetryAfter\(null, Date\.now\(\), this\.retryAt\.get\(id\)\)\)|const attempts = Math\.min\(6, )/)
   assert.match(outbox, /value: \{ referenceValue: `\$\{documents\}\/chats\/\$\{intent\.chatId\}\/messages\/\$\{intent\.id\}` \}/, 'looked up by its own id')
 })

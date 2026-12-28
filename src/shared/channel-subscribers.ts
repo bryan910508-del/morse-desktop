@@ -7,6 +7,8 @@ export interface ChannelSubscribersSnapshot extends ChannelSubscribersSelection 
   status: 'loading' | 'ready' | 'blocked' | 'error' | 'limit'
   rows: ChannelSubscriberRow[]
   message: string
+  // Decide-73 A1: more subscribers stand after these, read with «더 보기».
+  more: boolean
 }
 export function channelSubscribersSelection(raw: unknown): ChannelSubscribersSelection {
   const value = object(raw)

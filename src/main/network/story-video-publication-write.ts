@@ -6,9 +6,8 @@ import { ownStoryCollections } from './own-story-document'
 import { storyVideoPath } from '../media/story-video-upload-record'
 import { storageBucket } from '../media/media-document'
 import { object } from '../../shared/validation'
-import { tr } from '../../shared/i18n'
 import { serverNow } from './server-clock'
-export class StoryVideoPublicationFailure extends Error { constructor(readonly uncertain: boolean) { super(uncertain ? tr('스토리 게시 응답 미확인') : tr('스토리 게시를 시작하지 못했거나 서버가 거절했습니다.')) } }
+export class StoryVideoPublicationFailure extends Error { constructor(readonly uncertain: boolean) { super(uncertain ? 'Story video publication unanswered' : 'Story video publication refused') } }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeStoryVideoPublication(client: CommitClient, auth: Metadata, uid: string, input: StoryVideoPublicationCommitRequest, signal: AbortSignal): Promise<void> {
   let request: StoryVideoPublicationCommitRequest

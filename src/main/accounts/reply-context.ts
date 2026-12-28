@@ -3,7 +3,9 @@ import { decodeMessage, senderNameOf, documents, expiry, historyLimit, pageSize,
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { serverNow } from '../network/server-clock'
 import { tr } from '../../shared/i18n'
+import { shownWords } from '../../shared/event-date'
 import { messageKindLabel, messageLineLabel } from '../../shared/message-kinds'
+import { watchMessages } from './held-messages'
 
 interface Original {
   position: MessagePosition
@@ -27,8 +29,9 @@ export function replyOriginal(doc: FirestoreDocument, dialog: ReadDialog): Origi
   const storedChatId = stringField(doc.fields, 'chatId', 160)
   if (!message || message.encrypted || (storedChatId && storedChatId !== dialog.summary.id)) return null
   const label = message.kind === 'image' && (message.attachments?.length ?? 0) > 1 ? tr('사진 {0}장', [message.attachments!.length]) : message.kind === 'call' ? messageLineLabel(message) : messageKindLabel(message.kind, message.circular)
-  const detail = message.kind === 'file' ? message.attachments?.[0]?.name : message.caption
-  const text = message.system ? tr('시스템 메시지') : message.kind === 'text' ? message.text : detail ? `${label} · ${detail}` : label
+  // Decide-86c Y3 (reply.cpp:442-444 · iOS MorseChatBubbleLayoutShared.swift:579): a poll's quote names its question.
+  const detail = message.kind === 'file' ? message.attachments?.[0]?.name : message.kind === 'poll' ? message.poll?.question : message.caption
+  const text = message.system ? tr('시스템 메시지') : message.kind === 'text' ? shownWords(message) : detail ? `${label} · ${detail}` : label
   return { position: message.position, senderId: message.senderId, system: message.system, kind: message.kind,
     text: text.replace(/\s+/g, ' ').trim().slice(0, 240) || tr('내용 없는 메시지'), expiresAt: expiry(doc) }
 }
@@ -40,6 +43,9 @@ export function originalPreview(original: Original | null | undefined, dialog: R
   const senderName = original.system ? tr('시스템') : original.senderId === dialog.accountUid ? tr('나') : senderNameOf(dialog, original.senderId)
   return { state: 'ready', senderName, kind: original.kind, text: original.text }
 }
+
+// #915: beside those of the newest messages (historyLimit), the originals of the answers last on screen: two pages of them, more than a screen draws.
+export const shownReplies = 2 * pageSize
 
 // Telegram R-58: a reply's original, once found, stays what the quote shows (HistoryItem keeps its replyTo item;
 // «Loading...» only while it was never found). A target added beside the others starts only its own read, and a read
@@ -54,7 +60,7 @@ export class ReplyContext {
 
   setTargets(ids: string[]): void {
     const wanted = new Set(ids)
-    if (wanted.size > historyLimit) throw new Error('Reply target limit exceeded')
+    if (wanted.size > historyLimit + shownReplies) throw new Error('Reply target limit exceeded')
     this.groups = this.groups.filter(group => {
       if (group.ids.every(id => wanted.has(id))) return true
       group.stop(); for (const id of group.ids) this.byId.delete(id)
@@ -71,7 +77,7 @@ export class ReplyContext {
     this.groups.push(group)
     for (const id of groupIds) this.byId.set(id, group)
     const active = (): boolean => !this.signal.aborted && this.groups.includes(group)
-    group.stop = this.reader.watch({ documents: { documents: names } }, this.signal, {
+    group.stop = watchMessages(this.reader, this.dialog, names, this.signal, {
       snapshot: entries => {
         if (!active()) return
         const originals = new Map<string, Original>()

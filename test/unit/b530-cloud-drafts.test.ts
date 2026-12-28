@@ -104,7 +104,7 @@ test('a send deletes the copy, even when an upload was still on its way', async 
   h.drafts.changed('c1', 'typed'); h.drafts.sent('c1'); await sleep(20)
   assert.equal(h.writes.length, 2, 'the server holds nothing, so the waiting change is just dropped')
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /\}, silent\)\n\s*this\.cloudDrafts\.sent\(chatId\)/)
+  assert.match(session, /\}, silent, event\)\n\s*this\.cloudDrafts\.sent\(chatId\)/)
   h.drafts.close()
 })
 
@@ -303,7 +303,8 @@ test('a listener started again: a draft as last synced takes the copy; one typed
   const worker = readFileSync('src/main/storage/delivery-worker.ts', 'utf8')
   assert.match(worker, /if \(!localDraftColumns\.has\('synced'\)\) db\.exec\('ALTER TABLE local_drafts ADD COLUMN synced TEXT'\)/)
   assert.match(worker, /edited_at=CASE WHEN local_drafts\.text=excluded\.text THEN local_drafts\.edited_at ELSE excluded\.edited_at END/)
-  assert.match(worker, /case 'adopt-draft':\n\s*db\.prepare\('INSERT INTO local_drafts\(chat_id,text,synced\) VALUES\(\?,\?,\?\) ON CONFLICT\(chat_id\) DO UPDATE SET text=excluded\.text,synced=excluded\.synced'\)/)
+  // #315: with the reply it came with (reply-draft-table.ts; b0106-draft-reply-315).
+  assert.match(worker, /case 'adopt-draft': adoptDraft\(db, command\.chatId, command\.text, command\.replyTo \?\? null, command\.selectionId\); return null/)
   h.drafts.close()
 })
 

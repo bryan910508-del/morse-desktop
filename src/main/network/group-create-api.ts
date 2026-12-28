@@ -7,7 +7,7 @@ import { groupLeftOut, type GroupLeftOut } from '../../shared/group-add-privacy'
 import { tr } from '../../shared/i18n'
 // full: as GroupMembersFailure — createMorseGroup answers resource-exhausted 'members-full' past the cap (B581 §7-2).
 export class GroupCreateFailure extends Error {
-  constructor(readonly uncertain: boolean, readonly full: number | null = null) { super(uncertain ? tr('그룹 생성 결과를 확인해야 합니다.') : tr('그룹 생성 요청이 거절되었습니다.')) }
+  constructor(readonly uncertain: boolean, readonly full: number | null = null) { super(uncertain ? tr('그룹 생성 결과를 확인해야 합니다.') : tr('그룹을 만들지 못했습니다.')) }
 }
 // gaps-4 #13: what createMorseGroup is sent — the period chosen in the new-group step (0: none), else the account's default
 // as before; the server writes it in the same create (morse-release-authority.js:638-640).

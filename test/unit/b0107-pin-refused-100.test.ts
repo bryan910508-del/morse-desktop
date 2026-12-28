@@ -18,12 +18,12 @@ test('#100: an unpin for everyone the server refused for certain says the same (
 })
 
 test('#100: every other failure keeps its words — another certain refusal, an uncertain one, and an error with no code', () => {
-  assert.equal(pinForAllFailureText({ uncertain: false, code: 9 }, true), '메시지를 모두에게 고정하지 못했습니다.')
-  assert.equal(pinForAllFailureText({ uncertain: false, code: 5 }, false), '고정을 해제하지 못했습니다.')
-  assert.equal(pinForAllFailureText({ uncertain: true, code: 0 }, true), '고정 결과를 확인하지 못했습니다. 잠시 후 다시 확인해 주세요.')
-  assert.equal(pinForAllFailureText({ uncertain: true, code: 7 }, true), '고정 결과를 확인하지 못했습니다. 잠시 후 다시 확인해 주세요.')
-  assert.equal(pinForAllFailureText(new Error('x'), true), '메시지를 모두에게 고정하지 못했습니다.')
-  assert.equal(pinForAllFailureText(null, false), '고정을 해제하지 못했습니다.')
+  assert.equal(pinForAllFailureText({ uncertain: false, code: 9 }, true), '메시지를 모두에게 고정하지 못했어요.')
+  assert.equal(pinForAllFailureText({ uncertain: false, code: 5 }, false), '고정을 해제하지 못했어요.')
+  assert.equal(pinForAllFailureText({ uncertain: true, code: 0 }, true), '고정 결과를 확인하지 못했어요. 잠시 후 다시 확인해 주세요.')
+  assert.equal(pinForAllFailureText({ uncertain: true, code: 7 }, true), '고정 결과를 확인하지 못했어요. 잠시 후 다시 확인해 주세요.')
+  assert.equal(pinForAllFailureText(new Error('x'), true), '메시지를 모두에게 고정하지 못했어요.')
+  assert.equal(pinForAllFailureText(null, false), '고정을 해제하지 못했어요.')
 })
 
 test('#100: the words are iOS\'s in English and Russian, and Android\'s in Japanese', () => {

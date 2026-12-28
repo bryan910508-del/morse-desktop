@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { BellOff, Lock, Pause, Play, Send, Square, Trash2, X } from 'lucide-react'
 import { maxVoiceCaptureBytes, voiceCaptureMime, type VoiceCapturePreview } from '../../../shared/voice-capture'
-import { startVoiceRecorder, voiceAudioConstraints } from '../history/voice-capture-format'
+import { startVoiceRecorder, unheardContext, voiceAudioConstraints } from '../history/voice-capture-format'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
-import { longestVoice, recordTips, takeHold, useRecordEscape, type HeldRef } from '../history/record-button'
+import { longestVoice, recordTips, takeHold, useLeaveQuestion, useRecordEscape, type HeldRef } from '../history/record-button'
+import { useRecordingHere } from '../history/recording-now'
 import { usePreviewAudio } from '../history/voice-record'
 import { tr } from '../../../shared/i18n'
 import { captureMessage } from '../app/capture-message'
@@ -17,7 +18,7 @@ import { endResting, lockTakesBars, restingPlace, restRecording, type RestingVoi
 // AAC, at most 60 seconds, a waveform of the last 36 levels read every 80ms as (dB + 50) / 50, never below
 // 0.06. The main process keeps the finished recording and serves it for listening; sending uses that same
 // recording, and a retry after a failure sends it under the same message id. A chat can also keep a recording
-// for later; an inquiry has no place for one, so that button is not here.
+// for later; an inquiry has no place for one, so that button is not here, and the recording waits in this bar for as long as it is there (#320).
 // silent: «무음 전송» from the send button's menu (review 12:3x), as a chat's voice (S2).
 export interface InquiryVoiceSend { captureId: string; sha256: string; duration: number; waveform: number[]; messageId: string; silent?: true }
 const bins = 36, meterMs = 80, maxSeconds = 60
@@ -28,6 +29,7 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, resume, held
   accountUid: string; requestId: string; inquiryId: string; resume?: RestingVoice; held?: HeldRef; onSend(voice: InquiryVoiceSend): Promise<void>; onClose(): void
 }) {
   const [phase, setPhase] = useState<'starting' | 'recording' | 'finishing' | 'preview'>(resume ? 'preview' : 'starting')
+  useRecordingHere(phase === 'starting' || phase === 'recording')
   const [elapsed, setElapsed] = useState(0), [level, setLevel] = useState(0), [locked, setLocked] = useState(!held)
   const [preview, setPreview] = useState<{ capture: VoiceCapturePreview; duration: number } | null>(resume ? { capture: resume.capture, duration: resume.duration } : null)
   const [busy, setBusy] = useState(false)
@@ -42,7 +44,7 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, resume, held
   const closeRef = useRef(onClose); closeRef.current = onClose
   const sendRef = useRef(onSend); sendRef.current = onSend
   const player = usePreviewAudio(preview?.capture.url ?? null)
-  const [lockHeld, setHeld] = useState(resume?.held ?? false), pauseRef = useRef(player.pause); pauseRef.current = player.pause
+  const pauseRef = useRef(player.pause); pauseRef.current = player.pause
 
   const report = (step: string, reason?: unknown, detail?: string): void => {
     window.morse.recordVoiceStep({ surface: 'inquiry', step, ...(reason instanceof Error ? { name: reason.name } : {}), ...(detail ? { detail } : {}) })
@@ -51,7 +53,7 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, resume, held
   const release = (): void => { endResting(target.current.captureId); void window.morse.releaseVoiceCapture(target.current.captureId).catch(() => {}) }
   const show = (capture: VoiceCapturePreview, duration: number): void => { shown.current = { capture, duration }; if (alive.current) { setPreview(shown.current); setPhase('preview') } }
   const rest = (): void => {
-    if (shown.current && !finished.current) restRecording(restingPlace(accountUid, 'inquiry', inquiryId), { kind: 'voice', id: target.current.captureId, ...shown.current, waveform: [...waveform.current], attempt: attempt.current, held: lockTakesBars() })
+    if (shown.current && !finished.current) restRecording(restingPlace(accountUid, 'inquiry', inquiryId), { kind: 'voice', id: target.current.captureId, ...shown.current, waveform: [...waveform.current], attempt: attempt.current })
   }
   const cancel = (message?: string): void => {
     if (finished.current || sending.current) return
@@ -115,6 +117,7 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, resume, held
     if (current.state === 'recording') current.stop()
   }
   const actions = useRef({ stop, cancel, rest }); actions.current = { stop, cancel, rest }
+  useLeaveQuestion((locked && phase === 'recording') || (phase === 'preview' && !busy), tr('녹음한 음성 메시지를 버릴까요?'))
   useRecordEscape(phase === 'preview', busy, tr('녹음한 음성 메시지를 버릴까요?'), () => cancel())
 
   // Held from the record button, as in a chat: releasing sends or cancels until the recording is locked.
@@ -138,14 +141,10 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, resume, held
     let timer: ReturnType<typeof setTimeout> | undefined
     // The grant ends on its own when the room closes, the account changes or the app locks.
     const unsubscribe = window.morse.onEvent(event => {
-      // #854: the computer's lock stops it, and it waits here to be listened to; its time starts over once the screen is back.
+      // #854: the computer's lock stops it, and it waits here to be listened to.
       if (event.type === 'voice-capture-locked' && event.id === target.current.captureId) {
-        setHeld(true); pauseRef.current()
+        pauseRef.current()
         if (!stopping.current && !finished.current) { if (recorder.current) actions.current.stop('review'); else actions.current.cancel(tr('녹음을 더 이상 사용할 수 없어 닫았습니다.')) }
-        return
-      }
-      if (event.type === 'voice-capture-back' && event.id === target.current.captureId) {
-        setHeld(false); if (shown.current) { shown.current = { ...shown.current, capture: { ...shown.current.capture, expiresAt: event.expiresAt } }; setPreview(shown.current) }
         return
       }
       if (event.type !== 'voice-capture-revoked' || event.id !== target.current.captureId || sending.current || finished.current) return
@@ -183,7 +182,7 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, resume, held
         setPhase('recording'); report('recording-started')
         // At its longest length it stops to be listened to, as a chat's does (voice-record.tsx).
         timer = setTimeout(() => { if (stopping.current) return; actions.current.stop('review'); controller.toast(longestVoice()) }, maxSeconds * 1000)
-        const context = new AudioContext(), analyser = context.createAnalyser(), samples = new Float32Array(1024)
+        const context = unheardContext(), analyser = context.createAnalyser(), samples = new Float32Array(1024)
         analyser.fftSize = samples.length
         context.createMediaStreamSource(input).connect(analyser)
         meter = { context, interval: setInterval(() => {
@@ -210,11 +209,6 @@ export function InquiryVoiceBar({ accountUid, requestId, inquiryId, resume, held
     }
   }, [])
   useEffect(() => { if (phase === 'finishing' || phase === 'preview') setLevel(0) }, [phase])
-  useEffect(() => {
-    if (!preview || lockHeld) return
-    const timer = setTimeout(() => actions.current.cancel(tr('미리 듣기 시간이 지나 녹음을 닫았습니다.')), Math.max(0, preview.capture.expiresAt - Date.now()))
-    return () => clearTimeout(timer)
-  }, [preview, lockHeld])
 
   if (phase === 'preview' && preview) return <div className="voice-record-bar preview" role="group" aria-label={tr('녹음 미리 듣기')}>
     <button className="icon-button" aria-label={tr('녹음 삭제')} disabled={busy} onClick={() => cancel()}><Trash2 size={20} /></button>

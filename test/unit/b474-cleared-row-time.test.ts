@@ -67,7 +67,7 @@ test('every row that draws a chat time leaves it out for an emptied line', () =>
   const widget = read('dialogs/dialogs-widget.tsx'), panel = read('channels/channel-inquiry-panel.tsx')
   assert.match(widget, /dialog\.topCleared \? '' : dialogTime\(positionTime\(dialog\.top\)\)/, 'a chat row')
   assert.match(widget, /inquiry\.cleared \? '' : dialogTime\(inquiry\.lastMessageAt\)/, 'an inquiry row and a channel row')
-  assert.match(widget, /at: positionTime\(dialog\.top\), \.\.\.\(dialog\.topCleared \? \{ cleared: true as const \} : \{\}\)/, 'a folded discussion')
+  assert.match(readFileSync('src/shared/channel-inquiries.ts', 'utf8'), /at: dialog\.top \? positionMilliseconds\(dialog\.top\) : null, \.\.\.\(dialog\.topCleared \? \{ cleared: true as const \} : \{\}\)/, 'a folded discussion')
   assert.match(panel, /discussion\.topCleared \? '' : dialogTime\(positionTime\(discussion\.top\)\)/, 'the discussion room in a channel\'s list')
   assert.match(panel, /item\.cleared \? '' : dialogTime\(item\.lastMessageAt\)/, 'a room in a channel\'s list')
   // No other chat-row time is drawn from a dialog's top or a room's time.

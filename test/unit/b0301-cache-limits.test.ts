@@ -65,10 +65,10 @@ test('L-4 the wiring: every account\'s cache takes the setting as it starts and 
   assert.match(readFileSync('src/main/storage/delivery-worker.ts', 'utf8'), /case 'media-cache-limits':/)
   assert.match(readFileSync('src/shared/validation.ts', 'utf8'), /result\.cacheLimits = cacheLimits\(record\.cacheLimits\)/)
   const settings = readFileSync('src/renderer/src/settings/settings-box.tsx', 'utf8')
-  assert.match(settings, /aria-label=\{tr\('캐시 최대 크기'\)\}/)
+  assert.match(settings, /aria-label=\{tr\('최대 캐시 크기'\)\}/)
   assert.match(settings, /aria-label=\{tr\('보관 기간'\)\}/)
   for (const lang of ['en', 'ru']) {
     const words = JSON.parse(readFileSync(`src/shared/i18n/${lang}.json`, 'utf8')) as Record<string, string>
-    for (const key of ['캐시 최대 크기', '보관 기간', '계속 보관', '{0}주', '{0}개월']) assert.ok(words[key], `${lang}: ${key}`)
+    for (const key of ['최대 캐시 크기', '보관 기간', '계속 보관', '{0}주', '{0}개월']) assert.ok(words[key], `${lang}: ${key}`)
   }
 })

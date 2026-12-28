@@ -119,6 +119,45 @@ export class InquiryRows {
   // The newest message left in rooms whose newest messages are deleted here, read once per room time and hidden count.
   private readonly remaining = new Map<string, { key: string; value: { preview: string; lastMessageAt: number | null } | null }>()
   private readonly reading = new Set<string>()
+  // #626 (contracts/626-inquiry-block.md §4-9): what the server keeps for this account alone, newest first. A room whose first words were kept has no
+  // lastMessageAt, so the list's query does not give it: it is known by those words, and read once by its id.
+  held: { rooms: () => string[]; of: (inquiryId: string) => readonly FirestoreDocument[] } | null = null
+  private extra = new Map<string, FirestoreDocument>()
+  private readonly asked = new Set<string>()
+  heldChanged(): void { if (!this.closed) { this.askHeld(); this.changed() } }
+  private askHeld(): void {
+    const reader = this.reader
+    if (!reader || !this.running || !this.answered.subscriber) return
+    for (const inquiryId of this.held?.rooms() ?? []) {
+      const name = `${documents}/channelInquiries/${inquiryId}`
+      if (this.subscriber.has(name) || this.owner.has(name) || this.asked.has(name)) continue
+      this.asked.add(name)
+      void reader.getDocument(name, this.auth.signal).then(doc => {
+        if (this.closed || this.reader !== reader || !doc) return
+        this.extra.set(name, doc)
+        if (!this.locked) this.choosePhotos()
+        this.changed()
+      }, () => { if (this.reader === reader) this.asked.delete(name) }) // Asked for again with the next answer.
+    }
+  }
+  // The subscriber's rooms: those the list has, and those with nothing but what is kept.
+  private *subscribed(): Iterable<FirestoreDocument> {
+    yield* this.subscriber.values()
+    for (const [name, doc] of this.extra) if (!this.subscriber.has(name) && this.held?.of(name.slice(name.lastIndexOf('/') + 1)).length) yield doc
+  }
+  // The room's line is the later of its own and the newest of these, without those hidden here or cleared.
+  private heldLine(inquiryId: string): { preview: string; lastMessageAt: number } | null {
+    const room = this.room(inquiryId), cleared = room ? time(room.fields, 'historyRevokedAt') : null
+    for (const doc of this.held?.of(inquiryId) ?? []) {
+      const at = time(doc.fields, 'createdAt')
+      if (at !== null && (cleared === null || at > cleared) && !this.hidden?.has(inquiryId, doc.name.slice(doc.name.lastIndexOf('/') + 1))) return { preview: inquiryPreviewText(messageLine(doc.fields).slice(0, 300)), lastMessageAt: at }
+    }
+    return null
+  }
+  private lineOf(inquiryId: string, roomAt: number | null): { preview: string; lastMessageAt: number | null } | null {
+    const left = this.remainingLine(inquiryId, roomAt), held = this.heldLine(inquiryId), at = left ? left.lastMessageAt : roomAt
+    return held && (at === null || held.lastMessageAt > at) ? held : left
+  }
   // B484: told the rooms both lists hold once each has answered in this run, with a way to ask whether a room is there.
   listed: ((ids: ReadonlySet<string>, exists: (inquiryId: string) => Promise<boolean>) => void) | null = null
   private answered = { subscriber: false, owner: false }
@@ -154,7 +193,7 @@ export class InquiryRows {
           if (!this.locked) this.choosePhotos()
           try { this.noticed(this.notices()) } catch { /* A banner is never worth losing the list over. */ }
           this.answered[side] = true
-          this.tellListed(reader)
+          this.tellListed(reader); this.askHeld()
           if (side === 'owner') try { this.ownerRowsChanged?.() } catch { /* The list is told again with the next answer. */ }
           this.changed()
         },
@@ -227,7 +266,7 @@ export class InquiryRows {
   pause(): void {
     for (const stop of this.stops) stop()
     this.stops = []; this.running = false
-    this.subscriber.clear(); this.owner.clear(); this.addresses.clear(); this.visible = []
+    this.subscriber.clear(); this.owner.clear(); this.extra.clear(); this.asked.clear(); this.addresses.clear(); this.visible = []
     this.answered = { subscriber: false, owner: false }
     this.photos.clear()
     this.reader?.close(); this.reader = null
@@ -243,7 +282,7 @@ export class InquiryRows {
   // Reading a snapshot changes nothing: ChannelImages announces its own change, so asking for
   // pictures while a publish is being assembled would ask for another publish without end.
   private choosePhotos(): void {
-    const { rows, addresses } = buildInquiryRows(this.uid, this.subscriber.values(), this.owner.values())
+    const { rows, addresses } = buildInquiryRows(this.uid, this.subscribed(), this.owner.values())
     this.addresses = addresses
     const ids = rows.map(row => row.channelId)
     if (ids.length === this.visible.length && ids.every((id, index) => id === this.visible[index])) return
@@ -293,13 +332,13 @@ export class InquiryRows {
   }
   room(inquiryId: string): FirestoreDocument | null {
     const name = `${documents}/channelInquiries/${inquiryId}`
-    return this.subscriber.get(name) ?? this.owner.get(name) ?? null
+    return this.subscriber.get(name) ?? this.owner.get(name) ?? this.extra.get(name) ?? null
   }
   snapshot(): InquiryRow[] {
     if (this.closed || this.locked) return []
     // A fault here must not break the whole snapshot; the rows simply stay away until the next one.
     try {
-      const { rows } = buildInquiryRows(this.uid, this.subscriber.values(), this.owner.values(), (id, at) => this.remainingLine(id, at), id => this.mine.get(id) ?? null)
+      const { rows } = buildInquiryRows(this.uid, this.subscribed(), this.owner.values(), (id, at) => this.lineOf(id, at), id => this.mine.get(id) ?? null)
       return rows.map(row => ({ ...row, photo: this.photos.snapshot(row.channelId) }))
     } catch { return [] }
   }
@@ -343,7 +382,7 @@ export class InquiryRows {
       rooms.push({ inquiryId: id, channelId, title, role })
     }
     try {
-      for (const doc of this.subscriber.values()) add(doc, 'subscriber')
+      for (const doc of this.subscribed()) add(doc, 'subscriber')
       for (const doc of this.owner.values()) add(doc, 'owner')
     } catch { return [] }
     return rooms

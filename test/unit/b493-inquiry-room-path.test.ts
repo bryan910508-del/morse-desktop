@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { ChannelInquiries } from '../../src/main/accounts/channel-inquiries'
 import type { ReadCredentials, WatchEvents } from '../../src/main/network/firestore-rpc'
 import { documents, type FirestoreDocument } from '../../src/main/network/firestore-values'
-import { controller, ui } from '../../src/renderer/src/app/ui'
+import { controller, ui, setThreeColumns } from '../../src/renderer/src/app/ui'
 
 // B493 (iOS found two gaps on the inquiry room's path). Telegram Desktop shows a chat already on screen without opening
 // it again (MainWidget::showHistory, mainwidget.cpp:1508-1538, :1578-1631), and closes a chat that is gone from the
@@ -14,7 +14,7 @@ import { controller, ui } from '../../src/renderer/src/app/ui'
 const fresh = () => controller.resetAccount()
 
 test('a chat already shown is not opened again: what is beside it stays and the composer takes the focus', () => {
-  fresh()
+  fresh(); setThreeColumns(true)
   controller.openChat('c1'); controller.setRight('search')
   const focus = ui().composerFocus
   controller.openChat('c1')
@@ -24,6 +24,7 @@ test('a chat already shown is not opened again: what is beside it stays and the 
   assert.equal(ui().right, 'person', 'a person opened beside it stays')
   controller.openChat('c2')
   assert.deepEqual([ui().chatId, ui().right], ['c2', null], 'another chat opens as before')
+  setThreeColumns(false)
 })
 
 test('a room already on screen stays as it is, in the main column or beside its channel', () => {

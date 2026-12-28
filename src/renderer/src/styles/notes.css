@@ -1,15 +1,17 @@
 /* Morse space notes: list rows follow Dialogs::Row geometry. */
-/* «저장한 메시지» above the notes: the same row shape, with the bookmark Telegram gives Saved Messages. */
-.note-row.saved-messages { border-bottom: 1px solid var(--divider) }
-.avatar-saved { display: grid; place-items: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent) }
-.saved-messages-icon { display: grid; place-items: center; width: 22px; height: 22px; margin-right: 8px; border-radius: 50%; background: var(--accent-soft); color: var(--accent) }
-.notes-widget .section-label { padding-top: 10px }
-.notes-widget { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--card) }
+.notes-widget .section-label { padding: 10px 16px 6px }
+/* #371: as at the chat list's end, room for the line that says what the connection is doing (connection-bar.tsx connectionBarRoom). */
+.notes-widget .dialogs-scroll { padding-bottom: 58px }
+.notes-widget { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--card) }
 .notes-title { flex: 1; min-width: 0; padding: 0 6px; font-size: var(--t-body); font-weight: 600 }
 .notes-search { flex: none; padding: 0 10px 8px; border-bottom: 1px solid var(--divider) }
 .note-row { display: grid; gap: 3px; width: 100%; height: 62px; padding: 9px 12px 9px 16px; text-align: left }
 .note-row:hover { background: var(--card-pressed) }
-.note-row.active { background: var(--accent); color: #fff }
+/* #1152: as a pinned chat's (dialogs.css). */
+.note-row.pinned { background: color-mix(in srgb, var(--text) 5%, transparent) }
+.note-row.pinned:not(.active) { --text-weak: var(--text-weak-pinned) }
+.note-row.pinned:hover { background: color-mix(in srgb, var(--text) 10%, transparent) }
+.note-row.active, .note-row.active:hover { background: var(--accent); color: #fff }
 .note-row-line { display: flex; align-items: center; gap: 6px; min-width: 0 }
 .note-row-line strong { flex: 1; min-width: 0; font-size: var(--t-body); font-weight: 600 }
 .note-row-line time { flex: none; font-size: 12px; color: var(--text-weak) }
@@ -18,7 +20,7 @@
 .note-row.active .note-row-line time, .note-row.active .note-row-preview, .note-row.active .note-row-pin { color: rgb(255 255 255 / .8) }
 .notes-more { display: flex; justify-content: center; padding: 8px }
 
-.note-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--card) }
+.note-editor { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--card) }
 .note-editor-bar { flex: none; display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 6px 16px; border-bottom: 1px solid var(--divider); background: var(--sheet); font-size: var(--t-caption); color: var(--text-medium) }
 .note-editor-bar span { flex: 1; min-width: 0 }
 .note-editor-body { flex: 1; min-height: 0; display: flex; flex-direction: column; width: min(100%, 720px); margin: 0 auto; padding: 20px 24px 24px; overflow-y: auto }

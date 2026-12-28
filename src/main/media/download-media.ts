@@ -37,7 +37,7 @@ export class KeptParts {
 // B560: callers asking for the same object at once share one download (shared-downloads.ts); each gets its own copy.
 export async function downloadMedia(credentials: ReadCredentials, resource: MediaResource, ownerSignal: AbortSignal,
   current: () => void, progress: (loaded: number, total: number | null) => void, maxBytes = maxReceivedMediaBytes, grants: ChatMediaGrants = chatMediaGrants, kept?: KeptParts): Promise<Buffer> {
-  if (!resource.path || !resource.summary.available) throw new MediaFailure(tr('첨부 원본을 확인할 수 없습니다.'))
+  if (!resource.path || !resource.summary.available) throw new MediaFailure(tr('파일을 불러올 수 없어요.'))
   return sharedDownload(credentials, objectKey(resource.path, resource.grantPostId),
     { maxBytes, over: length => length >= maxBytes, error: () => new MediaTooLarge(limitMessage(maxBytes)) },
     ownerSignal, current, progress, async (signal, check, fan) => {
@@ -82,9 +82,9 @@ async function download(credentials: ReadCredentials, resource: MediaResource, s
   if (!response || (response.status !== 200 && !goesOn) || !response.body) {
     await response?.body?.cancel()
     // B585 (A) «정함 5»: another room's object refused after a new grant is no media to show, as a refused grant is.
-    throw new MediaFailure(resource.shared && (response?.status === 403 || response?.status === 401 || response?.status === 400) ? tr('첨부 원본이 삭제되었거나 없습니다.') :
+    throw new MediaFailure(resource.shared && (response?.status === 403 || response?.status === 401 || response?.status === 400) ? tr('파일이 없어졌어요.') :
       response?.status === 403 || response?.status === 401 ? tr('첨부 접근 권한을 확인하지 못했습니다.') :
-      response?.status === 404 ? tr('첨부 원본이 삭제되었거나 없습니다.') : tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.'), response?.status ?? 0)
+      response?.status === 404 ? tr('파일이 없어졌어요.') : tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.'), response?.status ?? 0)
   }
   const declared = response.headers.get('content-length'), total = goesOn ? kept!.total : declared !== null && /^\d+$/.test(declared) ? Number(declared) : null
   const overLimit = limitMessage(maxBytes)
@@ -175,7 +175,7 @@ async function sharedRead(credentials: ReadCredentials, path: string, shared: Sh
   fetchOnce: (url: string) => Promise<Response>): Promise<Response> {
   try { return await grantedFetch(credentials, path, shared, signal, grants, fetchOnce) }
   catch (error) {
-    if (error instanceof GrantRefused) throw new MediaFailure(error.status ? tr('첨부 원본이 삭제되었거나 없습니다.') : tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.'), error.status)
+    if (error instanceof GrantRefused) throw new MediaFailure(error.status ? tr('파일이 없어졌어요.') : tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.'), error.status)
     throw error
   }
 }

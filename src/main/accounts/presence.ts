@@ -321,7 +321,7 @@ export class AccountPresence {
     const value = presenceFromCopy(this.values.get(id), copy)
     this.values.delete(id); this.values.set(id, value)
   }
-  // B467: a person on screen sent a message that arrived live (the socket's newMessage) at `at` ms.
+  // B467d: a person on screen read here at `at` ms (peer-read-activity.ts). A message they send moves nothing by itself (#962).
   messageSeen(peerUid: string, at: number): void {
     if (this.closed || !this.watched.has(peerUid)) return
     const next = presenceAfterMessage(this.values.get(peerUid), at)

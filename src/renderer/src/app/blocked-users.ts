@@ -27,7 +27,16 @@ export async function loadBlockedUsers(accountUid: string): Promise<BlockedUser[
 export function useBlockedUsers(accountUid: string): BlockedUser[] | null {
   return useSyncExternalStore(subscribe, () => state?.accountUid === accountUid ? state.users : null)
 }
-export async function setBlocked(accountUid: string, target: BlockTarget, blocked: boolean): Promise<void> {
-  await trackWrite(window.morse.setBlockedUser(accountUid, target, blocked))
-  await loadBlockedUsers(accountUid).catch(() => [])
+export async function setBlocked(accountUid: string, target: BlockTarget, blocked: boolean, wider = false): Promise<{ limited: boolean }> {
+  const answer = await trackWrite(window.morse.setBlockedUser(accountUid, target, blocked, wider))
+  // #1075: a block is done when it is written, not when the list with the names has been read again.
+  const names = loadBlockedUsers(accountUid).catch(() => []); if (!blocked) await names
+  return { limited: answer?.limited === true }
+}
+// #1075: settles once the person is blocked: with the answer, or as soon as the account's own list has them — the answer may still wait for
+// their other accounts (#1003, up to eight seconds).
+export async function onceBlocked(accountUid: string, uid: string, answer: Promise<unknown>): Promise<void> {
+  let stop = (): void => {}
+  const listed = new Promise<void>(resolve => { const look = (): void => { if (blockedUidsNow(accountUid)?.includes(uid)) resolve() }; stop = desktop.subscribe(look); look() })
+  try { await Promise.race([answer, listed]) } finally { stop() }
 }

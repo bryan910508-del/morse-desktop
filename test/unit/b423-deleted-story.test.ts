@@ -20,6 +20,7 @@ function server(answer: (url: string) => Response) {
   const original = globalThis.fetch, log: string[] = []
   globalThis.fetch = (async (input: string | URL) => {
     const url = String(input)
+    if (url === 'https://firebasestorage.googleapis.com/') return new Response('none', { status: 404 }) // The line made beside the grant (storage-line.ts).
     log.push(url.includes('authorizeMorseMediaRead') ? 'grant' : url.endsWith('?alt=media') ? 'media' : 'meta')
     return answer(url)
   }) as typeof fetch

@@ -143,7 +143,7 @@ export class InquirySends {
     await this.reload(); this.publish(); this.kick()
   }
   async discard(id: string): Promise<void> {
-    // As a chat's «보내기 취소» (outbox.ts cancelPlan): the row always goes; an upload stops, a send on its way is not recalled.
+    // As a chat's «전송 취소» (outbox.ts cancelPlan): the row always goes; an upload stops, a send on its way is not recalled.
     this.cancelled.add(id); this.uploading.get(id)?.abort.abort()
     await this.store({ kind: 'inquiry-send-remove', id })
     this.retries.delete(id)

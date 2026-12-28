@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { AccountToolsApi } from '../../src/main/api/account-tools'
+import { callableAnswer } from '../../src/main/network/morse-callable'
 import { groupInviteExpiries, groupInviteRefusalText, groupInviteRequest, groupInviteState, groupInviteToken, groupInviteUsageOptions,
   readGroupInviteJoin, readGroupInviteLinks, readGroupInvitePreview } from '../../src/shared/group-invite'
 import { classifyLink, schemeLinkTarget } from '../../src/shared/text-links'
@@ -68,6 +70,20 @@ test('each refusal says why, in the contract\'s words; anything else a plain fai
   assert.equal(groupInviteRefusalText('INVITE_EXPIRED'), '초대 링크가 만료되었거나 취소되었어요.')
   assert.equal(groupInviteRefusalText('GROUP_FULL'), '그룹 인원이 가득 찼어요.')
   assert.equal(groupInviteRefusalText('SOMETHING_NEW'), plain)
+})
+
+// Found on the emulators with the server of 2-16 (emu906/check0216.cjs, 12-25): it says a cancelled or ended link with deadline-exceeded, one of the statuses that
+// may also come from a function cut off half-way, so the app said «check your connection».
+test('a cancelled or ended link says so: the answer\'s own reason counts whatever status carries it', async () => {
+  const said = async (status: string, reason: string, http = 400): Promise<string> => {
+    const tools = Object.create(AccountToolsApi.prototype) as { call: unknown; checkGroupInvite(token: string): Promise<unknown> }
+    tools.call = async () => callableAnswer(false, JSON.stringify({ error: { status, message: 'x', ...(reason ? { details: { reason } } : {}) } }), http)
+    return tools.checkGroupInvite(token).then(() => 'done', (error: Error) => error.message)
+  }
+  assert.equal(await said('DEADLINE_EXCEEDED', 'INVITE_EXPIRED', 504), '초대 링크가 만료되었거나 취소되었어요.')
+  assert.equal(await said('RESOURCE_EXHAUSTED', 'INVITE_USED_UP', 429), '이 초대 링크는 사용 횟수를 다 썼어요.')
+  // Cut off, with no reason of its own: as before.
+  for (const status of ['DEADLINE_EXCEEDED', 'INTERNAL', 'UNAVAILABLE']) assert.equal(await said(status, '', 504), groupInviteRefusalText(''), status)
 })
 
 test('wired: main calls the five functions; the owner\'s group info has «초대 링크»; a group link opens its preview', () => {

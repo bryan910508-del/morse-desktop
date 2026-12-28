@@ -39,6 +39,6 @@ test('G11B-2 the viewer\'s controls rest after 1.1 s, not while a menu is open o
 test('G11B-3 a queued message opened shows its whole text and copies it — not in a protected room', () => {
   const deferred = readFileSync('src/renderer/src/history/deferred-send.tsx', 'utf8')
   assert.match(deferred, /copyAllowed: \(\) => dialogById\(desktop\.value, chatId\)\?\.contentProtected !== true/)
-  assert.match(deferred, /\{open && item\.text && !item\.media && !item\.voice && <p className="deferred-row-text selectable">\{item\.text\}<\/p>\}/)
-  assert.match(deferred, /\{item\.text && !item\.media && !item\.voice && actions\.copyAllowed\?\.\(\) && <button type="button" className="button flat" disabled=\{busy\} onClick=\{\(\) => controller\.toast\(copyText\(item\.text\) \? tr\('텍스트를 복사했습니다\.'\) : tr\('복사하지 못했습니다\.'\)\)\}>\{tr\('텍스트 복사'\)\}<\/button>\}/)
+  assert.match(deferred, /\{open && item\.text && !item\.media && !item\.voice && <p className="deferred-row-text selectable">\{deferredWords\(item\)\}<\/p>\}/)
+  assert.match(deferred, /\{item\.text && !item\.media && !item\.voice && actions\.copyAllowed\?\.\(\) && <button type="button" className="button flat" disabled=\{busy\} onClick=\{\(\) => controller\.toast\(copyText\(deferredWords\(item\)\) \? tr\('텍스트를 복사했습니다\.'\) : tr\('복사하지 못했습니다\.'\)\)\}>\{tr\('텍스트 복사'\)\}<\/button>\}/)
 })

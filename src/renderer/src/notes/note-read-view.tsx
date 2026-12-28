@@ -15,7 +15,8 @@ export const NoteReadView = forwardRef<HTMLDivElement, { accountUid: string; tex
     const blocks = useMemo(() => parseNote(text), [text])
     const spans = (items: NoteSpan[]): ReactNode[] => items.flatMap((span, index) => noteRuns(span).map((part, at) => {
       const key = `${index}-${at}`
-      if (part.link) return <a key={key} className="note-link" href={part.link} data-start={part.start} onClick={event => { event.preventDefault(); event.stopPropagation(); void openLink(accountUid, part.link!) }}>{part.text}</a>
+      // P2 gaps-85 L3 (click_handler_types.cpp:438): ⌘/Ctrl held opens without the question, as a message's link does.
+      if (part.link) return <a key={key} className="note-link" href={part.link} data-start={part.start} onClick={event => { event.preventDefault(); event.stopPropagation(); void openLink(accountUid, part.link!, undefined, event.metaKey || event.ctrlKey) }}>{part.text}</a>
       if (span.style === 'bold') return <strong key={key} data-start={part.start}>{part.text}</strong>
       if (span.style === 'italic') return <em key={key} data-start={part.start}>{part.text}</em>
       if (span.style === 'code') return <code key={key} className="note-code-inline" data-start={part.start}>{part.text}</code>

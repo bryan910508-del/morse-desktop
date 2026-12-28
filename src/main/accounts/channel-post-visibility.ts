@@ -32,7 +32,7 @@ export class ChannelPostVisibilityEditor {
     try {
       reader = new FirestoreReader(this.auth)
       await reader.setChannelPostVisibility(this.uid, request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('게시물 공개 범위 저장 응답을 확인했습니다. 본문과 첨부는 유지하며 서버의 미러 후속 갱신 완료까지 확인한 것은 아닙니다.') }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof ChannelPostVisibilityFailure && error.uncertain ? 'uncertain' : 'rejected',
         message: error instanceof ChannelPostVisibilityFailure ? error.message : tr('게시물 공개 범위 변경을 시작하지 못했습니다. 현재 게시물과 접근 권한을 확인해 주세요.') }

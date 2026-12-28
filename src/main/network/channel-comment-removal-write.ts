@@ -9,7 +9,7 @@ import { tr } from '../../shared/i18n'
 export interface CommentRemovalSource { post: FirestoreDocument; comment: FirestoreDocument | null; moderator?: boolean }
 export class ChannelCommentRemovalFailure extends Error {
   // code: the gRPC status the server answered with (0 when none), so a queue can tell a race from a refusal.
-  constructor(readonly uncertain: boolean, readonly code = 0) { super(uncertain ? tr('댓글 삭제 결과를 확인하지 못했습니다. 삭제를 반복하지 않고 현재 목록을 확인해 주세요.') : tr('댓글·게시물·집계가 변경되었거나 삭제 권한을 확인하지 못했습니다. 최신 내 댓글에서 다시 선택해 주세요.')) }
+  constructor(readonly uncertain: boolean, readonly code = 0) { super(uncertain ? tr('댓글 삭제 결과를 확인하지 못했습니다. 삭제를 반복하지 않고 현재 목록을 확인해 주세요.') : tr('댓글을 삭제하지 못했어요. 게시물을 다시 열고 시도해 주세요.')) }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeChannelCommentRemoval(client: CommitClient, auth: Metadata, uid: string, input: ChannelCommentRemoval, source: CommentRemovalSource, signal: AbortSignal): Promise<void> {

@@ -1,3 +1,4 @@
+import { stickerPanelTurned } from './sticker-playback'
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { Plus, Star } from 'lucide-react'
 import emojis from './emoji-data.json'
@@ -5,6 +6,7 @@ import { recentStickerRow, type StickerItem } from '../../../shared/stickers'
 import type { StickerPack } from '../../../shared/sticker-packs'
 import { StickerPackItemView } from './sticker-pack-sheet'
 import { StickerVideo } from './sticker-video'
+import { initials } from '../app/format'
 import { useDesktop } from '../app/store'
 import { useShortcut } from '../app/shortcuts'
 import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
@@ -28,13 +30,18 @@ import { stickerSearchEmoji, stickersForEmoji } from '../../../shared/sticker-se
 // silent: the room can take a silent send (review 11:4x S1), so the sticker menus offer «무음 전송».
 // place: where this panel sends (review 12:5x) — a set's sheet opened from here sends there too.
 // focusField: give the message field its caret back when the search closes (#143 contract §2).
-export function EntityPanel({ accountUid, place, onEmoji, onSticker, onPackSticker, onClose, focusField, silent = false }: { accountUid: string; place: StickerSheetTarget; onEmoji(emoji: string): void; onSticker(sticker: StickerItem, silent?: boolean): void; onPackSticker(setId: string, itemId: string, silent?: boolean): void; onClose(): void; focusField(): void; silent?: boolean }) {
+// P2 gaps-47 E2 (tabbed_panel.cpp:459-467 · emoji_list_widget.cpp:3470-3484): kept once opened and only hidden while closed, so its
+// place and its search stay; `open` turns its away-click and Esc on and off.
+export function EntityPanel({ accountUid, place, open = true, onEmoji, onSticker, onPackSticker, onClose, focusField, silent = false }: { accountUid: string; place: StickerSheetTarget; open?: boolean; onEmoji(emoji: string): void; onSticker(sticker: StickerItem, silent?: boolean): void; onPackSticker(setId: string, itemId: string, silent?: boolean): void; onClose(): void; focusField(): void; silent?: boolean }) {
   // P2 gaps-14 ★5 (tabbed_selector.cpp:419-420 · :1399-1401): the tab last used, kept on this device.
   const [tab, setTab] = useState<EntityTab>(() => readEntityTab())
   const choose = (next: EntityTab): void => { setTab(next); writeEntityTab(undefined, next) }
   const search = useEmojiSearch(focusField)
   // B57: read when the panel opens, so the row does not move under the pointer while emoji are being picked.
-  const [recent] = useState(() => recentEmojiShown(readRecentEmoji()))
+  const [recent, setRecent] = useState(() => recentEmojiShown(readRecentEmoji()))
+  useEffect(() => { if (open) setRecent(recentEmojiShown(readRecentEmoji())) }, [open])
+  // Closed, its stickers are held; opened again they go on (sticker-playback.ts).
+  useEffect(() => { stickerPanelTurned() }, [open])
   const pick = (emoji: string): void => { recordRecentEmoji(emoji); onEmoji(emoji) }
   const [packId, setPackId] = useState<string | null>(null)
   const stickers = useDesktop(snapshot => snapshot?.stickers ?? null)
@@ -57,6 +64,7 @@ export function EntityPanel({ accountUid, place, onEmoji, onSticker, onPackStick
   }
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    if (!open) return
     const away = (event: PointerEvent): void => {
       const target = event.target as HTMLElement
       if (root.current?.contains(target) || target.closest('[data-entity-toggle]') || target.closest('.layer, .popup-menu')) return
@@ -64,12 +72,12 @@ export function EntityPanel({ accountUid, place, onEmoji, onSticker, onPackStick
     }
     window.addEventListener('pointerdown', away)
     return () => { window.removeEventListener('pointerdown', away) }
-  }, [onClose])
+  }, [onClose, open])
   // Review 11-30 18:0x ③: Esc by the shortcut stack, so only the top closes — a box above (100) first, then the tone picker
   // (EmojiGrid, 96), then the panel; the chat beneath keeps it (tdesktop gives Escape to the one widget that has it, history_widget.cpp:9254-9259).
   // #143: a search being typed is emptied first (search.clear), then the panel closes.
   useShortcut(95, command => {
-    if (command !== 'back') return false
+    if (!open || command !== 'back') return false
     if (search.clear()) return true
     onClose(); return true
   })
@@ -78,7 +86,10 @@ export function EntityPanel({ accountUid, place, onEmoji, onSticker, onPackStick
   // (FillStickerSetContextMenu, :2723). Until 0.241.16 only this device's favourites had one, so a right click on a
   // set's sticker did nothing.
   const menuAt = (event: MouseEvent<HTMLElement>, entries: MenuEntry[]): void => { event.preventDefault(); popupMenu.open(pointFor(event, event.currentTarget), entries) }
-  return <div ref={root} className="entity-panel" role="dialog" aria-label={tr('이모지와 스티커')}>
+  // Closed, it stands as it was last drawn: React passes over the very same elements, so a letter typed in the field beside it does not draw its
+  // hundreds of emoji again. Opened, it is drawn as things are now.
+  const drawn = useRef<ReactNode>(null)
+  if (open || drawn.current === null) drawn.current = <>
     <div className="entity-tabs" role="tablist">
       <button type="button" role="tab" aria-selected={tab === 'emoji'} className={tab === 'emoji' ? 'active' : undefined} onClick={() => choose('emoji')}>{tr('이모지')}</button>
       <button type="button" role="tab" aria-selected={tab === 'stickers'} className={tab === 'stickers' ? 'active' : undefined} onClick={() => { choose('stickers'); search.set('') }}>{tr('스티커')}</button>
@@ -91,19 +102,19 @@ export function EntityPanel({ accountUid, place, onEmoji, onSticker, onPackStick
           <button type="button" role="tab" aria-selected={packId === null} className={packId === null ? 'active' : undefined} title={tr('즐겨찾기')} onClick={() => setPackId(null)}><Star size={18} /></button>
           {(packs ?? []).map(known => <button key={known.id} type="button" role="tab" aria-selected={packId === known.id} className={packId === known.id ? 'active' : undefined} title={known.title} onClick={() => setPackId(known.id)}
             onContextMenu={event => menuAt(event, stickerSetMenu(accountUid, known, place))}>
-            {known.items[0] ? <StickerPackItemView pack={known} item={known.items[0]} /> : <span>{known.title.slice(0, 1)}</span>}
+            {known.items[0] ? <StickerPackItemView pack={known} item={known.items[0]} /> : <span>{initials(known.title)}</span>}
           </button>)}
         </div>
         {found ? <div className="entity-stickers" {...held.handlers}>
           <EmojiSearchField search={search} label={tr('스티커 검색')} />
-          {found.map(hit => <button key={`${hit.pack.id}/${hit.item.id}`} type="button" className="entity-sticker" data-hold={`s:${hit.pack.id}:${hit.item.id}`} title={hit.item.emoji || undefined} onClick={() => onPackSticker(hit.pack.id, hit.item.id)}
+          {found.map(hit => <button key={`${hit.pack.id}/${hit.item.id}`} type="button" className="entity-sticker" data-hold={`s:${hit.pack.id}:${hit.item.id}`} aria-label={stickerName(hit.item.emoji)} title={hit.item.emoji || undefined} onClick={() => onPackSticker(hit.pack.id, hit.item.id)}
             onContextMenu={event => menuAt(event, packStickerMenu(accountUid, hit.pack, hit.item, () => onPackSticker(hit.pack.id, hit.item.id), true, silent ? () => onPackSticker(hit.pack.id, hit.item.id, true) : undefined, place))}>
             <StickerPackItemView pack={hit.pack} item={hit.item} />
           </button>)}
           {!found.length && <p className="entity-empty">{tr('스티커를 찾지 못했어요')}</p>}
         </div> : pack ? <div className="entity-stickers" {...held.handlers}>
           <EmojiSearchField search={search} label={tr('스티커 검색')} />
-          {pack.items.map(item => <button key={item.id} type="button" className="entity-sticker" data-hold={`p:${item.id}`} title={item.emoji || undefined} onClick={() => onPackSticker(pack.id, item.id)}
+          {pack.items.map(item => <button key={item.id} type="button" className="entity-sticker" data-hold={`p:${item.id}`} aria-label={stickerName(item.emoji)} title={item.emoji || undefined} onClick={() => onPackSticker(pack.id, item.id)}
             onContextMenu={event => menuAt(event, packStickerMenu(accountUid, pack, item, () => onPackSticker(pack.id, item.id), true, silent ? () => onPackSticker(pack.id, item.id, true) : undefined, place))}>
             <StickerPackItemView pack={pack} item={item} />
           </button>)}
@@ -111,7 +122,7 @@ export function EntityPanel({ accountUid, place, onEmoji, onSticker, onPackStick
         </div> : <div className="entity-stickers" {...held.handlers}>
           <EmojiSearchField search={search} label={tr('스티커 검색')} />
           <button type="button" className="entity-create" onClick={() => showStickerEditor(accountUid, made => { if (made?.kind === 'favourite') onSticker(made.sticker); else if (made) onPackSticker(made.setId, made.itemId) })}><Plus size={22} /><span>{tr('스티커 만들기', [], 'tile')}</span></button>
-          {stickers === null ? null : stickers.map(item => <button key={item.id} type="button" className="entity-sticker" data-hold={`f:${item.id}`} onClick={() => onSticker(item)}
+          {stickers === null ? null : stickers.map(item => <button key={item.id} type="button" className="entity-sticker" data-hold={`f:${item.id}`} aria-label={stickerName()} onClick={() => onSticker(item)}
             onContextMenu={event => menuAt(event, favouriteStickerMenu(accountUid, item, () => onSticker(item), silent ? () => onSticker(item, true) : undefined))}>
             <LibrarySticker item={item} />
           </button>)}
@@ -119,7 +130,7 @@ export function EntityPanel({ accountUid, place, onEmoji, onSticker, onPackStick
               (FavedSetId, then RecentSetId — stickers_list_widget.cpp:3395-3420). */}
           {recentStickers !== null && recentStickers.length > 0 && <>
             <div className="entity-section-label">{tr('최근 사용')}</div>
-            {recentStickers.map(item => <button key={`recent-${item.id}`} type="button" className="entity-sticker" data-hold={`r:${item.id}`} onClick={() => onSticker(item)}
+            {recentStickers.map(item => <button key={`recent-${item.id}`} type="button" className="entity-sticker" data-hold={`r:${item.id}`} aria-label={stickerName()} onClick={() => onSticker(item)}
               onContextMenu={event => menuAt(event, recentStickerMenu(accountUid, item, () => onSticker(item), Boolean(stickers?.some(known => known.id === item.id)), silent ? () => onSticker(item, true) : undefined))}>
               <LibrarySticker item={item} />
             </button>)}
@@ -128,7 +139,8 @@ export function EntityPanel({ accountUid, place, onEmoji, onSticker, onPackStick
         </div>}
       </>}
     {held.preview && <div className="sticker-hold-preview" aria-hidden="true"><div className="sticker-hold-preview-item">{heldView(held.preview)}</div></div>}
-  </div>
+  </>
+  return <div ref={root} className={`entity-panel${open ? '' : ' closed'}`} inert={!open} aria-hidden={!open} role="dialog" aria-label={tr('이모지와 스티커')}>{drawn.current}</div>
 }
 
 // A click outside the panel (not on its toggle, a menu or a box) or Esc closes it — Esc by the shortcut stack at 95, so the
@@ -166,7 +178,7 @@ function useAwayClose(root: RefObject<HTMLDivElement | null>, onClose: () => voi
 // empties the field, leaves it and gives the message field its caret (focusField), and only then closes the panel (§2,
 // emojiSearchBack); the sticker tab empties it.
 interface EmojiSearch { query: string; set(value: string): void; clear(): boolean; results: string[] | null; field: RefObject<HTMLInputElement | null>; focused(value: boolean): void }
-function useEmojiSearch(focusField: () => void): EmojiSearch {
+export function useEmojiSearch(focusField: () => void): EmojiSearch {
   const tables = useEmojiKeywordTables()
   const [query, set] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -178,7 +190,7 @@ function useEmojiSearch(focusField: () => void): EmojiSearch {
       set(''); field.current?.blur(); focusField(); return true
     } }
 }
-function EmojiSearchField({ search, label = tr('이모지 검색') }: { search: EmojiSearch; label?: string }) {
+export function EmojiSearchField({ search, label = tr('이모지 검색') }: { search: EmojiSearch; label?: string }) {
   return <input ref={search.field} className="entity-emoji-search" type="search" value={search.query} placeholder={tr('검색')} aria-label={label} spellCheck={false}
     onFocus={() => search.focused(true)} onBlur={() => search.focused(false)} onChange={event => search.set(event.currentTarget.value)} />
 }
@@ -229,7 +241,7 @@ function EmojiGrid({ pick, recent, search, inBox = false }: { pick(emoji: string
   }
   const pickerOpen = useRef(false); pickerOpen.current = picker !== null
   useShortcut(inBox ? 96 + inBoxLevel : 96, command => {
-    if (command !== 'back' || !pickerOpen.current) return false
+    if (command !== 'back' || !pickerOpen.current || emojiBox.current?.closest('.entity-panel.closed')) return false
     setPicker(null); return true
   })
   return <div ref={emojiBox} className="entity-emoji" onScroll={() => setPicker(null)}>
@@ -268,6 +280,8 @@ export function EmojiPanel({ onEmoji, onClose, focusField, inBox = false }: { on
   </div>
 }
 
+// #898: a sticker is called by the emoji its pack gives it; one kept by itself has none.
+export const stickerName = (emoji = ''): string => emoji ? `${tr('스티커')} ${emoji}` : tr('스티커')
 function LibrarySticker({ item }: { item: StickerItem }) {
-  return item.kind === 'mp4' ? <StickerVideo src={item.url} /> : <img src={item.url} alt={tr('스티커')} draggable={false} loading="lazy" />
+  return item.kind === 'mp4' ? <StickerVideo src={item.url} lazy /> : <img src={item.url} alt={tr('스티커')} draggable={false} loading="lazy" />
 }

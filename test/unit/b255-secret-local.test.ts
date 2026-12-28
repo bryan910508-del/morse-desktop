@@ -16,13 +16,13 @@ test('SL-1 a folder keeps no secret chat: on reading it, and on writing it from 
   assert.ok(secretChatIdPattern.test('secret2_abc') && !secretChatIdPattern.test('chat_secret2'))
   assert.deepEqual(folderWithout(folder, id => secretChatIdPattern.test(id)), { ...folder, chatIds: ['a'], excludeChatIds: ['b'], pinnedChatIds: ['a'] })
   assert.match(readFileSync('src/main/api/account-tools.ts', 'utf8'), /\.filter\(id => !secretChatIdPattern\.test\(id\)\)/, 'a folder read leaves secret ids out')
-  assert.match(readFileSync('src/main/index.ts', 'utf8'), /saveChatFolder\(folderWithout\(chatFolderInput\(raw\), id => session\.secretChat\(id\)\), create\)/)
+  assert.match(readFileSync('src/main/index.ts', 'utf8'), /changeFolders\(\{ kind: 'save', folder: folderWithout\(chatFolderInput\(raw\), id => session\.secretChat\(id\)\), create \}\)/)
   assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /secretChat\(chatId: string\): boolean \{ return secretChatIdPattern\.test\(chatId\) \|\| this\.index\.get\(chatId\)\?\.summary\.kind === 'secret' \}/)
 })
 
 test('SL-2 the window does not offer a secret chat to a folder', () => {
   const box = readFileSync('src/renderer/src/boxes/chat-folder-boxes.tsx', 'utf8')
-  assert.match(box, /dialogs\.filter\(dialog => dialog\.kind !== 'secret' && \(!needle \|\| searchFold\(dialog\.title\)\.includes\(needle\)\)\)/)
+  assert.match(box, /dialogs\.filter\(dialog => dialog\.kind !== 'secret' && \(!needle \|\| \(dialog\.id === savedId \? savedMatches\(query, dialog\.title\) : searchFold\(dialog\.title\)\.includes\(needle\)\)\)\)/)
   // 2-04 (33): «폴더에 추가» lives in chat-flag-menu (the row's and the header's menus both take it), so the rule is there.
   assert.match(readFileSync('src/renderer/src/dialogs/chat-flag-menu.tsx', 'utf8'), /folder: \{ label: tr\('폴더에 추가'\), icon: <FolderPlus size=\{18\} \/>, disabled: dialog\.kind === 'secret',/)
   assert.match(readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8'), /flagItems\.folder/)

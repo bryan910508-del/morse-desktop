@@ -1,6 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 42f8a36d4),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import type { ChatMessage, DialogSummary, MessagePosition } from './model'
+import { wireTimeMs } from './wire-time'
 
 // #179 (contracts/voice-listened.md · 검토 정함 ①–⑤; server plan reports/server/2026-12-04-plan-179-voice-listened-server.md):
 // a voice or round video message keeps a small dot until it is played, as tdesktop's HistoryItem::isUnreadMedia
@@ -50,6 +51,5 @@ type Wire = { stringValue?: unknown; timestampValue?: unknown; arrayValue?: { va
 export function contentReadListOf(fields: Record<string, Wire> | null | undefined): { ids: string[]; before: number | null } {
   const ids = (fields?.items?.arrayValue?.values ?? []).map(item => item.mapValue?.fields?.id?.stringValue)
     .filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(id)).slice(-contentReadIdsMax)
-  const raw = fields?.before?.timestampValue, before = typeof raw === 'string' ? Date.parse(raw) : NaN
-  return { ids, before: Number.isFinite(before) ? before : null }
+  return { ids, before: wireTimeMs(fields?.before?.timestampValue) }
 }

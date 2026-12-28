@@ -16,7 +16,7 @@ test('no clear answer is «it may have begun», never «failed»', async () => {
     assert.match(outcome.ok ? '' : outcome.message, /이미 시작돼 채널이나 정보 일부가 지워졌을 수 있어요[\s\S]*회원 탈퇴를 다시 눌러 주세요/)
   }
   await assert.rejects(remove(async () => { throw new MorseCallableFailure('not-sent', 'UNAVAILABLE') }), /연결을 확인한 뒤 다시 시도해 주세요/)
-  await assert.rejects(remove(async () => { throw new MorseCallableFailure('answered', 'PERMISSION_DENIED') }), /^Error: 계정을 삭제하지 못했습니다\.$/)
+  await assert.rejects(remove(async () => { throw new MorseCallableFailure('answered', 'PERMISSION_DENIED') }), /^Error: 계정을 삭제하지 못했어요\.$/)
 })
 
 test('it waits longer than the server works, and nothing else does', async () => {

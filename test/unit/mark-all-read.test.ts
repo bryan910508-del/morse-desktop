@@ -24,9 +24,9 @@ test('what is read: every chat with a count or a mark, muted or not; nothing to 
 test('the archive row and the folder tabs carry it; the chats go one at a time and stop at the first refusal', () => {
   const widget = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8')
   assert.match(widget, /function markAllReadEntry\(kind: 'archive' \| 'folder' \| 'all', dialogs: DialogSummary\[\], inquiries: InquiryRow\[\]\): MenuEntry/)
-  assert.match(widget, /markAllReadEntry\('archive', listed\.filter\(dialog => dialog\.archived\), inquiryRows\.filter\(row => rowState\(row\.id\)\.archived\)\)/)
-  assert.match(widget, /item \? markAllReadEntry\('folder', listed\.filter\(dialog => !dialog\.archived && folderContains\(dialog, item, \{ uid: accountUid, contacts: contactSet \}, shownUnreadCount\(dialog\)\)\), \[\]\)/)
-  assert.match(widget, /: tab \? markAllReadEntry\(tab === 'all' \? 'all' : 'folder', listed\.filter\(dialog => !dialog\.archived && inFolder\(dialog, tab\)\)/)
+  assert.match(widget, /markAllReadEntry\('archive', listed\.filter\(dialog => dialog\.archived \|\| putAway\(dialog\)\), inquiryRows\.filter\(row => rowState\(row\.id\)\.archived\)\)/)
+  assert.match(widget, /item \? markAllReadEntry\('folder', foldered\.filter\(dialog => folderContains\(dialog, item, \{ uid: accountUid, contacts: contactSet \}, shownUnreadCount\(accountUid, dialog\)\)\), \[\]\)/)
+  assert.match(widget, /: tab \? markAllReadEntry\(tab === 'all' \? 'all' : 'folder', tabChats\(tab\)\.filter\(dialog => !dialog\.archived && inFolder\(accountUid, dialog, tab\)\)/)
   const overrides = readFileSync('src/renderer/src/dialogs/dialog-overrides.ts', 'utf8')
   assert.match(overrides, /export async function markAllRead\(accountUid: string, dialogs: DialogSummary\[\]\): Promise<boolean> \{/)
   assert.match(overrides, /for \(const dialog of dialogs\) \{/)

@@ -64,8 +64,8 @@ test('C-4 the panels: the field\'s focus counts, closing the search gives the me
   assert.match(panel, /onClick=\{\(\) => \{ (?:setTab|choose)\('stickers'\); search\.set\(''\) \}\}/)
   assert.match(panel, /useMemo\(\(\) => emojiPanelSearch\(tables \?\? \[\], query\), \[tables, query\]\)/, 'no table yet: the panel as it is')
   const callers: [string, RegExp][] = [
-    ['src/renderer/src/history/compose.tsx', /<EntityPanel accountUid=\{accountUid\} place=\{\{ kind: 'chat', chatId \}\}[^\n]*\n[^\n]*focusField=\{\(\) => field\.current\?\.focus\(\)\}/],
-    ['src/renderer/src/channels/channel-inquiry-panel.tsx', /<EntityPanel accountUid=\{accountUid\} place=\{sheetPlace\} onEmoji=\{insertEmoji\} focusField=\{\(\) => field\.current\?\.focus\(\)\}/],
+    ['src/renderer/src/history/compose.tsx', /<EntityPanel accountUid=\{accountUid\} (?:open=\{entities\} )?place=\{\{ kind: 'chat', chatId \}\}[^\n]*\n[^\n]*focusField=\{\(\) => field\.current\?\.focus\(\)\}/],
+    ['src/renderer/src/channels/channel-inquiry-panel.tsx', /<EntityPanel accountUid=\{accountUid\} (?:open=\{entities\} )?place=\{sheetPlace\} onEmoji=\{insertEmoji\} focusField=\{\(\) => field\.current\?\.focus\(\)\}/],
     ['src/renderer/src/channels/channel-comments-panel.tsx', /<EmojiPanel onEmoji=\{insertEmoji\} onClose=\{\(\) => setEmojis\(false\)\} focusField=\{\(\) => field\.current\?\.focus\(\)\} \/>/],
   ]
   for (const [file, pattern] of callers) assert.match(readFileSync(file, 'utf8'), pattern, file)

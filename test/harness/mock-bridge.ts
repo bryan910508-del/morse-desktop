@@ -1,5 +1,8 @@
 import { postVideoSize } from '../../src/main/media/post-video-size'
+import { sameRoom } from './same-room'
+import { far, type FarKind } from './extreme'
 import { trimAacVoice } from '../../src/shared/aac-trim'
+import type { PostCard, PostCardView, ShownPostCard } from '../../src/shared/post-card'
 import { defaultPreferences, type ChatMessage, type DesktopEvent, type HistorySnapshot, type MessagePosition } from '../../src/shared/model'
 
 // A small in-memory Morse account: one 1:1 chat with numbered messages and three pinned ones.
@@ -7,7 +10,11 @@ const me = 'harness-me', peer = 'harness-peer', chatId = 'harness-chat'
 const pageSize = 50, total = 150
 // ?short shows a room holding only its last few messages, so the list can be checked for Telegram's
 // bottom-aligned layout (ListWidget::countItemsTop) instead of floating at the top of an empty window.
+const harnessSwitches = new URLSearchParams(location.search), ownName = harnessSwitches.has('self') ? '하늘' : '테스트'
 const shortRoom = new URLSearchParams(location.search).has('short')
+// ?group=12: the chat is a group of that many with nobody having read anything, for the unread number (#933); __harness.setRead(uid, index) moves one member.
+const groupOf = Number(new URLSearchParams(location.search).get('group') ?? 0), groupMembers = Array.from({ length: Math.max(0, groupOf - 1) }, (_, at) => at ? `member-${at}` : peer)
+let groupReads: Record<string, { at: number; id: string }> = {}
 // m-148 is on the first screen, so its menu can be checked without scrolling.
 const pinnedIds = ['m-010', 'm-060', 'm-120', 'm-148']
 const position = (index: number): MessagePosition => ({ seconds: 1_750_000_000 + index * 60, nanoseconds: 0, id: `m-${String(index).padStart(3, '0')}` })
@@ -106,16 +113,42 @@ messages[total - 15] = { ...messages[total - 15]!, text: '이건 안 보여요',
   reply: { state: 'ready', senderName: '상대', kind: 'unsupported', text: '지원하지 않는 메시지' } } as unknown as ChatMessage
 // A note iOS kept in the memo room's own messages: read as the note it is, never as its wire.
 text(total - 11, "__TALKY_MEMO__:{\"t\": \"장보기\", \"b\": \"우유\\n달걀\\n식빵\"}")
+// #963: an event the other person sent from New York, 26 December 2026 at 1:00 there; its date is drawn in this computer's zone.
+messages[total - 24] = { ...messages[total - 24]!, kind: 'text', text: '📅 저녁 약속\nDec 26 1:00 AM', senderId: peer, event: { title: '저녁 약속', at: Date.UTC(2026, 11, 26, 6, 0) } } as ChatMessage
 messages[total - 3] = { ...messages[total - 3]!, categoryId: 'notice' } as ChatMessage
 // Reactions with the people behind them, and one new reaction to my message for the chat list.
 messages[total - 2] = { ...messages[total - 2]!, reactions: [{ emoji: '❤️', count: 2, selected: true, users: [{ uid: me, name: '나' }, { uid: peer, name: '상대' }] },
   { emoji: '👍', count: 5, selected: false, users: [{ uid: peer, name: '상대' }] }] } as ChatMessage
 
+// ?cards (#993): the room's last messages are channel posts shared as cards, each standing otherwise with its channel; `__cards` changes one.
+const cardRoom = new URLSearchParams(location.search).has('cards')
+// &closed: «내 채널» is a private one, its first post from before openToAll, the others written since.
+const closedMine = new URLSearchParams(location.search).has('closed')
+let postCards: PostCardView[] | null = null
+const cardOf = (postId: string, over: Partial<PostCard>): PostCard => ({ channelId: 'ch-mine', postId, channelName: '아침 운동', photo: '', isPublic: false, kind: 'video', blur: '', ...over })
+const cardStanding = new Map<string, Partial<PostCardView>>([['p-none', { standing: 'none' }], ['p-public', { standing: 'none' }], ['p-asked', { standing: 'requested' }], ['p-gone', { standing: 'subscriber', gone: true }],
+  ['p-words', { standing: 'subscriber', text: '내일 모임은 여섯 시로 옮깁니다. 물과 수건을 챙겨 오세요.' }], ['p-words-closed', { standing: 'none' }]])
+if (cardRoom) void Promise.resolve().then(async () => {
+  const strip = (url: string): string => url.slice('data:image/jpeg;base64,'.length), full = await drawnJPEG(840, 960, 'sea'), tiny = (width: number, height: number): Promise<string> => new Promise(resolve => { const image = new Image(); image.onload = () => {
+    const canvas = Object.assign(document.createElement('canvas'), { width, height }); canvas.getContext('2d')!.drawImage(image, 0, 0, width, height); resolve(canvas.toDataURL('image/jpeg', .6)) }; image.src = full }), [blur, wide] = await Promise.all([tiny(21, 24), tiny(24, 14)])
+  cardStanding.set('p-open', { standing: 'subscriber', text: '보기보다 힘든 코어 운동입니다.', picture: { status: 'ready', url: full, width: 840, height: 960, video: true, blur: strip(blur) } })
+  const cards: [string, PostCard][] = [[peer, cardOf('p-gone', { blur: strip(wide), kind: 'image' })], [peer, cardOf('p-words-closed', { kind: 'text' })], [peer, cardOf('p-words', { kind: 'text' })], [peer, cardOf('p-asked', { blur: strip(wide), kind: 'image' })],
+    [peer, cardOf('p-public', { blur: strip(wide), kind: 'image', isPublic: true, channelName: '모스 소식' })], [peer, cardOf('p-open', { blur: strip(blur) })], [peer, cardOf('p-none', { blur: strip(blur) })], [me, cardOf('p-none', { blur: strip(blur) })]]
+  cards.forEach(([senderId, postCard], at) => { const index = total - cards.length + at
+    messages[index] = { ...position(index), id: position(index).id, position: position(index), chatId, senderId, senderName: senderId === me ? '나' : '상대', kind: 'text', text: `${postCard.channelName}\nhttps://talky-a38c3.web.app/channel/ch-mine/post/${postCard.postId}`, postCard,
+      serverConfirmed: true, encrypted: false, readEligible: true, state: 'sent', version: `${1_750_000_000 + index * 60}:0`, edited: false, system: false, reactions: at === 2 ? [{ emoji: '❤️', count: 1, selected: false, users: [{ uid: peer, name: '상대' }] }] : [] } as unknown as ChatMessage })
+})
+let shownCards: ShownPostCard[] = []
+const sendCards = (): void => { postCards = shownCards.length ? shownCards.map(card => ({ channelId: card.channelId, postId: card.postId, standing: 'none', avatar: null, gone: false, picture: null, text: '', ...cardStanding.get(card.postId) })) : null; resync() }
+Object.assign(window, { __cards: (postId: string, over: Partial<PostCardView>) => { cardStanding.set(postId, { ...cardStanding.get(postId), ...over }); sendCards() } })
+
 // Settings are kept here so a switch, such as Telegram's automatic media download, really takes
 // effect in the harness instead of being recorded and forgotten.
 // ?manual sets every automatic photo download limit to zero, the way a person can, so the download
 // button a held back picture carries (Telegram historyFileThumbDownload) can be pressed here.
-const preferences = { ...defaultPreferences, ...(new URLSearchParams(location.search).has('manual') ? { autoDownload: { ...defaultPreferences.autoDownload, photo: { ...defaultPreferences.autoDownload.photo, on: false } } } : {}) }
+const preferences = { ...defaultPreferences, ...(new URLSearchParams(location.search).has('manual') ? { autoDownload: { ...defaultPreferences.autoDownload, photo: { ...defaultPreferences.autoDownload.photo, on: false } } } : {}),
+  // ?theme=classic (or another): the chat theme of the whole app.
+  ...(new URLSearchParams(location.search).has('theme') ? { chatTheme: new URLSearchParams(location.search).get('theme') as typeof defaultPreferences.chatTheme } : {}) }
 
 let revision = 10, historyRevision = 1
 const listeners = new Set<(event: DesktopEvent) => void>()
@@ -127,11 +160,15 @@ let forumSelected: string | null = null
 // chat_id -> the unsent text of that room, as local_drafts holds it.
 const fieldDrafts = new Map<string, { messageId: string; text: string } | null>()
 const localDrafts = new Map<string, string>()
-let selfPhoto: string | null = null
+// ?profile: the account's own profile has been read (without it the page of one's own details stays at its spinner).
+let selfPhoto: string | null = new URLSearchParams(location.search).has('profile') ? 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="%2369c"/></svg>' : null
 let pickVideo: string | null = null
 export const harness = {
   calls: [] as { method: string; args: unknown[] }[],
-  emit(event: DesktopEvent): void { for (const listener of [...listeners]) listener(event) },
+  extra: {} as Record<string, unknown>,
+  answers: {} as Record<string, unknown>,
+  refresh(): void { refresh() },
+  emit(event: DesktopEvent): void { const said = farKind ? far(event, farKind) : long ? lengthen(event) : event; for (const listener of [...listeners]) listener(said) },
   setFolders(folders: unknown[] | null): void { liveFolders = folders; refresh() },
   // The other person typing, as the main process publishes it from their watcher document.
   setTyping(until: number): void { typingUntil = until; refresh() },
@@ -140,7 +177,9 @@ export const harness = {
   // The account's own profile photo, as SelfProfile publishes it once the picture is read.
   setSelfPhoto(url: string | null): void { selfPhoto = url; refresh() },
   // The next «사진 또는 동영상» picks this video (an address the harness page can play) instead of a photo.
-  setPickVideo(url: string | null): void { pickVideo = url }
+  setPickVideo(url: string | null): void { pickVideo = url },
+  // A member of the ?group room has read up to that message.
+  setRead(uid: string, index: number): void { groupReads = { ...groupReads, [uid]: { at: position(index).seconds * 1000, id: position(index).id } }; refresh() }
 }
 ;(window as unknown as { __harness: typeof harness }).__harness = harness
 
@@ -162,9 +201,25 @@ const channelStories: Record<string, { channelId: string; stories: ReturnType<ty
   'ch-mine': { channelId: 'ch-mine', stories: [channelStory('mine-1', 30, true, me)], unread: false },
   'ch-a': { channelId: 'ch-a', stories: [channelStory('a-1', 120, true), channelStory('a-2', 10, false)], unread: true }
 }
+// #968, ?stories: the other person and this account have stories up, over a white picture, a black one and a sky; a long caption, a link, none.
+const withStories = new URLSearchParams(location.search).has('stories')
+const plain = (from: string, to = from): string => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920"><defs><linearGradient id="g" x2="0" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="1080" height="1920" fill="url(#g)"/></svg>`)}`
+const storyRows = [['#fff', '바람이 시원한 하루'], ['#000', '밤 산책 https://example.com/walk'], ['#cfe4fa', '바닷가에서 하루를 보냈어요. '.repeat(20).slice(0, 300)], ['#fff', '']].map(([color, caption], index) =>
+  ({ id: `story-${index}`, version: `${index + 1}:0`, caption: caption!, picture: plain(color!, index === 2 ? '#f7eed8' : color!), minutes: 180 - index * 30 }))
+const storyPosition = (minutes: number) => { const ms = Date.now() - minutes * 60000; return { seconds: Math.floor(ms / 1000), nanoseconds: 0, id: 'story' } }
+let peerStoryShown: Record<string, unknown> | null = null, ownStoriesShown: Record<string, unknown> | null = null
+const ownStoryRows = () => storyRows.map(({ id, version, caption, minutes }) => ({ id, version, audio: 'none', hasThumbnail: true, privacy: 'contacts', preview: caption.slice(0, 40), mediaType: 'image', created: storyPosition(minutes), expires: storyPosition(minutes - 1440) }))
 // #557: a feed card of several pictures — a tall one and a video among them; the last is still being read.
 const feedPages = [[20, 800, 600, false], [140, 600, 900, false], [260, 720, 1280, true], [0, 800, 600, false]].map(([hue, width, height, video], index) =>
   ({ status: index === 3 ? 'loading' : 'ready', url: index === 3 ? null : photo(hue as number, width as number, height as number), width, height, video, blur: '' }))
+// #453, ?films: posts whose films play in their cards, in the tab and pinned in a channel; a page has no morse:// address, so they play from one drawn here.
+const withFilms = new URLSearchParams(location.search).has('films'), filmLog: string[] = []
+let drawnFilm: Promise<string> | null = null, filmAddress = ''
+if (withFilms) {
+  Object.assign(window, { filmLog })
+  const set = HTMLVideoElement.prototype.setAttribute
+  HTMLVideoElement.prototype.setAttribute = function (name: string, value: string) { set.call(this, name, name === 'src' && value.includes('/__channel-film/') ? filmAddress : value) }
+}
 // #891, ?feed: a tab of forty posts that come ten at a time; the third page fails once.
 const longFeed = { on: new URLSearchParams(location.search).has('feed'), count: 10, more: 'ready', failed: false }
 function harnessChannelHome(): unknown {
@@ -176,14 +231,15 @@ function harnessChannelHome(): unknown {
   const post = (id: string, channelId: string, minutes: number, text: string, image: unknown, mediaCount: number, promoted = false, pages?: unknown[]) =>
     ({ channelId, id, text, position: at(minutes), mediaCount, image, pages, own: false, revision: 'a'.repeat(64),
       // #621: what the viewer opens straight from the feed.
-      media: (pages ?? (image ? [image] : [])).map((item, index) => { const { video, width, height } = item as { video: boolean; width: number; height: number }; return { index, kind: video ? 'video' : 'image', available: true, videoAvailable: false, blur: '', width, height } }), likeCount: 12, commentCount: 3, liked: false, visibility: 'public', promoted })
+      media: (pages ?? (image ? [image] : [])).map((item, index) => { const { video, width, height } = item as { video: boolean; width: number; height: number }; return { index, kind: video ? 'video' : 'image', available: true, videoAvailable: video && withFilms, blur: '', width, height } }), likeCount: 12, commentCount: 3, liked: false, visibility: 'public', promoted })
   return {
     status: 'ready', more: longFeed.on ? longFeed.more : 'end', message: '', mine, subscribed,
     posts: longFeed.on ? Array.from({ length: longFeed.count }, (_, index) => post(`feed-${index}`, 'ch-a', index * 30 + 1, `게시물 ${index + 1}\n${'한 줄\n'.repeat(index % 4)}`, null, 0)) : [
       post('post-p', 'ch-p', 300, '홍보 게시물입니다.', { status: 'ready', url: photo(200), width: 800, height: 600, video: false }, 1, true),
       post('cpost-2', 'ch-a', 5, '새 소식을 전합니다. 이번 주 모임은 토요일 오후 3시에 열립니다.\n많은 참여 부탁드려요!', { status: 'ready', url: photo(20), width: 800, height: 600, video: false }, 4, false, feedPages),
       post('post-2', 'ch-b', 90, '텍스트만 있는 게시물', null, 0),
-      post('post-3', 'ch-c', 60 * 30, '영상 게시물', { status: 'loading', url: null, width: 0, height: 0, video: true }, 1)
+      post('post-3', 'ch-c', 60 * 30, '영상 게시물', { status: 'loading', url: null, width: 0, height: 0, video: true }, 1),
+      ...(withFilms ? [[800, 600], [720, 1280], [1280, 720], [600, 600]].map(([width, height], index) => post(`film-${index}`, 'ch-b', 100 + index, `영상 ${index + 1}`, { status: 'ready', url: photo(30 + index * 80, width, height), width, height, video: true }, 1)) : [])
     ],
     channels: [mine, ...subscribed, promotedChannel],
     discover: { status: 'ready', trending: [channel('ch-t1', '인기 채널 하나', 98000, false), channel('ch-t2', '음악 모음', 23000, false)], newest: [channel('ch-n1', '새 채널', 12, false)], promoted: [promotedChannel] },
@@ -196,9 +252,22 @@ function harnessChannelHome(): unknown {
 // ?held: pictures automatic download holds back (#616); a press gets one.
 const heldPictures = new Set(new URLSearchParams(location.search).has('held') ? [10, 40, 70, 150, 190, 230, 320] : [])
 let channelPostsRequest: { requestId: string; channelId: string } | null = null
+let channelCommentsRequest: Record<string, string> | null = null
+interface HarnessComment { id: string; channelId: string; postId: string; text: string; parent?: { id: string; revision: string }; state: string }
+interface HarnessDraft { channelId: string; postId: string; text: string; revision: string | null; parent: { id: string; revision: string } | null }
+let writtenComments: HarnessComment[] = [], postingComments = false
+const commentDrafts = new Map<string, HarnessDraft>()
+const commentDraft = (target: { postId: string }): HarnessDraft => ({ channelId: '', text: '', revision: null, parent: null, ...commentDrafts.get(target.postId), postId: target.postId })
 // #535: the picture a channel post's viewer asks for, drawn here — a reel's shape for cpost-4, 4:3 for the rest.
 let channelPostMedia: Record<string, unknown> | null = null
 let channelHomeMedia: Record<string, unknown> | null = null
+// ?words: posts with long words, seen whole over their picture or film (#992).
+const manyWords = new URLSearchParams(location.search).has('words') ? (times: number): string => Array.from({ length: times }, (_, at) =>
+  `${at + 1}. 보기보다 힘든 코어 운동입니다. 폼 롤러 위에 등을 대고 누워 배에 힘을 준 채 천천히 올라오세요. https://example.com/${at + 1}`).join('\n') : null
+// ?group: the room's people, the owner being «me» (the owner's «내보내기» on a row).
+let openedParticipants: { requestId: string; chatId: string } | null = null
+// A person's profile as main answers it: first that it is being read, then the person (#1195).
+let openedProfile: Record<string, unknown> | null = null
 function harnessChannels(): unknown {
   const at = (minutes: number) => { const ms = Date.now() - minutes * 60000; return { seconds: Math.floor(ms / 1000), nanoseconds: 0, id: `cp-${minutes}` } }
   const revision = (index: number) => String(index).padStart(2, '0').repeat(32).slice(0, 64)
@@ -211,11 +280,11 @@ function harnessChannels(): unknown {
     likeCount: 4 + index, commentCount: index % 4
   })
   const items = [{
-    id: 'ch-mine', version: '4:0', publicSharing: { name: 'mine', version: '4:0' }, hasAvatar: true, hasCover: true,
+    id: 'ch-mine', version: '4:0', publicSharing: closedMine ? null : { name: 'mine', version: '4:0' }, hasAvatar: true, hasCover: true,
     avatar: { status: 'ready', url: photo(280), message: '' }, cover: { status: 'ready', url: photo(200), message: '' },
     status: 'ready', access: null, editableAccess: null, discussion: { status: 'known', chatId: 'harness-discussion' },
     tags: ['모스', '소식'], name: '내 채널', description: '사진과 글을 올리는 채널입니다.\n월 · 수 · 금 저녁에 올립니다.\n댓글은 언제나 환영합니다.\n문의는 1:1 문의로 보내 주세요.\n좋아하는 글은 친구에게 보내 주세요.\n여섯째 줄입니다.', owned: true,
-    subscriptionListed: true, type: 'public', subscriberCount: 1234, postCount: 9, updated: at(5)
+    subscriptionListed: true, type: closedMine ? 'private' : 'public', subscriberCount: 1234, postCount: 9, updated: at(5)
   }, {
     // Somebody else's channel, the way it is subscribed to: this screen is opened from the chat list's 1:1
     // inquiry row and from a shared link, not only from the channels tab, and must look right from that side.
@@ -226,14 +295,14 @@ function harnessChannels(): unknown {
     subscriptionListed: true, type: 'public', subscriberCount: 58, postCount: 4, updated: at(12)
   }]
   const posts = [
-    post(1, 5, '고정된 게시물입니다.', [picture(0, 10)], 'pinned'),
-    post(2, 20, '사진 여러 장을 올린 게시물', [picture(0, 20), picture(1, 140, false, 600, 900), picture(2, 260, true, 720, 1280), picture(3, 0)]),
-    post(3, 60, '영상 게시물', [picture(0, 150, true)]),
+    post(1, 5, '고정된 게시물입니다.', [picture(0, 10, withFilms)], 'pinned'),
+    post(2, 20, manyWords?.(4) ?? '사진 여러 장을 올린 게시물', [picture(0, 20), picture(1, 140, false, 600, 900), picture(2, 260, true, 720, 1280), picture(3, 0)]),
+    post(3, 60, manyWords?.(40) ?? '영상 게시물', [picture(0, 150, true)]),
     // #535: a reel's shape (9:16), set down on the viewer's bottom block.
-    post(4, 120, '릴스 모양 사진', [picture(0, 190, false, 720, 1280)]),
+    post(4, 120, manyWords?.(3) ?? '릴스 모양 사진', [picture(0, 190, false, 720, 1280)]),
     post(5, 300, '글만 있는 게시물입니다. 이 탭에서는 카드로 보입니다.', []),
     post(6, 600, '짧은 글', []),
-    post(7, 900, '사진 한 장', [picture(0, 230)]),
+    post(7, 900, manyWords ? '첫 줄\n둘째 줄' : '사진 한 장', [picture(0, 230)]),
     post(8, 1500, '사진 한 장 더', [picture(0, 320)])
   ]
   // Whose channel is open decides what may be done in it: only its owner writes, pins and removes.
@@ -243,11 +312,15 @@ function harnessChannels(): unknown {
     status: 'ready', message: '', items, admins: null, subscribers: null, joinRequests: null, membership: null,
     posts: channelPostsRequest ? {
       ...channelPostsRequest, status: 'ready', message: '', media: channelPostMedia, scope: 'member',
-      posts: owned ? posts : posts.map(post => ({ ...post, own: false, editableText: '' })),
+      posts: owned && closedMine ? posts.map((post, at) => at ? { ...post, asked: true, openToAll: at === 1, visibility: at === 1 ? 'public' : 'subscribers' } : post) : owned ? posts : posts.map(post => ({ ...post, own: false, editableText: '' })),
       authoring: { channelId: open.id, channelVersion: open.version, role: owned ? 'owner' : 'subscriber', permission: owned ? 'allowed' : 'denied',
-        permissionSource: owned ? 'owner' : 'none', adminVersion: null, discussion: { status: 'known', chatId: 'harness-discussion' }, publicChannel: true },
+        permissionSource: owned ? 'owner' : 'none', adminVersion: null, discussion: { status: 'known', chatId: 'harness-discussion' }, publicChannel: !(owned && closedMine) },
       pins: { owned, channelVersion: open.version, reference: { status: 'known', postId: 'cpost-1', source: 'value' }, targetFlag: 'pinned', flaggedCount: 1, missingCount: 0, unknownCount: 0, comparison: 'compatible', message: '' },
-      comments: null
+      comments: channelCommentsRequest && { ...channelCommentsRequest, status: 'ready', message: '', items: [
+        ['c-1', '민지', false, '첫 댓글입니다.', 'none'], ['c-2', '나', true, '조금 더 긴 댓글이라 두 줄로 넘어갑니다. 끝에 있는 글자가 단추와 겹치는지 볼 수 있게 이만큼 길게 적어 둡니다.', 'none'], ['c-3', '하준', false, '답글입니다.', 'c-1']
+      ].map(([id, authorName, own, text, parentId]) => ({ revision: `r-${id}`, id, authorId: own ? me : `harness-${id}`, authorName, own, text,
+        position: { ...messages.at(-1)!.position, id }, parent: parentId === 'none' ? 'none' : 'present', parentId: parentId === 'none' ? null : parentId, parentAuthorName: parentId === 'none' ? '' : '민지' }) as Record<string, unknown>).concat(writtenComments.map(item => ({ revision: '', id: item.id, authorId: me, authorName: '나', own: true, text: item.text,
+        position: item.state === 'confirmed' ? { ...messages.at(-1)!.position, id: item.id } : null, parent: item.parent ? 'present' : 'none', parentId: item.parent?.id ?? null, parentAuthorName: item.parent ? '민지' : '', ...(item.state === 'confirmed' ? {} : { waiting: item.state }) }))) }
     } : null
   }
 }
@@ -269,54 +342,66 @@ function notesSnapshot(): unknown {
 }
 // The two note journals (space-note-creation.ts, space-note-text-save.ts) and the drafts under them. window.noteAnswer: how
 // long the server takes, or 'lost' while the connection is down (set it to a number and it is carried on).
-type NotePending = { id: string; state: string; noteId?: string; draftId?: string; title?: string; body?: string; draft?: { baseVersion: string; baseTitle: string; baseBody: string; title: string; body: string } }
-const noteJournals: Record<'creation' | 'text', { busy: boolean; pending: NotePending | null }> = { creation: { busy: false, pending: null }, text: { busy: false, pending: null } }
-const noteJournal = (kind: 'creation' | 'text'): unknown => ({ observation: null, canCheck: true, canSend: true, status: 'ready', message: '', ...noteJournals[kind] })
-const noteDrafts = new Map<string, { title: string; body: string; pinned: boolean; revision: string }>(), noteEdits = new Map<string, { revision: string; draft: NotePending['draft'] | null }>()
+type NoteDraft = { baseVersion: string; baseTitle: string; baseBody: string; title: string; body: string }
+type NotePending = { id: string; state: string; draftId?: string; title?: string; body?: string }
+const noteJournal: { busy: boolean; pending: NotePending | null } = { busy: false, pending: null }
+const noteDrafts = new Map<string, { title: string; body: string; pinned: boolean; revision: string }>(), noteEdits = new Map<string, { revision: string; draft: NoteDraft | null }>()
 const noteAnswer = (): number | 'lost' => (window as unknown as { noteAnswer?: number | 'lost' }).noteAnswer ?? 300
-function settleNote(kind: 'creation' | 'text'): void {
-  const journal = noteJournals[kind], pending = journal.pending!, at = 1_760_000_000 + ++revision, version = `${at}:0`
-  if (kind === 'creation') {
-    noteRows.unshift({ id: pending.id, version, title: pending.title!, preview: pending.body!, body: pending.body!, updated: noteAt(at, pending.id), created: noteAt(at, pending.id), pinned: false })
-    noteDrafts.set(pending.draftId!, { title: '', body: '', pinned: false, revision: crypto.randomUUID() })
-  } else {
-    const row = noteRows.find(item => item.id === pending.noteId)!, edit = noteEdits.get(row.id), sent = pending.draft!
-    Object.assign(row, { version, title: sent.title, body: sent.body, preview: sent.body, updated: noteAt(at, row.id) })
-    if (edit?.draft) noteEdits.set(row.id, { revision: crypto.randomUUID(), draft: { ...edit.draft, baseVersion: version, baseTitle: sent.title, baseBody: sent.body } })
-  }
+const noteWait = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
+function settleNote(): void {
+  const pending = noteJournal.pending!, at = 1_760_000_000 + ++revision, version = `${at}:0`
+  noteRows.unshift({ id: pending.id, version, title: pending.title!, preview: pending.body!, body: pending.body!, updated: noteAt(at, pending.id), created: noteAt(at, pending.id), pinned: false })
+  noteDrafts.set(pending.draftId!, { title: '', body: '', pinned: false, revision: crypto.randomUUID() })
   pending.state = 'confirmed'
 }
-async function sendNote(kind: 'creation' | 'text'): Promise<void> {
-  const journal = noteJournals[kind], answer = noteAnswer()
-  journal.pending!.state = 'submitted'; journal.busy = true; refresh()
-  await new Promise(resolve => setTimeout(resolve, answer === 'lost' ? 300 : answer))
-  journal.busy = false
-  if (noteAnswer() === 'lost') { const again = setInterval(() => { if (noteAnswer() === 'lost') return; clearInterval(again); if (journal.pending) settleNote(kind); refresh() }, 200) } else settleNote(kind)
+async function sendNote(): Promise<void> {
+  const answer = noteAnswer()
+  noteJournal.pending!.state = 'submitted'; noteJournal.busy = true; refresh()
+  await noteWait(answer === 'lost' ? 300 : answer)
+  noteJournal.busy = false
+  if (noteAnswer() === 'lost') { const again = setInterval(() => { if (noteAnswer() === 'lost') return; clearInterval(again); if (noteJournal.pending) settleNote(); refresh() }, 200) } else settleNote()
   refresh()
 }
-const noteAction = (kind: 'creation' | 'text') => async (_uid: unknown, action: unknown): Promise<void> => {
-  if ((action as { action: string }).action === 'dismiss') { noteJournals[kind].pending = null; refresh() } else await sendNote(kind)
+const noteAction = async (_uid: unknown, action: unknown): Promise<void> => {
+  if ((action as { action: string }).action === 'dismiss') { noteJournal.pending = null; refresh() } else await sendNote()
 }
-function snapshot(): unknown {
+// #360: an edited note's words, as main sends them (accounts/space-note-text-save.ts). `lost`: they wait, and go once `noteAnswer` says otherwise.
+async function saveNoteWords(noteId: string): Promise<{ outcome: string; base: { version: string; title: string; body: string } | null }> {
+  const sent = noteEdits.get(noteId)?.draft, answer = noteAnswer()
+  if (!sent || (sent.title === sent.baseTitle && sent.body === sent.baseBody)) return { outcome: 'unchanged', base: sent ? { version: sent.baseVersion, title: sent.baseTitle, body: sent.baseBody } : null }
+  await noteWait(answer === 'lost' ? 300 : answer)
+  if (noteAnswer() === 'lost') { const again = setInterval(() => { if (noteAnswer() === 'lost') return; clearInterval(again); void saveNoteWords(noteId) }, 200); return { outcome: 'waiting', base: null } }
+  const row = noteRows.find(item => item.id === noteId)!, edit = noteEdits.get(noteId), at = 1_760_000_000 + ++revision, version = `${at}:0`
+  if (row.version !== sent.baseVersion) return { outcome: 'changed', base: null }
+  Object.assign(row, { version, title: sent.title, body: sent.body, preview: sent.body, updated: noteAt(at, row.id) })
+  if (edit?.draft) noteEdits.set(noteId, { revision: edit.revision, draft: { ...edit.draft, baseVersion: version, baseTitle: sent.title, baseBody: sent.body } })
+  refresh(); return { outcome: 'saved', base: { version, title: sent.title, body: sent.body } }
+}
+// What a box of boxes.ts needs the account to have beside it (`extra`), and what main answers there (`answers`).
+function snapshot(): unknown { return { ...made() as Record<string, unknown>, ...harness.extra } }
+function made(): unknown {
   return {
     revision: ++revision, appVersion: 'harness', platform: 'macOS', preferences: { ...preferences }, systemDark: new URLSearchParams(location.search).has('dark'), channelOperations: [],
     // The rest of what main's snapshot carries (index.ts), empty, so the screens that read them draw as with nothing open.
     openDialogs: [], inquirySends: [], unlistedDirects: [], recentStickers: null, stickerPack: null, stickerPacks: null, postLikers: null,
     onDevice: { translation: false, voiceToText: false, backgroundRemoval: false, videoTrim: false }, translationRoute: 'none', swipeBack: false,
-    personalChannels: null, channelJoinDecisions: null, channelAccess: null, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null,
-    ownStories: null, channelDiscovery: null, appUpdate: { available: false, status: 'idle', version: null, progress: 0 }, versionGate: { blocked: false, message: null, storeUrl: '' },
-    peerStoryPhoto: null, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null,
-    storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, noteRemoval: null, storyCaptionSave: null, noteTextSave: noteJournal('text'), noteCreation: noteJournal('creation'),
-    channelCreation: null, postCreation: { observation: null, canCheck: false, status: 'ready', busy: false, canSend: true, pending: null, message: '' } as never, commentCreation: null, canReadCommentDrafts: false, discussionJoin: null,
-    accounts: [{ uid: me, userId: 'harness1', displayName: '테스트' }], activeAccountUid: me, connection: 'ready', link: 'ready',
-    dialogs: [{ id: chatId, version: '1:0', kind: 'direct', title: '상대', participantUids: [me, peer], preview: messages.at(-1)!.text, unreadCount: 0,
-      markedUnread: false, readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false,
+    personalChannels: null, postCards: postCards, channelJoinDecisions: null, channelAccess: null, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null,
+    ownStories: ownStoriesShown as never, channelDiscovery: null, appUpdate: { available: false, status: 'idle', version: null, progress: 0 }, versionGate: { blocked: new URLSearchParams(location.search).has('old'), message: null, storeUrl: '' },
+    peerStoryPhoto: peerStoryShown as never, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null,
+    storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, noteRemoval: null, storyCaptionSave: null, noteCreation: { observation: null, canCheck: true, canSend: true, status: 'ready', message: '', ...noteJournal },
+    channelCreation: null, postCreation: { observation: null, canCheck: false, status: 'ready', busy: false, canSend: true, pending: null, message: '' } as never, commentCreation: { items: writtenComments }, canReadCommentDrafts: false, discussionJoin: null,
+    accounts: [{ uid: me, userId: 'harness1', displayName: ownName }], activeAccountUid: me, connection: 'ready', link: 'ready',
+    dialogs: [{ id: chatId, version: '1:0', kind: groupOf ? 'group' : 'direct', title: groupOf ? '시험 그룹' : '상대', ...(groupOf ? { createdBy: me } : {}), participantUids: groupOf ? [me, ...groupMembers] : [me, peer], preview: messages.at(-1)!.text, unreadCount: 0,
+      markedUnread: false, readPositions: groupReads, ...(groupOf ? { outboxRead: Object.values(groupReads).sort((a, b) => b.at - a.at)[0] ?? null } : {}), readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false,
       top: messages.at(-1)!.position, avatar: null, draft: localDrafts.get(chatId) ?? '', pinnedForAll: ['m-060'], unseenReaction: { messageId: 'm-147', emoji: '🔥', reactionVersion: 2 },
       forum: { generalId: 'general', categories: [{ id: 'general', name: '일반', sortOrder: 0, isGeneral: true }, { id: 'notice', name: '공지', sortOrder: 1, isGeneral: false }] }, forumSelected: forumSelected },
-      // Saved Messages (chats/memo_{uid}): it belongs in the notes screen, never in this list.
-      { id: `memo_${me}`, version: '1:0', kind: 'direct', title: '내 메모', participantUids: [me], preview: '📝 장보기', unreadCount: 0,
-        markedUnread: false, readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false,
+      // Saved Messages (chats/memo_{uid}): a row by this account's own name (#1150), with ?empty none of it said yet. ?self: pinned chats too (#1152).
+      { id: `memo_${me}`, version: '1:0', kind: 'direct', title: '내 메모', participantUids: [me], preview: harnessSwitches.has('empty') ? '' : '📝 장보기', unreadCount: 0,
+        markedUnread: false, readPositions: {}, readSync: { status: 'ready' }, pinned: harnessSwitches.has('self'), ...(harnessSwitches.has('self') ? { pinPosition: 2 } : {}), pinVersion: '', muted: false, archived: false,
         top: messages.at(-3)!.position, avatar: null, pinnedForAll: [] },
+      ...(harnessSwitches.has('self') ? ([['민지', '내일 두 시에 만나', 1], ['하준', '사진 잘 받았어', 0], ['서윤', '고마워!', 0], ['도윤', '회의 자료 보냈어요', 0]] as const).map(([title, preview, pin], at) => (
+        { id: `harness-row-${at}`, version: '1:0', kind: 'direct' as const, title, participantUids: [me, `row-${at}`], preview, unreadCount: at === 2 ? 2 : 0, markedUnread: false, readPositions: {}, readSync: { status: 'ready' as const },
+          pinned: pin > 0, ...(pin ? { pinPosition: pin } : {}), pinVersion: '', muted: false, archived: false, top: messages.at(-(at + 4))!.position, avatar: null, pinnedForAll: [] })) : []),
       // A channel discussion room: deleting it from the list leaves it, as iOS does.
       { id: 'harness-discussion', version: '3:0', kind: 'group', title: '구독 채널 토론방', participantUids: [me, peer], preview: '댓글이 달렸어요', unreadCount: 0,
         markedUnread: false, readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false,
@@ -334,9 +419,10 @@ function snapshot(): unknown {
     authentication: { available: true, phase: 'signed-in', account: null, message: '' },
     // ?intro previews the sign-in screens as «Add Account» shows them.
     ...(new URLSearchParams(location.search).has('intro') ? { authentication: { available: true, phase: 'signed-out', account: null, message: '' } } : {}),
-    appLock: { enabled: false, locked: false, autoLock: 0, systemUnlock: 'none', systemUnlockEnabled: false, systemUnlockAllowed: false },
+    // ?locked: the lock screen; ?old: «업데이트 필요».
+    appLock: { enabled: new URLSearchParams(location.search).has('locked'), locked: new URLSearchParams(location.search).has('locked'), autoLock: 0, systemUnlock: 'none', systemUnlockEnabled: false, systemUnlockAllowed: false },
     // HR-1: every field the 3월 DesktopSnapshot requires, empty or idle (the screens that use them show their «nothing yet»).
-    openDialogs: [], postLikers: null, recentStickers: null, stickerPack: null, stickerPacks: null, inquirySends: [], channelOperations: [], onDevice: { translation: true, voiceToText: true, backgroundRemoval: true, videoTrim: true }, translationRoute: 'device', swipeBack: false, personalChannels: null, unlistedDirects: [], channelJoinDecisions: null, channelAccess: null, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null, ownStories: null, channelDiscovery: null, channelStories: null, appUpdate: { available: true, status: 'latest', version: null, progress: 0 }, versionGate: { blocked: false, message: null, storeUrl: '' }, peerStoryPhoto: null, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null, storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, noteRemoval: null, storyCaptionSave: null, noteTextSave: null, noteCreation: null, channelCreation: null, postCreation: null, commentCreation: null, canReadCommentDrafts: true, discussionJoin: null,
+    openDialogs: [], postLikers: null, recentStickers: null, stickerPack: null, stickerPacks: null, inquirySends: [], channelOperations: [], onDevice: { translation: true, voiceToText: true, backgroundRemoval: true, videoTrim: true }, translationRoute: 'device', swipeBack: false, personalChannels: null, unlistedDirects: [], channelJoinDecisions: null, channelAccess: null, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null, ownStories: ownStoriesShown as never, channelDiscovery: null, channelStories: null, appUpdate: { available: true, status: 'latest', version: null, progress: 0 }, versionGate: { blocked: new URLSearchParams(location.search).has('old'), message: null, storeUrl: '' }, peerStoryPhoto: peerStoryShown as never, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null, storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, noteRemoval: null, storyCaptionSave: null, noteTextSave: null, noteCreation: null, channelCreation: null, postCreation: null, commentCreation: { items: writtenComments }, canReadCommentDrafts: true, discussionJoin: null,
     accountStates: [], addingAccount: new URLSearchParams(location.search).has('intro'), maxAccounts: 2, presence: {}, chatFolders: liveFolders,
     // Premium limit, so pinning one more message opens the "나에게만 고정 / 모두에게 고정" choice.
     pinnedMessages: { chatId, limit: 10, items: pinnedIds.map(id => {
@@ -344,7 +430,7 @@ function snapshot(): unknown {
       return { id, forMe: id !== 'm-060', forAll: id === 'm-060', status: 'ready', preview: message.text, position: message.position }
     }) },
     stickers: [{ id: 'a'.repeat(64), kind: 'png', size: 100, url: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="28" fill="%23f5a"/></svg>' }],
-    deferredMessages: { chatId, items: [] }, typing: typingUntil ? { chatId, until: typingUntil } : null, listTyping, channelInquiries: inquiryThread(),
+    deferredMessages: { chatId, items: queued.filter(item => item.chatId === chatId) }, typing: typingUntil ? { chatId, until: typingUntil } : null, listTyping, channelInquiries: inquiryThread(),
     // Chat list rows for 1:1 channel inquiries: an owner folder and a subscriber room.
     inquiryRows: [
       { id: 'own_inq_ch-mine', kind: 'ownerFolder', channelId: 'ch-mine', inquiryId: null, title: '내 채널',
@@ -353,8 +439,9 @@ function snapshot(): unknown {
         title: '구독 중인 채널', preview: '사진', lastMessageAt: 1_750_000_100_000, unread: 0, rooms: 1, photo: null }
     ],
     notifications: { supported: true, message: '' }, platformIntegration: { trayAvailable: false, message: '' },
-    selfProfile: selfPhoto ? { status: 'ready', profile: { uid: me, userId: 'harness1', displayName: '테스트', bio: '', premium: false, hasPhoto: true }, message: '',
-      photo: { url: selfPhoto, status: 'ready', message: '' } } : null, contacts: { status: 'ready', items: harnessContacts, message: '' }, channels: harnessChannels(), participants: null, contactSearch: contactSearch, pendingDirects: [],
+    selfProfile: selfPhoto ? { status: 'ready', profile: { uid: me, userId: 'harness1', displayName: ownName, bio: harnessSwitches.has('self') ? '오늘도 천천히' : '', personalChannelId: '', premium: false, hasPhoto: true, notifyKinds: { personal: true, group: true, channel: true }, version: '1:0' }, message: '',
+      photo: { url: selfPhoto, status: 'ready', message: '' }, photoUpload: { status: 'none', id: null, preview: null, busy: false, progress: 0, message: '', history: [] }, saving: false, result: 'none', resultMessage: '' } : null, contacts: { status: 'ready', items: harnessContacts, message: '', profile: openedProfile }, channels: harnessChannels(), participants: openedParticipants && { ...openedParticipants, version: '1:0', status: 'ready', discussion: false, groupName: '시험 그룹', groupAnnouncement: null, canEditGroupAnnouncement: true, canChangeGroupName: true, memberRights: null, groupPhoto: null, message: '',
+      members: [me, ...groupMembers].map((uid, at) => ({ uid, displayName: at ? ['민지', '하준', '이름이 아주 길어서 한 줄에 다 들어가지 않는 멤버'][(at - 1) % 3]! : '테스트', self: !at, owner: !at, withdrawn: false, canAddContact: false })) }, contactSearch: contactSearch, pendingDirects: [],
     channelHome: harnessChannelHome(), channelHomeMedia: { postId: channelHomeMedia?.postId ?? null, media: channelHomeMedia }, channelStories
   }
 }
@@ -389,11 +476,13 @@ async function jpegDataURL(width: number, height: number): Promise<string> {
   return `data:image/jpeg;base64,${btoa(text)}`
 }
 // #545: a picked video — three seconds of a moving sea with a tone, 1920×1080, recorded once as MP4 and played by its URL.
-const videoURLs = new Map<number, Promise<string>>(), videoLength = new Map<string, number>()
-function drawnVideo(seconds: number): Promise<string> {
-  if (!videoURLs.has(seconds)) videoURLs.set(seconds, (async () => {
-    const canvas = document.createElement('canvas'); canvas.width = 1920; canvas.height = 1080
+const videoURLs = new Map<string, Promise<string>>(), videoLength = new Map<string, number>()
+function drawnVideo(seconds: number, width = 1920, height = 1080): Promise<string> {
+  const key = `${seconds} ${width}x${height}`
+  if (!videoURLs.has(key)) videoURLs.set(key, (async () => {
+    const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height
     const context = canvas.getContext('2d')!, audio = new AudioContext(), tone = audio.createOscillator(), out = audio.createMediaStreamDestination()
+    context.scale(width / 1920, height / 1080)
     tone.frequency.value = 440; tone.connect(out); tone.start()
     const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...out.stream.getAudioTracks()])
     const recorder = new MediaRecorder(stream, { mimeType: 'video/mp4' }), chunks: Blob[] = []
@@ -413,7 +502,7 @@ function drawnVideo(seconds: number): Promise<string> {
     stream.getTracks().forEach(track => track.stop()); tone.stop(); void audio.close()
     return URL.createObjectURL(new Blob(chunks, { type: 'video/mp4' }))
   })())
-  return videoURLs.get(seconds)!
+  return videoURLs.get(key)!
 }
 // #539: a PDF's first page or a photo, drawn as the small JPEG a file is sent with.
 async function drawnJPEG(width: number, height: number, look: 'page' | 'sea'): Promise<string> {
@@ -452,13 +541,20 @@ async function recordedVideo(seconds: number): Promise<string> {
   await stopped
   return URL.createObjectURL(new Blob(chunks, { type: 'video/webm' }))
 }
+// What the server of 1-05 keeps for this account, and its queue of messages for later.
+const privacyKept = { isPrivate: false, autoDeleteMonths: 0, archiveAndMuteNewNonContacts: false, inviteAddBack: true, hideReadTime: false }
+let joinedMuted = false
+const queued: { id: string; chatId: string; kind: 'scheduled' | 'online'; text: string; scheduledAt: number | null; status: 'waiting'; retry: boolean; silent?: true; media?: { kind: 'image'; name: string } }[] = []
 // The contacts box: a few people, and the Morse ID lookup its search makes for anybody not listed
 // (iOS ContactListView.triggerExternalSearch). «abcd2345» is somebody new, «mine2345» is this account.
 const harnessContacts = [
   { uid: 'harness-peer', displayName: '상대', originalName: '상대', favorite: true, avatar: null },
-  { uid: 'harness-friend', displayName: '친구 둘', avatar: null }
+  { uid: 'harness-friend', displayName: '친구 둘', avatar: null },
+  // ?many: forty people more, so that every list of people is longer than its box.
+  ...(new URLSearchParams(location.search).has('many') ? Array.from({ length: 40 }, (_, at) => ({ uid: `many-${at}`, displayName: `사람 ${at + 1}`, avatar: null })) : [])
 ]
 let contactSearch: unknown = null
+let inquiryBanned = new URLSearchParams(location.search).has('blocked')
 let inquiryThreadRequest = '', inquiryThreadId = 'ch-a_harness-me', inquiryListRequest = ''
 // The owner's side of a room: a person asked about my channel. Both sides are here, so the room and the
 // profile beside it can be looked at from either.
@@ -473,7 +569,7 @@ function inquiryThread(): unknown {
   const owner = inquiryThreadId === ownerInquiryId
   return inquiryThreadRequest || inquiryListRequest ? { list: inquiryList(), thread: !inquiryThreadRequest ? null : {
     requestId: inquiryThreadRequest, inquiryId: inquiryThreadId, channelId: owner ? 'ch-mine' : 'ch-a', role: owner ? 'owner' : 'subscriber',
-    peerUid: owner ? 'harness-asker' : '', photo: null,
+    peerUid: owner ? 'harness-asker' : '', photo: null, ...(owner ? { banned: inquiryBanned } : {}),
     title: owner ? '문의한 사람' : '구독 중인 채널', channelName: owner ? '내 채널' : '구독 중인 채널', status: 'ready', message: '', items: [
       { id: 'IM-1', own: false, senderType: 'owner', kind: 'text', text: '무엇을 도와드릴까요?', label: '', createdAt: 1_750_000_000_000, edited: false, version: '1:0' },
       { id: 'IM-2', own: true, senderType: 'subscriber', kind: 'image', text: '', label: '사진', createdAt: 1_750_000_100_000, edited: false, version: '2:0',
@@ -502,6 +598,7 @@ const resync = (): void => { harness.emit({ type: 'data', batch: { base: -1, rev
 const refresh = (): void => { resync(); clearTimeout(refreshAgain); refreshAgain = setTimeout(resync, 30) }
 
 // Every bridge method answers; the ones the chat screen reads return realistic shapes.
+let quickReaction: string | null = null
 const implemented: Record<string, (...args: unknown[]) => unknown> = {
   // #544: the channel post's photo pick hands back drawn pictures — a tall one, a wide one and a page — so the
   // «새 게시물» step can be looked at with shapes that must not be cut.
@@ -558,9 +655,23 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   ],
   openChannelPosts: async (_uid: unknown, request: unknown) => { channelPostsRequest = request as { requestId: string; channelId: string }; refresh() },
   closeChannelPosts: async () => { channelPostsRequest = null; refresh() },
+  // #363: comments written here: each is taken at once and posted after ?comments=<ms>, or refused when it holds «거절».
+  readCommentDraft: async (_uid: unknown, target: unknown) => commentDraft(target as { postId: string }),
+  saveCommentDraft: async (_uid: unknown, request: unknown) => { const draft = request as { postId: string; text: string; revision: string; expected: string | null }, kept = commentDraft(draft)
+    if (kept.revision !== draft.expected) throw new Error('stale'); commentDrafts.set(draft.postId, { ...kept, text: draft.text, revision: draft.revision }); return commentDraft(draft) },
+  selectCommentDraftParent: async (_uid: unknown, request: unknown) => { const draft = request as { postId: string; revision: string; parent: { id: string; revision: string } | null }
+    commentDrafts.set(draft.postId, { ...commentDraft(draft), revision: draft.revision, parent: draft.parent }); return commentDraft(draft) },
+  prepareCommentCreation: async (_uid: unknown, request: unknown) => { const comment = request as HarnessComment; commentDrafts.set(comment.postId, { ...commentDraft(comment), text: '', revision: crypto.randomUUID(), parent: null })
+    writtenComments.push({ ...comment, state: 'prepared' }); refresh(); void postComments() },
+  commentCreationAction: async (_uid: unknown, request: unknown) => { const { id, action } = request as { id: string; action: string }, comment = writtenComments.find(item => item.id === id)
+    if (comment && action === 'retry') { comment.state = 'prepared'; comment.text = comment.text.replace('거절', '다시'); void postComments() } else writtenComments = writtenComments.filter(item => item.id !== id)
+    refresh() },
+  openChannelComments: async (_uid: unknown, request: unknown) => { channelCommentsRequest = request as Record<string, string>; refresh() },
+  closeChannelComments: async () => { channelCommentsRequest = null; refresh() },
   openChannelHomeMedia: async (_uid: unknown, request: unknown) => {
     channelHomeMedia = { ...(request as object), status: 'loading', url: null, message: '', loaded: 0, total: null }; refresh()
-    const { index } = request as { index: number }, page = feedPages[index]!, url = await drawnJPEG(page.width as number, page.height as number, 'sea')
+    const { index, presentation } = request as { index: number; presentation: string }, page = feedPages[index]!
+    const url = presentation === 'video' && withFilms ? await (drawnFilm ??= drawnVideo(6, 480, 360)) : await drawnJPEG(page.width as number, page.height as number, 'sea')
     await new Promise(done => setTimeout(done, new URLSearchParams(location.search).has('manual') ? 60000 : 1500))
     if (channelHomeMedia?.selectionId === (request as { selectionId: string }).selectionId) { channelHomeMedia = { ...channelHomeMedia, status: 'ready', url }; refresh() }
   },
@@ -571,10 +682,27 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     if (longFeed.count === 30 && !longFeed.failed) { longFeed.failed = true; longFeed.more = 'error' } else { longFeed.count += 10; longFeed.more = longFeed.count >= 40 ? 'end' : 'ready' }
     refresh()
   },
+  openContactProfile: async (_uid: unknown, peerUid: unknown, requestId: unknown) => {
+    const person = (status: string) => ({ requestId, uid: peerUid, status, contact: true, displayName: status === 'ready' ? '상대' : '', originalName: '상대', contactVersion: '1:0', local: { status, name: '', note: '' }, personalPhoto: { status, version: '1', photoId: null },
+      visibility: 'visible', photoShown: true, userId: 'harness2', bio: '오늘도 천천히', personalChannelId: '', message: '', photo: { url: null, status: 'none', message: '' } })
+    openedProfile = person('loading'); refresh()
+    setTimeout(() => { if (openedProfile?.requestId === requestId) { openedProfile = person('ready'); refresh() } }, 500)
+  },
+  closeContactProfile: async (_uid: unknown, requestId: unknown) => { if (openedProfile?.requestId === requestId) { openedProfile = null; refresh() } },
+  openParticipants: async (_uid: unknown, id: unknown, requestId: unknown) => { openedParticipants = { requestId: String(requestId), chatId: String(id) }; refresh() },
+  closeParticipants: async (_uid: unknown, requestId: unknown) => { if (openedParticipants?.requestId === requestId) { openedParticipants = null; refresh() } },
+  openChannelFilm: async (_uid: unknown, surface: unknown, request: unknown) => {
+    const { postId, index } = request as { postId: string; index: number }
+    filmLog.push(`open ${surface} ${postId}/${index}`)
+    if (withFilms) filmAddress = await (drawnFilm ??= drawnVideo(6, 480, 360))
+    return withFilms ? 'drawn' : null
+  },
+  closeChannelFilm: async () => { filmLog.push('close') },
   closeChannelHomeMedia: async () => { channelHomeMedia = null; refresh() },
   openChannelPostMedia: async (_uid: unknown, request: unknown) => {
-    const value = request as { postId: string }
-    const url = value.postId === 'cpost-4' ? await drawnJPEG(360, 640, 'sea') : await drawnJPEG(800, 600, 'sea')
+    const value = request as { postId: string; index: number; presentation: string }
+    // #956: a post's video plays: the wide one of cpost-3 and the reel of cpost-2.
+    const url = value.presentation === 'video' ? await (value.postId === 'cpost-3' ? drawnVideo(9, 800, 600) : drawnVideo(9, 720, 1280)) : value.postId === 'cpost-4' ? await drawnJPEG(360, 640, 'sea') : await drawnJPEG(800, 600, 'sea')
     channelPostMedia = { ...(request as object), status: 'ready', url, message: '', loaded: 1, total: 1 }
     refresh()
   },
@@ -596,7 +724,7 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   // The draft a new note is written into: read first, as the outbox requires, then saved.
   readNoteDraft: async (_uid: unknown, target: unknown) => { const { id } = target as { id: string }; return { id, title: '', body: '', pinned: false, revision: null, ...noteDrafts.get(id) } },
   openNoteDraft: async () => {
-    const kept = [...noteDrafts].reverse().find(([id, draft]) => (draft.title || draft.body) && noteJournals.creation.pending?.draftId !== id)
+    const kept = [...noteDrafts].reverse().find(([id, draft]) => (draft.title || draft.body) && noteJournal.pending?.draftId !== id)
     return kept ? { id: kept[0], ...kept[1] } : { id: crypto.randomUUID(), title: '', body: '', pinned: false, revision: null }
   },
   saveNoteDraft: async (_uid: unknown, request: unknown) => {
@@ -604,22 +732,24 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     noteDrafts.set(id, { title, body, pinned: false, revision: next }); return { id, title, body, pinned: false, revision: next }
   },
   refreshNoteCreation: async () => {},
-  prepareNoteCreation: async (_uid: unknown, input: unknown) => { noteJournals.creation.pending = { ...(input as NotePending), state: 'prepared' }; refresh() },
-  noteCreationAction: noteAction('creation'),
+  prepareNoteCreation: async (_uid: unknown, input: unknown) => { noteJournal.pending = { ...(input as NotePending), state: 'prepared' }; refresh() },
+  noteCreationAction: noteAction,
   readNoteEditDraft: async (_uid: unknown, target: unknown) => { const { noteId } = target as { noteId: string }; return { noteId, revision: null, draft: null, ...noteEdits.get(noteId) } },
   startNoteEditDraft: async (_uid: unknown, target: unknown) => {
     const { noteId, version } = target as { noteId: string; version: string }, row = noteRows.find(item => item.id === noteId)!, body = row.body ?? `${row.title}\n\n${row.preview}`
-    if (!noteEdits.get(noteId)?.draft) noteEdits.set(noteId, { revision: crypto.randomUUID(), draft: { baseVersion: version, baseTitle: row.title, baseBody: body, title: row.title, body } })
+    const kept = noteEdits.get(noteId)?.draft
+    if (!kept || (kept.title === kept.baseTitle && kept.body === kept.baseBody && kept.baseVersion !== version)) noteEdits.set(noteId, { revision: crypto.randomUUID(), draft: { baseVersion: version, baseTitle: row.title, baseBody: body, title: row.title, body } })
     return { noteId, ...noteEdits.get(noteId)! }
   },
   saveNoteEditDraft: async (_uid: unknown, request: unknown) => {
-    const { noteId, expected, revision: next, draft } = request as { noteId: string; expected: string; revision: string; draft: NotePending['draft'] | null }
+    const { noteId, expected, revision: next, draft } = request as { noteId: string; expected: string; revision: string; draft: NoteDraft | null }
     if (noteEdits.get(noteId)?.revision !== expected) throw new Error('Note edit draft changed')
-    noteEdits.set(noteId, { revision: next, draft }); return { noteId, revision: next, draft }
+    // As the table: the base kept on the device is the one that counts (storage/space-note-edit-drafts.ts).
+    const held = noteEdits.get(noteId)!.draft, now = draft && held ? { ...held, title: draft.title, body: draft.body } : null
+    noteEdits.set(noteId, { revision: next, draft: now }); return { noteId, revision: next, draft: now }
   },
-  refreshNoteTextSave: async () => {},
-  prepareNoteTextSave: async (_uid: unknown, input: unknown) => { noteJournals.text.pending = { ...(input as NotePending), state: 'prepared' }; refresh() },
-  noteTextSaveAction: noteAction('text'),
+  saveSpaceNoteText: async (_uid: unknown, noteId: unknown) => saveNoteWords(noteId as string),
+  stopSpaceNoteText: async () => {},
   onEvent: (listener: unknown) => { listeners.add(listener as (event: DesktopEvent) => void); return () => listeners.delete(listener as (event: DesktopEvent) => void) },
   // Like HistoryReader.older: a `before` cursor returns the page just older than that message.
   storyBar: async () => ({ entries: [], observedAt: Date.now(), partial: false }),
@@ -630,6 +760,10 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     return index > 0 ? page(index - 1) : page(total - 1)
   },
   latestHistory: async () => page(total - 1),
+  ...(cardRoom ? { joinChannel: async () => { const answer = shownCards.some(card => card.postId === 'p-none') ? 'pending' : 'joined'; setTimeout(() => { for (const id of ['p-none']) cardStanding.set(id, { standing: 'requested' }); sendCards() }, 50); return answer } } : {}),
+  channelPostShareOn: async () => cardRoom,
+  channelForwardTargets: async () => [{ chatId: peer, title: '상대', kind: 'direct', preview: '메시지 149' }, { chatId: 'g', title: '시험 그룹', kind: 'group', preview: '사진', memberCount: 12 }],
+  showPostCards: async (_uid: unknown, cards: unknown) => { shownCards = cards as ShownPostCard[]; sendCards() },
   setChatFlags: async (_uid: unknown, _chat: unknown, patch: unknown) => { const value = patch as { category?: string | null }; if (value.category !== undefined) forumSelected = value.category; refresh(); return 'done' },
   // Session.sharedMedia: the room's photos and videos, files or links, whole messages in search hits.
   sharedMedia: async (_uid: unknown, _chat: unknown, id: unknown, filter: unknown) => ({ id, query: filter, revision: 1, status: 'ready', scanned: total, hasMore: false, limited: false, message: '',
@@ -682,6 +816,10 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   photoThumb: async (_uid: unknown, _chatId: unknown, request: unknown) =>
     fetchedPhotos.has((request as { messageId: string }).messageId) ? (await jpegDataURL(32, 21)).slice('data:image/jpeg;base64,'.length) : null,
   // ?frames: a video's own frame, drawn over its small blurred picture (#613).
+  jumpSearch: async () => {},
+  // The room's search: what was found, newest first, for its list and for the marks in the bubbles (#342).
+  searchMessages: async (_uid: string, _chatId: string, id: string, query: string) => ({ id, query, revision: 1, status: 'ready', scanned: messages.length, hasMore: false, limited: false, message: '',
+    hits: messages.filter(one => one.text.includes(query)).slice(-30).reverse().map(one => ({ id: one.id, position: one.position, sender: one.senderName, senderId: one.senderId, kind: one.kind, snippet: one.text, message: one })) }),
   videoFrame: async () => new URLSearchParams(location.search).has('frames') ? { frame: (await jpegDataURL(640, 360)).slice('data:image/jpeg;base64,'.length) } : null,
   // #631: what a round video plays from by itself; a script that looks at them serves the address (`probe`), else none does.
   openRoundLoop: async (_uid: string, _chatId: string, request: unknown, whole: boolean) =>
@@ -689,7 +827,30 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   closeRoundLoop: async (_uid: string, requestId: string) => { (window as unknown as { probe?: { roundClosed?(id: string): void } }).probe?.roundClosed?.(requestId) },
   cancelVideoFrame: async () => {},
   keepVideoFrame: async () => null,
-  storyBar: async () => ({ entries: [], observedAt: Date.now(), partial: false }),
+  storyBar: async () => ({ entries: withStories ? [peer, me].map(uid => ({ uid, count: storyRows.length, unseen: uid === peer ? storyRows.length : 0, latestAt: Date.now() - 60000, expiresAt: Date.now() + 3600000 })) : [], observedAt: Date.now(), partial: false }),
+  setStoryRowShown: async () => {},
+  openPeerStories: async (_uid: unknown, request: unknown) => ({ ...(request as object), outcome: 'ready', readUpTo: null, observedAt: Date.now(), message: '', rows: storyRows.map(({ id, version, caption, minutes }) =>
+    ({ id, version, caption, mediaType: 'image', audio: 'none', hasThumbnail: true, createdAt: Date.now() - minutes * 60000, expiresAt: Date.now() + 3600000, privacy: 'contacts' })) }),
+  closePeerStories: async () => {}, readPeerStoryReaction: async () => null, markPeerStoryViewed: async () => {}, preloadPeerStoryPhoto: async () => {},
+  openPeerStoryPhoto: async (_uid: unknown, request: unknown) => {
+    const media = { ...(request as object), status: 'ready', url: storyRows.find(row => row.id === (request as { storyId: string }).storyId)!.picture, loaded: 1, total: 1, message: '' }
+    peerStoryShown = { ...(request as object), ownerId: peer, media }; refresh()
+  },
+  closePeerStoryPhoto: async () => {},
+  openOwnStories: async (_uid: unknown, request: unknown) => {
+    const { requestId, privacy } = request as { requestId: string; privacy: string }
+    ownStoriesShown = { view: 'list', page: { number: 1, canPrevious: false, next: null }, audio: null, video: null, photo: null, requestId, privacy, status: 'ready', rows: withStories && privacy === 'contacts' ? ownStoryRows() : [], selected: null, limited: false, observedAt: Date.now(), message: '' }; refresh()
+  },
+  closeOwnStories: async () => {}, closeOwnStoryPhoto: async () => {}, closeStoryViewRecords: async () => {},
+  selectOwnStory: async (_uid: unknown, request: unknown) => {
+    const { storyId } = request as { storyId: string }
+    ownStoriesShown = { ...ownStoriesShown, selected: { ...ownStoryRows().find(row => row.id === storyId)!, caption: storyRows.find(row => row.id === storyId)!.caption } }; refresh()
+  },
+  openOwnStoryPhoto: async (_uid: unknown, request: unknown) => {
+    ownStoriesShown = { ...ownStoriesShown, photo: { ...(request as object), status: 'ready', url: storyRows.find(row => row.id === (request as { storyId: string }).storyId)!.picture, loaded: 1, total: 1, message: '' } }; refresh()
+  },
+  readStoryViewRecords: async (_uid: unknown, request: unknown) => ({ ...(request as object), outcome: 'ready', list: 'closed', observedAt: Date.now(), message: '',
+    current: { rows: [], counts: { viewers: 12, reactions: 3, reposts: 0, forwards: 0 }, missing: [], expiresAt: Date.now() + 3600000 } }),
   // The app calls updatePreferences(patch) and gets the new snapshot; older harness scripts pass (uid, patch).
   relaunchApp: async () => { location.reload() },
   updatePreferences: async (first: unknown, second: unknown) => { Object.assign(preferences, (second ?? first) as Record<string, unknown>); refresh(); return snapshot() },
@@ -700,7 +861,7 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   addStickerStill: async () => {},
   addStickerToPack: async (_uid: unknown, setId: unknown) => ({ id: setId, ownerUid: me, ownerName: '테스트', title: '팩', items: [] }),
   addSticker: async () => ({ id: 'b'.repeat(64), full: null }),
-  channelStoryMedia: async (_uid: unknown, _channelId: unknown, storyId: unknown) => ({ url: photo(String(storyId).length * 40), audioUrl: null }),
+  channelStoryMedia: async (_uid: unknown, _channelId: unknown, storyId: unknown) => ({ url: withStories ? plain('#fff') : photo(String(storyId).length * 40), audioUrl: null }),
   markChannelStoryViewed: async (_uid: unknown, channelId: unknown, storyId: unknown) => {
     const list = channelStories[String(channelId)]
     if (!list) return
@@ -721,6 +882,24 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     items: [{ id: itemId, name: 'clip.mp4', kind: 'video', size: 7655, previewUrl: pickVideo, originalUrl: pickVideo }] }),
   replaceAttachmentImage: async (_uid: unknown, chatId: unknown, id: unknown, itemId: unknown, bytes: unknown) => ({ id, chatId, name: '사진.jpg', kind: 'image',
     size: (bytes as Uint8Array).byteLength, items: [{ id: itemId, name: '사진.jpg', kind: 'image', size: (bytes as Uint8Array).byteLength }] }),
+  // The server of 1-05: the privacy it keeps, the switch of «joined by my invite», and a queue that holds an attachment until its time.
+  widerBlockOn: async () => false,
+  // #626: a channel's owner blocks from the channel; `?blocked` starts with the person blocked.
+  inquiryBlockOn: async () => true,
+  setInquiryBan: async (_uid: unknown, edit: unknown) => { inquiryBanned = (edit as { on: boolean }).on; refresh() },
+  inquiryBans: async () => [...(inquiryBanned ? [{ uid: 'harness-asker', name: '문의한 사람' }] : []), { uid: 'out-1', name: '지훈' }, { uid: 'out-2', name: '' }],
+  accountPrivacy: async () => ({ ...privacyKept }), contactJoinedMuted: async () => joinedMuted,
+  profilePhotoPrivacyOn: async () => false,
+  privacyRule: async () => ({ mode: 'everybody', alwaysShareWith: [], neverShareWith: [] }),
+  setInviteAddBack: async (_uid: unknown, value: unknown) => { privacyKept.inviteAddBack = value === true; return 'done' },
+  setHideReadTime: async (_uid: unknown, value: unknown) => { privacyKept.hideReadTime = value === true; return 'done' },
+  setContactJoinedMuted: async (_uid: unknown, value: unknown) => joinedMuted = value === true,
+  pressAttachment: async () => {}, discardAttachment: async () => {},
+  sendAttachment: async (_uid: unknown, chat: unknown, _id: unknown, _caption: unknown, _items: unknown, _reply: unknown, _video: unknown, silent: unknown, later: unknown) => {
+    const when = later as { kind: 'scheduled' | 'online'; scheduledAt: number | null } | undefined
+    if (when) { queued.push({ id: crypto.randomUUID(), chatId: String(chat), kind: when.kind, text: '', scheduledAt: when.scheduledAt, status: 'waiting', retry: false, ...(silent === true ? { silent: true as const } : {}), media: { kind: 'image', name: '' } }); refresh() }
+  },
+  cancelDeferred: async (_uid: unknown, _chat: unknown, _kind: unknown, id: unknown) => { queued.splice(queued.findIndex(item => item.id === id), 1); refresh() },
   chatFolders: async () => liveFolders ?? [],
   // A video or file picked for an inquiry: staged in the main process, previewed over its own route.
   pickInquiryAttachment: async (_uid: unknown, _request: unknown, mode: unknown) => mode === 'file'
@@ -741,6 +920,8 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   outgoing: async () => ({ revision: 1, items: [], canCompose: true, message: '' }),
   replyDraft: async () => ({ revision: 1, selection: null, status: 'none', preview: null }),
   messageActions: async () => ({ revision: 1, ready: true, message: '', items: [] }),
+  // #925: the account's quick reaction, nothing chosen at first.
+  quickReaction: async () => quickReaction, setQuickReaction: async (_uid: unknown, emoji: unknown) => { quickReaction = emoji as string | null },
   // Local drafts, as the delivery store keeps them: the composer reads one back, and the chat list
   // shows «작성 중: …» on every room that has one (Telegram RowPainter::Paint lng_from_draft).
   // 「저장한 메시지」 opens chats/memo_{uid}, which Session.prepareMemoChat names.
@@ -766,10 +947,29 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     return next
   }
 }
+const cut = new URLSearchParams(location.search).has('cut')
+const local = /^(snapshot$|on[A-Z]|take[A-Z]|close|cancel|release|stop|pick|preview|show|hide|copy|setVisible|set\w+(Shown|State|Protection|Mutes|Page|Drop)$|appLock\.|authentication\.|\w*Draft|cacheUsage|downloadFolder|thirdParty|backgroundStorage|clipboard|problemReport|openLogs|openQueued|viewerWindow|chatFolders|leftPlace|peerBarHidden|hasStored|preferences|contactPhoto)/
+// ?long: every name as long as people make them (50 letters and more), wherever one is shown.
+const long = new URLSearchParams(location.search).has('long')
+// ?far=long, word, emoji, arabic or mixed: the data at its ends (extreme.ts).
+const farKind = new URLSearchParams(location.search).get('far') as FarKind | null
+function lengthen<T>(value: T, key = ''): T {
+  if (typeof value === 'string') return (/^(name|title|displayName|originalName|nickname|senderName|authorName|peerName|channelName|forwardedFrom)$/.test(key) && value && value.length < 40 && !/^(data|blob|https?):/.test(value)
+    ? value.replace(/(\.\w{2,4})?$/, (_all, end?: string) => ` 이름이 아주 길어서 한 줄에 다 들어가지 않는 것을 보려고 일부러 길게 적은 이름${end ?? ''}`) : value) as T
+  if (Array.isArray(value)) return value.map(each => lengthen(each)) as T
+  if (value && Object.getPrototypeOf(value) === Object.prototype) return Object.fromEntries(Object.entries(value).map(([name, each]) => [name, lengthen(each, name)])) as T
+  return value
+}
 function method(name: string): (...args: unknown[]) => unknown {
   return (...args: unknown[]) => {
     harness.calls.push({ method: name, args })
-    return implemented[name] ? implemented[name]!(...args) : name === 'leftPlace' ? Promise.resolve(null) : new Promise(() => {})
+    // ?cut: no line — what main would ask the server is refused after a moment. What it keeps on this computer, and what it had already told, stays.
+    if (cut && !local.test(name)) return new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('Firestore unavailable')), 30) })
+    if (Object.hasOwn(harness.answers, name)) return Promise.resolve(harness.answers[name])
+    const answer = implemented[name]?.(...args)
+    if (farKind && answer instanceof Promise) return answer.then(value => far(value, farKind))
+    if (long && answer instanceof Promise) return answer.then(value => lengthen(value))
+    return implemented[name] ? answer : name === 'leftPlace' ? Promise.resolve(null) : new Promise(() => {})
   }
 }
 function bridge(prefix = ''): unknown {
@@ -780,6 +980,16 @@ function bridge(prefix = ''): unknown {
     if (!prefix && key === 'language') return new URLSearchParams(location.search).get('lang') ?? 'ko'
     return method(`${prefix}${key}`)
   } })
+}
+async function postComments(): Promise<void> {
+  if (postingComments) return
+  postingComments = true
+  for (let next = writtenComments.find(item => item.state === 'prepared'); next; next = writtenComments.find(item => item.state === 'prepared')) {
+    next.state = 'submitted'; refresh()
+    await new Promise(done => setTimeout(done, Number(new URLSearchParams(location.search).get('comments') ?? 800)))
+    next.state = next.text.includes('거절') ? 'rejected' : 'confirmed'; refresh()
+  }
+  postingComments = false
 }
 let voiceKept: Uint8Array | null = null, voiceUrl = ''
 async function keptVoice(target: { id: string; chatId: string }, bytes: Uint8Array) {
@@ -802,6 +1012,8 @@ function toneMicrophone(): void {
   }
 }
 export function installMockBridge(): void {
+  const same = new URLSearchParams(location.search).get('same')
+  if (same) { const room = sameRoom(same, chatId); harness.extra = room.extra(made() as Record<string, unknown>); Object.assign(harness.answers, room.answers) }
   if (new URLSearchParams(location.search).has('tone')) toneMicrophone()
   ;(window as unknown as { morse: unknown }).morse = bridge()
 }

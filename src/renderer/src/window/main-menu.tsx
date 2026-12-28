@@ -86,7 +86,8 @@ export function MainMenu({ accountUid }: { accountUid: string }) {
         <button type="button" className="main-menu-userpic" aria-expanded={accounts} aria-label={tr('계정 목록')} onClick={toggleAccounts}>
           <Avatar name={name} url={profile?.photo.status === 'ready' ? profile.photo.url : null} size={48} />
         </button>
-        <div className="main-menu-account"><strong className="ellipsis">{name}</strong>{userId && <span className="ellipsis">@{userId}</span>}</div>
+        {/* P2 gaps-57 3-1 (window_main_menu.cpp:625-633 · :830-834): the name line opens the accounts list too. */}
+        <button type="button" className="main-menu-account" aria-expanded={accounts} onClick={toggleAccounts}><strong className="ellipsis">{name}</strong>{userId && <span className="ellipsis">@{userId}</span>}</button>
         <button type="button" className={`main-menu-accounts-toggle${accounts ? ' open' : ''}`} aria-expanded={accounts} aria-label={tr('계정 목록')} title={tr('계정 목록')} onClick={toggleAccounts}><ChevronDown size={20} /></button>
         {othersBadge && <span className="main-menu-accounts-badge" aria-label={tr('읽지 않은 메시지 {0}개', [othersBadge])}>{othersBadge}</span>}
       </header>

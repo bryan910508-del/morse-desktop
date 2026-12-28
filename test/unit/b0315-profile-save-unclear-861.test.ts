@@ -62,7 +62,7 @@ function scene(prepare: (db: Database.Database) => void = () => {}) {
     kept: () => (db.prepare('SELECT count(*) AS n FROM profile_photo_history').get() as { n: number }).n,
     connect: async () => { profile.connection(true); await settled() }, cut: async () => { profile.connection(false); await settled() } }
 }
-const checking = '저장 결과를 확인하고 있습니다.', nameSaved = '이름을 저장했습니다. 대화 상대에게는 잠시 뒤 바뀐 이름이 보여요.'
+const checking = '저장 결과를 확인하고 있어요.', nameSaved = '이름을 저장했어요. 대화 상대에게는 잠시 뒤 바뀐 이름이 보여요.'
 
 test('a name whose answer never came: nothing is shut out, and what became of it is said once it can no longer land', async () => {
   const it = scene(); await it.connect()
@@ -72,14 +72,14 @@ test('a name whose answer never came: nothing is shut out, and what became of it
   // The bio is saved meanwhile, which the app used to refuse until it was opened again.
   assert.equal((await it.profile.save({ version: it.version(), bio: '새 소개' })).status, 'saved')
   await settled(); await pass(33000)
-  assert.deepEqual(it.said, [[false, '이름을 저장하지 못했습니다.']]); assert.equal(it.server.displayName, '옛 이름'); assert.equal(it.server.bio, '새 소개')
+  assert.deepEqual(it.said, [[false, '이름을 저장하지 못했어요.']]); assert.equal(it.server.displayName, '옛 이름'); assert.equal(it.server.bio, '새 소개')
 })
 
 test('with nothing else changed it waits out the write, reads once, and only then says it was not saved', async () => {
   const it = scene(); await it.connect(); it.meet('lost')
   assert.equal((await it.profile.save({ version: it.version(), bio: '새 소개' })).message, checking)
   await pass(30000); assert.deepEqual([it.said, it.reads.length], [[], 0], 'it may still land')
-  await pass(3000); assert.deepEqual(it.said, [[false, '소개를 저장하지 못했습니다.']]); assert.equal(it.reads.length, 1); assert.equal(it.profile.snapshot.result, 'rejected')
+  await pass(3000); assert.deepEqual(it.said, [[false, '소개를 저장하지 못했어요.']]); assert.equal(it.reads.length, 1); assert.equal(it.profile.snapshot.result, 'rejected')
   await pass(600000); assert.equal(it.reads.length, 1, 'nothing is read for after that')
 })
 
@@ -103,7 +103,7 @@ test('a reading that fails is tried again, and a new save of the same thing take
   const it = scene(); await it.connect(); it.meet('lost'); it.blind(true)
   await it.profile.saveName({ version: it.version(), displayName: '새 이름' })
   await pass(33000); assert.deepEqual([it.said, it.reads.length], [[], 1])
-  it.blind(false); await pass(60000); assert.deepEqual(it.said, [[false, '이름을 저장하지 못했습니다.']])
+  it.blind(false); await pass(60000); assert.deepEqual(it.said, [[false, '이름을 저장하지 못했어요.']])
   it.meet('lost'); await it.profile.saveName({ version: it.version(), displayName: '새 이름' })
   assert.equal((await it.profile.saveName({ version: it.version(), displayName: '새 이름 둘' })).status, 'saved')
   await settled(); await pass(120000); assert.equal(it.said.length, 1, 'said of the second one by its own answer')
@@ -111,8 +111,8 @@ test('a reading that fails is tried again, and a new save of the same thing take
 
 test('taking the photo off, the same', async () => {
   const it = scene(); it.server.photoURL = 'https://example.invalid/old.jpg'; await it.connect(); it.meet('lost')
-  assert.equal((await it.profile.clearPhoto({ version: it.version() })).message, '결과를 확인하고 있습니다.')
-  await pass(33000); assert.deepEqual(it.said, [[false, '프로필 사진을 삭제하지 못했습니다.']])
+  assert.equal((await it.profile.clearPhoto({ version: it.version() })).message, '결과를 확인하고 있어요.')
+  await pass(33000); assert.deepEqual(it.said, [[false, '프로필 사진을 삭제하지 못했어요.']])
 })
 
 const kept = (stage: string) => (db: Database.Database): void => {
@@ -128,7 +128,7 @@ for (const [outcome, applied] of [['landed', true], ['lost', false]] as const) {
     // Nothing is shut out meanwhile. The write names the version it changes: on a profile the photo did reach, it is refused, not written over it.
     assert.equal((await it.profile.save({ version: it.version(), bio: '새 소개' })).status, applied ? 'rejected' : 'saved')
     await settled(); await pass(33000)
-    assert.deepEqual(it.said, [[applied, applied ? '프로필 사진을 바꿨습니다.' : '프로필 사진을 바꾸지 못했습니다.']])
+    assert.deepEqual(it.said, [[applied, applied ? '프로필 사진을 바꿨어요.' : '프로필 사진을 바꾸지 못했어요.']])
     assert.deepEqual([it.stage(), it.kept()], [null, applied ? 1 : 0]); assert.equal(it.profile.photoUpload.blocked, false)
   })
   test(`one an earlier run of the app left like that (${outcome}) is settled quietly`, async () => {

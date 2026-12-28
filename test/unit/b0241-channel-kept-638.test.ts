@@ -21,19 +21,19 @@ const root = (id: string): string => `${documents}/channels/${id}`
 const channel = (id: string, isPublic = false): FirestoreDocument => ({ name: root(id), updateTime: at, createTime: at, fields: { ownerId: { stringValue: 'someone' }, name: { stringValue: '채널' }, isPublic: { booleanValue: isPublic }, type: { stringValue: isPublic ? 'public' : 'private' }, createdAt: { timestampValue: at } } }) as unknown as FirestoreDocument
 const post = (id: string, name: string): [string, FirestoreDocument] => [`${root(id)}/posts/${name}`, { name: `${root(id)}/posts/${name}`, updateTime: at, createTime: at, fields: { channelId: { stringValue: id }, authorId: { stringValue: 'someone' },
   text: { stringValue: name }, visibility: { stringValue: 'subscribers' }, createdAt: { timestampValue: at }, likedBy: { arrayValue: { values: [] } }, likeCount: { integerValue: '0' }, commentCount: { integerValue: '0' } } } as unknown as FirestoreDocument]
-const member = (id: string): [string, FirestoreDocument][] => [[root(id), channel(id)], [`${root(id)}/subscribers/me`, { name: `${root(id)}/subscribers/me`, updateTime: at, fields: { uid: { stringValue: 'me' } } } as unknown as FirestoreDocument]]
+const member = (id: string, isPublic = false): [string, FirestoreDocument][] => [[root(id), channel(id, isPublic)], [`${root(id)}/subscribers/me`, { name: `${root(id)}/subscribers/me`, updateTime: at, fields: { uid: { stringValue: 'me' } } } as unknown as FirestoreDocument]]
 
 function reading() {
   const watches: { target: string; events: WatchEvents; stopped: boolean }[] = []
   const reader = { watch: (target: unknown, _signal: AbortSignal, events: WatchEvents) => { const watch = { target: JSON.stringify(target), events, stopped: false }; watches.push(watch); events.state('loading'); return () => { watch.stopped = true } } } as unknown as FirestoreReader
-  let list: 'there' | 'reading' | 'without' = 'there'
-  const posts = new ChannelPosts('me', credentials, id => { if (list === 'reading') throw new ChannelListUnavailable('x'); if (list === 'without') throw new Error('gone'); return { doc: channel(id), reader } }, () => {})
+  let list: 'there' | 'reading' | 'without' = 'there', openToAll = false
+  const posts = new ChannelPosts('me', credentials, id => { if (list === 'reading') throw new ChannelListUnavailable('x'); if (list === 'without') throw new Error('gone'); return { doc: channel(id, openToAll), reader } }, () => {})
   const last = (id: string, feed: boolean) => watches.filter(watch => watch.target.includes(feed ? `${root(id)}"` : `${root(id)}/subscribers/me`) && watch.target.includes('structuredQuery') === feed).pop()!
   let request = 0
   const open = (id: string): string => { const requestId = `r${++request}`; posts.open({ requestId, channelId: id }); return requestId }
-  const read = (id: string, ...names: string[]): void => { last(id, false).events.snapshot(new Map(member(id))); last(id, true).events.snapshot(new Map(names.map(name => post(id, name)))) }
+  const read = (id: string, ...names: string[]): void => { last(id, false).events.snapshot(new Map(member(id, openToAll))); last(id, true).events.snapshot(new Map(names.map(name => post(id, name)))) }
   const shown = (): unknown[] => [posts.snapshot?.status, posts.snapshot?.posts.map(item => item.id).sort().join()]
-  return { posts, open, read, shown, last, setList: (value: typeof list) => { list = value } }
+  return { posts, open, read, shown, last, setList: (value: typeof list) => { list = value }, setOpenToAll: () => { openToAll = true } }
 }
 
 test('#638 a channel opened again has its posts at once, and what the server says then replaces them', () => {
@@ -65,6 +65,18 @@ test('#638 what the account may no longer see goes at once and is not kept', () 
   read('a', 'p1'); posts.dismiss(posts.snapshot!.requestId); setList('without'); open('a'); assert.deepEqual(shown(), ['blocked', ''], 'gone from the list')
 })
 
+// #996 (the review's second condition for the phones): put out of a public channel, its public posts only; what a subscriber saw is let go
+// as soon as the server says so, also when the screen is closed before the public ones came.
+test('#996 a public channel whose subscriber this account is no longer: what a subscriber saw is let go at once', () => {
+  const { posts, open, read, shown, last, setOpenToAll } = reading(), without = () => new Map([[root('a'), channel('a', true)]])
+  setOpenToAll(); posts.dismiss((open('a'), read('a', 'p1'), posts.snapshot!.requestId))
+  open('a'); assert.deepEqual(shown(), ['ready', 'p1'])
+  const before = last('a', true); last('a', false).events.snapshot(without())
+  assert.deepEqual(shown(), ['loading', '']); assert.equal(posts.snapshot?.scope, 'public'); assert.ok(before.stopped, 'one watch at a time')
+  before.events.snapshot(new Map([post('a', 'p1')])); assert.deepEqual(shown(), ['loading', ''], 'what the first watch still says is not taken')
+  posts.dismiss(posts.snapshot!.requestId); open('a'); assert.deepEqual(shown(), ['loading', ''], 'closed before the public ones came')
+})
+
 test('#638 the lock forgets them, and eight channels are kept', () => {
   const { posts, open, read, shown } = reading(), visit = (id: string): void => { open(id); read(id, `${id}1`); posts.dismiss(posts.snapshot!.requestId) }
   for (let index = 0; index < 9; index++) visit(`c${index}`)
@@ -94,6 +106,26 @@ test('#638 the window draws a kept channel in the frame it opens, its pictures p
   store({ status: 'ready', items: [], posts: null }); assert.doesNotMatch(draw(), /channel-tile/, 'not one the list no longer has')
   store({ status: 'ready', items: [{ ...listed, restricted: true }], posts: null }); assert.doesNotMatch(draw(), /channel-tile/, 'nor one the operator closed')
   kept.forgetKeptChannels(); store({ status: 'ready', items: [listed], posts: null }); assert.doesNotMatch(draw(), /channel-tile/)
+})
+
+// iOS's every-screen look of 12-25 (J): a channel with written posts said «write the first post» under its empty «미디어».
+test('the empty side of a channel that has posts does not call the next one the first', async () => {
+  const kept = await load(); assert.ok(kept)
+  const words = (posts: unknown[], mode: 'media' | 'text'): string => { store({ status: 'ready', items: [listed], posts: null })
+    kept.keepChannel('me', 'ch', { posts: { requestId: 'old', channelId: 'ch', authoring: { permission: 'allowed' }, pins: null, comments: null, scope: 'public', status: 'ready', posts, media: null, message: '' } as never, mode, count: 30, scrollTop: 0, pictures: [] })
+    const html = draw(); kept.forgetKeptChannels(); return /channel-feed-state">.*?<button[^>]*>([^<]*)<\/button>/.exec(html)?.[1] ?? '' }
+  assert.equal(words([{ ...tile('p1'), hasMedia: false, mediaCount: 0, media: [], text: 'one' }], 'media'), '새 게시물'); assert.equal(words([tile('p1')], 'text'), '새 게시물')
+  assert.equal(words([], 'media'), '첫 게시물 쓰기')
+})
+
+test('#996 nor does the window draw a subscriber\'s posts once main knows that only the public ones are left', async context => {
+  const kept = await load(); assert.ok(kept); context.mock.method(crypto, 'randomUUID', () => 'now')
+  const posts = (value: object) => ({ requestId: 'now', channelId: 'ch', authoring: null, pins: null, comments: null, scope: 'member', status: 'ready', posts: [], media: null, message: '', ...value })
+  kept.keepChannel('me', 'ch', { posts: posts({ posts: [tile('p1')] }) as never, mode: 'media', count: 60, scrollTop: 0, pictures: [] })
+  for (const [said, drawn] of [[{ status: 'loading', scope: null }, true], [{ status: 'loading', scope: 'member' }, true], [{ status: 'loading', scope: 'public' }, false]] as const) {
+    store({ status: 'ready', items: [listed], posts: posts(said) }); assert.equal(/channel-tile/.test(draw()), drawn, JSON.stringify(said))
+  }
+  kept.forgetKeptChannels()
 })
 
 test('#638 the channels tab: a picture it held is painted with its first frame; the lock forgets it', async () => {

@@ -18,7 +18,8 @@ import { tr } from '../../shared/i18n'
 // rebuild asks for them again, only the first ask reads. A deletion or restore made while that read is on its way is
 // newer than what it brings back, so it is not overwritten. A boundary kept here before B327 is put in the queue once
 // (`uploaded`).
-export interface MyHistoryClear { cutoff: MessagePosition; removeRow: boolean }
+// joined: the line of this account's coming in (#477), which stays where it is when the room is cleared later.
+export interface MyHistoryClear { cutoff: MessagePosition; removeRow: boolean; joined?: MessagePosition }
 interface LocalClear { at: number; removeRow: boolean; uploaded: boolean }
 
 // users/{uid}/historyClears: {kind: 'chat'|'inquiry', roomId, cutoff, messageId, clearedAt, removeRow} (server
@@ -32,7 +33,8 @@ export function decodeHistoryClears(rows: Iterable<FirestoreDocument>, uid: stri
       const f = doc.fields, kind = stringField(f, 'kind', 16), roomId = identifier(stringField(f, 'roomId', 160))
       const raw = f.cutoff?.timestampValue
       if (!raw || (kind !== 'chat' && kind !== 'inquiry')) continue
-      const value = { cutoff: timestamp(raw, ''), removeRow: boolField(f, 'removeRow') }
+      const line = f.joinCutoff?.timestampValue
+      const value = { cutoff: timestamp(raw, ''), removeRow: boolField(f, 'removeRow'), ...(line ? { joined: timestamp(line, '') } : {}) }
       ;(kind === 'chat' ? chats : inquiries).set(roomId, value)
     } catch { /* A document that cannot be read says nothing. */ }
   }
@@ -47,6 +49,9 @@ export class HiddenChats {
   private readonly cleared = new Map<string, number>()
   // Rooms whose clear is on its way: the server's boundary reaches the list before the callable answers with it.
   private readonly clearing = new Set<string>()
+  // #477 (contracts/group-invite-link.md §10-4 2): a joined group's line as the join's answer gave it, until the server's own document of it is here.
+  // Never written down: the owner may show the past later, which takes the document away.
+  private readonly joined = new Map<string, MessagePosition>()
   private readonly touched = new Set<string>()
   private state: 'unread' | 'reading' | 'read' = 'unread'
   private closed = false
@@ -80,8 +85,25 @@ export class HiddenChats {
       return known && known.removeRow === value.removeRow && comparePosition(known.cutoff, value.cutoff) === 0
     })
     this.server = new Map(chats)
+    for (const [id, line] of this.joined) if (this.has(id, line)) this.joined.delete(id)
     return !same
   }
+
+  private has(chatId: string, line: MessagePosition): boolean { const known = this.server.get(chatId); return known !== undefined && comparePosition(known.cutoff, line) >= 0 }
+  // The end of that millisecond in Firestore's whole microseconds, as the document will say it: an open room is read again when its line changes.
+  joinedFrom(chatId: string, milliseconds: number): boolean {
+    if (this.closed) return false
+    const start = positionAt(milliseconds, ''), line = { ...start, nanoseconds: start.nanoseconds + 999_000 }
+    if (this.has(chatId, line)) return false
+    this.joined.set(chatId, line)
+    return true
+  }
+
+  // The line the rules may hold this account to (contracts/group-invite-link.md §10-7 1): a list of the room's messages is asked for from after it.
+  joinLine(chatId: string): MessagePosition | null { return this.server.get(chatId)?.joined ?? this.joined.get(chatId) ?? null }
+
+  // Its owner shows the past: the server takes the document of that line away, which says nothing to a device it never reached.
+  showsPast(chatId: string): void { this.joined.delete(chatId) }
 
   // A boundary kept here that has not gone to the server yet (B327 §3-5): its moment in milliseconds.
   pendingUploads(): { chatId: string; at: number; removeRow: boolean }[] {
@@ -100,7 +122,7 @@ export class HiddenChats {
   cutoff(chatId: string): MessagePosition | null {
     if (this.closed) return null
     const local = this.local.get(chatId)
-    return later(local ? positionAt(Math.floor(local.at) + 1, '') : null, this.server.get(chatId)?.cutoff ?? null)
+    return later(later(local ? positionAt(Math.floor(local.at) + 1, '') : null, this.server.get(chatId)?.cutoff ?? null), this.joined.get(chatId) ?? null)
   }
 
   // Reading only: a deleted chat is left out while its last message is one that was deleted.
@@ -190,8 +212,9 @@ export function emptyRevokedDirect(summary: DialogSummary, revoked: MessagePosit
 // either, so it is not a row (Telegram, as above). What this device holds keeps it: pinned (includedIndex and
 // shouldBeInChatList keep a pinned chat, history.cpp:3470-3471), open, or with a send or a draft of its own, as iOS
 // keeps a pending chat with a draft (removePendingChatIfEmpty) and Android one with a trace (PendingDialog.kt:27-31).
-export interface UnwrittenKeep { pinned: boolean; open: boolean; sending: boolean; draft: boolean }
+// #906: so does a message of this account's own kept for it alone (held-messages.ts).
+export interface UnwrittenKeep { pinned: boolean; open: boolean; sending: boolean; draft: boolean; held: boolean }
 export function unwrittenDirect(value: Pick<ReadDialog, 'summary' | 'unwritten'>, savedId: string, keep: UnwrittenKeep): boolean {
   if (!value.unwritten || value.summary.id === savedId) return false
-  return !keep.pinned && !keep.open && !keep.sending && !keep.draft
+  return !keep.pinned && !keep.open && !keep.sending && !keep.draft && !keep.held
 }

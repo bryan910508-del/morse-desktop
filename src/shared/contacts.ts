@@ -26,6 +26,8 @@ export interface ContactSearchSnapshot {
   adding: boolean
   outcome: 'none' | 'added' | 'exists' | 'rejected' | 'uncertain'
   message: string
+  // P2 gaps-44 C3: the id belongs to nobody (not this account's own) — the box offers an invite.
+  missing?: true
 }
 export function publicMorseId(raw: unknown): string {
   if (typeof raw !== 'string') throw new Error(tr('Morse ID를 입력해 주세요.'))
@@ -40,6 +42,8 @@ export interface ContactProfileSnapshot {
   // B266: whether this person is one of this account's contacts. Anyone can be opened (tdesktop showPeerInfo); what
   // only a contact has — the note, the personal photo, editing, deleting — follows this, as tdesktop's IsContactValue.
   contact: boolean
+  // #361: 'unavailable' because the person left Morse (the public profile keeps nothing but accountDeleted), not because it could not be read.
+  gone?: true
   displayName: string
   originalName: string
   contactVersion: string

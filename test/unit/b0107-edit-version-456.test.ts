@@ -46,7 +46,7 @@ function room() {
   // What this window holds: the document as it last heard of it.
   let held = server as FirestoreDocument | null
   const seen = (): ChatMessage => decodeMessage(held!, dialog as never)!
-  const hear = (): void => { held = server; reconcileMessages(chatId, held ? [seen()] : []) }
+  const hear = (): void => { held = server; reconcileMessages(uid, chatId, held ? [seen()] : []) }
   const selected = Object.assign(Object.create(HistoryReader.prototype) as object, { closed: false, failed: false, paging: null, dialog })
   Object.defineProperties(selected, { rows: { get: () => new Map(held ? [[path, held]] : []) }, value: { get: () => ({ status: 'ready', messages: held ? [seen()] : [] }) } })
   Object.assign(globalThis, { window: { morse: { dismissMessageAction: async () => {}, mutateMessage: (_uid: string, id: string, request: MessageActionRequest) => (AccountSession.prototype as unknown as { mutateMessage(this: unknown, chatId: string, request: MessageActionRequest): Promise<void> })
@@ -72,7 +72,7 @@ test('① edited, stamped by the server, then edited again and deleted at once: 
 })
 
 test('① an edit of the words this window shows before the room has answered goes over the words it wrote', async () => {
-  const r = room(), first = r.seen(); await editMessage(uid, first, '고친 글'); const shown = overlayMessage(r.seen())!
+  const r = room(), first = r.seen(); await editMessage(uid, first, '고친 글'); const shown = overlayMessage(uid, r.seen())!
   assert.equal(shown.text, '고친 글'); await settle(); r.move(stamp); assert.equal(await editMessage(uid, shown, '또 고친 글'), true); await settle()
   assert.equal(r.text(), '또 고친 글'); assert.deepEqual(r.rows(), []); await r.close()
 })
@@ -82,7 +82,7 @@ test('② a reaction, a read mark or a pin while the edit box is open: the edit,
     for (const act of ['edit', 'delete'] as const) {
       const r = room(), open = r.seen(); r.move(fields); r.hear()
       assert.equal(act === 'edit' ? await editMessage(uid, open, '고친 글') : await deleteMessage(uid, open), true, `${Object.keys(fields)[0]} ${act}`)
-      if (act === 'edit') assert.equal(overlayMessage(r.seen())?.text, '고친 글', 'shown at once, over the copy that moved')
+      if (act === 'edit') assert.equal(overlayMessage(uid, r.seen())?.text, '고친 글', 'shown at once, over the copy that moved')
       await settle(); assert.deepEqual(r.writes, [act === 'edit' ? 'edit 고친 글' : 'delete']); assert.deepEqual(r.rows(), []); r.hear(); await r.close()
     }
   }

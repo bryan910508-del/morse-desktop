@@ -167,6 +167,6 @@ test('the account: the switch, the chats, the read mark, the lock and the settin
   assert.match(session, /this\.joinApprovals\.resume\(\)\n\s+this\.channelNewPosts\.observe\(index\)/)
   assert.match(session, /const joined = this\.channelNewPosts\.follows\(channelId\) \|\| /)
   assert.match(session, /foreground: channelId => events\.canRead\(\) && this\.channels\.reading\(channelId\)/)
-  assert.equal(session.split('this.channelNewPosts.lockChanged()').length - 1, 2); assert.equal(session.split('this.channelNewPosts.clearShown()').length - 1, 3)
+  assert.equal(session.split('this.channelNewPosts.lockChanged()').length - 1, 2); assert.equal(session.split('this.channelNewPosts.clearShown()').length - 1, 4)
   assert.match(main, /'notifyChannel' in update \|\| 'inAppNotifications' in update\) for \(const session of accounts\.all\) session\.notificationPreferencesChanged\(\)/)
 })

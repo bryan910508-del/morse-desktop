@@ -11,7 +11,7 @@ import { controller } from '../app/ui'
 import { errorText, positionTime, serviceDate } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { runJournal } from '../app/channel-publish'
-import { Spinner, Switch } from '../ui/controls'
+import { ReadFailed, Spinner, Switch } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { UserAvatar } from '../ui/user-avatar'
@@ -21,7 +21,7 @@ import type { GroupPhotoImage } from '../../../shared/group-photo'
 import { locale, tr } from '../../../shared/i18n'
 
 export type ChannelMembersKind = 'subscribers' | 'admins' | 'requests'
-const titles: Record<ChannelMembersKind, string> = { subscribers: tr('구독자'), admins: tr('관리자'), requests: tr('가입 요청') }
+const titles: Record<ChannelMembersKind, string> = { subscribers: tr('구독자'), admins: tr('관리자'), requests: tr('구독 요청') }
 const permissionKeys = Object.keys(channelAdminPermissionLabels) as ChannelAdminPermissionKey[]
 type Result = { outcome: 'saved' | 'rejected' | 'uncertain'; message: string }
 
@@ -78,12 +78,13 @@ function PermissionsBox({ title, label, initial, submitLabel, close, submit }: {
 
 const noContacts: ContactSummary[] = []
 
-function MemberList({ accountUid, status, message, rows, empty }: { accountUid: string; status: string; message: string; rows: MemberRow[]; empty: string }) {
+function MemberList({ accountUid, status, message, rows, empty, again }: { accountUid: string; status: string; message: string; rows: MemberRow[]; empty: string; again(): void }) {
   // B178 §2-2: a channel's subscribers, admins and join requests are people on rows, marked as a group's members are —
   // read only for the rows on screen (TI ItemListPeerItem).
   const list = useRef<HTMLDivElement>(null)
   const marks = useOfficialMarks(accountUid, 'subscribers', useRowsOnScreen(list, rows))
   if (status === 'loading') return <div className="empty-state"><Spinner size={22} /></div>
+  if (status === 'error') return <ReadFailed text={message || tr('목록을 불러오지 못했습니다.')} again={again} />
   if (status !== 'ready') return <div className="empty-state">{message || tr('목록을 불러오지 못했습니다.')}</div>
   if (!rows.length) return <div className="empty-state">{empty}</div>
   return <div className="peer-list tall" ref={list}>{rows.map(row => {
@@ -106,6 +107,7 @@ function ChannelMembersBox({ accountUid, channel, kind, close }: { accountUid: s
   const [requestId] = useState(() => crypto.randomUUID())
   const [adminsRequestId] = useState(() => crypto.randomUUID())
   const [deciding, setDeciding] = useState<string | null>(null)
+  const [paging, setPaging] = useState(false), [asked, setAsked] = useState(0)
   const version = channel.version
   const owner = channel.owned && Boolean(version)
   const listAdmins = kind === 'admins' || (kind === 'subscribers' && owner)
@@ -122,11 +124,19 @@ function ChannelMembersBox({ accountUid, channel, kind, close }: { accountUid: s
       void closing.catch(() => {})
       if (kind === 'subscribers' && listAdmins) void window.morse.closeChannelAdmins(accountUid, adminsRequestId).catch(() => {})
     }
-  }, [accountUid, channel.id, kind, requestId])
+  }, [accountUid, channel.id, kind, requestId, asked])
   const subscribers = useDesktop(state => { const value = state?.channels?.subscribers; return kind === 'subscribers' && value?.requestId === requestId ? value : null })
   const admins = useDesktop(state => { const value = state?.channels?.admins; const id = kind === 'admins' ? requestId : adminsRequestId; return listAdmins && value?.requestId === id ? value : null })
   const requests = useDesktop(state => { const value = state?.channels?.joinRequests; return kind === 'requests' && value?.requestId === requestId ? value : null })
   const contacts = useDesktop(state => state?.contacts?.items ?? noContacts)
+  // Decide-73 A1 (ParticipantsBoxController loadMoreRows): the subscribers after the first 100, a page at a time.
+  async function more(): Promise<void> {
+    if (paging) return
+    setPaging(true)
+    try { await window.morse.moreChannelSubscribers(accountUid, requestId) }
+    catch (reason) { controller.toast(errorText(reason, tr('목록을 불러오지 못했습니다.')), 'error') }
+    finally { setPaging(false) }
+  }
 
   async function decide(userId: string, requestVersion: string, approved: boolean): Promise<void> {
     if (!version || deciding) return
@@ -138,14 +148,14 @@ function ChannelMembersBox({ accountUid, channel, kind, close }: { accountUid: s
         action: action => window.morse.channelJoinDecisionAction(accountUid, action),
         prepare: id => window.morse.prepareChannelJoinDecision(accountUid, { id, channelId: channel.id, version, title: channel.name, userId, requestVersion, approved })
       }, {
-        waiting: tr('이전 가입 처리 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
-        denied: tr('가입 요청 정보가 바뀌었습니다. 목록을 다시 열어 주세요.'),
-        rejected: tr('가입 요청을 처리하지 못했습니다.'),
+        waiting: tr('이전 구독 처리 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
+        denied: tr('구독 요청 정보가 바뀌었습니다. 목록을 다시 열어 주세요.'),
+        rejected: tr('구독 요청을 처리하지 못했습니다.'),
         unknown: { accountUid, same: old => old.channelId === channel.id && old.userId === userId && old.approved === approved, meaning: outcome => outcome === 'done' ? 'done' : outcome === 'waiting' ? 'not' : null,
-          done: approved ? tr('가입 요청을 승인했습니다.') : tr('가입 요청을 거절했습니다.'), not: tr('가입 요청을 처리하지 못했습니다.') }
+          done: approved ? tr('구독 요청을 승인했습니다.') : tr('구독 요청을 거절했습니다.'), not: tr('구독 요청을 처리하지 못했습니다.') }
       })
-      controller.toast(result === 'unconfirmed' ? tr('가입 처리 결과를 확인하고 있습니다.') : approved ? tr('가입 요청을 승인했습니다.') : tr('가입 요청을 거절했습니다.'))
-    } catch (reason) { controller.toast(errorText(reason, tr('가입 요청을 처리하지 못했습니다.')), 'error') }
+      controller.toast(result === 'unconfirmed' ? tr('구독 처리 결과를 확인하고 있습니다.') : approved ? tr('구독 요청을 승인했습니다.') : tr('구독 요청을 거절했습니다.'))
+    } catch (reason) { controller.toast(errorText(reason, tr('구독 요청을 처리하지 못했습니다.')), 'error') }
     finally { setDeciding(null) }
   }
 
@@ -216,10 +226,12 @@ function ChannelMembersBox({ accountUid, channel, kind, close }: { accountUid: s
             <button className="icon-button small accent" aria-label={tr('승인')} disabled={!row.version || Boolean(deciding)} onClick={() => { void decide(row.uid, row.version!, true) }}><Check size={18} /></button>
           </>}
         </span> })) } : loading
-  const count = list.status === 'ready' ? list.rows.length : null
+  // With more to read, the channel's own count (tdesktop's title counts everyone, not the rows read).
+  const count = list.status !== 'ready' ? null : subscribers?.more ? channel.subscriberCount ?? list.rows.length : list.rows.length
   return <Box title={<>{titles[kind]}{count !== null && <small className="box-title-count">{count.toLocaleString(locale())}</small>}</>} width={400} onClose={close}>
     {kind === 'admins' && owner && <p className="box-note">{tr('관리자를 눌러 권한을 바꾸거나 해제할 수 있습니다. 새 관리자는 구독자 목록에서 지정합니다.')}</p>}
-    <MemberList accountUid={accountUid} status={list.status} message={list.message} rows={list.rows} empty={kind === 'subscribers' ? tr('아직 구독자가 없습니다.') : kind === 'admins' ? tr('지정된 관리자가 없습니다.') : tr('대기 중인 가입 요청이 없습니다.')} />
+    <MemberList accountUid={accountUid} again={() => setAsked(count => count + 1)} status={list.status} message={list.message} rows={list.rows} empty={kind === 'subscribers' ? tr('아직 구독자가 없습니다.') : kind === 'admins' ? tr('지정된 관리자가 없습니다.') : tr('대기 중인 구독 요청이 없습니다.')} />
+    {kind === 'subscribers' && subscribers?.status === 'ready' && subscribers.more && <div className="notes-more"><button className="button flat" disabled={paging} onClick={() => { void more() }}>{paging && <Spinner size={14} />}{tr('더 보기')}</button></div>}
   </Box>
 }
 

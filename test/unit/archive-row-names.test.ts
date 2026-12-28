@@ -34,13 +34,13 @@ test('eight names at most, then how many more; one left over is named instead of
   assert.equal(nine.names.length, 7); assert.equal(nine.more, 2)
   const twelve = archiveNames(many(12), [], states({}), 'me')
   assert.equal(twelve.names.length, 8); assert.equal(twelve.more, 4)
-  // Saved Messages reads as it does everywhere.
-  assert.deepEqual(archiveNames([dialog('memo_me', 'whatever', 5)], [], states({}), 'me').names, [{ name: '저장한 메시지', unread: false }])
+  // #1150: the room of one's own is named as its row is — by the account's own name, which the list has put on it (self-row.tsx).
+  assert.deepEqual(archiveNames([dialog('memo_me', '하늘', 5)], [], states({}), 'me').names, [{ name: '하늘', unread: false }])
 })
 
 test('the row: the names, «외 N개», unread names marked; «대화 N개» stays for an archive of hidden stories alone', () => {
   const widget = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8')
-  assert.match(widget, /const archiveList = archiveNames\(listed, inquiryRows, rowState, accountUid\)/)
+  assert.match(widget, /const archiveList = useMemo\(\(\) => archiveNames\(listed, channelRows, rowState, accountUid\), \[listed, channelRows, rowState, accountUid\]\)/)
   assert.match(widget, /<ArchiveNamesLine names=\{row\.names\} fallback=\{tr\('대화 \{0\}개', \[row\.count\]\)\} \/>/)
   assert.match(widget, /names\.more > 0 \? tr\('\{1\} 외 \{0\}개', \[names\.more, list\]\) /) // the count first: tr reads the plural from its first number
   const css = readFileSync('src/renderer/src/styles/dialogs.css', 'utf8')

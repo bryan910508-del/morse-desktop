@@ -21,7 +21,7 @@ export function participantSnapshot(requestId: string, doc: FirestoreDocument, d
     // The room's owner is the channel here, as iOS names them (MorseGroupChatSenderDisplay: the owner of a
     // channel discussion room is shown by the room's name, never by their own), and the server writes the
     // channel's name into this room's participantInfo. A room whose copy predates that shows it anyway.
-    const shown = discussion && uid === owner && summary.title ? summary.title : name || tr('참여자')
+    const shown = discussion && uid === owner && summary.title ? summary.title : name || tr('멤버')
     return { uid, displayName: withdrawn ? tr('탈퇴한 계정') : shown, withdrawn,
       self: !discussion && uid === accountUid, owner: !discussion && summary.kind === 'group' && uid === owner,
       canAddContact: contactsReady && !discussion && uid !== accountUid && !withdrawn && Boolean(name) && !hasContact(uid) }
@@ -49,6 +49,6 @@ export function participantSnapshot(requestId: string, doc: FirestoreDocument, d
 // used to fail; the Morse ID and the picture's address are still checked strictly.
 export function roomContactFields(doc: FirestoreDocument, uid: string): ContactCreateFields {
   const data = mapField(mapField(doc.fields, 'participantInfo'), uid), displayName = displayField(data, 'displayName', 512).trim()
-  if (!displayName) throw new Error(tr('추가할 참여자 이름을 확인할 수 없습니다.'))
+  if (!displayName) throw new Error(tr('추가할 멤버 이름을 확인할 수 없습니다.'))
   return { uid, userId: stringField(data, 'userId', 160), displayName, photoURL: stringField(data, 'photoURL', 10000) }
 }

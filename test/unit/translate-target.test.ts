@@ -70,7 +70,7 @@ test('wired: the language goes with each request and into each kept answer; the 
   assert.match(renderer, /const keyOf = \(accountUid: string, chatId: string, messageId: string\): string => `\$\{accountUid\}\\n\$\{chatId\}\\n\$\{messageId\}\\n\$\{roomTarget\(accountUid, chatId\)\}`/)
   assert.match(renderer, /window\.morse\.translateMessage\(accountUid, chatId, message\.id, roomTarget\(accountUid, chatId\)\)/)
   const compose = readFileSync('src/renderer/src/history/compose.tsx', 'utf8')
-  assert.match(compose, /!pending && !chatId\.startsWith\('memo_'\) && canTranslate && \{ label: tr\('번역할 말: \{0\}', \[translateTargetName\(translateTo, language\(\)\)\]\)/)
+  assert.match(compose, /!pending && !chatId\.startsWith\('memo_'\) && canTranslate && \{ label: tr\('번역 언어: \{0\}', \[translateTargetName\(translateTo, language\(\)\)\]\)/)
   assert.match(readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8'), /open\(translationMenuEntry\([^\n]*\), translateOtherEntry\(accountUid, chatId, message, autoTranslateRef\.current\)\)/)
   assert.match(readFileSync('src/renderer/src/app/translate-target.ts', 'utf8'), /const storagePrefix = 'morse\.translateTo\.'/)
 })

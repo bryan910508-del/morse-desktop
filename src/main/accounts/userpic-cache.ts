@@ -18,8 +18,13 @@ export type UserpicOwner = `user:${string}` | `group:${string}` | `channel:${str
 // One account's cache of pictures already fetched (Storage::Cache::Database) and, for each person, the picture the
 // server last confirmed this account may see. A list row shows that picture at once and replaces or hides it when the
 // server answers, as Telegram draws a cached userpic before its peer data is refreshed.
+// Backlog #275: the server's picture rule (#170 C) as last answered for a person — where the picture is and which version,
+// or hidden. What a start draws before the rule is asked again (Telegram keeps its peers' photo locations locally).
+export type KeptPhotoRule = { path: string; version: string } | 'hidden'
 export class UserpicCache {
   private owners = new Map<string, string>()
+  private rules = new Map<string, KeptPhotoRule>()
+  private names = new Map<string, string>()
   private loaded = false
   private loading: Promise<void> | null = null
   private closed = false
@@ -28,13 +33,44 @@ export class UserpicCache {
   static key(raw: string): string { return createHash('sha256').update(raw).digest('hex') }
 
   load(): Promise<void> {
-    this.loading ??= this.store<{ owner: string; raw: string }[]>({ kind: 'userpic-owners' }).then(rows => {
+    this.loading ??= Promise.all([
+      this.store<{ owner: string; raw: string }[]>({ kind: 'userpic-owners' }),
+      this.store<{ uid: string; path: string | null; version: string | null; hidden: number }[]>({ kind: 'photo-rules' }).catch(() => []),
+      this.store<{ uid: string; name: string }[]>({ kind: 'peer-names' }).catch(() => [])
+    ]).then(([rows, rules, names]) => {
       if (this.closed) return
       // A confirmation made while the rows were read is newer than the stored one.
       for (const row of rows) if (!this.owners.has(row.owner)) this.owners.set(row.owner, row.raw)
+      // So is an answer kept while the rules were read.
+      for (const row of Array.isArray(rules) ? rules : []) {
+        if (this.rules.has(row.uid)) continue
+        if (row.hidden) this.rules.set(row.uid, 'hidden')
+        else if (row.path && row.version !== null) this.rules.set(row.uid, { path: row.path, version: row.version })
+      }
+      for (const row of Array.isArray(names) ? names : []) if (!this.names.has(row.uid)) this.names.set(row.uid, row.name)
       this.loaded = true
     }).catch(() => { this.loaded = true })
     return this.loading
+  }
+  // Backlog #275: the rule's last answer for this person kept on this device, null when none (or not read yet).
+  keptRule(uid: string): KeptPhotoRule | null { return this.loaded && !this.closed ? this.rules.get(uid) ?? null : null }
+  // An answer of the rule as it comes (signed: its path and version; hidden); unknown changes nothing kept.
+  keepRule(uid: string, address: { kind: 'signed'; path: string; version: string } | { kind: 'hidden' } | { kind: 'unknown' }): void {
+    if (this.closed || address.kind === 'unknown') return
+    const next: KeptPhotoRule = address.kind === 'hidden' ? 'hidden' : { path: address.path, version: address.version }
+    const previous = this.rules.get(uid)
+    if (previous === next || (previous && previous !== 'hidden' && next !== 'hidden' && previous.path === next.path && previous.version === next.version)) return
+    this.rules.set(uid, next)
+    void this.store({ kind: 'photo-rule', uid, rule: next }).catch(() => {})
+  }
+  // #908: the public name last read of this person, '' when none is kept (or not read yet) — and a name as it is read; null: gone.
+  keptName(uid: string): string { return this.loaded && !this.closed ? this.names.get(uid) ?? '' : '' }
+  keepName(uid: string, name: string | null): void {
+    if (this.closed || !this.loaded) return
+    const next = name || null
+    if ((this.names.get(uid) ?? null) === next) return
+    if (next) this.names.set(uid, next); else this.names.delete(uid)
+    void this.store({ kind: 'peer-name', uid, name: next }).catch(() => {})
   }
   // The picture last confirmed for this person, or '' when none is known yet.
   known(owner: UserpicOwner): string { return this.loaded && !this.closed ? this.owners.get(owner) ?? '' : '' }
@@ -73,10 +109,10 @@ export class UserpicCache {
   usage(): Promise<number> { return this.closed ? Promise.resolve(0) : this.store<number>({ kind: 'userpic-usage' }).catch(() => 0) }
   async clear(): Promise<void> {
     if (this.closed) return
-    this.owners.clear()
+    this.owners.clear(); this.rules.clear(); this.names.clear()
     await this.store({ kind: 'userpic-clear' }).catch(() => {})
   }
-  close(): void { this.closed = true; this.owners.clear() }
+  close(): void { this.closed = true; this.owners.clear(); this.rules.clear(); this.names.clear() }
 }
 
 // Loaders receive an account's credentials; the account's cache is found through them.

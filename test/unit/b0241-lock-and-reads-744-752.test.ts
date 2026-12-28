@@ -162,7 +162,7 @@ test('#752 an export asked for again within the hour says so', async () => {
   setLanguage('ko')
   const ask = (error: Error) => { const api = new AccountToolsApi('me', {} as AccountAuthorization, () => true); (api as unknown as Record<string, unknown>).call = async () => { throw error }; return api.requestDataExport() }
   await assert.rejects(ask(new MorseCallableFailure('answered', 'RESOURCE_EXHAUSTED')), /최근에 요청했어요\. 1시간 후 다시 시도해 주세요\./)
-  await assert.rejects(ask(new MorseCallableFailure('unknown', 'UNAVAILABLE')), /데이터를 준비하지 못했습니다/)
+  await assert.rejects(ask(new MorseCallableFailure('unknown', 'UNAVAILABLE')), /데이터를 준비하지 못했어요/)
 })
 
 // Review 12-24: the app locked under the computer's lock found setLocked with nothing to do, and an inquiry's and an event's notice kept their words.

@@ -111,7 +111,7 @@ export class BackgroundPhotos {
     if (!entry) return new Response(null, { status: 404 })
     const validate = (): void => {
       entry.owner.validate()
-      if (generation !== this.generation || this.access.get(token) !== entry) throw new Error(tr('배경 조회가 만료되었습니다.'))
+      if (generation !== this.generation || this.access.get(token) !== entry) throw new Error(tr('배경을 불러오지 못했습니다.'))
     }
     let bytes: Uint8Array | null = null
     try {

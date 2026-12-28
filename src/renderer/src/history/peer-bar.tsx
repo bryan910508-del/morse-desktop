@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import type { DialogSummary } from '../../../shared/model'
 import { peerBarKind, peerBarWorthAsking, type PeerBarFacts } from '../../../shared/peer-bar'
-import { loadBlockedUsers, setBlocked, useBlockedUsers } from '../app/blocked-users'
+import { onceBlocked, setBlocked, useBlockedUids } from '../app/blocked-users'
 import { trackWrite } from '../app/drafts'
 import { errorText } from '../app/format'
-import { useDesktop } from '../app/store'
-import { controller } from '../app/ui'
+import { desktop, useDesktop } from '../app/store'
+import { controller, ui } from '../app/ui'
+import { BlockChoiceButtons, blockedText, widerBlockOn, type BlockChoice } from '../boxes/block-box'
 import { Switch } from '../ui/controls'
 import { Box } from '../ui/layers'
 import { tr } from '../../../shared/i18n'
@@ -15,15 +16,15 @@ import { tr } from '../../../shared/i18n'
 export function PeerBar({ accountUid, dialog }: { accountUid: string; dialog: DialogSummary }) {
   const peerUid = dialog.kind === 'direct' ? dialog.participantUids.find(uid => uid !== accountUid) ?? null : null
   const contact = useDesktop(state => peerUid && state?.contacts ? state.contacts.items.some(item => item.uid === peerUid) : null)
-  const blockedUsers = useBlockedUsers(accountUid)
+  // P2 gaps-83 B2 (api_updates.cpp:2250): the list main listens to, as the field reads it — not one read.
+  const blockedUids = useBlockedUids(accountUid)
   const [hidden, setHidden] = useState<{ peer: string; value: boolean } | null>(null)
   const [adding, setAdding] = useState(false)
   const [unarchiving, setUnarchiving] = useState(false)
   const facts: PeerBarFacts = { accountUid, chatId: dialog.id, kind: dialog.kind, createdBy: dialog.createdBy, peerUid, peerDeleted: dialog.peerDeleted, contact,
-    blocked: blockedUsers ? blockedUsers.some(user => user.uid === peerUid) : null, hidden: hidden && hidden.peer === peerUid ? hidden.value : null,
+    blocked: blockedUids ? Boolean(peerUid && blockedUids.includes(peerUid)) : null, hidden: hidden && hidden.peer === peerUid ? hidden.value : null,
     autoArchived: dialog.autoArchived === true }
   const worth = peerBarWorthAsking(facts)
-  useEffect(() => { if (worth && blockedUsers === null) void loadBlockedUsers(accountUid).catch(() => []) }, [accountUid, worth, blockedUsers])
   // The setting is read once per person and chat opened; a failed read leaves the bar out rather than guessing.
   useEffect(() => {
     if (!peerUid || !worth || hidden?.peer === peerUid) return
@@ -48,7 +49,7 @@ export function PeerBar({ accountUid, dialog }: { accountUid: string; dialog: Di
     void trackWrite(window.morse.hidePeerBar(accountUid, peerUid!)).catch(reason => controller.toast(errorText(reason, tr('설정을 저장하지 못했습니다.')), 'error'))
   }
   // #172 (contracts/archive-unknown.md §4): a chat the server archived and muted — tdesktop's UnarchiveOrBlock bar
-  // (history_view_contact_status.cpp:809-810); «보관 풀기» is out of the archive and the notifications back on in one write
+  // (history_view_contact_status.cpp:809-810); «보관 해제» is out of the archive and the notifications back on in one write
   // (:943-956 ToggleHistoryArchived + resetToDefault).
   async function unarchive(): Promise<void> {
     if (unarchiving) return
@@ -58,11 +59,11 @@ export function PeerBar({ accountUid, dialog }: { accountUid: string; dialog: Di
     finally { setUnarchiving(false) }
   }
   if (kind === 'unarchive') return <div className="peer-bar" role="region" aria-label={tr('연락처에 없는 사용자')}>
-    <button type="button" className="peer-bar-action" disabled={unarchiving} onClick={() => { void unarchive() }}>{tr('보관 풀기')}</button>
-    <button type="button" className="peer-bar-action danger" onClick={() => showPeerBlockBox(accountUid, dialog, peerUid!)}>{tr('차단')}</button>
+    <button type="button" className="peer-bar-action" disabled={unarchiving} onClick={() => { void unarchive() }}>{tr('보관 해제')}</button>
+    <button type="button" className="peer-bar-action danger" onClick={() => { void showPeerBlockBox(accountUid, dialog, peerUid!) }}>{tr('차단')}</button>
   </div>
   return <div className="peer-bar" role="region" aria-label={tr('연락처에 없는 사용자')}>
-    <button type="button" className="peer-bar-action danger" onClick={() => showPeerBlockBox(accountUid, dialog, peerUid!)}>{tr('차단')}</button>
+    <button type="button" className="peer-bar-action danger" onClick={() => { void showPeerBlockBox(accountUid, dialog, peerUid!) }}>{tr('차단')}</button>
     <button type="button" className="peer-bar-action" disabled={adding} onClick={() => { void add() }}>{tr('연락처 추가')}</button>
     <button type="button" className="icon-button small peer-bar-close" aria-label={tr('닫기')} onClick={close}><X size={18} /></button>
   </div>
@@ -70,42 +71,51 @@ export function PeerBar({ accountUid, dialog }: { accountUid: string; dialog: Di
 
 // #787: the block first, then the report and the deletion, each by itself (window_peer_menu.cpp:2812-2820): a report that did not get through leaves the
 // person blocked all the same, and what failed is said. Only a block that failed ends it, with the box still open.
-export async function blockStranger(accountUid: string, dialog: DialogSummary, peerUid: string, { report, remove }: { report: boolean; remove: boolean }): Promise<void> {
-  await setBlocked(accountUid, { uid: peerUid, userId: '', displayName: dialog.title }, true)
-  let reported = false; const failed: string[] = []
-  if (report) try { await trackWrite(window.morse.report(accountUid, { target: { type: 'user', targetId: peerUid }, category: 'spam', extra: '' })); reported = true }
-  catch (reason) { failed.push(errorText(reason, tr('신고 실패: 다시 시도해 주세요.'))) }
+// #1075: once blocked the box and the chat go; neither waits for the report's answer.
+export async function blockStranger(accountUid: string, dialog: DialogSummary, peerUid: string, { report, remove, wider = false, blocked }: { report: boolean; remove: boolean; wider?: boolean; blocked?: () => void }): Promise<void> {
+  const answer = setBlocked(accountUid, { uid: peerUid, userId: '', displayName: dialog.title }, true, wider)
+  await onceBlocked(accountUid, peerUid, answer)
+  blocked?.()
+  const refused = (work: Promise<unknown>, words: string): Promise<string> => trackWrite(work).then(() => '', reason => errorText(reason, words))
+  const reporting = report ? refused(window.morse.report(accountUid, { target: { type: 'user', targetId: peerUid }, category: 'spam', extra: '' }), tr('신고 실패: 다시 시도해 주세요.')) : null
+  let removing: Promise<string> | null = null
   if (remove) {
-    controller.closeChat()
-    try { await trackWrite(window.morse.deleteChat(accountUid, dialog.id, false)) } catch (reason) { failed.push(errorText(reason, tr('대화를 삭제하지 못했습니다.'))) }
+    // The block may have taken a while: only this chat is closed, not the one opened since.
+    if (ui().chatId === dialog.id) controller.closeChat()
+    removing = refused(window.morse.deleteChat(accountUid, dialog.id, false), tr('대화를 삭제하지 못했습니다.'))
   }
-  controller.toast([reported ? tr('신고하고 차단했습니다.') : tr('차단했습니다.'), ...failed].join('\n'), failed.length ? 'error' : 'default')
+  const [{ limited }, reportFailed, removeFailed] = await Promise.all([answer.catch(() => ({ limited: false })), reporting, removing])
+  const reported = reportFailed === '', failed = [reportFailed, removeFailed].filter(Boolean)
+  controller.toast([reported && !limited ? tr('신고하고 차단했습니다.') : blockedText(limited), ...(reported && limited ? [tr('신고가 접수됐어요')] : []), ...failed].join('\n'), failed.length ? 'error' : 'default')
 }
 
 // Telegram's block box from that bar: block, with «report spam» and «delete this chat». Review 12-07 14:4x: «report spam» starts
 // off — tdesktop offers it only where the server marked a spam candidate (window_peer_menu.cpp:2729-2731), and Morse has no
 // such signal, so a report goes only when the person turns it on.
-function PeerBlockBox({ accountUid, dialog, peerUid, close }: { accountUid: string; dialog: DialogSummary; peerUid: string; close(): void }) {
+function PeerBlockBox({ accountUid, dialog, peerUid, wide, close }: { accountUid: string; dialog: DialogSummary; peerUid: string; wide: boolean; close(): void }) {
   const [report, setReport] = useState(false), [remove, setRemove] = useState(true), [busy, setBusy] = useState(false)
-  async function confirm(): Promise<void> {
+  async function confirm(choice: BlockChoice): Promise<void> {
     if (busy) return
     setBusy(true)
     try {
-      await blockStranger(accountUid, dialog, peerUid, { report, remove })
-      close()
+      await blockStranger(accountUid, dialog, peerUid, { report, remove, wider: choice === 'wider', blocked: close })
     } catch (reason) { controller.toast(errorText(reason, tr('차단하지 못했습니다.')), 'error'); setBusy(false) }
   }
-  return <Box title={tr('사용자 차단')} width={380} onClose={busy ? undefined : close} buttons={<>
+  return <Box title={wide ? tr('{0}님을 차단할까요?', [dialog.title]) : tr('사용자 차단')} width={380} className={wide ? 'stacked-buttons' : undefined} onClose={busy ? undefined : close} buttons={wide ? <BlockChoiceButtons busy={busy} choose={choice => { void confirm(choice) }} cancel={close} /> : <>
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
-    <button className="button flat danger" disabled={busy} data-autofocus onClick={() => { void confirm() }}>{tr('차단')}</button>
+    <button className="button flat danger" disabled={busy} data-autofocus onClick={() => { void confirm('one') }}>{tr('차단')}</button>
   </>}>
-    <p className="box-text">{tr('{0}님을 차단할까요? 설정 → 개인정보에서 언제든 해제할 수 있어요.', [dialog.title])}</p>
+    {!wide && <p className="box-text">{tr('{0}님을 차단할까요? 설정 → 개인 계정 및 보안 → 차단된 사용자에서 언제든 해제할 수 있어요.', [dialog.title])}</p>}
     <label className="settings-toggle"><span className="settings-toggle-text"><span>{tr('스팸으로 신고')}</span></span>
       <Switch label={tr('스팸으로 신고')} checked={report} disabled={busy} onChange={setReport} /></label>
     <label className="settings-toggle"><span className="settings-toggle-text"><span>{tr('이 대화 삭제')}</span><small>{tr('내 모든 기기에서 지워지고, 되돌릴 수 없어요.')}</small></span>
       <Switch label={tr('이 대화 삭제')} checked={remove} disabled={busy} onChange={setRemove} /></label>
   </Box>
 }
-export function showPeerBlockBox(accountUid: string, dialog: DialogSummary, peerUid: string): void {
-  controller.showLayer(close => <PeerBlockBox accountUid={accountUid} dialog={dialog} peerUid={peerUid} close={close} />)
+let opening = false
+export async function showPeerBlockBox(accountUid: string, dialog: DialogSummary, peerUid: string): Promise<void> {
+  if (opening) return
+  opening = true
+  try { const active = desktop.value?.activeAccountUid, wide = await widerBlockOn(accountUid); if (desktop.value?.activeAccountUid === active) controller.showLayer(close => <PeerBlockBox accountUid={accountUid} dialog={dialog} peerUid={peerUid} wide={wide} close={close} />) }
+  finally { opening = false }
 }

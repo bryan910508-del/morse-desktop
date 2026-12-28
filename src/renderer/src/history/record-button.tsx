@@ -2,7 +2,7 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useEffect, useRef } from 'react'
 import { Mic, Video } from 'lucide-react'
-import { controller } from '../app/ui'
+import { controller, guardLeaving } from '../app/ui'
 import { confirmBox } from '../ui/layers'
 import { useShortcut } from '../app/shortcuts'
 import { desktop, useDesktop } from '../app/store'
@@ -36,6 +36,13 @@ export function useRecordEscape(finished: boolean, busy: boolean, question: stri
     else drop()
     return true
   })
+}
+// gaps-41 V1: the same question before the room goes, while it is locked or listened to.
+export function useLeaveQuestion(on: boolean, question: string): void {
+  useEffect(() => {
+    if (!on) return
+    return guardLeaving(() => confirmBox({ text: question, confirm: tr('버리기'), danger: true }))
+  }, [on, question])
 }
 export type { RecordMode } from './record-availability'
 

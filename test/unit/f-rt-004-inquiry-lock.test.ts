@@ -29,7 +29,7 @@ test('F-RT-004: under the app lock an inquiry message still makes a banner, with
   const { shown, host: target } = host({ locked: true, hidden: true })
   const notifications = new InquiryNotifications(target, () => 1_000)
   arrive(notifications, 1_000); arrive(notifications, 2_000)
-  assert.deepEqual(shown.map(item => [item.title, item.body]), [['Morse', '새 메시지가 도착했습니다.']])
+  assert.deepEqual(shown.map(item => [item.title, item.body]), [['Morse', '새 메시지가 도착했어요.']])
 })
 
 test('F-RT-004: a locked screen or a person away still sees the banner as it is; asleep or closing, none', () => {

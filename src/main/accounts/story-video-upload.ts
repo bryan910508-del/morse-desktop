@@ -22,7 +22,7 @@ export class StoryVideoUpload {
   pause(): void { this.abort?.abort() }
   upload(raw: StoryVideoUploadRequest, active: () => void): Promise<PendingStoryVideoPublication> {
     const request = storyVideoUploadRequest(raw)
-    if (this.closed || this.busy) throw new Error(tr('진행 중인 영상 업로드를 확인해 주세요.'))
+    if (this.closed || this.busy) throw new Error(tr('앞서 올리던 스토리를 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal,this.auth.signal,AbortSignal.timeout(300000)])
     const validate = (): void => { signal.throwIfAborted(); if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); active(); this.allowed() }
     validate(); this.abort = abort
@@ -36,11 +36,11 @@ export class StoryVideoUpload {
         if (current.uploads?.[part] === 'acknowledged') continue
         const source = await this.store<StoryVideoUploadSource>({ kind: 'story-video-publication-upload-source',id:request.id,part },validate)
         try {
-          validate(); if (source.intent.id !== request.id || source.intent.ownerId !== this.uid || source.part !== part) throw new Error(tr('영상 업로드 원본이 변경되었습니다.'))
+          validate(); if (source.intent.id !== request.id || source.intent.ownerId !== this.uid || source.part !== part) throw new Error(tr('영상을 올리지 못했어요. 영상을 다시 골라 주세요.'))
           let session = source.transfer.session
           try {
             const receipt = await uploadStoryVideo(this.auth,source,signal,async value => { current = await update({ kind: 'story-video-publication-upload-session',id:request.id,part,session:value }); session = value },() => {},validate)
-            if (!session) throw new Error(tr('업로드 세션 저장을 확인해 주세요.'))
+            if (!session) throw new Error(tr('영상을 올리지 못했어요. 영상을 다시 골라 주세요.'))
             current = await update({ kind: 'story-video-publication-upload-ack',id:request.id,part,session,receipt })
           } catch (error) { if (error instanceof StoryVideoUploadBlocked) await update({ kind: 'story-video-publication-upload-block',id:request.id,part,reason:error.reason }); throw error }
         } finally { source.bytes.fill(0) }
@@ -55,7 +55,7 @@ export class StoryVideoUpload {
   }
   commit(raw: StoryVideoPublishRequest, active: () => void): Promise<PendingStoryVideoPublication> {
     const request = storyVideoPublishRequest(raw)
-    if (this.closed || this.busy) throw new Error(tr('진행 중인 영상 게시 작업을 확인해 주세요.'))
+    if (this.closed || this.busy) throw new Error(tr('앞서 올리던 스토리를 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal,this.auth.signal,AbortSignal.timeout(65000)])
     const validate = (): void => { signal.throwIfAborted(); if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); active(); this.allowed() }
     validate(); this.abort = abort
@@ -71,14 +71,14 @@ export class StoryVideoUpload {
         await reader.publishVideoStory(this.uid,{ intent,time },signal,validate); outcome = 'confirmed'
       } catch (error) { if (error instanceof StoryVideoPublicationFailure && !error.uncertain) outcome = 'rejected' }
       finally { reader?.close() }
-      if (!outcome) throw new Error(tr('영상 게시 응답을 확인하지 못했습니다. 자동 재게시하지 않습니다. 기기 기록을 다시 읽어 주세요.'))
+      if (!outcome) throw new Error(tr('스토리가 올라갔는지 확인하지 못했어요. 내 스토리를 확인해 주세요.'))
       const value = await this.store<PendingStoryVideoPublication>({ kind:'story-video-publication-outcome',id:request.id,outcome },validate); validate(); return value
     })().finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null })
     this.job = task; return task
   }
   check(raw: StoryVideoObservationRequest, active: () => void): Promise<StoryVideoObservation> {
     const request = storyVideoObservationRequest(raw)
-    if (this.closed || this.busy) throw new Error(tr('진행 중인 영상 게시 작업을 확인해 주세요.'))
+    if (this.closed || this.busy) throw new Error(tr('앞서 올리던 스토리를 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal,this.auth.signal,AbortSignal.timeout(35000)])
     const validate = (): void => { abort.signal.throwIfAborted(); this.auth.signal.throwIfAborted(); if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); active(); this.allowed() }
     validate(); this.abort = abort
@@ -90,7 +90,7 @@ export class StoryVideoUpload {
         reader = new FirestoreReader(this.auth)
         const doc = await reader.getDocument(`${documents}/users/${this.uid}/${ownStoryCollections[current.privacy]}/${current.id}`,signal,validate)
         validate(); result = observeStoryVideoPublication(current,doc)
-      } catch { validate(); result = { outcome:'unavailable',observedAt:Date.now(),expiresAt:null,message:tr('현재 영상 스토리 문서를 확인하지 못했습니다. 연결·권한·응답 문제를 문서 부재나 게시 거절로 판단하지 않습니다. 기기 기록과 초안을 유지합니다.') } }
+      } catch { validate(); result = { outcome:'unavailable',observedAt:Date.now(),expiresAt:null } }
       finally { reader?.close() }
       const after = await this.store<PendingStoryVideoPublication | null>({ kind:'story-video-publication-read' },validate); validate()
       if (JSON.stringify(after) !== JSON.stringify(current)) throw new Error(tr('조회 도중 영상 게시 기록이 변경되었습니다.'))

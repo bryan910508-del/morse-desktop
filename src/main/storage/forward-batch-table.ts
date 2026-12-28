@@ -3,18 +3,19 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { forwardBatchRequest } from '../../shared/forward-batch'
 import { outgoingText } from '../../shared/validation'
 import type { TextSendWire } from '../../shared/model'
+import { eventWire, type EventFields } from '../../shared/event-date'
 import type { ForwardRequest } from '../../shared/forward'
 import type { ForwardBatchCommand } from './forward-batch-protocol'
 import { clearForwardBatch } from './forward-batch-protocol'
 import { forwardedFields, forwardMediaDigest, forwardMediaMeta, forwardMediaUploads } from './forward-media-table'
-import { forwardOriginalsFit, insertForwardJob } from './forward-job-table'
+import { forwardOriginalsFit, insertForwardJob, jobTopic } from './forward-job-table'
 import type { ForwardJobItem } from './forward-job-protocol'
 
 const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const conflict = (): Error => Object.assign(new Error('Forward batch identity conflict'), { deliveryCode: 'conflict' })
 // A text's copy: the forward queue and a scheduled forward (accounts/scheduled-forward.ts) write the same wire.
-export function forwardTextWire(uid: string, request: Pick<ForwardRequest, 'source' | 'drop'>, target: { chatId: string; messageId: string }, text: string, isSilent: boolean): TextSendWire {
-  return { id: target.messageId, chatId: target.chatId, senderId: uid, type: 'text', text, isSilent, isEncrypted: false, protocolVersion: 3, ...forwardedFields(request) }
+export function forwardTextWire(uid: string, request: Pick<ForwardRequest, 'source' | 'drop'>, target: { chatId: string; messageId: string }, text: string, isSilent: boolean, event?: EventFields): TextSendWire {
+  return { id: target.messageId, chatId: target.chatId, senderId: uid, type: 'text', text, isSilent, isEncrypted: false, protocolVersion: 3, ...eventWire(text, event), ...forwardedFields(request) }
 }
 export function executeForwardBatch(db: Database.Database, uid: string, command: ForwardBatchCommand): unknown {
   try {
@@ -38,10 +39,10 @@ export function executeForwardBatch(db: Database.Database, uid: string, command:
       if (parts.some(own => !own.bytes.length)) throw new Error('Forward media bytes missing')
       forwardOriginalsFit(db, parts.reduce((sum, own) => sum + own.bytes.reduce((size, bytes) => size + bytes.length, 0), 0))
       for (const target of request.targets) for (const id of target.messageIds) if (db.prepare('SELECT 1 FROM intents WHERE id=?').get(id)) throw conflict()
-      const items = command.content.map((item, index): ForwardJobItem => ({ ...(item.kind === 'media' ? { kind: 'media' as const, media: forwardMediaMeta(item.media) } : { kind: 'text' as const, text: item.text, isSilent: item.isSilent }),
+      const items = command.content.map((item, index): ForwardJobItem => ({ ...(item.kind === 'media' ? { kind: 'media' as const, media: forwardMediaMeta(item.media) } : { kind: 'text' as const, text: item.text, isSilent: item.isSilent, ...(item.event ? { event: item.event } : {}), ...(item.postCard ? { postCard: item.postCard } : {}) }),
         source: request.sources[index]!, ...(request.drop ? { drop: request.drop } : {}) }))
       db.prepare('INSERT INTO forward_receipts(operation_id,request_digest,content_digest) VALUES(?,?,?)').run(request.id, requestDigest, contentDigest)
-      insertForwardJob(db, uid, request.id, { kind: 'media', items }, request.targets.map(target => ({ chatId: target.chatId, messageIds: target.messageIds })), parts)
+      insertForwardJob(db, uid, request.id, { kind: 'media', items }, request.targets.map(target => ({ chatId: target.chatId, messageIds: target.messageIds, ...jobTopic(command.topics, target.chatId) })), parts)
       // The job, its kept originals and the receipt commit together.
     })()
   } finally { if (command.kind === 'enqueue-forward-batch') clearForwardBatch(command.content) }

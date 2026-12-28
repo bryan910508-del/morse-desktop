@@ -19,7 +19,7 @@ export class StoryHiddenAudience {
   async close(): Promise<void> { this.closed = true; this.pause(); await Promise.allSettled([...this.jobs]) }
   read(input: StoryHiddenAudienceRequest): Promise<StoryHiddenAudienceResult> {
     const request = storyHiddenAudienceRequest(input)
-    if (this.closed || this.jobs.size >= 4) throw new Error(tr('현재 계정과 진행 중인 조회를 확인해 주세요.'))
+    if (this.closed || this.jobs.size >= 4) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
     this.auth.signal.throwIfAborted(); this.source(request); this.pause()
     const owner = { id: request.id, abort: new AbortController(), reader: new FirestoreReader(this.auth) }; this.owner = owner
     const signal = AbortSignal.any([owner.abort.signal, this.auth.signal, AbortSignal.timeout(35000)])
@@ -35,7 +35,7 @@ export class StoryHiddenAudience {
           const story = ownStoryFromDocument(doc, this.uid, request.privacy), expiresAt = positionMilliseconds(story.expires)
           if (storyEnded(expiresAt)) result = { outcome: 'expired', current: null, message: tr('스토리가 만료되었습니다.') }
           else if (story.version !== request.version) result = { outcome: 'changed', current: null, message: tr('스토리가 목록 조회 이후 바뀌었습니다. 목록을 다시 읽고 선택해 주세요.') }
-          else result = { outcome: 'ready', current: { ...storyHiddenFrom(doc), expiresAt }, message: tr('조회 시점에 저장된 숨김 대상입니다. 이후 변경 여부를 실시간으로 확인하지 않습니다.') }
+          else result = { outcome: 'ready', current: { ...storyHiddenFrom(doc), expiresAt }, message: '' }
         }
       } catch { still(); result = { outcome: 'unavailable', current: null, message: tr('숨김 설정을 확인하지 못했습니다. 잘못된 형식이나 1,000명 초과 목록은 비어 있는 설정으로 표시하지 않습니다.') } }
       still()

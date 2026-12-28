@@ -44,6 +44,13 @@ export function selectionMenuRows(can: SelectionActions): SelectionMenuRow[] {
 // `target` up to it, every message between (ids: the ones that can be chosen, in the history's order), as many as fit
 // under MaxSelectedItems 100 (config.h:13); null when there is nothing to add.
 export const maxSelectedMessages = 100
+// P2 gaps-35 S2: a click on a message chooses it or takes it off; the 101st is not added, as drag and «여기까지 선택» stop at
+// 100 and tdesktop's every way does (history_inner_widget.cpp:6021-6039, MaxSelectedItems, config.h:13).
+export function toggleSelection(list: readonly string[] | null, id: string): string[] {
+  const chosen = list ?? []
+  if (chosen.includes(id)) return chosen.filter(item => item !== id)
+  return chosen.length < maxSelectedMessages ? [...chosen, id] : [...chosen]
+}
 export function selectUpTo(ids: readonly string[], selected: readonly string[], target: string): string[] | null {
   const to = ids.indexOf(target)
   if (to < 0 || !selected.length || selected.includes(target)) return null

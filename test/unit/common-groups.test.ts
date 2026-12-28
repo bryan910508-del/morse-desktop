@@ -52,12 +52,12 @@ test('the profile: «공통 그룹 N개» only when there are any, opening the l
   assert.ok(info.indexOf("if (profile.status !== 'ready') return") < info.indexOf('<CommonGroups groups={shared} />'))
   const contacts = readFileSync('src/main/accounts/contacts.ts', 'utf8')
   assert.match(contacts, /if \(doc && boolField\(doc\.fields, 'accountDeleted'\)\) \{/)
-  assert.match(contacts, /peer\.value = \{ \.\.\.emptyProfile\(selection, 'unavailable', tr\('탈퇴했거나 현재 프로필을 확인할 수 없는 사용자입니다\.'\)\), contact \}/)
+  assert.match(contacts, /peer\.value = \{ \.\.\.emptyProfile\(selection, 'unavailable', tr\('탈퇴했거나 현재 프로필을 확인할 수 없는 사용자입니다\.'\)\), contact, gone: true \}/)
   assert.match(info, /label=\{tr\('공통 그룹 \{0\}개', \[groups\.length\]\)\}/)
   assert.match(info, /onClick=\{\(\) => controller\.openChat\(group\.id\)\}/)
   const common = readFileSync('src/shared/common-groups.ts', 'utf8')
   assert.doesNotMatch(common, /window\.morse|reader|query\(/)
   const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')) as Record<string, string>
   const ru = JSON.parse(readFileSync('src/shared/i18n/ru.json', 'utf8')) as Record<string, string>
-  for (const text of ['공통 그룹 {0}개', '참여자 {0}명']) { assert.ok(en[text], text); assert.ok(ru[text], text) }
+  for (const text of ['공통 그룹 {0}개', '멤버 {0}명']) { assert.ok(en[text], text); assert.ok(ru[text], text) }
 })

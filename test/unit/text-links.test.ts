@@ -48,20 +48,20 @@ test('Morse web addresses open inside the app like the iOS router', () => {
 // N-49: a profile link (iOS MorseDeepLinkParsing.profileLinkUserId) — /u/ and eight characters of the public ID
 // alphabet, lower-cased; the app-scheme form morse://user/{id} (talky:// too) is the same link.
 test('a profile link opens the profile inside the app, and nothing else that looks like one does', () => {
-  assert.deepEqual(classifyLink('https://talky-a38c3.web.app/u/abcd2345'), { kind: 'profile', url: 'https://talky-a38c3.web.app/u/abcd2345', morseId: 'abcd2345' })
-  assert.deepEqual(classifyLink('https://talky-a38c3.web.app/u/ABCD2345/'), { kind: 'profile', url: 'https://talky-a38c3.web.app/u/abcd2345', morseId: 'abcd2345' })
-  assert.deepEqual(classifyLink('morse://user/abcd2345'), { kind: 'profile', url: 'https://talky-a38c3.web.app/u/abcd2345', morseId: 'abcd2345' })
+  assert.deepEqual(classifyLink('https://talky-a38c3.web.app/u/abcd2345'), { kind: 'profile', url: 'https://morsemessenger.web.app/u/abcd2345', morseId: 'abcd2345' })
+  assert.deepEqual(classifyLink('https://talky-a38c3.web.app/u/ABCD2345/'), { kind: 'profile', url: 'https://morsemessenger.web.app/u/abcd2345', morseId: 'abcd2345' })
+  assert.deepEqual(classifyLink('morse://user/abcd2345'), { kind: 'profile', url: 'https://morsemessenger.web.app/u/abcd2345', morseId: 'abcd2345' })
   assert.equal(classifyLink('talky://user/abcd2345').kind, 'profile')
   for (const url of ['https://talky-a38c3.web.app/u/abcd234', 'https://talky-a38c3.web.app/u/abcd23456', 'https://talky-a38c3.web.app/u/abcd2301',
     'https://talky-a38c3.web.app/u/abcdilo2', 'https://talky-a38c3.web.app/u/@abcd234', 'https://talky-a38c3.web.app/u/abcd2345/x',
     'https://talky-a38c3.web.app/u/abcd2345?x=1', 'http://talky-a38c3.web.app/u/abcd2345', 'https://example.com/u/abcd2345'])
     assert.equal(classifyLink(url).kind, 'external', url)
-  assert.equal(schemeLinkTarget('morse://user/abcd2345'), 'https://talky-a38c3.web.app/u/abcd2345')
-  assert.equal(schemeLinkTarget('talky://user/ABCD2345'), 'https://talky-a38c3.web.app/u/abcd2345')
+  assert.equal(schemeLinkTarget('morse://user/abcd2345'), 'https://morsemessenger.web.app/u/abcd2345')
+  assert.equal(schemeLinkTarget('talky://user/ABCD2345'), 'https://morsemessenger.web.app/u/abcd2345')
   assert.equal(schemeLinkTarget('morse://user/abcd234'), null)
   assert.equal(schemeLinkTarget('morse://user/abcd2345/x'), null)
   assert.equal(schemeLinkTarget('morse://user/abcd2345?x=1'), null)
-  assert.equal(schemeLinkTarget('morse://channel/ch1'), 'https://talky-a38c3.web.app/channel/ch1')
+  assert.equal(schemeLinkTarget('morse://channel/ch1'), 'https://morsemessenger.web.app/channel/ch1')
 })
 
 // B588 §8 (review 19:4x): morse:// and talky:// are links in a bubble, as tg:// is in tdesktop (lib_ui text_entity.cpp
@@ -69,7 +69,7 @@ test('a profile link opens the profile inside the app, and nothing else that loo
 test('a morse:// or talky:// link in a message is a link that opens inside the app', () => {
   const found = findTextLinks('채널 morse://channel/ch1 과 talky://user/abcd2345 끝')
   assert.deepEqual(found.map(link => [link.text, linkTarget(link)]), [
-    ['morse://channel/ch1', 'https://talky-a38c3.web.app/channel/ch1'], ['talky://user/abcd2345', 'https://talky-a38c3.web.app/u/abcd2345']])
+    ['morse://channel/ch1', 'https://morsemessenger.web.app/channel/ch1'], ['talky://user/abcd2345', 'https://morsemessenger.web.app/u/abcd2345']])
   assert.equal(classifyLink(linkTarget(found[0]!)).kind, 'channel')
   assert.equal(linkTarget(findTextLinks('morse://nothing/here')[0]!), 'morse://nothing/here')
 })

@@ -36,7 +36,7 @@ test('E-3 both panels carry the field; Esc empties it first; the words are in en
   // Over the one grid (review 12-02 15:3x ③): EmojiGrid draws the field for both panels.
   assert.equal((panel.match(/<EmojiSearchField search=\{search\} \/>/g) ?? []).length, 1)
   assert.equal((panel.match(/<EmojiGrid pick=\{pick\} recent=\{recent\} search=\{search\}(?: inBox=\{inBox\})? \/>/g) ?? []).length, 2)
-  assert.match(panel, /if \(command !== 'back'\) return false\n\s*if \(search\.clear\(\)\) return true\n\s*onClose\(\); return true/)
+  assert.match(panel, /if \((?:!open \|\| )?command !== 'back'\) return false\n\s*if \(search\.clear\(\)\) return true\n\s*onClose\(\); return true/)
   assert.match(panel, /useAwayClose\(root, onClose, inBox, search\.clear\)/)
   assert.match(panel, /placeholder=\{tr\('검색'\)\}/)
   for (const lang of ['en', 'ru']) {

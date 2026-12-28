@@ -106,7 +106,7 @@ export class OwnStories {
     this.selected = request.storyId; this.publish()
   }
   openSingle(request: OwnStoriesRequest, storyId: string, validate: () => void): Promise<void> {
-    if (!this.accessible() || this.jobs.size >= 4) throw new Error(tr('계정 연결과 진행 중인 스토리 조회를 확인해 주세요.'))
+    if (!this.accessible() || this.jobs.size >= 4) throw new Error(tr('지금은 할 수 없어요. 연결을 확인하고 잠시 후 다시 시도해 주세요.'))
     validate(); this.pause()
     const owner = { request, abort: new AbortController(), reader: new FirestoreReader(this.auth), cursor: null, history: [], pageNumber: 1, boundary: null }; this.owner = owner
     this.value = { ...empty(), view: 'single', requestId: request.requestId, privacy: request.privacy, status: 'loading', message: tr('게시 기록의 원래 공개 범위에서 현재 스토리를 읽고 있습니다.') }
@@ -121,10 +121,10 @@ export class OwnStories {
       if (item && item.id !== storyId) throw new Error('Different story response')
       const valid = item && !storyEnded(item.expires) ? item : null
       this.items = new Map(valid ? [[valid.id, valid]] : []); this.selected = valid?.id ?? null
-      this.value = { ...this.value, status: 'ready', observedAt: Date.now(), message: valid ? tr('원래 게시 범위의 현재 스토리를 읽었습니다. 게시 기록의 성공 응답을 대신하지 않으며 이후 상세 동작은 현재 읽은 버전을 사용합니다.') : item ? tr('현재 문서는 만료되었습니다. 게시 기록과 원래 초안은 변경하지 않습니다.') : tr('원래 게시 범위에 같은 ID 문서가 없습니다. 다른 공개 범위로 이동했는지나 과거 게시 결과는 추정하지 않습니다.') }
+      this.value = { ...this.value, status: 'ready', observedAt: Date.now(), message: '' }
       this.expire()
     }).catch(() => {
-      if (current()) { this.items.clear(); this.selected = null; this.value = { ...empty(), view: 'single', requestId: request.requestId, privacy: request.privacy, status: 'error', message: tr('현재 스토리의 접근 범위·형식·조회 결과를 확인하지 못했습니다. 게시 기록과 기기 초안은 변경하지 않습니다.') } }
+      if (current()) { this.items.clear(); this.selected = null; this.value = { ...empty(), view: 'single', requestId: request.requestId, privacy: request.privacy, status: 'error', message: tr('내 스토리를 불러오지 못했습니다.') } }
     }).finally(() => { owner.reader.close(); this.jobs.delete(task); if (current()) this.publish() })
     this.jobs.add(task); this.publish(); return task
   }
@@ -139,12 +139,12 @@ export class OwnStories {
       return this.openPage(next, cursor, history, owner.pageNumber - 1)
     }
     const boundary = owner.boundary
-    if (!this.value.limited || !boundary || boundary.storyId !== request.storyId || boundary.version !== request.version || !Number.isSafeInteger(owner.pageNumber + 1)) throw new Error(tr('현재 스토리 페이지 경계를 확인해 주세요.'))
+    if (!this.value.limited || !boundary || boundary.storyId !== request.storyId || boundary.version !== request.version || !Number.isSafeInteger(owner.pageNumber + 1)) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
     // Keep only immutable positions, including an expired boundary, not old page bodies.
     return this.openPage(next, boundary.cursor, [...owner.history, owner.cursor].slice(-50), owner.pageNumber + 1)
   }
   private openPage(request: OwnStoriesRequest, cursor: StoryCursor | null, history: (StoryCursor | null)[], pageNumber: number): Promise<void> {
-    if (!this.accessible() || this.jobs.size >= 4) throw new Error(tr('계정 연결과 진행 중인 스토리 조회를 확인해 주세요.'))
+    if (!this.accessible() || this.jobs.size >= 4) throw new Error(tr('지금은 할 수 없어요. 연결을 확인하고 잠시 후 다시 시도해 주세요.'))
     this.pause()
     const owner = { request, abort: new AbortController(), reader: new FirestoreReader(this.auth), cursor, history, pageNumber, boundary: null as { cursor: StoryCursor; storyId: string; version: string } | null }; this.owner = owner
     const page = { number: pageNumber, canPrevious: history.length > 0, next: null }
@@ -166,10 +166,10 @@ export class OwnStories {
       const boundary = parsed.length > 50 ? parsed[49] : null
       owner.boundary = boundary ? { cursor: cursorFor(boundary), storyId: boundary.id, version: boundary.version } : null
       this.items = new Map(parsed.slice(0, 50).map(item => [item.id, item]))
-      this.value = { ...this.value, page: { ...page, next: boundary ? { storyId: boundary.id, version: boundary.version } : null }, status: 'ready', limited: parsed.length > 50, observedAt: Date.now(), message: tr('이번에 조회한 내 스토리입니다. 최신 변경은 다시 불러와 확인해 주세요.') }
+      this.value = { ...this.value, page: { ...page, next: boundary ? { storyId: boundary.id, version: boundary.version } : null }, status: 'ready', limited: parsed.length > 50, observedAt: Date.now(), message: '' }
       this.expire()
     }).catch(() => {
-      if (current()) { this.items.clear(); this.selected = null; this.value = { ...empty(), page, requestId: request.requestId, privacy: request.privacy, status: 'error', message: tr('내 스토리의 접근 범위·형식·조회 결과를 확인하지 못했습니다. 빈 목록이나 일부 성공으로 판단하지 않습니다.') } }
+      if (current()) { this.items.clear(); this.selected = null; this.value = { ...empty(), page, requestId: request.requestId, privacy: request.privacy, status: 'error', message: tr('내 스토리를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') } }
     }).finally(() => { owner.reader.close(); this.jobs.delete(task); if (current()) this.publish() })
     this.jobs.add(task); this.publish(); return task
   }

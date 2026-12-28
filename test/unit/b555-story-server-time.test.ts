@@ -120,9 +120,9 @@ test('B555: the publication check calls a story expired by the server\'s time, a
         const publication = new StoryPublication(uid, auth, () => {}, () => {}, (async () => null) as never, () => {})
         const inner = publication as unknown as { value: Record<string, unknown>; observation: unknown }
         inner.value = { ...inner.value, status: 'ready', busy: false, pending: { ...(pending as object), uploads: null } }
-        inner.observation = { outcome: 'matching', observedAt: Date.now(), expiresAt: end, message: '' }
+        inner.observation = { outcome: 'matching', observedAt: Date.now(), expiresAt: end }
         assert.equal(publication.snapshot.observation !== null, shown.includes(id), `${name}: ${id} kept lookup`)
-        inner.observation = { outcome: 'matching', observedAt: Date.now() - 31_000, expiresAt: now + 10 * hour, message: '' }
+        inner.observation = { outcome: 'matching', observedAt: Date.now() - 31_000, expiresAt: now + 10 * hour }
         assert.equal(publication.snapshot.observation, null, `${name}: a lookup 31 s old on this computer is dropped whatever the server's time`)
       }
     }

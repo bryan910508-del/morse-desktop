@@ -40,9 +40,9 @@ function ProblemReportBox({ accountUid, close }: { accountUid: string; close(): 
       controller.toast(errorText(reason, tr('보내지 못했어요. 잠시 후 다시 시도해 주세요.')), 'error')
     } finally { setBusy(false) }
   }
-  return <Box title={tr('문제 보고')} width={520} onClose={close} buttons={<>
+  return <Box title={tr('문제 보고')} width={520} className="settings-list-box" onClose={close} buttons={<>
     <button className="button flat" onClick={close}>{tr('취소')}</button>
-    <button className="button" disabled={!ready} onClick={() => { void send() }}>{tr('보내기')}</button>
+    <button className="button flat" disabled={!ready} onClick={() => { void send() }}>{tr('보내기')}</button>
   </>}>
     <p className="box-text">{tr('이 기기에 남은 오류 기록이에요. 메시지 내용과 계정 · 대화 식별 번호는 지워져 있어요. 보내기 전에 아래 내용을 확인해 주세요.')}</p>
     <p className="box-text">{tr('고객 센터 대화로 보내므로 고객 센터는 보낸 계정을 볼 수 있어요.')}</p>

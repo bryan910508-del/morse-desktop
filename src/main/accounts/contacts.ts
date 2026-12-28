@@ -98,7 +98,8 @@ export class ContactsSession {
     // The reads, over Firestore; a test gives its own.
     private readonly openReader: () => FirestoreReader = () => new FirestoreReader(auth)) {
     this.profileNames = new PeerProfiles(uid, auth, auth.signal, () => { if (!this.closed) { this.order(); this.publish() } }, seen, 'contacts', person => this.has(person),
-      person => { if (this.peer?.selection.uid === person && this.peer.read) { this.drawPeer(this.peer); this.publish() } })
+      person => { if (this.peer?.selection.uid === person && this.peer.read) { this.drawPeer(this.peer); this.publish() } },
+      person => this.has(person) || this.extraPeers.includes(person))
     this.nameSync = new ContactNamesSync(uid, command => store(command), () => this.namesMerged())
     registerPeerProfiles(auth, this.profileNames)
     this.personalPhotos = new ContactPhotos(store, uid => this.connected && !this.auth.signal.aborted && this.has(uid) && !this.unavailablePhotos.has(uid), () => this.publish())
@@ -206,7 +207,7 @@ export class ContactsSession {
       } catch (error) {
         const uncertain = error instanceof ContactWriteFailure && error.uncertain
         recordContactStep(uncertain ? 'profile-uncertain' : 'profile-rejected')
-        return { outcome: uncertain ? 'uncertain' : 'rejected', message: uncertain ? tr('저장 결과를 확인하지 못했습니다. 자동으로 다시 추가하지 않습니다. 연락처 목록을 확인해 주세요.') : tr('연락처를 추가하지 못했습니다. 연결을 확인해 주세요.') }
+        return { outcome: uncertain ? 'uncertain' : 'rejected', message: uncertain ? tr('연락처에 추가됐는지 확인하지 못했어요. 연락처 목록에서 확인해 주세요.') : tr('연락처를 추가하지 못했습니다. 연결을 확인해 주세요.') }
       } finally { reader.close() }
     })().finally(() => { if (this.profileAdds.get(fields.uid) === task) this.profileAdds.delete(fields.uid) })
     this.profileAdds.set(fields.uid, task)
@@ -226,7 +227,7 @@ export class ContactsSession {
     } catch (error) {
       const uncertain = error instanceof ContactWriteFailure && error.uncertain
       recordContactStep(uncertain ? 'invite-uncertain' : 'invite-rejected')
-      return { outcome: uncertain ? 'uncertain' : 'rejected', message: uncertain ? tr('저장 결과를 확인하지 못했습니다. 자동으로 다시 추가하지 않습니다. 연락처 목록을 확인해 주세요.') : tr('연락처를 추가하지 못했습니다. 연결을 확인해 주세요.') }
+      return { outcome: uncertain ? 'uncertain' : 'rejected', message: uncertain ? tr('연락처에 추가됐는지 확인하지 못했어요. 연락처 목록에서 확인해 주세요.') : tr('연락처를 추가하지 못했습니다. 연결을 확인해 주세요.') }
     } finally { reader.close() }
   }
   // The server's saved names are this device's copy now (A11): the labels, and an open profile's name and note.
@@ -243,13 +244,23 @@ export class ContactsSession {
     }).catch(() => {})
   }
   private publish(): void { if (!this.closed) { this.listAvatars?.prune(); this.changed() } }
-  private nameOf(item: ContactSummary): string { return contactNames(item, this.labels.get(item.uid), this.profileNames.name(item.uid)).displayName }
+  private nameOf(item: ContactSummary): string { return contactNames(item, this.labels.get(item.uid), this.currentName(item.uid)).displayName }
+  // #908: the public name as read in this run, else the one last read here — never, while one is known, the copy written the
+  // day the person was added. Only of a contact or a 1:1 peer (peer: the caller's own word for it): their profile answers soon.
+  private currentName(uid: string, peer = false): string {
+    const name = this.profileNames.name(uid)
+    if (name) return name
+    const kept = this.profileNames.keptName(uid)
+    return kept && (peer || this.status !== 'ready' || this.items.has(uid) || this.extraPeers.includes(uid)) ? kept : ''
+  }
+  // The names kept on this device were read: whatever was drawn before them is named again.
+  namesLoaded(): void { if (!this.closed && !this.locked) this.profileNames.recheck() }
   // Telegram R-60 / A11 §4: one name for a person on every screen — a withdrawn account is «탈퇴한 계정»; otherwise the
   // name this account saved, then the person's public profile. '' when neither is known: the caller keeps its copy.
-  personName(uid: string): string {
+  personName(uid: string, peer = false): string {
     if (this.closed || this.locked) return ''
     if (this.profileNames.withdrawn(uid)) return tr('탈퇴한 계정')
-    return this.labels.get(uid) || this.profileNames.name(uid)
+    return this.labels.get(uid) || this.currentName(uid, peer)
   }
   // #562: the name a person shows to everyone, for what is sent to the server or to other people — never the name this
   // account saved, nor the contact document's copy, which a phone may have written with it. '' while it is not known.
@@ -287,7 +298,7 @@ export class ContactsSession {
   private order(): void {
     this.names++
     // ⑥: the person's Morse ID too, which the chat list's search finds them by.
-    this.ordered = [...this.items.values()].map(item => ({ ...item, ...contactNames(item, this.labels.get(item.uid), this.profileNames.name(item.uid)), userId: this.profileNames.userId(item.uid), idShown: idShown(this.profileNames.profile(item.uid)) }))
+    this.ordered = [...this.items.values()].map(item => ({ ...item, ...contactNames(item, this.labels.get(item.uid), this.currentName(item.uid)), userId: this.profileNames.userId(item.uid), idShown: idShown(this.profileNames.profile(item.uid)) }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName, locale()) || a.uid.localeCompare(b.uid))
   }
   private stopPeer(): void {
@@ -317,7 +328,7 @@ export class ContactsSession {
     else if (this.connected) this.restart()
   }
   refresh(): void {
-    if (this.closed || this.locked || !this.connected || this.job) throw new Error(tr('계정 연결과 진행 중인 연락처 저장을 확인해 주세요.'))
+    if (this.closed || this.locked || !this.connected || this.job) throw new Error(tr('지금은 할 수 없어요. 연결을 확인하고 잠시 후 다시 시도해 주세요.'))
     this.restart()
   }
   private restart(): void {
@@ -363,7 +374,7 @@ export class ContactsSession {
             // B266 ⑥: who is a contact decides who is mutual — the same answers, decided again.
             this.profileNames.recheck(); this.publish()
           } catch {
-            this.invalidate(); this.status = 'error'; this.message = tr('연락처 데이터를 확인하지 못했습니다. 다시 불러와 주세요.'); this.publish()
+            this.invalidate(); this.status = 'error'; this.message = tr('연락처를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'); this.publish()
           }
         },
         // A stream renewal or network retry reads the same collection again; the list stays until then.
@@ -372,7 +383,7 @@ export class ContactsSession {
           if (!current() || state === 'ready') return
           this.photoStorage = null
           this.stopPeer(); this.items.clear(); this.contactDocs.clear(); this.ordered = []; this.status = state === 'error' ? 'error' : 'loading'
-          this.message = error ? tr('연락처를 불러오지 못했습니다. 연결과 계정 권한을 확인해 주세요.') : ''
+          this.message = error ? tr('연락처를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') : ''
           this.publish()
         }
       }, 10000, 8 * 1024 * 1024)
@@ -388,7 +399,7 @@ export class ContactsSession {
         state: () => {}
       }, 10000, 4 * 1024 * 1024)
     } catch {
-      this.invalidate(); this.status = 'error'; this.message = tr('연락처 연결을 준비하지 못했습니다. 다시 불러와 주세요.'); this.publish()
+      this.invalidate(); this.status = 'error'; this.message = tr('연락처를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'); this.publish()
     }
   }
   // B266: anyone this account meets can be opened, as tdesktop's showPeerInfo opens any user (window_session_controller.cpp
@@ -396,7 +407,7 @@ export class ContactsSession {
   open(uid: string, requestId: string, hint = ''): void {
     if (!this.ready) throw new Error(tr('연락처 목록을 불러온 뒤 다시 선택해 주세요.'))
     if (uid === this.uid) throw new Error(tr('사용자를 다시 선택해 주세요.'))
-    if (this.job && this.selection?.requestId !== requestId) throw new Error(tr('진행 중인 연락처 저장을 확인해 주세요.'))
+    if (this.job && this.selection?.requestId !== requestId) throw new Error(tr('연락처를 저장하고 있어요. 잠시 후 다시 시도해 주세요.'))
     this.stopPeer(); this.selection = { uid, requestId, hint: hint.trim().slice(0, 512) }; this.syncPeer(); this.publish()
   }
   closeProfile(requestId: string): void {
@@ -440,7 +451,7 @@ export class ContactsSession {
         peer.read = null; peer.photo.clear(); peer.value = emptyProfile(selection, 'loading', error ? tr('프로필을 불러오지 못했습니다. 연결과 연락처 관계를 확인해 주세요.') : '')
         this.publish()
       }
-    }, 2, 2 * 1024 * 1024)
+    }, 2, 2 * 1024 * 1024, undefined, { shared: true })
   }
   // The note and name this account keeps for a contact; a person who is not one has none.
   private loadLocal(peer: Peer): void {
@@ -474,7 +485,7 @@ export class ContactsSession {
       this.unavailablePhotos.delete(selection.uid)
       const item = this.items.get(selection.uid), remembered = cache?.known(`user:${selection.uid}`) ?? ''
       if (remembered) void peer.photo.select(remembered).catch(() => {}); else peer.photo.clear()
-      peer.value = { ...emptyProfile(selection, 'ready'), contact, displayName: this.profileNames.name(selection.uid) || item?.displayName || selection.hint, visibility: 'unknown', photoShown: Boolean(remembered) }
+      peer.value = { ...emptyProfile(selection, 'ready'), contact, displayName: this.currentName(selection.uid) || item?.displayName || selection.hint, visibility: 'unknown', photoShown: Boolean(remembered) }
     }
     if ('failed' in read) { fallback(); return }
     try {
@@ -487,7 +498,7 @@ export class ContactsSession {
           if (!this.unavailablePhotos.has(selection.uid)) { this.unavailablePhotos.add(selection.uid); this.personalPhotos.revoke() }
         }
         cache?.confirm(`user:${selection.uid}`, null)
-        peer.photo.clear(); peer.value = { ...emptyProfile(selection, 'unavailable', tr('탈퇴했거나 현재 프로필을 확인할 수 없는 사용자입니다.')), contact }
+        peer.photo.clear(); peer.value = { ...emptyProfile(selection, 'unavailable', tr('탈퇴했거나 현재 프로필을 확인할 수 없는 사용자입니다.')), contact, gone: true }
       } else if (!doc || !displayName) fallback()
       else {
         this.unavailablePhotos.delete(selection.uid)
@@ -526,7 +537,7 @@ export class ContactsSession {
     return { key: JSON.stringify(['contact-photo', this.uid, peer.selection.uid, binding.requestId, generation, binding.contactVersion, binding.expectedVersion]), validate, load: async () => null }
   }
   async photoStorageInventory(): Promise<ContactPhotoStorage> {
-    if (!this.ready || !this.connected || this.auth.signal.aborted || this.job) throw new Error(tr('계정 연결과 진행 중인 연락처 작업을 확인해 주세요.'))
+    if (!this.ready || !this.connected || this.auth.signal.aborted || this.job) throw new Error(tr('지금은 할 수 없어요. 연결을 확인하고 잠시 후 다시 시도해 주세요.'))
     const generation = this.generation
     this.photoStorage = null
     await this.personalPhotos.load()
@@ -657,7 +668,7 @@ export class ContactsSession {
       } catch (error) {
         const uncertain = error instanceof ContactWriteFailure ? error.uncertain : mayWrite
         result.outcome = uncertain ? 'uncertain' : 'rejected'
-        result.message = uncertain ? tr('삭제 결과를 확인하지 못했습니다. 자동으로 다시 삭제하지 않습니다. 연락처 목록을 새로고침해 주세요.') : tr('연락처가 변경되었거나 삭제 권한을 확인하지 못했습니다. 최신 목록을 확인해 주세요.')
+        result.message = uncertain ? tr('연락처가 삭제됐는지 확인하지 못했어요. 연락처 목록에서 확인해 주세요.') : tr('연락처가 변경되었거나 삭제 권한을 확인하지 못했습니다. 최신 목록을 확인해 주세요.')
       } finally { reader?.close() }
     })
     this.job = task
@@ -668,6 +679,7 @@ export class ContactsSession {
     return peer && this.ready && peer.value.status === 'ready' && peer.value.photoShown
       ? peer.photo.response(token, request) : new Response(null, { status: 403 })
   }
+  retryNow(): void { this.nameSync.retryNow() }
   async close(): Promise<void> {
     this.closed = true; this.connected = false; this.selection = null; this.jobAbort?.abort(); this.invalidate(); this.nameSync.close()
     try { await this.job } catch { /* the saving caller receives its error */ }

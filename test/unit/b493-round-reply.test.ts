@@ -14,7 +14,7 @@ const themes = readFileSync('src/renderer/src/styles/chat-themes.css', 'utf8')
 
 test('#493 a round bubble puts its forward header and reply in one block beside the media, left out while selecting', () => {
   assert.match(message, /\{round \? !selecting && \(forwardHeader \|\| replyQuote\) && <div className="bubble-beside">\{forwardHeader\}\{replyQuote\}<\/div> : <>\{forwardHeader\}/)
-  assert.match(message, /const replyQuote = !message\.encrypted && message\.reply \? <ReplyQuote preview=\{message\.reply\} onOpen=\{local \? undefined : \(\) => props\.onJumpReply\(message\)\} \/> : null/)
+  assert.match(message, /const replyQuote = !message\.encrypted && message\.reply \? <ReplyQuote preview=\{message\.reply\} onOpen=\{local \? undefined : \(\) => props\.onJumpReply\(message\)\}\n\s*onUnasked=[^\n]* \/> : null/)
 })
 
 test('#493 beside the video: 6 px off it, away from the row\'s edge, 8 px from its top, no wider than the room beside it', () => {

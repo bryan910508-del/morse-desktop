@@ -9,7 +9,7 @@ import { test } from 'node:test'
 // #4 Enter in a box's search picks the first row shown (peer_list_box.cpp:230-238 · :2540-2555).
 test('G10C-1 adding people asks first', () => {
   const boxes = readFileSync('src/renderer/src/boxes/group-boxes.tsx', 'utf8')
-  assert.match(boxes, /if \(!await confirmBox\(\{ title: tr\('참여자 추가'\), text: addMembersQuestion\(/)
+  assert.match(boxes, /if \(!await confirmBox\(\{ title: tr\('멤버 추가'\), text: addMembersQuestion\(/)
   assert.match(boxes, /confirm: tr\('추가'\) \}\)\) return/)
   for (const file of ['en', 'ru', 'ja']) {
     const table = JSON.parse(readFileSync(`src/shared/i18n/${file}.json`, 'utf8')) as Record<string, unknown>
@@ -20,7 +20,7 @@ test('G10C-1 adding people asks first', () => {
 test('G10C-2 a group in the forward box shows its member count', () => {
   assert.match(readFileSync('src/shared/forward.ts', 'utf8'), /memberCount\?: number/)
   assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /\.\.\.\(dialog\.kind === 'group' \? \{ memberCount: new Set\(dialog\.participantUids\)\.size \} : \{\}\)/)
-  assert.match(readFileSync('src/renderer/src/boxes/share-box.tsx', 'utf8'), /target\.kind === 'group' \? target\.memberCount \? tr\('참여자 \{0\}명', \[target\.memberCount\]\) : tr\('그룹', \[\], 'kind'\)/)
+  assert.match(readFileSync('src/renderer/src/boxes/share-box.tsx', 'utf8'), /target\.kind === 'group' \? target\.memberCount \? tr\('멤버 \{0\}명', \[target\.memberCount\]\) : tr\('그룹', \[\], 'kind'\)/)
 })
 
 test('G10C-3 Enter in a box\'s search picks its first row', () => {
@@ -28,5 +28,6 @@ test('G10C-3 Enter in a box\'s search picks its first row', () => {
   assert.match(picker, /else if \(event\.key === 'Enter' && rows\[0\] && !composingKey\(event\.nativeEvent\)\) \{ event\.preventDefault\(\); const first = rows\[0\]/)
   const share = readFileSync('src/renderer/src/boxes/share-box.tsx', 'utf8')
   // (-47 #15: Enter is a press on the first row — it opens that chat, or picks it while choosing several.)
-  assert.match(share, /else if \(event\.key === 'Enter' && others\[0\] && !composingKey\(event\.nativeEvent\)\) \{ event\.preventDefault\(\); choose\(others\[0\]\.chatId, event\) \}/)
+  // (P2 gaps-67 F1: Enter takes the row chosen with ↑↓, else — searching — the first drawn, through peerSearchKey.)
+  assert.match(share, /else if \(event\.key === 'Enter' && others\[0\] && !composingKey\(event\.nativeEvent\)\) \{ event\.preventDefault\(\); choose\(others\[0\]\.chatId, event\) \}|else if \(action\?\.kind === 'choose'\) \{ event\.preventDefault\(\); if \(!busy\) pickKey\(action\.key, event\) \}/)
 })

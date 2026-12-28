@@ -38,10 +38,10 @@ test('F-2 main takes no edit of a forwarded message; its delete, and an edit of 
 
 test('F-3 the chat menu, ↑ for the last message and the inquiry room offer no «수정» for a forwarded one; main refuses it', () => {
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(history, /mutable && own && message\.kind === 'text' && !forwardedCopy\(message\) \? \{ label: tr\('수정'\)/)
+  assert.match(history, /mutable && own && message\.kind === 'text' && !forwardedCopy\(message\) \? \{ label: tr\('편집'\)/)
   assert.match(history, /entry\.own && entry\.message\.kind === 'text' && !forwardedCopy\(entry\.message\) && canMutate\(entry\.message, dialog\)/)
   const inquiry = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')
-  assert.match(inquiry, /item\.own && item\.kind === 'text' && !forwardedCopy\(item\) && ready \? \{ label: tr\('수정'\)/)
+  assert.match(inquiry, /item\.own && item\.kind === 'text' && !forwardedCopy\(item\) && ready \? \{ label: tr\('편집'\)/)
   const main = readFileSync('src/main/accounts/channel-inquiries.ts', 'utf8')
   assert.match(main, /if \(!item \|\| !item\.own \|\| item\.kind !== 'text' \|\| forwardedCopy\(item\)\) throw/)
 })

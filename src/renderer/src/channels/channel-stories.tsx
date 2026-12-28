@@ -14,7 +14,8 @@ import { useLineBack } from '../app/line-back'
 import { PeerAvatar } from '../ui/avatar'
 import { Spinner } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
-import { storyAgo, storyPhotoDuration, StoryProblem, usePageHidden, useStoryProblem, useStoryProgress } from '../stories/story-viewer'
+import { showWordsBox, type BoxWords } from '../ui/words-box'
+import { storyAgo, storyPhotoDuration, StoryProblem, useFromStart, usePageHidden, useStoryProblem, useStoryProgress } from '../stories/story-viewer'
 import { StoryTaps } from '../stories/story-taps'
 import { readVideoFacts } from '../media/video-facts'
 import { locale, tr } from '../../../shared/i18n'
@@ -25,6 +26,13 @@ import { keepMuted, storedMuted } from '../media/viewer-volume'
 // something is unseen), a press on the picture opens StoryViewerView over the channel's stories, and the owner
 // posts from the «+» menu (StoryComposerView ownerType .channel).
 export interface StoryChannel { id: string; name: string; avatar: GroupPhotoImage | null }
+export interface StoryStop { channel: StoryChannel; owned: boolean }
+// #927 C7 (tdesktop Stories::Controller::subjumpFor → jumpFor, media_stories_controller.cpp:1417-1445 @be80088b6; the phones since 12-25): from a
+// row of channels the viewer goes on to the next one whose stories are still up, as it does from person to person.
+export function channelStoryStep(order: readonly string[], at: number, step: 1 | -1, has: (channelId: string) => boolean): number | null {
+  for (let next = at + step; next >= 0 && next < order.length; next += step) if (has(order[next]!)) return next
+  return null
+}
 
 export function useChannelStoryVisibility(accountUid: string, channelIds: string[]): void {
   const key = channelIds.join(',')
@@ -36,18 +44,18 @@ export function useChannelStoryVisibility(accountUid: string, channelIds: string
   }, [accountUid, key])
 }
 
-export function ChannelStoryRing({ accountUid, channel, owned, size, onOpen, label }: { accountUid: string; channel: StoryChannel; owned: boolean; size: number; onOpen(): void; label?: string }) {
+export function ChannelStoryRing({ accountUid, channel, owned, size, onOpen, label, order }: { accountUid: string; channel: StoryChannel; owned: boolean; size: number; onOpen(): void; label?: string; order?: StoryStop[] }) {
   const list = useDesktop(state => state?.channelStories?.[channel.id] ?? null)
   const avatar = <PeerAvatar id={channel.id} name={channel.name || tr('채널')} image={channel.avatar} size={size} kind="channel" surface="channels" />
   if (!list) return <button type="button" className="channel-story-avatar" aria-label={label ?? channel.name} onClick={onOpen}>{avatar}</button>
   return <button type="button" className={`channel-story-avatar has-stories${list.unread ? ' unread' : ''}`}
-    aria-label={tr('{0} 스토리{1}', [channel.name, list.unread ? tr(', 새 스토리 있음') : ''])} onClick={() => showChannelStoryViewer(accountUid, channel, owned, onOpen)}>
+    aria-label={tr('{0} 스토리{1}', [channel.name, list.unread ? tr(', 새 스토리 있음') : ''])} onClick={() => showChannelStoryViewer(accountUid, channel, owned, onOpen, order)}>
     <span className="channel-story-ring">{avatar}</span>
   </button>
 }
 
-function StoryMedia({ accountUid, channelId, story, paused, muted, onDuration, onTime, onEnded, onShown }: {
-  accountUid: string; channelId: string; story: ChannelStory; paused: boolean; muted: boolean
+function StoryMedia({ accountUid, channelId, story, paused, muted, replay, onDuration, onTime, onEnded, onShown }: {
+  accountUid: string; channelId: string; story: ChannelStory; paused: boolean; muted: boolean; replay: number
   onDuration(milliseconds: number | null): void; onTime(fraction: number): void; onEnded(): void; onShown(): void
 }) {
   const [media, setMedia] = useState<{ url: string; audioUrl: string | null } | null>(null)
@@ -67,6 +75,7 @@ function StoryMedia({ accountUid, channelId, story, paused, muted, onDuration, o
       if (paused) player.pause(); else void player.play().catch(() => {})
     }
   }, [paused, media])
+  useFromStart(replay, paused, video, audio)
   // #619 S22: as a contact's story (story-viewer.tsx).
   const again = (): void => { setError(''); onDuration(null); setRound(value => value + 1) }
   useLineBack(Boolean(error), again)
@@ -84,7 +93,7 @@ function StoryMedia({ accountUid, channelId, story, paused, muted, onDuration, o
   </>
 }
 
-function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid: string; channel: StoryChannel; owned: boolean; close(): void }) {
+function ChannelStoryViewer({ accountUid, channel, owned, close, onEnd, onStart }: { accountUid: string; channel: StoryChannel; owned: boolean; close(): void; onEnd(): void; onStart?(): void }) {
   const list = useDesktop(state => state?.channelStories?.[channel.id] ?? null)
   // 1-07 release review ②: a layer, outside the channel section's mark — it carries the mark itself, as the post media viewer
   // does (channel-media-viewer.tsx, 6abc81b6), so a private channel's story caption is not chosen or copied.
@@ -100,13 +109,17 @@ function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid:
   const [muted, setMuted] = useState(storedMuted)
   const [busy, setBusy] = useState(false)
   const hidden = usePageHidden()
+  const [replay, setReplay] = useState(0)
   const story = list?.stories.find(item => item.id === ids[index]) ?? null
   const video = story?.mediaType === 'video'
-  const next = (): void => { if (index + 1 < ids.length) { setIndex(index + 1); setDuration(null) } else close() }
-  const previous = (): void => { if (index > 0) { setIndex(index - 1); setDuration(null) } }
+  const next = (): void => { if (index + 1 < ids.length) { setIndex(index + 1); setDuration(null) } else onEnd() }
+  const previous = (): void => { if (index > 0) { setIndex(index - 1); setDuration(null) } else if (onStart) onStart(); else setReplay(replay + 1) }
   const stopped = paused || held || hidden || busy
-  const { progress, setProgress } = useStoryProgress(story?.id ?? null, duration, stopped, !video, next)
+  const { progress, setProgress } = useStoryProgress(story ? `${story.id}:${replay}` : null, duration, stopped, !video, next)
   useEffect(() => { if (!story && ids.length) close() }, [story, ids.length])
+  // The next channel's viewer takes the keys over from the one it follows (its arrows and Space).
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => { root.current?.focus() }, [])
   useShortcut(130, command => {
     if (command === 'back') { close(); return true }
     return false
@@ -124,19 +137,21 @@ function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid:
     try { await window.morse.removeChannelStory(accountUid, channel.id, story.id); controller.toast(tr('스토리를 삭제했습니다.')); close() }
     catch (reason) { controller.toast(errorText(reason, tr('스토리를 삭제하지 못했습니다.')), 'error'); setBusy(false); setPaused(false) }
   }
-  return <div className="story-viewer" data-copy-protected={copyProtected || undefined} role="dialog" aria-modal="true" aria-label={tr('채널 스토리')} tabIndex={-1} data-autofocus
+  return <div ref={root} className="story-viewer" data-copy-protected={copyProtected || undefined} role="dialog" aria-modal="true" aria-label={tr('채널 스토리')} tabIndex={-1} data-autofocus
     onKeyDown={event => {
       if (event.key === 'ArrowLeft') { event.preventDefault(); previous() }
       else if (event.key === 'ArrowRight') { event.preventDefault(); next() }
       else if (viewerPlayKey(event)) { event.preventDefault(); event.stopPropagation(); setPaused(value => !value) }
     }}>
     <button className="media-viewer-button story-close" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
-    <button className={`story-nav${index > 0 ? '' : ' hidden'}`} aria-label={tr('이전 스토리')} onClick={previous}><ChevronLeft size={32} /></button>
+    <button className={`story-nav${index > 0 || onStart ? '' : ' hidden'}`} aria-label={tr('이전 스토리')} onClick={previous}><ChevronLeft size={32} /></button>
     <div className="story-frame">
       <div className="story-progress">{ids.map((id, position) => <span key={id}><i style={{ width: `${position < index ? 100 : position === index ? progress * 100 : 0}%` }} /></span>)}</div>
       <header className="story-header">
-        <PeerAvatar id={channel.id} name={channel.name || tr('채널')} image={channel.avatar} size={32} kind="channel" surface="channels" />
-        <span><strong className="ellipsis">{channel.name}</strong>{story && <small>{storyAgo(story.createdAt)}</small>}</span>
+        <div className="story-header-person">
+          <PeerAvatar id={channel.id} name={channel.name || tr('채널')} image={channel.avatar} size={32} kind="channel" surface="channels" />
+          <span><strong className="ellipsis">{channel.name}</strong>{story && <small>{storyAgo(story.createdAt)}</small>}</span>
+        </div>
         <button className="icon-button small" aria-label={paused ? tr('재생') : tr('일시 정지')} onClick={() => setPaused(value => !value)}>{paused ? <Play size={18} /> : <Pause size={18} />}</button>
         {(video || story?.audio) && <button className="icon-button small" aria-label={muted ? tr('소리 켜기') : tr('소리 끄기')} onClick={() => setMuted(value => keepMuted(!value))}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>}
         {owned && story && <button className="icon-button small" aria-label={tr('스토리 삭제')} disabled={busy} onClick={() => { void remove() }}><Trash2 size={18} /></button>}
@@ -144,28 +159,40 @@ function ChannelStoryViewer({ accountUid, channel, owned, close }: { accountUid:
         {!owned && story && <button className="icon-button small" aria-label={tr('스토리 신고')} onClick={() => { setPaused(true); showReportBox(accountUid, { type: 'story', targetId: story.id, ownerType: 'channel', ownerId: channel.id }, tr('스토리 신고')) }}><Flag size={18} /></button>}
       </header>
       <div className="story-stage">
-        {story ? <StoryMedia key={story.id} accountUid={accountUid} channelId={channel.id} story={story} paused={stopped} muted={muted}
+        {story ? <StoryMedia key={story.id} accountUid={accountUid} channelId={channel.id} story={story} paused={stopped} muted={muted} replay={replay}
           onDuration={setDuration} onTime={fraction => setProgress(fraction)} onEnded={next}
           onShown={() => { if (!story.viewed) void window.morse.markChannelStoryViewed(accountUid, channel.id, story.id).catch(() => {}) }} />
           : <div className="media-viewer-loading" role="status"><Spinner size={30} /></div>}
       </div>
       <StoryTaps previous={previous} next={next} onHeld={setHeld} />
-      {story?.caption && <p className="story-caption selectable">{story.caption}</p>}
-      {story && (owned
-        ? <div className="story-reactions channel-story-owner"><Eye size={16} /><span>{tr('조회 {0}', [(story.viewCount ?? 0).toLocaleString(locale())])}</span></div>
-        : <div className="story-reactions" role="group" aria-label={tr('반응')}>
-          {channelStoryReactions.map(choice => <button key={choice} type="button" className={story.reaction === choice ? 'selected' : undefined} aria-pressed={story.reaction === choice}
-            aria-label={tr('{0} 반응', [choice])} onClick={() => { void react(choice) }}>{choice}</button>)}
-        </div>)}
+      <div className="story-foot">
+        {story?.caption && <div className="story-words"><PeerAvatar id={channel.id} name={channel.name || tr('채널')} image={channel.avatar} size={28} kind="channel" surface="channels" /><p className="story-caption selectable">{story.caption}</p></div>}
+        {story && (owned
+          ? <div className="story-reactions channel-story-owner"><Eye size={16} /><span>{tr('조회 {0}', [(story.viewCount ?? 0).toLocaleString(locale())])}</span></div>
+          : <div className="story-reactions" role="group" aria-label={tr('반응')}>
+            {channelStoryReactions.map(choice => <button key={choice} type="button" className={story.reaction === choice ? 'selected' : undefined} aria-pressed={story.reaction === choice}
+              aria-label={tr('{0} 반응', [choice])} onClick={() => { void react(choice) }}>{choice}</button>)}
+          </div>)}
+      </div>
     </div>
     <button className="story-nav" aria-label={tr('다음 스토리')} onClick={next}><ChevronRight size={32} /></button>
   </div>
 }
 
 // ChannelFeedView.openSubscribedChannelAvatar: stories when there are some, the channel otherwise.
-export function showChannelStoryViewer(accountUid: string, channel: StoryChannel, owned: boolean, fallback: () => void): void {
-  if (!desktop.value?.channelStories?.[channel.id]?.stories.length) { fallback(); return }
-  controller.showLayer(close => <ChannelStoryViewer accountUid={accountUid} channel={channel} owned={owned} close={close} />, { dismissible: false })
+export function showChannelStoryViewer(accountUid: string, channel: StoryChannel, owned: boolean, fallback: () => void, order?: StoryStop[]): void {
+  if (!hasStories(channel.id)) { fallback(); return }
+  const at = order?.findIndex(stop => stop.channel.id === channel.id) ?? -1
+  controller.showLayer(close => <ChannelStories accountUid={accountUid} order={at < 0 ? [{ channel, owned }] : order!} start={Math.max(0, at)} close={close} />, { dismissible: false })
+}
+const hasStories = (channelId: string): boolean => Boolean(desktop.value?.channelStories?.[channelId]?.stories.length)
+function ChannelStories({ accountUid, order, start, close }: { accountUid: string; order: StoryStop[]; start: number; close(): void }) {
+  const [at, setAt] = useState(start)
+  const stop = order[at]!, ids = order.map(entry => entry.channel.id)
+  const before = channelStoryStep(ids, at, -1, hasStories)
+  return <ChannelStoryViewer key={stop.channel.id} accountUid={accountUid} channel={stop.channel} owned={stop.owned} close={close}
+    onEnd={() => { const next = channelStoryStep(ids, at, 1, hasStories); if (next === null) close(); else setAt(next) }}
+    onStart={before === null ? undefined : () => setAt(before)} />
 }
 
 // StoryService.commitUpload's picture: the longer side at most 1080px as JPEG 0.82, and a 360px thumbnail at 0.75.
@@ -196,12 +223,14 @@ async function posterOf(url: string): Promise<{ poster: Uint8Array; duration: nu
   } finally { video.removeAttribute('src'); video.load() }
 }
 
-function ChannelStoryComposer({ accountUid, channel, close }: { accountUid: string; channel: StoryChannel; close(): void }) {
+function ChannelStoryComposer({ accountUid, channel, words, close }: { accountUid: string; channel: StoryChannel; words: BoxWords; close(): void }) {
   const input = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<{ kind: 'image' | 'video'; url: string; file: File } | null>(null)
   const [caption, setCaption] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // #1145: what was made is asked about before it goes, as an own story's is (#865, story-composer.tsx).
+  words.state = busy ? 'busy' : file || caption.trim() ? 'changed' : 'same'
   // B323-a: the chosen picture or video is held by main and drawn — and its first frame taken — from the address it
   // answers; the page's policy allows no blob: copy (the preview stayed empty and a video story could not be made).
   useEffect(() => () => { if (file) void window.morse.releaseLocalPreview(file.url).catch(() => {}) }, [file])
@@ -243,7 +272,7 @@ function ChannelStoryComposer({ accountUid, channel, close }: { accountUid: stri
   const preview: ReactNode = !file ? <button type="button" className="channel-story-pick" disabled={busy} onClick={() => input.current?.click()}>
     <span><ImageIcon size={26} /><Film size={26} /></span>{tr('사진 또는 동영상 선택')}
   </button> : file.kind === 'image' ? <img src={file.url} alt="" /> : <video src={file.url} muted autoPlay loop playsInline />
-  return <Box title={tr('{0} 채널 스토리', [channel.name])} width={380} onClose={busy ? undefined : close} buttons={<>
+  return <Box title={tr('{0} 채널 스토리', [channel.name])} width={380} onClose={busy ? undefined : () => words.leave()} buttons={<>
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
     <button className="button flat" data-autofocus disabled={busy || !file} onClick={() => { void publish() }}>{busy ? <Spinner size={14} /> : null}{tr('올리기')}</button>
   </>}>
@@ -251,11 +280,12 @@ function ChannelStoryComposer({ accountUid, channel, close }: { accountUid: stri
     <div className="channel-story-preview">{preview}</div>
     {file && <button type="button" className="button flat" disabled={busy} onClick={() => input.current?.click()}>{tr('다른 파일 선택')}</button>}
     <label className="field"><span>{tr('설명')}</span><textarea rows={2} maxLength={maxChannelStoryCaption} value={caption} disabled={busy} placeholder={tr('설명 추가')} onChange={event => setCaption(event.target.value)} /></label>
-    <p className="settings-note">{tr('채널 스토리는 24시간 동안 이 채널을 볼 수 있는 사람에게 보여요.')}</p>
+    <p className="box-note">{tr('채널 스토리는 24시간 동안 이 채널을 볼 수 있는 사람에게 보여요.')}</p>
     {error && <p className="box-error" role="alert">{error}</p>}
   </Box>
 }
 
 export function showChannelStoryComposer(accountUid: string, channel: StoryChannel): void {
-  controller.showLayer(close => <ChannelStoryComposer accountUid={accountUid} channel={channel} close={close} />)
+  showWordsBox((close, words) => <ChannelStoryComposer accountUid={accountUid} channel={channel} words={words} close={close} />,
+    () => confirmBox({ text: tr('만들던 스토리를 버릴까요?'), confirm: tr('버리기'), danger: true }))
 }

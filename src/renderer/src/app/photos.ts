@@ -60,7 +60,7 @@ type Stage = 'upload' | 'ready' | 'committing' | 'confirmed' | 'rejected'
 interface UploadSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; message: string; pending: { id: string; stage: Stage } | null; current: { version: string } | null }
 interface UploadPipeline {
   snapshot(): UploadSnapshot | null
-  action(request: { id: string; stage: Stage; action: 'upload' | 'apply' | 'check' | 'discard'; version?: string }): Promise<void>
+  action(request: { id: string; stage: Stage; action: 'upload' | 'apply' | 'discard'; version?: string }): Promise<void>
   pick(): Promise<{ id: string; bytes: Uint8Array } | null>
   queue(id: string, bytes: Uint8Array): Promise<void>
 }

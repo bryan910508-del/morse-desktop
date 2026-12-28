@@ -18,12 +18,12 @@ test('#490: no «초대» kind of channel is offered or named; an old one reads 
   assert.match(box, /<Choices name="access-type" options=\{types\} value=\{shownType\(next\.type\)\}/, 'an old one is the private choice, already chosen: only a press on the other one changes it')
   assert.match(box, /const shownType = \(type: ChannelAccessSettings\['type'\]\): keyof typeof types => type === 'invite' \? 'private' : type/)
   assert.match(box, /return \[types\[shownType\(value\.type\)\],/)
-  assert.match(box, /\{next\.type !== 'public' && <p className="box-note channel-access-note">\{tr\('초대 링크를 받은 사람만 참여할 수 있어요'\)\}<\/p>\}/)
+  assert.match(box, /\{next\.type !== 'public' && <p className="box-note channel-access-note">\{tr\('초대 링크를 받은 사람만 구독할 수 있어요'\)\}<\/p>\}/)
   assert.match(section, /invite: tr\('비공개 채널'\)/)
   // The document's own word is still read and kept: older apps write it.
   assert.match(readFileSync('src/shared/channel-access-edit.ts', 'utf8'), /\['public', 'private', 'invite'\]\.some/)
   for (const language of ['en', 'ru', 'ja']) assert.equal(words(language)['초대 전용 채널'], undefined, language)
-  assert.deepEqual(['en', 'ru', 'ja'].map(language => words(language)['초대 링크를 받은 사람만 참여할 수 있어요']),
+  assert.deepEqual(['en', 'ru', 'ja'].map(language => words(language)['초대 링크를 받은 사람만 구독할 수 있어요']),
     ['Only people with an invite link can join', 'Вступить можно только по ссылке-приглашению', '招待リンクを受け取った人だけが参加できます'])
 })
 
@@ -49,7 +49,7 @@ test('#496: a file going up says how much has gone, and its press stops it', () 
   assert.match(half, /<small>2\.5 MB \/ 5\.0 MB<\/small>/)
   assert.match(half, /<button type="button" class="file-message sending" aria-label="a\.pdf · 업로드 취소">/, 'not disabled: the press is the cancel')
   assert.match(half, /lucide-x[^"]*file-message-stop/)
-  assert.match(draw({ progress: null, going: true, cancel: () => {} }), /<small>0 B \/ 5\.0 MB<\/small>/, 'nothing has gone yet')
+  assert.match(draw({ progress: null, going: true, cancel: () => {} }), /<small>0 KB \/ 5\.0 MB<\/small>/, 'nothing has gone yet')
 })
 
 test('#496: with nothing to stop it stays as it was', () => {

@@ -9,7 +9,7 @@ import { object } from '../../shared/validation'
 import { tr } from '../../shared/i18n'
 export interface ChannelPinWriteSource { channel: FirestoreDocument; previous: FirestoreDocument | null; next: FirestoreDocument | null }
 export class ChannelPostPinFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('고정 변경 응답을 확인하지 못했습니다. 자동으로 다시 요청하지 않습니다.') : tr('채널·게시물·고정 정보가 변경되었거나 소유자/작성자 조건을 확인하지 못했습니다. 현재 상태를 다시 확인해 주세요.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? tr('고정이 바뀌었는지 확인하지 못했어요. 채널을 다시 열어 확인해 주세요.') : tr('고정을 바꾸지 못했어요. 채널을 다시 열어 확인해 주세요.')) }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 // B21 (rules v4.8.43): the owner marks any post pinned, whoever wrote it; the post's isPinned is the only field written

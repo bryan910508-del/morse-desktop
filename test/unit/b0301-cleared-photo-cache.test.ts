@@ -26,7 +26,7 @@ test('H-1 the rows at or before the new boundary are cleared; the newer ones sta
 test('H-2 the room wires it: the old window\'s cleared rows go to the queue before the room opens again', () => {
   const reader = readFileSync('src/main/accounts/history-reader.ts', 'utf8')
   assert.match(reader, /clearedPhotos\(cutoff: MessagePosition \| null \| undefined\): \{ gone: GonePhotos\[\]; inUse: \(path: string\) => boolean \} \{/)
-  assert.match(reader, /const \{ cleared, left \} = splitAtCutoff\(this\.rows\.values\(\), cutoff, doc => rawPosition\(doc, this\.dialog\.summary\.id\)\)/)
+  assert.match(reader, /const \{ cleared, left \} = splitAtCutoff\(this\.allDocs\(\), cutoff, doc => rawPosition\(doc, this\.dialog\.summary\.id\)\)/)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   assert.match(session, /\{ this\.dropClearedPhotos\(selected, fresh\.cutoff\); this\.openHistory\(fresh\) \}/)
   assert.match(session, /const \{ gone, inUse \} = history\.clearedPhotos\(cutoff\)\n\s*this\.deletedPhotos\.schedule\(history\.dialog\.summary\.id, gone, inUse\)/)

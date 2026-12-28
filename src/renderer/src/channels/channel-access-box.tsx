@@ -19,7 +19,7 @@ const submittedStates: readonly ChannelAccessState[] = ['saving', 'joining', 'sy
 const rejectedText: Partial<Record<ChannelAccessState, string>> = {
   'save-rejected': tr('설정을 저장하지 못했습니다.'),
   'join-rejected': tr('토론방을 준비하지 못했습니다. 앞서 끝난 단계는 유지됩니다.'),
-  'sync-rejected': tr('토론방 참여자를 맞추지 못했습니다. 앞서 끝난 단계는 유지됩니다.')
+  'sync-rejected': tr('토론방 멤버를 맞추지 못했습니다. 앞서 끝난 단계는 유지됩니다.')
 }
 
 function settingsText(value: ChannelAccessSettings): string {
@@ -112,26 +112,26 @@ function ChannelAccessBox({ accountUid, channel, close }: { accountUid: string; 
     {loading && !record ? <div className="empty-state"><Spinner size={22} /></div> : record ? <div className="channel-access-record">
       <p><strong>{record.channelId === channel.id ? tr('이전에 저장하던 설정이 끝나지 않았습니다.') : tr('‘{0}’ 채널의 설정 변경 기록이 남아 있습니다.', [record.title])}</strong></p>
       <p className="box-note">{settingsText(record.next)}</p>
-      <p className="box-note">{submittedStates.includes(record.state) ? tr('이 단계의 응답을 확인하지 못했습니다. 이미 반영되었을 수 있어 다시 보내지 않습니다.')
-        : rejectedText[record.state] ?? tr('설정 저장 → 토론방 준비 → 참여자 동기화 순서로 진행합니다.')}</p>
+      <p className="box-note">{submittedStates.includes(record.state) ? tr('저장됐는지 확인하지 못했어요. «현재 설정 확인»을 눌러 주세요.')
+        : rejectedText[record.state] ?? tr('설정 저장 → 토론방 준비 → 멤버 동기화 순서로 진행합니다.')}</p>
       {!submittedStates.includes(record.state) && !state?.canContinue && <p className="box-note">{tr('채널 정보가 바뀌어 이어서 진행할 수 없습니다. 기록을 닫고 다시 설정해 주세요.')}</p>}
       {state?.message && <p className="box-note">{state.message}</p>}
     </div> : !base ? <div className="empty-state">{tr('채널 정보를 확인할 수 없습니다.')}</div> : <>
       <div className="section-label">{tr('채널 유형')}</div>
       <Choices name="access-type" options={types} value={shownType(next.type)} disabled={key => locked || (key === 'public' && current?.type !== 'public')}
         onChange={type => setNext(value => ({ ...value, type, category: type === 'public' ? value.category : null }))} />
-      {next.type !== 'public' && <p className="box-note channel-access-note">{tr('초대 링크를 받은 사람만 참여할 수 있어요')}</p>}
+      {next.type !== 'public' && <p className="box-note channel-access-note">{tr('초대 링크를 받은 사람만 구독할 수 있어요')}</p>}
       {/* #823: said while it is chosen, not only after it was saved — no app can make the channel public again for now. */}
       {current?.type === 'public' && next.type !== 'public' && <p className="box-note channel-access-note">{tr('비공개로 저장하면 지금은 다시 공개 채널로 바꿀 수 없습니다.')}</p>}
       {current?.type !== 'public' && <p className="box-note channel-access-note">{tr('새로 공개 채널로 바꾸는 기능은 현재 잠겨 있습니다.')}</p>}
-      <div className="section-label">{tr('가입 방식')}</div>
+      <div className="section-label">{tr('구독 방식')}</div>
       <Choices name="access-join" options={channelJoinPolicies} value={next.joinPolicy} disabled={() => locked} onChange={joinPolicy => setNext(value => ({ ...value, joinPolicy }))} />
       <div className="section-label">{tr('대화 방식')}</div>
       <Choices name="access-mode" options={channelChatModes} value={next.chatMode} disabled={() => locked} onChange={chatMode => setNext(value => ({ ...value, chatMode }))} />
       <div className="section-label">{tr('토론방')}</div>
-      <div className="settings-radio channel-access-switch"><span>{tr('새 참여자에게 이전 토론 기록 보이기')}</span>
-        <Switch checked={next.historyVisible} disabled={locked} label={tr('새 참여자에게 이전 토론 기록 보이기')} onChange={historyVisible => setNext(value => ({ ...value, historyVisible }))} />
-      </div>
+      <label className="settings-radio channel-access-switch"><span>{tr('새 멤버에게 이전 토론 기록 보이기')}</span>
+        <Switch checked={next.historyVisible} disabled={locked} label={tr('새 멤버에게 이전 토론 기록 보이기')} onChange={historyVisible => setNext(value => ({ ...value, historyVisible }))} />
+      </label>
       {next.type === 'public' && <>
         <div className="section-label">{tr('카테고리')}</div>
         <div className="channel-access-select"><select value={next.category ?? ''} disabled={locked} aria-label={tr('카테고리')} onChange={event => setNext(value => ({ ...value, category: event.target.value ? event.target.value as ChannelAccessSettings['category'] : null }))}>
@@ -139,7 +139,7 @@ function ChannelAccessBox({ accountUid, channel, close }: { accountUid: string; 
           {(Object.keys(channelCategories) as (keyof typeof channelCategories)[]).map(key => <option key={key} value={key}>{channelCategories[key]}</option>)}
         </select></div>
       </>}
-      <p className="box-note channel-access-note">{tr('저장하면 설정 저장, 토론방 준비, 참여자 동기화를 차례로 진행합니다. 관리자 자격만 있는 참여자는 토론방에서 빠질 수 있습니다.')}</p>
+      <p className="box-note channel-access-note">{tr('저장하면 설정 저장, 토론방 준비, 멤버 동기화를 차례로 진행합니다. 관리자 자격만 있는 멤버는 토론방에서 빠질 수 있습니다.')}</p>
     </>}
     {error && <p className="box-error channel-access-note" role="alert">{error}</p>}
   </Box>

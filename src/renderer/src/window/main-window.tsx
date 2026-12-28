@@ -5,7 +5,7 @@ import { useContentProtection } from '../app/content-protection'
 import { controller, setThreeColumns, ui, useUi } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
 import { LayerHost, ToastHost } from '../ui/layers'
-import { MenuHost } from '../ui/popup-menu'
+import { MenuHost, popupMenu } from '../ui/popup-menu'
 import { AvatarScope } from '../ui/avatar'
 import { Intro, IntroUpdate } from '../auth/intro'
 import { DialogsWidget } from '../dialogs/dialogs-widget'
@@ -25,6 +25,8 @@ import { NoteEditor } from '../notes/note-editor'
 import { MainMenu } from './main-menu'
 import { LockScreen } from './lock-screen'
 import { forgetKeptViews } from '../history/kept-views'
+import { forgetKeptPanels } from '../info/kept-panels'
+import { forgetDrawnPictures } from '../media/drawn-pictures'
 import { forgetKeptChannels } from '../channels/kept-channels'
 import { UpdateRequiredScreen } from './update-required'
 import { chatGone } from './chat-gone'
@@ -33,8 +35,11 @@ import { clearsUnreadMark } from '../../../shared/manual-unread'
 import { UpdateBar } from './update-bar'
 import { tr } from '../../../shared/i18n'
 import { showShortcutsBox } from '../boxes/shortcuts-box'
+import { savedChatId, savedRowShown } from '../app/self-row'
 import { showContactsBox } from '../boxes/contacts-box'
 import { showSettingsBox } from '../settings/settings-box'
+import { panelBack } from './panel-back'
+import { useInquiryMuteSync } from '../dialogs/inquiry-row-state'
 
 // window.style: columnMinimalWidthLeft/MaximalWidthLeft/MinimalWidthMain/MinimalWidthThird/MaximalWidthThird.
 const leftMin = 260, leftMax = 540, mainMin = 380, thirdMin = 292, thirdMax = 392
@@ -55,19 +60,23 @@ export function MainWindow() {
   useReducedMotion()
   usePowerSavingReport()
   useContentProtection()
+  useInquiryMuteSync()
   const locked = useDesktop(snapshot => snapshot?.appLock?.locked ?? false)
   const blocked = useDesktop(snapshot => snapshot?.versionGate?.blocked ?? false)
   const accountUid = useDesktop(snapshot => snapshot?.activeAccountUid ?? null)
   const adding = useDesktop(snapshot => snapshot?.addingAccount ?? false)
   // #294 (가)-1: the rooms this window kept to draw again at once (kept-views.ts) are forgotten when it locks and when the
   // account changes, as main forgets its kept pages.
-  useEffect(() => { if (locked) { forgetKeptViews(); forgetKeptChannels() } }, [locked])
-  useEffect(() => () => { forgetKeptViews(); forgetKeptChannels() }, [accountUid])
+  useEffect(() => { if (locked) { forgetKeptViews(); forgetKeptChannels(); forgetKeptPanels(); forgetDrawnPictures() } }, [locked])
+  useEffect(() => () => { forgetKeptViews(); forgetKeptChannels(); forgetKeptPanels(); forgetDrawnPictures() }, [accountUid])
   // 1-07 release review P1: the layers open when the app locks (a media or story viewer, a forward box, the photo box) close
   // before the lock screen is drawn, as tdesktop's lockByPasscode hides every layer and closes the media viewer
   // (core/application.cpp:1350-1359, mainwindow.cpp:182-188). The lock screen's own boxes open after it and stay.
   // Review 12-03 18:1x ⓐ: and none opens while locked but the lock screen's own (ui.ts setLocked · showLayer).
   useLayoutEffect(() => { controller.setLocked(locked) }, [locked])
+  // The menu too: it was only out of sight, and stood over the chat again once unlocked. Nor does one account's menu stay over another.
+  useLayoutEffect(() => { if (locked) popupMenu.close() }, [locked])
+  useEffect(() => () => popupMenu.close(), [accountUid])
   if (blocked) return <><UpdateRequiredScreen /><ToastHost /></>
   if (locked) return <><LockScreen /><LayerHost /><ToastHost /></>
   if (!accountUid || adding) return <><Intro /><IntroUpdate /><LayerHost /><MenuHost /><ToastHost /></>
@@ -120,7 +129,7 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
   const seenChat = useRef<{ chatId: string | null; present: boolean }>({ chatId: null, present: false })
   useEffect(() => {
     if (seenChat.current.chatId !== chatId) seenChat.current = { chatId, present: false }
-    if (chatGone(seenChat.current.present, { listReady, present: chatPresent, pending: chatPending })) { seenChat.current.present = false; controller.closeChat(); return }
+    if (chatGone(seenChat.current.present, { listReady, present: chatPresent, pending: chatPending })) { seenChat.current.present = false; controller.closeChat(true); return }
     if (chatPresent) seenChat.current.present = true
   }, [chatId, chatPresent, chatPending, listReady])
   // The open chat marked unread from another device closes and keeps the mark (chat-marked.ts).
@@ -147,6 +156,10 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
       : inquiryMain && inquiry.thread ? right === 'search' ? <InquirySearchPanel key={inquiry.thread} accountUid={accountUid} inquiryId={inquiry.thread} />
         : <InquiryPeerPanel key={inquiry.thread} accountUid={accountUid} inquiryId={inquiry.thread} /> : null
   const third = !oneColumn && hasMain && right !== null && panel && thirdSpace >= thirdMin ? Math.max(thirdMin, Math.min(thirdMax, thirdSpace, storedThird || thirdMax)) : 0
+  // #1195: laid over the room by the window's own width, not opened there: it does not slide in.
+  const beside = useRef(false), shownPanel = right !== null && Boolean(panel)
+  if (!shownPanel) beside.current = false; else if (third > 0) beside.current = true
+  const moved = beside.current && third === 0
   // P2 gaps-14 ★4: the info panel kept open comes back with a chat only while there is room for it beside the chat (ui.ts).
   useEffect(() => { setThreeColumns(!oneColumn && thirdSpace >= thirdMin) }, [oneColumn, thirdSpace])
   const showLeft = !oneColumn || !hasMain, showMain = !oneColumn || hasMain
@@ -164,8 +177,15 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
     const state = ui()
     switch (command) {
       case 'back':
-        if (state.right) { controller.setRight(null); return true }
+        // P2 gaps-66 I2: the panel's own step back first (panel-back.ts), else it closes; gaps-85 Q5 (history_widget.cpp:7128-7133): the search closed
+        // gives the field its focus back.
+        if (state.right) { if (!panelBack()) { controller.setRight(null); if (state.right === 'search') controller.focusComposer() } return true }
         if (state.dialogsQuery) { controller.setQuery(''); return true }
+        // P2 gaps-68 D13 (dialogs_widget.cpp:3013-3045 → mainwidget.cpp:1203-1209): from the chat list the archive closes first, and an
+        // open chat stays — it takes the focus. One with no message field to take it (a notice, «차단 해제», a kept recording) closes.
+        const inList = Boolean(document.activeElement?.closest('.dialogs'))
+        if (inList && state.archived) { controller.setArchived(false); return true }
+        if (inList && state.chatId && document.querySelector('textarea[data-composer]:not(:disabled)')) { controller.focusComposer(); return true }
         if (state.chatId || state.channelId) { controller.closeChat(); return true }
         if (state.section === 'notes') { if (state.noteId || state.chatId) controller.showNotes(); else controller.showChats(); return true }
         if (state.section === 'channels') { controller.showChats(); return true }
@@ -194,16 +214,18 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
       case 'next-region': focusRegion(1); return true
       case 'previous-region': focusRegion(-1); return true
       case 'previous-dialog': case 'next-dialog': {
-        const list = (dialogs ?? []).filter(dialog => dialog.archived === state.archived)
+        const list = (dialogs ?? []).filter(dialog => dialog.archived === state.archived && (dialog.id !== savedChatId(accountUid) || savedRowShown(dialog)))
         if (!list.length) return true
         const index = list.findIndex(dialog => dialog.id === state.chatId)
+        // P2 gaps-68 K4 (dialogs_inner_widget.cpp:6267-6280): no chat open, «previous» is not taken; «next» opens the first.
+        if (index < 0 && command === 'previous-dialog') return false
         const next = command === 'next-dialog' ? Math.min(list.length - 1, index + 1) : Math.max(0, index < 0 ? 0 : index - 1)
         controller.openChat(list[next]!.id)
         return true
       }
       // Review 12-05 14:03: tdesktop ChatFirst / ChatLast (core/shortcuts.cpp:516-517) — the list's first and last chat.
       case 'first-dialog': case 'last-dialog': {
-        const list = (dialogs ?? []).filter(dialog => dialog.archived === state.archived)
+        const list = (dialogs ?? []).filter(dialog => dialog.archived === state.archived && (dialog.id !== savedChatId(accountUid) || savedRowShown(dialog)))
         if (!list.length) return true
         controller.openChat(list[command === 'first-dialog' ? 0 : list.length - 1]!.id)
         return true
@@ -229,11 +251,13 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
               : <div className="empty-main"><span className="service-pill">{notes ? tr('노트를 선택해 주세요') : tr('대화를 선택해 주세요')}</span></div>}
       </main>}
       {third > 0 && panel && <ColumnResizer width={third} grows={-1} label={tr('정보 칸 너비 조절')} onWidth={width => controller.setThirdWidth(width)} />}
-      {third > 0 && panel && <aside className="column-third" data-region style={{ width: third }}>{panel}</aside>}
+      {/* #1195: one place for the panel, whose look alone changes as the window does — a column of its own, or over the room. In two places it was made anew
+          each time the width passed the line between them, with all it had read (tdesktop moves one Info::WrapWidget, window_session_controller.cpp). */}
+      {right && panel && showMain && <div className={third > 0 ? 'third-place' : `third-layer${oneColumn ? ' one-column' : ''}`} data-moved={moved || undefined}
+        onMouseDown={third > 0 ? undefined : event => { if (event.target === event.currentTarget) controller.setRight(null) }}>
+        <aside className={third > 0 ? 'column-third' : 'third-layer-panel'} data-region style={third > 0 ? { width: third } : undefined}>{panel}</aside>
+      </div>}
     </div>
-    {right && panel && third === 0 && showMain && <div className={`third-layer${oneColumn ? ' one-column' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) controller.setRight(null) }}>
-      <aside className="third-layer-panel" data-region>{panel}</aside>
-    </div>}
     {mainMenu && <MainMenu accountUid={accountUid} />}
     <LayerHost /><MenuHost /><ToastHost />
   </AvatarScope></AvatarScope>

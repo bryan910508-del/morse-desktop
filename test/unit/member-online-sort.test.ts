@@ -59,7 +59,7 @@ test('wired: the member list draws the sorted rows, again a second after a chang
   const panel = readFileSync('src/renderer/src/info/info-panel.tsx', 'utf8')
   assert.match(panel, /const sorted = useMembersByPresence\(accountUid, memberRows, discussionOwner\(dialog\)\)/)
   // P2 gaps-7 ★2: the sorted list goes through the member search (all of it while the search is empty).
-  assert.match(panel, /\{membersMatching\(sorted, memberQuery\)\.map\(member => <(?:button|div) key=\{member\.uid\}/)
+  assert.match(panel, /\{membersMatching\((?:sorted|shown), memberQuery\)\.map\(member => <(?:button|div) key=\{member\.uid\}/)
   const hook = readFileSync('src/renderer/src/app/presence.ts', 'utf8')
   assert.match(hook, /export function useMembersByPresence</)
   // One pending sort, not pushed back by further changes (tdesktop sortDelayed :1059-1063).

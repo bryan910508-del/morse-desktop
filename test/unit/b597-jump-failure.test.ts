@@ -40,7 +40,7 @@ for (const code of ['network', 'cancelled'] as const) {
     history.start(); await tick()
     const before = history.snapshot
     assert.equal(before.status, 'ready'); assert.deepEqual(before.messages.map(message => message.id), ['m1', 'm2', 'm3'])
-    await assert.rejects(history.jump({ seconds: 1_749_999_000, nanoseconds: 0, id: 'old' }), /^Error: 메시지로 이동하지 못했습니다\. 연결을 확인한 뒤 다시 시도해 주세요\.$/)
+    await assert.rejects(history.jump({ seconds: 1_749_999_000, nanoseconds: 0, id: 'old' }), /^Error: 메시지로 이동하지 못했어요\. 연결을 확인한 뒤 다시 시도해 주세요\.$/)
     await tick()
     const after = history.snapshot
     assert.equal(after.revision, before.revision, 'nothing on screen changed')

@@ -40,7 +40,7 @@ test('A5: server INTERNAL twice, then an answer — asked three times in all', a
 })
 test('A5: three failures — the same words as before, and the last line says how it ended', async () => {
   const w = ways([cut(), cut(), cut()])
-  assert.match(await run(w.how), /^error: ID 검색을 완료하지 못했습니다/)
+  assert.match(await run(w.how), /^error: ID 검색을 완료하지 못했어요/)
   assert.equal(w.calls.length, 3)
   assert.deepEqual(w.logs, ['lookup-failed unknown:UNKNOWN:ECONNRESET', 'lookup-retried failed #3 unknown:UNKNOWN:ECONNRESET'])
 })

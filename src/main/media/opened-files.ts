@@ -12,6 +12,7 @@ import { restoreFile } from './compression'
 import { writeOnce } from './shared-downloads'
 import { MediaFailure } from './download-media'
 import { downloadToEnd } from './download-to-end'
+import { keptBytes } from './ranged-video'
 import { mediaCacheFor } from '../accounts/media-cache'
 import { tr } from '../../shared/i18n'
 import { markDownloaded } from '../platform/zone-mark'
@@ -147,6 +148,9 @@ export class OpenedFiles {
     const cache = mediaCacheFor(this.credentials), path = resource.path!
     const stored = await cache?.read(path)
     if (stored) { progress(stored.length, stored.length); return stored }
+    // #1211: a large video is kept in its slices (ranged-video.ts).
+    const pieces = cache && resource.summary.kind === 'video' ? await keptBytes(cache, path) : null
+    if (pieces) { progress(pieces.length, pieces.length); return pieces }
     const bytes = await downloadToEnd(this.credentials, resource, signal, () => {
       if (this.closed) throw new MediaFailure(tr('다운로드가 취소되었습니다.'))
     }, progress, undefined, undefined, maxBytes)
@@ -186,7 +190,7 @@ export class OpenedFiles {
     try {
       const restored = await restoreFile(bytes, signal)
       if (restored !== bytes) { bytes.fill(0); bytes = restored }
-    } catch (error) { bytes.fill(0); throw new MediaFailure(ownText(error) ?? tr('압축 파일을 복원하지 못했습니다.')) }
+    } catch (error) { bytes.fill(0); throw new MediaFailure(ownText(error) ?? tr('파일을 불러올 수 없어요.')) }
     const { folder, file } = this.place(resource)
     let temporary: string | null = join(folder, `.morse-open-${randomUUID()}.part`)
     try {

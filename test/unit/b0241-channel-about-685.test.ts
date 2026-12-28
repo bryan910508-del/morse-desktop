@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import './b384-dom-stub'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -16,7 +17,7 @@ test('three lines and «더 보기» at the end of the third, four whole', async
   assert.match(css, new RegExp(`\\.channel-profile-about\\.cut::before \\{[^}]*float: right;[^}]*height: ${aboutLines - 1}lh`))
   assert.match(css, /\.cut > \.channel-about-more \{[^}]*float: right; clear: right/)
   // Before it is measured, and with few lines, the words alone.
-  const drawn = renderToStaticMarkup(createElement(ChannelAbout, { text: '첫 줄\n둘째 줄' } as never))
+  const drawn = renderToStaticMarkup(createElement(ChannelAbout, { accountUid: 'me', text: '첫 줄\n둘째 줄' } as never))
   assert.match(drawn, /<p class="channel-profile-about selectable">첫 줄\n둘째 줄<\/p>/); assert.doesNotMatch(drawn, /<button/)
 })
 test('the place kept for the next visit does not count what «더 보기» opened', async () => {
@@ -34,7 +35,7 @@ test('the place kept for the next visit does not count what «더 보기» opene
 })
 test('the card: no second way to the channel\'s window, and no empty row of buttons', () => {
   const card = read('channels/channel-section.tsx').split('function ChannelProfile(')[1]!.split('\n}\n')[0]!
-  assert.match(card, /<ChannelAbout key=\{channelId\} text=/)
+  assert.match(card, /<ChannelAbout key=\{channelId\} accountUid=\{accountUid\} text=/)
   assert.doesNotMatch(card, /채널 정보/)
   assert.match(card, /\{discussion && <div className="channel-profile-actions">/)
   const bar = read('channels/channel-section.tsx').split('<header className={`top-bar')[1]!.split('</header>')[0]!

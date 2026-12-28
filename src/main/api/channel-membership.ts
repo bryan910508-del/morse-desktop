@@ -52,7 +52,7 @@ export class ChannelMembershipApi {
       return { asks, state: !boolField(doc.fields, 'isActive') || (until !== undefined && timestamp(until, '').seconds * 1000 <= Date.now()) || (!asks && uses > 0 && numberField(doc.fields, 'usedCount') >= uses) ? 'over' : 'open' }
     } finally { reader.close() }
   }
-  // #519: whether this link's button says «가입 요청» (tdesktop: chatInvite's request_needed). What the server's preview answers as
+  // #519: whether this link's button says «구독 요청» (tdesktop: chatInvite's request_needed). What the server's preview answers as
   // requestNeeded is this field of the same document (morse-channel-preview.js:76). The switch off, or anything unread: no.
   async asksApproval(channelId: string, code: string): Promise<boolean> {
     this.start()
@@ -71,7 +71,7 @@ export class ChannelMembershipApi {
     const gone = (): Error => new Error(tr('초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.'))
     let invitation: { state: 'open' | 'over' | 'other'; asks: boolean } | null = null
     if (inviteCode) {
-      try { invitation = await this.invitation(channelId, inviteCode) } catch { throw new Error(tr('채널에 가입하지 못했습니다.')) }
+      try { invitation = await this.invitation(channelId, inviteCode) } catch { throw new Error(tr('채널을 구독하지 못했습니다.')) }
       if (invitation.state === 'other') throw gone()
       this.start()
     }
@@ -80,9 +80,10 @@ export class ChannelMembershipApi {
       return result === 'pending' || result === 'joined-discussion-full' ? result : 'joined'
     }
     catch (error) {
-      if (error instanceof ChannelMembershipFailure && !error.sent) throw new Error(tr('채널에 가입하지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
+      if (error instanceof ChannelMembershipFailure && !error.sent) throw new Error(tr('채널을 구독하지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
+      if (error instanceof ChannelMembershipFailure && error.often) throw new Error(tr('요청이 많습니다. 잠시 후 다시 시도해 주세요.'))
       if (error instanceof ChannelMembershipFailure && ['INVITE_EXPIRED', 'INVITE_INVALID'].includes(error.reason)) throw new Error(tr('이 초대 링크는 더 이상 쓸 수 없어요. 채널 소유자에게 새 링크를 받아 주세요.'))
-      if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw invitation?.state === 'over' ? gone() : new Error(tr('채널에 가입할 수 없습니다. 채널이 없어졌거나 참여가 제한되었습니다.'))
+      if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw invitation?.state === 'over' ? gone() : new Error(tr('채널을 구독할 수 없습니다. 채널이 없어졌거나 구독이 제한되었습니다.'))
       const state = await this.observe(channelId)
       // With an invitation that lets one in at once, a request seen waiting is one sent before it: whether this join went in is not
       // known. One that asks the owner makes just such a request (#519).
@@ -97,9 +98,9 @@ export class ChannelMembershipApi {
       // #839: no such channel, so there is nothing to leave (one left already is answered as left).
       if (error instanceof ChannelMembershipFailure && error.missing) return 'gone'
       if (!(error instanceof ChannelMembershipFailure) || !error.uncertain) throw new Error(error instanceof ChannelMembershipFailure && error.sent
-        ? tr('채널에서 나가지 못했습니다. 잠시 후 다시 시도해 주세요.') : tr('채널에서 나가지 못했습니다. 연결을 확인해 주세요.'))
+        ? tr('구독을 취소하지 못했습니다. 잠시 후 다시 시도해 주세요.') : tr('구독을 취소하지 못했습니다. 연결을 확인해 주세요.'))
       const state = await this.observe(channelId)
-      if (state === 'joined') throw new Error(tr('채널에서 나가지 못했습니다. 잠시 후 다시 시도해 주세요.'))
+      if (state === 'joined') throw new Error(tr('구독을 취소하지 못했습니다. 잠시 후 다시 시도해 주세요.'))
       return state === null ? 'unconfirmed' : 'done'
     }
   }

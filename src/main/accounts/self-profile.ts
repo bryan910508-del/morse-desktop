@@ -2,6 +2,7 @@ import type { ChannelCreationOwner } from '../../shared/channel-creation'
 import type { BioEdit, BioSaveResult, ProfileSnapshot, SelfProfile } from '../../shared/profile'
 import { FirestoreReader, ProfileWriteFailure, type ReadCredentials } from '../network/firestore-rpc'
 import { boolField, documents, documentVersion, stringField, type FirestoreDocument } from '../network/firestore-values'
+import { notifyKindsFromFields } from '../../shared/notify-kinds'
 import { ProfilePhoto } from './profile-photo'
 import type { ProfileNameEdit, ProfileNameSaveResult } from '../../shared/profile-name'
 import { ProfileDisplayWriteFailure, type ProfileDisplayEdit } from '../network/profile-display-write'
@@ -81,7 +82,7 @@ export class SelfProfileSession {
     const version = documentVersion(doc), userId = stringField(doc.fields, 'userId', 160)
     if (!version || !userId) throw new Error('Invalid profile')
     return { uid: this.uid, userId, displayName: stringField(doc.fields, 'displayName', 512) || userId,
-      bio: stringField(doc.fields, 'bio', 500), personalChannelId: personalChannelIdField(doc.fields), premium: boolField(doc.fields, 'isPremium') || boolField(doc.fields, 'premium'), hasPhoto: typeof doc.fields.photoURL?.stringValue === 'string' && doc.fields.photoURL.stringValue.length > 0, version }
+      bio: stringField(doc.fields, 'bio', 500), personalChannelId: personalChannelIdField(doc.fields), premium: boolField(doc.fields, 'isPremium') || boolField(doc.fields, 'premium'), hasPhoto: typeof doc.fields.photoURL?.stringValue === 'string' && doc.fields.photoURL.stringValue.length > 0, notifyKinds: notifyKindsFromFields(doc.fields), version }
   }
   private invalidate(): void {
     this.displayAbort?.abort(); this.photoUpload.pause(); clearTimeout(this.settling); this.settling = undefined
@@ -96,7 +97,7 @@ export class SelfProfileSession {
     } else if (!this.reader) this.restart()
   }
   refresh(): void {
-    if (this.closed || !this.connected || this.locked || this.job || this.photoUpload.busy) throw new Error(tr('연결과 진행 중인 저장을 확인한 뒤 다시 불러와 주세요.'))
+    if (this.closed || !this.connected || this.locked || this.job || this.photoUpload.busy) throw new Error(tr('지금은 할 수 없어요. 연결을 확인하고 잠시 후 다시 시도해 주세요.'))
     this.value.result = 'none'; this.value.resultMessage = ''; this.restart()
   }
   private restart(): void {
@@ -127,7 +128,7 @@ export class SelfProfileSession {
           if (!this.locked) void this.photo.select(raw)
         } catch {
           this.doc = null; this.photo.clear(); this.value.profile = null; this.value.status = 'error'
-          this.value.message = tr('프로필 정보를 확인하지 못했습니다. 다시 불러와 주세요.')
+          this.value.message = tr('프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.')
         }
         this.publish(); this.settle()
       },
@@ -137,7 +138,7 @@ export class SelfProfileSession {
         if (!current() || state === 'ready') return
         this.doc = null; this.photo.clear(); this.value.profile = null
         this.value.status = state === 'error' ? 'error' : 'loading'
-        this.value.message = error ? tr('프로필을 불러오지 못했습니다. 연결과 계정 권한을 확인해 주세요.') : ''
+        this.value.message = error ? tr('프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') : ''
         this.publish()
       }
     }, 1)

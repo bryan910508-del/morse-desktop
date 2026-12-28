@@ -2,6 +2,7 @@ import { positionAt, type ChatMessage, type MessageKind } from './model'
 import { chatTarget, forwardSource, maxForwardTargets, type ForwardDrop, type ForwardSource } from './forward'
 import { tr } from './i18n'
 import { maxForwardMessages } from './forward-batch'
+import { forwardedText } from './event-date'
 
 // F-forward (contracts/F-forward-draft.md «검토 정함 2»): a forward into one chat waits in that chat's field until the
 // person sends it — tdesktop's forward draft (MainWidget::setForwardDraft, mainwidget.cpp:600-625; Data::ForwardDraft,
@@ -78,8 +79,10 @@ export const dropNext = (drop: ForwardDrop | null, captions: boolean): ForwardDr
 // where it came from — a forwarded original's own origin — and nothing of a reply, reactions or reading. It keeps the
 // original's id and version: its pictures are the original's, asked for through the preview key (forward-drafts.ts).
 export function forwardPreviewBase(source: ChatMessage, me: string, from: string, at: number, channelId = ''): ChatMessage {
-  const { reply: _reply, replyToId: _replyTo, storySource: _story, wasScheduled: _scheduled, categoryId: _category, ...kept } = source
+  const { reply: _reply, replyToId: _replyTo, storySource: _story, categoryId: _category, event: _event, ...kept } = source, { event } = forwardedText(source)
   return { ...kept, senderId: me, senderName: undefined, position: positionAt(at, source.id), state: 'sent', serverConfirmed: true, edited: false, readEligible: false,
+    // #963: the copy is not a corrected message, so a corrected original's date, which is the one from before, is left behind.
+    ...(event ? { event } : {}),
     // Review 21:1x: one's own note out of Saved Messages goes without a header — the server writes none for it
     // (morse-forward-info.js:84-85, tdesktop computeDropForwardedInfo history_item.cpp:4022-4027); a note that was itself a
     // forward keeps the one it copies.

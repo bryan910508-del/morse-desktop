@@ -7,7 +7,7 @@ export interface ChannelCreationOwner { ownerId: string; profileVersion: string;
 export interface ChannelCreationRequest extends ChannelCreationPrepare, ChannelCreationOwner {}
 export type ChannelCreationState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingChannelCreation extends ChannelCreationRequest { state: ChannelCreationState }
-export interface ChannelCreationObservation { outcome: 'matching' | 'different' | 'absent' | 'unavailable'; discussion: 'none' | 'known' | 'unknown' | 'unobserved'; observedAt: number; message: string }
+export interface ChannelCreationObservation { outcome: 'matching' | 'different' | 'absent' | 'unavailable'; discussion: 'none' | 'known' | 'unknown' | 'unobserved'; observedAt: number }
 export interface ChannelCreationSnapshot {
   observation: ChannelCreationObservation | null; canCheck: boolean
   status: 'loading' | 'ready' | 'error'; busy: boolean; canPrepare: boolean; canSend: boolean; message: string

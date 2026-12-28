@@ -6,8 +6,10 @@ import type { MediaRequest } from '../../shared/media'
 import { mediaResources } from '../media/media-document'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { serverNow } from '../network/server-clock'
-import { decodeMessage, senderNameOf, documents, expiry, messagesQuery, pageSize, rawPosition, ReadFailure, type FirestoreDocument, type ReadDialog, roomMediaNames, type WireObject } from '../network/firestore-values'
+import { decodeMessage, senderNameOf, documents, expiry, messagesQuery, pageSize, rawPosition, refusedWithoutLine, ReadFailure, type FirestoreDocument, type ReadDialog, roomMediaNames, type WireObject } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
+import { shownWords } from '../../shared/event-date'
+import { inCategory } from '../../shared/forum'
 
 const resultLimit = 160, byteLimit = 8 * 1024 * 1024, scanPages = 5
 
@@ -27,11 +29,17 @@ export interface SearchSpace {
   sender(message: ChatMessage): string
   // P2 gaps-11 #13: a chat's results show who sent them (dialogs_layout.cpp:1279-1288 item->displayFrom()); an inquiry's do not.
   readonly faces?: boolean
+  readonly held?: () => readonly FirestoreDocument[]
 }
 // A chat's messages, read as a chat's search always read them.
-export function chatSearchSpace(dialog: ReadDialog): SearchSpace {
+// Decide-86b F3 (iOS ChatRoomView+Search.swift:14 topicFilterCategoryId): `topic` — a forum group's topic chosen when the search
+// started; a message of another topic is no result.
+export function chatSearchSpace(dialog: ReadDialog, topic: string | null = null): SearchSpace {
   return { parent: `${documents}/chats/${dialog.summary.id}`, faces: true, page: cursor => messagesQuery(dialog, cursor), position: doc => rawPosition(doc, dialog.summary.id),
-    message: doc => decodeMessage(doc, dialog), sender: message => senderNameOf(dialog, message.senderId) }
+    message: doc => {
+      const message = decodeMessage(doc, dialog), forum = dialog.summary.forum
+      return message && topic && forum && !inCategory(message, forum, topic) ? null : message
+    }, sender: message => senderNameOf(dialog, message.senderId), held: () => dialog.held?.list() ?? [] }
 }
 
 // A search owns bounded server reads independently of the displayed history.
@@ -86,7 +94,7 @@ export class MessageSearch {
     // B327b: a message deleted for me is gone from search and shared media too, as from the history.
     if (!message || message.encrypted || message.system || !message.readEligible || !message.version || message.kind === 'unsupported' || this.hidden(message.id)) return null
     if (this.filter) return this.matchShared(message)
-    const fields = [message.text, message.caption ?? '', ...(message.attachments ?? []).filter(item => item.kind === 'file' && !item.blind).map(item => item.name)]
+    const fields = [shownWords(message), message.caption ?? '', ...(message.attachments ?? []).filter(item => item.kind === 'file' && !item.blind).map(item => item.name)]
     const field = fields.map(searchText).find(text => searchFold(text).includes(searchFold(this.value.query)))
     if (!field) return null
     const at = searchFold(field).indexOf(searchFold(this.value.query)), start = Math.max(0, at - 60)
@@ -112,14 +120,23 @@ export class MessageSearch {
     const link = findTextLinks(text).find(item => item.kind === 'url')
     return link && has(text, linkTarget(link)) ? hit(linkTarget(link)) : null
   }
+  // #906: the room's messages kept for this account alone, among what was read so far: one from before it comes when the reading gets there.
+  private held(): readonly FirestoreDocument[] {
+    const held = this.space.held?.() ?? []; if (!held.length) return held
+    return held.filter(doc => !this.rows.has(doc.name) && (!this.value.hasMore || (this.cursor !== undefined && comparePosition(this.space.position(doc), this.cursor) >= 0)))
+  }
+  private docOf(messageId: string): FirestoreDocument | undefined {
+    const name = `${this.space.parent}/messages/${messageId}`; return this.rows.get(name) ?? this.held().find(doc => doc.name === name)
+  }
+  heldChanged(): void { this.publish() }
   // #508: a shown message as the list holds it, for the viewer that opens it (viewed-message.ts).
   mediaDocument(messageId: string): FirestoreDocument | null {
-    const doc = this.closed || this.failed || !this.filter ? undefined : this.rows.get(`${this.space.parent}/messages/${messageId}`)
+    const doc = this.closed || this.failed || !this.filter ? undefined : this.docOf(messageId)
     return doc && this.match(doc) ? doc : null
   }
   mediaResource(request: MediaRequest) {
     if (this.closed || this.failed || !this.filter) return null
-    const doc = this.rows.get(`${this.space.parent}/messages/${request.messageId}`)
+    const doc = this.docOf(request.messageId)
     const matched = doc ? this.match(doc) : null
     if (!doc || !matched || matched.message.version !== request.version) return null
     return mediaResources(doc, roomMediaNames(doc, this.dialog), matched.message.kind, false)[request.index] ?? null
@@ -127,7 +144,7 @@ export class MessageSearch {
   target(messageId: string): MessagePosition | null {
     // P2 gaps-85 Q1 (compose_search.cpp:1053-1072): a result held is a target while the search still loads, as tdesktop's is.
     if (this.closed || this.failed || (this.value.status !== 'ready' && this.value.status !== 'loading')) return null
-    const doc = this.rows.get(`${this.space.parent}/messages/${messageId}`)
+    const doc = this.docOf(messageId)
     return doc ? this.match(doc)?.message.position ?? null : null
   }
   updateNames(names: Record<string, string>): void { this.dialog.participantNames = names; this.publish() }
@@ -155,7 +172,7 @@ export class MessageSearch {
           // #508: a line that drops takes nothing away — the rows stay as they were read and the listen goes on by itself.
           if (!this.closed && !this.failed && generation === this.watchGeneration && state === 'error') this.fail(error ?? new ReadFailure('network'))
         }, reconnecting: () => {}
-      }, group.length)
+      }, group.length, undefined, undefined, { shared: true })
       if (this.closed || this.failed || generation !== this.watchGeneration) { stop(); return }
       this.stops.push(stop)
     }
@@ -164,7 +181,7 @@ export class MessageSearch {
     if (this.closed || this.failed) return
     clearTimeout(this.timer)
     try {
-      const docs = [...this.rows.values()]
+      const docs = [...this.rows.values(), ...this.held()]
       if (docs.reduce((sum, doc) => sum + JSON.stringify(doc).length, 0) > byteLimit) throw new ReadFailure('data')
       this.value.hits = docs.flatMap(doc => { const match = this.match(doc); return match ? [match.hit] : [] })
         .sort((a, b) => comparePosition(b.position, a.position))
@@ -175,7 +192,7 @@ export class MessageSearch {
     } catch { this.fail(new ReadFailure('data')) }
   }
   private fail(error: ReadFailure): void {
-    if (this.closed || this.failed) return
+    if (this.closed || this.failed || refusedWithoutLine(this.dialog, error)) return
     this.failed = true; this.abort.abort(); this.stopWatches(); clearTimeout(this.timer); this.rows.clear()
     this.value = { ...this.value, revision: this.nextRevision(), hits: [], hasMore: false, status: 'error', message: error.message }
     this.changed(this.snapshot)

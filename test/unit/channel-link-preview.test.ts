@@ -28,7 +28,7 @@ test('a link shows any channel, and says whether anyone may read its posts', () 
 test('search, sharing and public posts keep to public channels, in words a person can read', () => {
   assert.equal(publicChannelMetadata(channel({ ...isPublic(true), ...type('public') })).access, 'public')
   for (const fields of [{ ...isPublic(false), ...type('private') }, { ...isPublic(false), ...type('invite') }, {}]) {
-    assert.throws(() => publicChannelMetadata(channel(fields)), (error: Error) => error.message === '현재 공개 채널을 확인할 수 없습니다.')
+    assert.throws(() => publicChannelMetadata(channel(fields)), (error: Error) => error.message === '현재 공개 채널을 확인할 수 없어요.')
     assert.throws(() => discoveryRow(channel(fields), '채', null, 'name'))
   }
 })
@@ -36,9 +36,9 @@ test('search, sharing and public posts keep to public channels, in words a perso
 test('a document that cannot be shown is a channel that was not found, never the raw decoder text', () => {
   const missing = [{ name: { stringValue: ' ' } }, { createdAt: { nullValue: null } }]
   for (const fields of missing) {
-    assert.throws(() => linkedChannelMetadata(channel({ ...isPublic(false), ...fields })), (error: Error) => error.message === '채널을 찾지 못했습니다.')
+    assert.throws(() => linkedChannelMetadata(channel({ ...isPublic(false), ...fields })), (error: Error) => error.message === '채널을 찾지 못했어요.')
   }
-  assert.throws(() => linkedChannelMetadata({ ...channel(isPublic(true)), updateTime: undefined }), (error: Error) => error.message === '채널을 찾지 못했습니다.')
+  assert.throws(() => linkedChannelMetadata({ ...channel(isPublic(true)), updateTime: undefined }), (error: Error) => error.message === '채널을 찾지 못했어요.')
   for (const fields of [{ ...isPublic(false), ...type('private') }, { name: { stringValue: '' } }]) {
     try { publicChannelMetadata(channel(fields)) } catch (error) { assert.doesNotMatch((error as Error).message, /Invalid public channel/) }
   }

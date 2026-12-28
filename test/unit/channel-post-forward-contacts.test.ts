@@ -61,7 +61,7 @@ test('main: each contact\'s 1:1 is found or made; one whose 1:1 was chosen too i
     channels: { shareText: () => card, forwardPost: () => ({ doc: { fields: {} }, text: '' }) },
     forwardDestination: (chatId: string) => chatId.startsWith('c') ? { chatId } : null,
     // Step 2 (channel-post-forward-copies.test.ts): the server shared nothing here — the card.
-    credentials: {}, channelShare: () => ({ shared: async () => new Map() }),
+    credentials: {}, channelPostShareOn: async () => false, channelShare: () => ({ shared: async () => new Map() }),
     delivery: {
       pendingDirect: (chatId: string) => chatId.startsWith('new_'),
       findDirect: async (uid: string) => ({ u1: 'c1', u2: 'd2' } as Record<string, string>)[uid] ?? null,

@@ -46,8 +46,8 @@ test('#519-2: an answer that was lost: a request seen waiting is this one when t
 
 test('#519-3: the words, and the box: asked for the shown preview only, forgotten with the link', () => {
   const words: string[] = []
-  try { for (const lang of ['ko', 'en', 'ru', 'ja'] as const) { setLanguage(lang); words.push(tr('가입 요청', [], 'button')) } } finally { setLanguage('ko') }
-  assert.deepEqual(words, ['가입 요청', 'Request to Join', 'Подать заявку', '参加をリクエスト'])
+  try { for (const lang of ['ko', 'en', 'ru', 'ja'] as const) { setLanguage(lang); words.push(tr('구독 요청', [], 'button')) } } finally { setLanguage('ko') }
+  assert.deepEqual(words, ['구독 요청', 'Request to Join', 'Подать заявку', '参加をリクエスト'])
   const box = readFileSync('src/renderer/src/channels/channel-discovery-box.tsx', 'utf8')
   assert.match(box, /setInviteAsks\(false\)\n\s*if \(!readyChannel \|\| !invite\) return/)
   assert.match(box, /window\.morse\.channelInviteAsks\(accountUid, readyChannel, invite\)\.then\(asks => \{ if \(current\) setInviteAsks\(asks\) \}\)\.catch\(\(\) => \{\}\)/)

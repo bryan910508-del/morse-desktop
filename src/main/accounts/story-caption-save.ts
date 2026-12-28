@@ -34,7 +34,7 @@ export class StoryCaptionSave {
     this.clearObservation()
     const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
     const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => {
-      this.value.status = 'error'; this.value.message = tr('스토리 저장 기록을 다시 읽어 주세요. 응답이 불확실한 동안 새 저장을 준비하지 않습니다.'); throw error
+      this.value.status = 'error'; this.value.message = tr('앞에서 한 일을 아직 확인하고 있어요. 잠시 후 다시 시도해 주세요.'); throw error
     }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
     this.job = task; this.publish(); return task
   }
@@ -51,7 +51,7 @@ export class StoryCaptionSave {
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.validate() }
       this.value.pending = await this.store<PendingStoryCaptionSave>({ kind: 'story-caption-save-prepare', request }, validate)
-      this.value.status = 'ready'; this.value.message = tr('저장한 기기 편집 초안을 고정했습니다. 편집 시작 원문과 변경한 설명을 확인한 뒤 스토리에 반영해 주세요.')
+      this.value.status = 'ready'
     })
   }
   action(action: StoryCaptionSaveAction): Promise<void> {
@@ -67,15 +67,15 @@ export class StoryCaptionSave {
           const doc = await reader.getDocument(`${documents}/users/${this.uid}/${ownStoryCollections[pending.privacy]}/${pending.storyId}`, signal, access)
           access(); this.observation = observeStoryCaptionSave(pending, doc)
         } catch {
-          try { access(); this.observation = { outcome: 'unavailable', observedAt: Date.now(), message: tr('현재 스토리 문서를 확인하지 못했습니다. 부재·삭제·거절로 판단하지 않습니다. 저장 기록과 초안을 유지합니다.') } }
-          catch { this.value.message = tr('현재 계정과 조회 조건이 변경되어 결과를 표시하지 않습니다. 저장 기록은 유지합니다.') }
+          try { access(); this.observation = { outcome: 'unavailable', observedAt: Date.now() } }
+          catch { /* The account, the place or the record changed meanwhile: nothing is told. */ }
         } finally { reader.close() }
         if (this.observation) this.observationTimer = setTimeout(() => { this.clearObservation(); this.publish() }, 30000)
         return
       }
       if (action.action === 'dismiss') {
         this.value.pending = await this.store<null>({ kind: 'story-caption-save-state', id: pending.id, expected: pending.state, state: 'dismissed' }, validate)
-        this.value.message = tr('이 기기의 저장 기록을 닫았습니다. 서버 스토리를 삭제하거나 시작된 요청을 취소하지 않습니다.'); return
+        return
       }
       this.validate(true)
       this.value.pending = await this.store<PendingStoryCaptionSave>({ kind: 'story-caption-save-state', id: pending.id, expected: 'prepared', state: 'submitted' }, validate)
@@ -87,11 +87,9 @@ export class StoryCaptionSave {
         outcome = 'confirmed'
       } catch (error) {
         if (error instanceof StoryCaptionSaveFailure && !error.uncertain) outcome = 'rejected'
-        else this.value.message = tr('스토리 수정 결과 미확인입니다. 요청 식별자와 초안을 보존하며 자동 재전송하지 않습니다.')
       } finally { reader?.close() }
       if (outcome) {
         this.value.pending = await this.store<PendingStoryCaptionSave>({ kind: 'story-caption-save-state', id: pending.id, expected: 'submitted', state: outcome }, validate)
-        this.value.message = outcome === 'confirmed' ? tr('스토리 수정 응답을 확인하고 해당 기기 편집 초안을 비웠습니다. 현재 스토리 목록은 별도로 조회해 주세요.') : tr('저장을 시작하지 못했거나 서버가 거절했습니다. 초안은 유지됩니다.')
       }
     })
   }

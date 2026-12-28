@@ -9,7 +9,7 @@ import { entryPageArrived, messageEntry } from '../../src/shared/unread-entry'
 // otherwise draws nothing before the page around it (firstLoadMessages / delayedShowAt). The room now does the same,
 // the way it already waits for the page around its first unread (F-MB-003 entryJump).
 const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-const apply = widget.slice(widget.indexOf('  const applyHistory = (next: HistorySnapshot): void => {'), widget.indexOf('  const openAt = (id: string | null): void => {'))
+const apply = widget.slice(widget.indexOf('  const applyHistory = (next: HistorySnapshot): void => {'), widget.indexOf('  const openAt = ('))
 
 test('the first page holds the message: it opens there at once, no round trip; otherwise it waits for the page around it', () => {
   const page = { messages: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] }

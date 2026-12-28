@@ -54,7 +54,7 @@ test('the wiring: the quote\'s jump pushes its reply, ↓ goes back, ⌘/Ctrl+�
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(widget, /void window\.morse\.jumpReply\(accountUid, chatId, message\.id, message\.version\)\.then\(\(\) => \{ replyReturns\.current\.push\(message\.id, message\.replyToId\); setReturnId\(replyReturns\.current\.current\(\)\) \}/)
   assert.match(widget, /if \(replyReturns\.current\.passed\(/)
-  assert.match(widget, /\{historyReady && \(away \|\| history\.newerAvailable \|\| returnId !== null\) && <button className="history-down" aria-label=\{returnId !== null \? tr\('답장으로 돌아가기'\) : tr\('최근 메시지로 이동'\)\} onClick=\{event => \{ if \(returnId !== null && !event\.metaKey && !event\.ctrlKey\) goBack\(returnId\); else void jumpLatest\(\) \}\}>/)
+  assert.match(widget, /\{historyReady && \(away \|\| history\.newerAvailable \|\| returnId !== null\) && <button className="history-down" aria-label=\{withUnread\(returnId !== null \? tr\('답장으로 돌아가기'\) : tr\('최근 메시지로 이동'\), dialog\?\.unreadCount \?\? 0\)\} onClick=\{event => \{ if \(returnId !== null && !event\.metaKey && !event\.ctrlKey\) goBack\(returnId\); else void jumpLatest\(\) \}\}>/)
   assert.match(widget, /useEffect\(\(\) => \{ replyReturns\.current\.clear\(\); setReturnId\(null\) \}, \[accountUid, chatId\]\)/)
   for (const file of ['src/shared/i18n/en.json', 'src/shared/i18n/ru.json']) assert.ok((JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>)['답장으로 돌아가기'], file)
 })

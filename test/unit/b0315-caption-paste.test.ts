@@ -12,8 +12,8 @@ import { largePasteText } from '../../src/shared/compose-reach'
 // Morse sends one message of up to 30,000 (validation.ts draftText) and the field holds no more, so past that is the bound.
 
 test('CP-1 both viewers draw the caption with its links', () => {
-  assert.match(readFileSync('src/renderer/src/media/media-viewer.tsx', 'utf8'), /<p className="media-viewer-caption selectable"><LinkedText accountUid=\{accountUid\} text=\{message\.caption\} \/><\/p>/)
-  assert.match(readFileSync('src/renderer/src/channels/channel-media-viewer.tsx', 'utf8'), /<p className="media-viewer-post-text selectable"><LinkedText accountUid=\{accountUid\} text=\{post\.text\} \/><\/p>/)
+  assert.match(readFileSync('src/renderer/src/media/media-viewer.tsx', 'utf8'), /<p className="media-viewer-caption selectable"><LinkedText accountUid=\{accountUid\} text=\{(?:message\.)?caption\} \/><\/p>/)
+  assert.match(readFileSync('src/renderer/src/channels/post-words.tsx', 'utf8'), /<p ref=\{words\} className="media-viewer-post-text selectable"><LinkedText accountUid=\{accountUid\} text=\{text\} \/><\/p>/)
 })
 
 test('CP-2 the text the paste would make, when it is past one message; none below', () => {

@@ -6,9 +6,8 @@ import { database, documents, timestamp, type FirestoreDocument, type WireObject
 import { ownStoryCollections, ownStoryFromDocument } from './own-story-document'
 import { storyHiddenFrom } from './story-hidden-audience'
 import { object } from '../../shared/validation'
-import { tr } from '../../shared/i18n'
 import { storyEnded } from './story-clock'
-export class StoryHiddenChangeFailure extends Error { constructor(readonly uncertain: boolean) { super(uncertain ? tr('스토리 숨김 변경 응답 미확인') : tr('숨김 변경을 시작하지 못했거나 서버가 거절했습니다.')) } }
+export class StoryHiddenChangeFailure extends Error { constructor(readonly uncertain: boolean) { super(uncertain ? 'Hidden audience change unanswered' : 'Hidden audience change refused') } }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeStoryHiddenChange(client: CommitClient, auth: Metadata, uid: string, input: StoryHiddenChangeRequest, source: FirestoreDocument, signal: AbortSignal): Promise<void> {
   const request = storyHiddenChangeRequest(input), path = `${documents}/users/${uid}/${ownStoryCollections[request.privacy]}/${request.storyId}`

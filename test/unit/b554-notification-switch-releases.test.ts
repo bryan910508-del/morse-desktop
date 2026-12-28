@@ -12,5 +12,6 @@ test('#554 the window goes to another account in one way, which lets go of the a
   const body = main.slice(at, main.indexOf('\n}\n', at))
   assert.match(body, /if \(left && left !== uid\) channelPostVideoInputs\.releaseAll\(left\)\n\s+accounts\.setActive\(uid\)/)
   assert.equal([...main.matchAll(/accounts\.setActive\(/g)].length, 1, 'no other way sets the account')
-  assert.equal([...main.matchAll(/windowToAccount\(/g)].length, 5, 'the function, the menu\'s switch and three notification ways')
+  assert.equal([...main.matchAll(/windowToAccount\(/g)].length, 2, 'the function and the switch, which the accounts list and a notification (main.tsx) both ask for')
+  assert.match(readFileSync('src/renderer/src/main.tsx', 'utf8'), /pendingNotification = next\.pending\n\s+void window\.morse\.authentication\.switchAccount\(event\.accountUid\)/)
 })

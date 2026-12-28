@@ -137,7 +137,7 @@ test('a post deleted elsewhere ends quietly, whether refused or found gone; an u
   const refused = harness(async () => { throw new ChannelPostCreationFailure('refused') }, async () => null, deleted)
   await publish(refused, '지워진 글')
   assert.equal(refused.pending()?.state, 'confirmed', 'over, not refused')
-  assert.equal(refused.creation.snapshot.message, '이미 삭제된 글이라 다시 올리지 않았습니다.')
+  assert.equal(refused.creation.snapshot.message, '이미 삭제된 글이라 다시 올리지 않았어요.')
   assert.equal(refused.draft().text, '', 'its words do not come back to the composer')
   const lost = harness(async () => { throw new ChannelPostCreationFailure('unknown') }, async () => null, deleted)
   await publish(lost, '답을 잃은 글')

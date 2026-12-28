@@ -18,6 +18,8 @@ export const forwardJobRoom = maxQueuedMessages - forwardJobReserve
 
 // One chat of a job: its copies' ids (one per message forwarded, in order) and, for a 1:1 not made yet, its peer.
 export interface ForwardJobTarget { chatId: string; messageIds: string[]; peerUid?: string
+  // Decide-86b F4 (iOS MorseForwardPreparationCoordinator.swift:577-582): a forum chat's topic, which each of its copies carries.
+  categoryId?: string
   // Step 4-a: a job whose copies are made before (a share card, a post's media copies) keeps each chat's own wires; their
   // ids are messageIds, in order.
   wires?: import('../../shared/model').SendWire[] }
@@ -26,7 +28,7 @@ export interface ForwardJobTarget { chatId: string; messageIds: string[]; peerUi
 // Media forwards, share cards and channel copies follow in later steps.
 // Each item is one message's words; `forwarded` the header fields a single forward carries (forwardedFields — none for the
 // text batch, which sends its copies as the person's own), so a copy's wire is its path's own byte for byte.
-export interface ForwardJobTexts { kind: 'texts'; items: { text: string; isSilent: boolean; forwarded?: { isForwarded: true; forwardSource: import('../../shared/model').ForwardWireSource } }[]
+export interface ForwardJobTexts { kind: 'texts'; items: { text: string; isSilent: boolean; event?: import('../../shared/event-date').EventFields; forwarded?: { isForwarded: true; forwardSource: import('../../shared/model').ForwardWireSource; postCard?: import('../../shared/post-card').PostCard } }[]
   // Release security pass 12-01 (review 20:3x C ⓔ): the originals, read again as the job goes (outbox.ts forwardOriginGone) —
   // names hidden or not. A job written before has none.
   origin?: import('../../shared/model').ForwardWireSource[] }
@@ -36,7 +38,7 @@ export interface ForwardJobWires { kind: 'wires'; origin?: import('../../shared/
 // job — each item one message in order, every chat's copy made from it at its turn as the queue made it before
 // (forward-batch-table.ts forwardTextWire · forward-media-table.ts forwardMediaCopy). A medium is kept without its bytes;
 // those are kept once for the job (forward_job_parts) and copied into a chat's own upload only when its copy goes in.
-export type ForwardJobItem = ({ kind: 'text'; text: string; isSilent: boolean } | { kind: 'media'; media: import('./forward-media-table').ForwardMediaMeta }) &
+export type ForwardJobItem = ({ kind: 'text'; text: string; isSilent: boolean; event?: import('../../shared/event-date').EventFields; postCard?: import('../../shared/post-card').PostCard } | { kind: 'media'; media: import('./forward-media-table').ForwardMediaMeta }) &
   { source: import('../../shared/forward').ForwardSource; drop?: import('../../shared/forward').ForwardDrop }
 export interface ForwardJobMedia { kind: 'media'; items: ForwardJobItem[] }
 export type ForwardJobContent = ForwardJobTexts | ForwardJobWires | ForwardJobMedia

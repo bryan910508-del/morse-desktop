@@ -47,7 +47,7 @@ test('the panel: typing searches after the pause, a result arriving is gone to, 
   assert.match(panel, /const way = searchStepKey\(event, platform\)/)
   assert.match(panel, /aria-label=\{tr\('이전 결과'\)\}/)
   assert.match(panel, /aria-label=\{tr\('다음 결과'\)\}/)
-  assert.match(panel, /onClick=\{\(\) => \{ setCurrent\(index \+ 1\); void jump\(hit\.id\) \}\}/)
+  assert.match(panel, /onClick=\{\(\) => \{ setCurrent\(index \+ 1\); fold\(\); void jump\(hit\.id\) \}\}/)
   for (const file of ['src/shared/i18n/en.json', 'src/shared/i18n/ru.json']) {
     const words = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
     for (const word of ['이전 결과', '다음 결과', '검색어를 입력하세요.']) assert.ok(words[word], `${file}: ${word}`)

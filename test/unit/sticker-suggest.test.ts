@@ -53,5 +53,5 @@ test('a setting turns the suggestions off: on by default, kept as a preference, 
   const compose = readFileSync('src/renderer/src/history/compose.tsx', 'utf8')
   assert.match(compose, /const suggestByEmoji = useDesktop\(snapshot => snapshot\?\.preferences\.suggestStickersByEmoji \?\? true\)/)
   const settings = readFileSync('src/renderer/src/settings/settings-box.tsx', 'utf8')
-  assert.match(settings, /<Toggle label=\{tr\('이모지로 스티커 추천'\)\} checked=\{preferences\.suggestStickersByEmoji\} onChange=\{value => update\(\{ suggestStickersByEmoji: value \}\)\} \/>/)
+  assert.match(settings, /<Toggle label=\{tr\('이모지로 스티커 제안'\)\} checked=\{preferences\.suggestStickersByEmoji\} onChange=\{value => update\(\{ suggestStickersByEmoji: value \}\)\} \/>/)
 })

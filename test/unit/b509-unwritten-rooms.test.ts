@@ -17,7 +17,7 @@ function room(id: string, type: string, fields: Record<string, unknown> = {}): F
   return { name: `${documents}/chats/${id}`, updateTime: { seconds: '1', nanos: 0 }, createTime: { seconds: '1', nanos: 0 },
     fields: { type: { stringValue: type }, participantUids: { arrayValue: { values: [{ stringValue: 'me' }, { stringValue: 'peer' }] } }, lastMessageAt: time, ...fields } } as unknown as FirestoreDocument
 }
-const none: UnwrittenKeep = { pinned: false, open: false, sending: false, draft: false }
+const none: UnwrittenKeep = { pinned: false, open: false, sending: false, draft: false, held: false }
 
 test('a 1:1 or secret room with no line and no message id is unwritten; one with either is not', () => {
   assert.equal(decodeDialog(room('d1', 'direct', { lastMessage: { stringValue: '' } }), 'me').unwritten, true, 'prepareMorseChatMedia\'s room')
@@ -33,7 +33,7 @@ test('a 1:1 or secret room with no line and no message id is unwritten; one with
 test('an unwritten room is left out unless this device keeps it: pinned, open, sending or drafted', () => {
   const value = decodeDialog(room('d1', 'direct', { lastMessage: { stringValue: '' } }), 'me')
   assert.equal(unwrittenDirect(value, 'memo_me', none), true)
-  for (const key of ['pinned', 'open', 'sending', 'draft'] as const) assert.equal(unwrittenDirect(value, 'memo_me', { ...none, [key]: true }), false, key)
+  for (const key of ['pinned', 'open', 'sending', 'draft', 'held'] as const) assert.equal(unwrittenDirect(value, 'memo_me', { ...none, [key]: true }), false, key)
   // #176 (review 12-02 21:1x): Saved Messages is memo_{me} with me alone — a memo_ room of two is left out (b0107-memo-room-guard).
   const memo = decodeDialog(room('memo_me', 'direct', { lastMessage: { stringValue: '' }, participantUids: { arrayValue: { values: [{ stringValue: 'me' }] } } }), 'me')
   assert.equal(unwrittenDirect(memo, 'memo_me', none), false, 'the memo space is never hidden by this rule')
@@ -43,7 +43,7 @@ test('an unwritten room is left out unless this device keeps it: pinned, open, s
 
 test('the session applies the rule in the list and builds it again when what keeps a room changes', () => {
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /if \(value\.unwritten\) \{[\s\S]{0,300}unlisted\.add\(value\.summary\.id\)/)
+  assert.match(session, /if \(value\.unwritten\) \{[\s\S]{0,400}if \(!listed\) unlisted\.add\(value\.summary\.id\)/)
   assert.match(session, /sending: sends\.sending \|\| sends\.failed/, 'any send of this device, failed too')
   assert.match(session, /chatSendState\(chatId, null\)/, 'not after the room\'s own time: the server dated the room before the upload')
   assert.match(session, /closeHistory\(chatId: string[^)]*\): void \{[^\n]*this\.relistUnwritten\(\) \}/)

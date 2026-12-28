@@ -86,7 +86,8 @@ test('the name goes with the sign-up: the ID way and the Apple and Google ways t
   const control = readFileSync('src/main/auth/controller.ts', 'utf8')
   assert.match(control, /async createAccount\(rawUserId: unknown, rawName: unknown\): Promise<AccountCreationResult \| null> \{\n\s+const userId = morseUserId\(rawUserId\), displayName = signupName\(rawName\)/)
   assert.match(control, /api\.createAccount\(\{ userId, displayName, backupCode,/)
-  assert.match(control, /profile: \{ uid: account\.uid, userId, displayName \}/)
+  // #868: the name typed, or the account's own when an earlier try had made it already.
+  assert.match(control, /let name = displayName\n[\s\S]{0,2600}profile: \{ uid: account\.uid, userId, displayName: name \}/)
   // A name given on «새 계정»; the connect screen's buttons give none, and a new account there keeps its ID (§6 asks).
   assert.match(control, /async signInWithApple\(rawName\?: unknown\): Promise<void> \{ await this\.signInWithProvider\('apple\.com', optionalSignupName\(rawName\)\) \}/)
   assert.match(control, /async signInWithGoogle\(rawName\?: unknown\): Promise<void> \{ await this\.signInWithProvider\('google\.com', optionalSignupName\(rawName\)\) \}/)

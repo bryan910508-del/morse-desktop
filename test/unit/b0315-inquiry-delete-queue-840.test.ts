@@ -73,7 +73,7 @@ test('written in again before it went, the room is wanted: the deletion is let g
 
 test('the server\'s refusal ends it with its words, unless the room is gone by then', async () => {
   const refused = () => { throw new MorseCallableFailure('answered', 'PERMISSION_DENIED') }
-  const no = rig(); await no.queue.load(); no.server.clear.push(refused); await assert.rejects(no.queue.enqueue(ask()), { message: '문의를 삭제하지 못했습니다.' }); await until(() => !no.queue.waits('inquiry-delete', room))
+  const no = rig(); await no.queue.load(); no.server.clear.push(refused); await assert.rejects(no.queue.enqueue(ask()), { message: '문의를 삭제하지 못했어요.' }); await until(() => !no.queue.waits('inquiry-delete', room))
   const other = rig(); await other.queue.load(); other.server.clear.push(() => { other.server.made = null; refused() }); assert.equal(await other.queue.enqueue(ask()), 'done', 'the other side deleted it first')
   const read = rig(); await read.queue.load(); read.server.read.push(() => { throw new Error('offline') }); assert.equal(await read.queue.enqueue(ask()), 'unconfirmed'); assert.deepEqual(read.server.steps, [])
 })

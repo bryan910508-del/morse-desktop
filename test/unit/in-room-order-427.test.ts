@@ -13,7 +13,7 @@ import type { SendAcknowledgement, SendWire } from '../../src/shared/model'
 // talky's own rules (4a12abf morse-message-authority.js:745-760): one room in order, AFTER_NOT_ACCEPTED where the one named was not taken.
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 const until = async (ready: () => boolean, what: string, limitMs = 9000): Promise<void> => { const end = Date.now() + limitMs; while (!ready()) { if (Date.now() > end) throw new Error(`not in ${limitMs} ms: ${what}`); await sleep(2) } }
-type Order = { trip?: number; order?: boolean; refuse?: (wire: SendWire, nth: number) => Error | null }
+type Order = { trip?: number; order?: boolean; functions?: () => boolean; lookup?: (at: string) => Promise<void>; refuse?: (wire: SendWire, nth: number) => Error | null }
 
 function rig(t: TestContext, options: Order = {}) {
   const trip = options.trip ?? 40, rows: StoredIntent[] = [], stored: string[] = [], arrived: { id: string; after?: string; way: string }[] = [], failed: string[] = [], dialogs = new Map<string, unknown>()
@@ -39,11 +39,11 @@ function rig(t: TestContext, options: Order = {}) {
         await sleep(trip / 2); if (signal.aborted) throw new Error('lost'); if (state.dead) { await sleep(400); throw new SocketUnanswered('', 'disconnected') } if (error) throw error; return answer as SendAcknowledgement
       } finally { rounds = Math.max(rounds, round); flying--; perRoom.set(wire.chatId, perRoom.get(wire.chatId)! - 1) }
     } }
-  const callable: fallback.CallablePath = async (_name, data) => { await sleep(trip); const ack = take(data as unknown as SendWire, 'callable'); return { ok: true, persistedByServer: true, serverOwnedMessage: true, ...ack } }
+  const callable: fallback.CallablePath = async (_name, data) => { await sleep(trip); if (options.functions?.() === false) throw new Error('no way'); const ack = take(data as unknown as SendWire, 'callable'); return { ok: true, persistedByServer: true, serverOwnedMessage: true, ...ack } }
   const online = { online: true, onlineSince: 0, whenOnline: async () => {} }
   const auth = { signal: new AbortController().signal, storageScope: 'test', sender: { ready: true, get inOrder() { return path.inOrder() !== null },
     send: (wire: SendWire, signal: AbortSignal) => fallback.sendWithFallback(wire, signal, path as never, callable, undefined, online) } }
-  const pump = new outbox.OutboxPump('me', '/nowhere', auth as never, new Promise<void>(() => {}), () => ({ ready: true, dialogs, reader: { query: async () => [] } }) as never, () => {}, () => {})
+  const pump = new outbox.OutboxPump('me', '/nowhere', auth as never, new Promise<void>(() => {}), () => ({ ready: true, dialogs, reader: { query: async (at: string) => { await options.lookup?.(at); return [] } } }) as never, () => {}, () => {})
   const inner = pump as unknown as Record<string, unknown> & { kick(): void; pause(): void }, at = (id: string) => rows.findIndex(row => row.id === id)
   inner.opening = Promise.resolve(); inner.initialized = true
   inner.repository = { async call(command: { kind: string; id: string; state: StoredIntent['state']; reason: string }) {
@@ -102,6 +102,23 @@ test('#427 ② the third told to wait: the later ones go back too, nothing overt
 test('#427 ② the line dies with five on their way: they go on by the callable one by one, in order, none twice, none failed', async t => {
   const q = rig(t); for (const id of ids(10)) q.write(id, 'a'); q.kick(); await until(() => q.stored.length >= 3, 'the first three'); q.state.dead = true
   await until(() => !q.rows.length, 'all', 20000); assert.deepEqual(q.failed, []); assert.deepEqual(q.stored, ids(10)); assert.equal(new Set(q.stored).size, 10); assert.ok(q.arrived.some(one => one.way === 'callable'))
+})
+
+// Seen with the app's own queue against the real talky (desktop-tools/talky427, 12-25): a line lost with five on their way, and the function not reached either, made
+// each of them wait on its own once it was looked up and not found — 4 s and more a message, one after another. The look-up is the wait's end: the server takes an id once.
+test('#427 ② the line and the function both lost with five on their way: once they are back, the five go right behind each other', async t => {
+  let reached = true; const q = rig(t, { functions: () => reached }); for (const id of ids(10)) q.write(id, 'a'); q.kick(); await until(() => q.stored.length >= 3, 'the first three'); q.state.dead = true; reached = false
+  await sleep(900); assert.ok(q.rows.filter(row => row.state === 'uncertain').length >= 2, 'more than one is in doubt'); q.state.dead = false; reached = true; const back = Date.now()
+  await until(() => !q.rows.length, 'all', 30000); assert.deepEqual(q.failed, []); assert.deepEqual(q.stored, ids(10)); assert.ok(Date.now() - back < 5000, `${Date.now() - back} ms`)
+})
+
+// Then each was still looked up only once the one before it was taken again, a trip and a look-up a message (iPhone the same, 12-25 #401). The five are looked up together.
+test('#427 ② the five in doubt are looked up together, so what is not there goes again right behind each other, not one trip a message', async t => {
+  let reached = true, looking = 0, together = 0; const q = rig(t, { trip: 60, functions: () => reached, lookup: async at => { if (!at.endsWith('/chats/a')) return; together = Math.max(together, ++looking); await sleep(20); looking-- } })
+  for (const id of ids(12)) q.write(id, 'a'); for (const id of ids(2, 'z')) q.write(id, 'b'); q.kick(); await until(() => q.stored.filter(id => id.startsWith('m')).length >= 3, 'the first three'); q.state.dead = true; reached = false
+  await sleep(900); const doubted = q.rows.filter(row => row.state === 'uncertain' && row.chatId === 'a').length; assert.ok(doubted >= 4, `${doubted} in doubt`); q.state.dead = false; reached = true; const before = q.rounds(), at = q.arrived.length
+  await until(() => !q.rows.length, 'all', 30000); assert.deepEqual(q.failed, []); assert.deepEqual(q.stored.filter(id => id.startsWith('m')), ids(12)); assert.equal(together, Math.min(5, doubted))
+  assert.ok(q.arrived.slice(at).filter(one => one.id.startsWith('m') && one.after).length >= 6, 'they name the one before them'); assert.ok(q.rounds() - before <= 4, `${q.rounds() - before} trips one after another`)
 })
 
 test('#427 ③ the first message to a person makes the room: nothing goes after it until it is taken', async t => {

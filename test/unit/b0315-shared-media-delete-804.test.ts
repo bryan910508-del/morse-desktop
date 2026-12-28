@@ -46,13 +46,13 @@ test('deleted for everyone, one older than what the chat has loaded stays gone u
   bridge({ mutateMessage: async () => {} })
   const old = photo('old', 10), late = photo('late', 900), held = [photo('x', 100), photo('y', 200)]
   for (const item of [old, late]) (await asked(() => askRemoveMessages('me', room(), [item]))).choose('모두에게 삭제')
-  await settle(); assert.deepEqual([overlayMessage(old), overlayMessage(late)], [null, null])
-  reconcileMessages('room', held, true); assert.deepEqual([overlayMessage(old), overlayMessage(late)], [null, null], 'the chat says nothing of what it has not loaded')
-  reconcileMessages('room', held); assert.equal(overlayMessage(old), null); assert.equal(overlayMessage(late), late, 'the newest are there and it is not: the delete is done')
-  reconcileMessages('room', [photo('w', 5), ...held]); assert.equal(overlayMessage(old), old, 'its place is loaded and it is not there')
+  await settle(); assert.deepEqual([overlayMessage('me', old), overlayMessage('me', late)], [null, null])
+  reconcileMessages('me', 'room', held, true); assert.deepEqual([overlayMessage('me', old), overlayMessage('me', late)], [null, null], 'the chat says nothing of what it has not loaded')
+  reconcileMessages('me', 'room', held); assert.equal(overlayMessage('me', old), null); assert.equal(overlayMessage('me', late), late, 'the newest are there and it is not: the delete is done')
+  reconcileMessages('me', 'room', [photo('w', 5), ...held]); assert.equal(overlayMessage('me', old), old, 'its place is loaded and it is not there')
   bridge({ mutateMessage: async () => { throw new Error('no') } }); const toast = controller.toast; Object.assign(controller, { toast: () => {} })
   try { (await asked(() => askRemoveMessages('me', room(), [old]))).choose('모두에게 삭제'); await settle() } finally { Object.assign(controller, { toast }) }
-  assert.equal(overlayMessage(old), old)
+  assert.equal(overlayMessage('me', old), old)
 })
 
 test('main takes it from the list the viewer was opened from, by its version or by what was seen; not from another room, nor locked', () => {
@@ -71,5 +71,5 @@ test('the «미디어» list hands the viewer the room’s delete, has it in its
   const list = readFileSync('src/renderer/src/info/shared-media.tsx', 'utf8')
   assert.match(list, /removable: \(message: ChatMessage\) => messageRemovable\(message, room\(\), accountUid\), remove: \(message: ChatMessage\) => \{ void askRemoveMessages\(accountUid, room\(\), \[message\]\) \}/)
   assert.equal(list.match(/deleteItem\(accountUid, chatId, message\)/g)?.length, 2, 'a file’s menu; a picture’s and a link’s')
-  assert.match(list, /const hits = \(value\?\.hits \?\? \[\]\)\.filter\(hit => hit\.message && overlayMessage\(hit\.message\)\)/)
+  assert.match(list, /const hits = \(value\?\.hits \?\? \[\]\)\.filter\(hit => hit\.message && overlayMessage\(accountUid, hit\.message\)\)/)
 })

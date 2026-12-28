@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { menuPlace } from '../../src/renderer/src/ui/popup-menu'
+import { cropFrameWidth } from '../../src/renderer/src/boxes/photo-crop-frame'
 
 // #983 (the user, 12-26: «메인화면 등 화면 전부 확인해라»): every screen opened at 380 × 480, just under 640 and wide, light and
 // dark (test/harness/every-screen.ts) — what stood under the window's own buttons, was cut, or lay outside the window.
@@ -61,4 +62,36 @@ test('a story\'s reactions draw together and leave the reply its button in the s
   const css = readFileSync('src/renderer/src/styles/stories.css', 'utf8')
   assert.match(css, /\n\.story-reactions button \{ flex: 0 1 38px; min-width: 0; height: 38px;/)
   assert.match(css, /\n\.story-bottom \{[^}]*grid-template-columns: minmax\(0, 1fr\)/)
+})
+
+// The boxes no press leads to with the made-up account (test/harness/boxes.ts), opened by their names.
+const css = (name: string): string => read(`styles/${name}.css`)
+test('a list inside a box gives way in a low window: one bar, not a list that rolls inside a box that rolls', () => {
+  assert.match(css('info'), /^\.peer-list \{ max-height: min\(420px, calc\(100vh - 260px\)\);/m)
+  assert.match(css('info'), /^\.box-content:has\(> \.box-note\) \.peer-list \{ max-height: min\(420px, calc\(100vh - 310px\)\) \}/m, 'words above it take their two lines')
+  assert.match(css('info'), /^\.translate-target-list \{ display: grid; max-height: min\(420px, calc\(100vh - 260px\)\);/m)
+  for (const name of ['deferred-list', 'reaction-people', 'sticker-pack-grid']) assert.match(css('history'), new RegExp(`^\\.${name} \\{[^}]*max-height: min\\(360px, calc\\(100vh - 260px\\)\\)`, 'm'), name)
+  assert.match(css('history'), /^\.forward-options-preview \{ max-height: max\(72px, min\(46vh, calc\(100vh - 420px\)\)\);/m)
+})
+test('a group\'s invite link keeps its words in a narrow window: its three buttons go under them together', () => {
+  assert.match(read('boxes/group-invite-box.tsx'), /<span className="group-invite-actions">\s*<button[^\n]*\n[\s\S]{0,700}?<\/span>\}/)
+  assert.match(css('info'), /^\.group-invite-row \{ display: flex; flex-wrap: wrap;/m)
+  assert.match(css('info'), /^\.group-invite-text \{ display: grid; flex: 1 1 130px; min-width: 0 \}/m)
+  assert.match(css('info'), /^\.group-invite-actions \{ display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; min-width: 0; margin-left: auto \}/m)
+})
+test('a photo is cut with its zoom in sight in a low window', () => {
+  assert.equal(cropFrameWidth('square', 1, 800), 280); assert.equal(cropFrameWidth('cover', 3, 800), 300)
+  assert.equal(cropFrameWidth('square', 1, 480), 254); assert.equal(cropFrameWidth('cover', 3, 480), 300, 'a cover is low as it is')
+  assert.equal(cropFrameWidth('square', 1, 300), 160, 'never too small to aim at')
+})
+test('every button at a box\'s foot has the look of the others, and a quiet link does not turn red under the pointer', () => {
+  for (const name of ['settings/problem-report-box.tsx', 'settings/security-boxes.tsx']) assert.doesNotMatch(read(name), /className="button"/, name)
+  assert.match(css('auth'), /^\.intro-link:hover \{ color: var\(--accent\) \}/m)
+  assert.match(css('info'), /^\.forum-add input \{[^}]*border: 1px solid var\(--composer-border\); background: var\(--composer-fill\); color: var\(--composer-text\) \}/m)
+})
+
+// 12-27, the invite box opened with a link already made: the link's own length widened the box's one column.
+test('a made invite link gives way inside its box, and its buttons stay in it', () => {
+  assert.match(read('styles/info.css'), /\n\.invite-box \.box-content \{ display: grid; grid-template-columns: minmax\(0, 1fr\);/)
+  assert.match(read('styles/info.css'), /\.invite-link-card span \{ flex: 1; min-width: 0 \}/)
 })

@@ -19,9 +19,9 @@ const box = (type: string, ...parts: (Buffer | string)[]) => { const body = Buff
 
 test('① a sticker says no place, neither in a set nor in the favourites, and its id is that of the bytes that go', () => {
   const place = '+37.5670+126.9780/', film = Buffer.concat([box('ftyp', 'isom\0\0\0\0isom'), box('moov', box('mvhd', Buffer.alloc(100, 5)), box('udta', box('\u00a9xyz', '\0\x12\x15\xc7', place))), box('mdat', 'PICTURE-SAMPLES')])
-  const gif = Buffer.concat([text('GIF89a'), Buffer.alloc(7), text('!\xff\x0bXMP DataXMP<x:xmpmeta><rdf:Description exif:GPSLatitude="37,34.5N" tiff:Model="CAM"/></x:xmpmeta>;')])
+  const gif = Buffer.concat([text('GIF89a'), Buffer.alloc(7), text('!\xff\x0bXMP DataXMP<x:xmpmeta><rdf:Description exif:GPSLatitude="37,34.5N" tiff:Orientation="6"/></x:xmpmeta>;')])
   const clean = (captured as { stickerToSend?(bytes: Uint8Array): Uint8Array }).stickerToSend!
-  for (const [bytes, said, kept] of [[film, place, 'PICTURE-SAMPLES'], [gif, '37,34.5N', 'tiff:Model="CAM"']] as const) {
+  for (const [bytes, said, kept] of [[film, place, 'PICTURE-SAMPLES'], [gif, '37,34.5N', 'tiff:Orientation="6"']] as const) {
     const before = Buffer.from(bytes), out = Buffer.from(clean(bytes))
     assert.ok(bytes.equals(before), 'the editor keeps its own'); assert.equal(out.length, bytes.length)
     assert.ok(bytes.includes(said) && !out.includes(said) && out.includes(kept))

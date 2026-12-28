@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { forwardMediaFormat } from '../../src/main/media/forward-media-format'
 import { recordRendererVoiceStep, recordVoiceStep, voiceErrorCode } from '../../src/main/platform/voice-diagnostics'
 
 // voice-check.log says which step a recording reached and a fixed code for why it stopped. It never
@@ -18,6 +19,8 @@ test('a refusal is written as its code, never as its message', () => {
   assert.equal(voiceErrorCode(new Error('사진 업로드 권한을 확인하지 못했습니다. channel1_user9')), 'upload')
   assert.equal(voiceErrorCode(new Error('something about user abc123')), 'other')
   assert.equal(voiceErrorCode('not an error'), 'other')
+  assert.equal(voiceErrorCode(new Error('녹음을 보내지 못했어요. 다시 녹음해 주세요.')), 'recording-refused')
+  assert.throws(() => forwardMediaFormat('voice', Buffer.from('no sound')), error => voiceErrorCode(error) === 'not-m4a')
 })
 
 test('only listed renderer steps and error names reach the log', async () => {

@@ -73,7 +73,7 @@ test('#658 how far the upload is, by its bytes', async () => {
   } finally { await post.end() }
 })
 
-test('#658 «보내기 취소» stops the upload; nothing is posted, its words are the draft again, and the next one can go', async () => {
+test('#658 «전송 취소» stops the upload; nothing is posted, its words are the draft again, and the next one can go', async () => {
   const post = posting(1)
   try {
     const { id, sent } = await post.begin('영상'); await settle(() => post.line.sent === 1)
@@ -126,13 +126,13 @@ test('#658 another post pressed meanwhile is told so at once, with the way to st
   show({ loaded: 1, total: 4 }); const began = Date.now()
   await assert.rejects(publishPost(uid, { channelId, text: '둘째', visibility: 'public', draftRevision: 'r' }), { name: 'SilentError' })
   assert.ok(Date.now() - began < 1000); const toast = ui().toasts.at(-1)
-  assert.match(toast?.text ?? '', /이전 글을 아직 보내고 있습니다/); assert.equal(toast?.action?.label, '보내기 취소')
+  assert.match(toast?.text ?? '', /이전 글을 아직 보내고 있어요/); assert.equal(toast?.action?.label, '전송 취소')
 })
 
 test('#658 the box and the channel show it', () => {
   const box = readFileSync('src/renderer/src/channels/channel-post-box.tsx', 'utf8'), section = readFileSync('src/renderer/src/channels/channel-section.tsx', 'utf8')
-  assert.match(box, /onClick=\{\(\) => \{ void cancelPost\(accountUid, false\) \}\}>\{tr\('보내기 취소'\)\}/); assert.match(box, /\{going === null \? tr\('게시'\) : `\$\{going\}%`\}/)
-  assert.match(section, /<PostOnItsWay accountUid=\{accountUid\} channelId=\{channelId\} \/>/); assert.match(section, /value\.pending\?\.channelId === channelId/)
+  assert.match(box, /onClick=\{\(\) => \{ void cancelPost\(accountUid, false\) \}\}>\{tr\('전송 취소'\)\}/); assert.match(box, /\{going === null \? tr\('게시'\) : `\$\{going\}%`\}/)
+  assert.match(section, /<PostOnItsWay accountUid=\{accountUid\} channelId=\{channelId\} onStopped=/); assert.match(section, /value\?\.pending\?\.channelId !== channelId \? null/)
 })
 
 // #664 (review 12-24): the server's leave to upload lasts 15 minutes and was asked for once, before the first of ten videos.
@@ -152,7 +152,7 @@ test('#658 once its files are up the window is told at once, and a stop pressed 
     const { id, sent } = await post.begin('영상'); await settle(() => post.written.length > 0)
     told.push(`${post.views.at(-1)?.state} ${post.views.at(-1)?.progress}`)
     assert.deepEqual(told, ['submitted null'], 'said without anything else happening')
-    assert.throws(() => post.creation.action({ id, state: 'prepared', action: 'dismiss' }), /이전 글의 게시 결과를 확인하고 있습니다/)
+    assert.throws(() => post.creation.action({ id, state: 'prepared', action: 'dismiss' }), /이전 글의 게시 결과를 확인하고 있어요/)
     release(); await sent; assert.deepEqual([post.written, post.removed], [[id], []])
   } finally { await post.end() }
 })

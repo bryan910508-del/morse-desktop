@@ -90,7 +90,7 @@ export class ChannelPostMediaSession {
       if (this.selected !== media || media.abort.signal.aborted) return
       media.bytes?.fill(0); media.bytes = null
       this.value = { ...request, status: 'error', url: null, loaded: 0, total: null,
-        message: tr('미디어를 읽지 못했습니다. 연결·접근 권한과 지원 형식·크기를 확인한 뒤 다시 열어 주세요.') }
+        message: tr('사진이나 영상을 열지 못했어요. 잠시 후 다시 시도해 주세요.') }
     }).finally(() => { if (this.job === task) this.job = null; this.changed() })
     this.job = task; this.changed(); await task
   }

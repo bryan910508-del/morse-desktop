@@ -12,7 +12,7 @@ export interface VoiceDraftReference {chatId:string;revision:string;id:string}
 export interface VoiceDraftSource {record:VoiceDraftRecord;bytes:Uint8Array}
 export function voiceDraftItem(raw:unknown):VoiceDraftItem{
   const v=object(raw)
-  if(Object.keys(v).some(k=>!['id','bytes','duration','sha256'].includes(k)) || typeof v.bytes!=='number' || !Number.isSafeInteger(v.bytes) || v.bytes<16 || v.bytes>=maxVoiceCaptureBytes)throw new Error(tr('보관할 음성 원본을 확인해 주세요.'))
+  if(Object.keys(v).some(k=>!['id','bytes','duration','sha256'].includes(k)) || typeof v.bytes!=='number' || !Number.isSafeInteger(v.bytes) || v.bytes<16 || v.bytes>=maxVoiceCaptureBytes)throw new Error(tr('녹음을 보내지 못했어요. 다시 녹음해 주세요.'))
   return{id:backgroundPhotoId(v.id),bytes:v.bytes,...voiceUploadProof({duration:v.duration,sha256:v.sha256})}
 }
 export function voiceDraftWrite(raw:unknown):VoiceDraftWrite{

@@ -7,7 +7,7 @@ import { groupLeftOut, type GroupLeftOut } from '../../shared/group-add-privacy'
 // full: the group is at its cap (B581: resource-exhausted, details.reason 'members-full'; an older server says only
 // resource-exhausted «Group is full.», which Android also takes as full, GroupError.FULL) — the cap it names, 0 when none.
 export class GroupMembersFailure extends Error {
-  constructor(readonly uncertain: boolean, readonly full: number | null = null) { super(uncertain ? tr('참여자 추가 결과를 확인해야 합니다.') : tr('참여자 추가 요청이 거절되었습니다.')) }
+  constructor(readonly uncertain: boolean, readonly full: number | null = null) { super(uncertain ? tr('멤버 추가 결과를 확인해야 합니다.') : tr('멤버를 추가하지 못했습니다.')) }
 }
 export function groupFullOf(error: unknown): number | null {
   return error instanceof MorseCallableFailure && error.delivery === 'answered' && error.status === 'RESOURCE_EXHAUSTED' ? error.limit : null

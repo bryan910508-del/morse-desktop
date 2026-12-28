@@ -63,7 +63,7 @@ export class ChannelAccessEditor {
     this.observed(request, true)
     return this.run(async signal => {
       this.value.pending = await this.store<PendingChannelAccess>({ kind: 'channel-access-prepare', request }, () => { signal.throwIfAborted(); this.observed(request, true) })
-      this.value.status = 'ready'; this.value.message = tr('변경 내용을 기기에 보관했습니다. 영향과 진행 단계를 확인한 뒤 시작해 주세요.')
+      this.value.status = 'ready'; this.value.message = ''
     })
   }
   private async fresh(request: ChannelAccessRequest, before: boolean, signal: AbortSignal): Promise<FirestoreDocument> {
@@ -79,22 +79,22 @@ export class ChannelAccessEditor {
   action(action: ChannelAccessAction): Promise<void> {
     const request = this.value.pending
     if (this.value.status !== 'ready' || !request || request.id !== action.id || request.state !== action.state) throw new Error(tr('최신 설정 기록을 확인해 주세요.'))
-    if (action.action === 'continue' && !continuableAccessStates.includes(request.state)) throw new Error(tr('응답 미확인 단계는 다시 제출하지 않습니다.'))
+    if (action.action === 'continue' && !continuableAccessStates.includes(request.state)) throw new Error(tr('저장됐는지 확인하지 못했어요. «현재 설정 확인»을 눌러 주세요.'))
     return this.run(async signal => {
       const validate = () => { signal.throwIfAborted(); this.validate() }
       const state = async (expected: ChannelAccessState, next: ChannelAccessState | 'dismissed') => {
         this.value.pending = await this.store<PendingChannelAccess | null>({ kind: 'channel-access-state', id: request.id, expected, state: next }, validate)
         this.publish()
       }
-      if (action.action === 'dismiss') { await state(request.state, 'dismissed'); this.value.message = tr('기기 기록만 닫았습니다. 이미 요청한 저장·참여·동기화는 취소하지 않습니다.'); return }
+      if (action.action === 'dismiss') { await state(request.state, 'dismissed'); return }
       if (action.action === 'check') {
         const reader = new FirestoreReader(this.auth)
         try {
           const doc = await reader.getDocument(`${documents}/channels/${request.channelId}`, signal)
           validate()
           if (!doc || stringField(doc.fields, 'ownerId', 160) !== this.uid) throw new Error('Unavailable channel')
-          this.value.message = JSON.stringify(editableChannelAccess(doc)) === JSON.stringify(request.next) ? tr('현재 설정이 준비한 값과 같습니다. 과거 저장이나 토론방·참여자 동기화의 성공을 증명하지 않으며 미확인 단계는 재제출하지 않습니다.') : tr('현재 설정이 준비한 값과 다릅니다. 이후 변경이 있었을 수 있으며 과거 처리 결과를 확정하지 않습니다.')
-        } catch { this.value.message = tr('현재 설정을 확인하지 못했습니다. 접근 권한·연결 문제와 과거 처리 결과를 구분해 주세요.') }
+          this.value.message = JSON.stringify(editableChannelAccess(doc)) === JSON.stringify(request.next) ? tr('지금 설정은 저장하려던 것과 같아요. 기록을 닫아도 돼요.') : tr('지금 설정은 저장하려던 것과 달라요. 기록을 닫고 다시 저장해 주세요.')
+        } catch { this.value.message = tr('지금 설정을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.') }
         finally { reader.close() }
         return
       }
@@ -126,11 +126,10 @@ export class ChannelAccessEditor {
         if (outcome === 'confirmed') { await state(submitted, completed); continue }
         if (outcome === 'rejected') {
           await state(submitted, phase === 'save' ? 'save-rejected' : phase === 'join' ? 'join-rejected' : 'sync-rejected')
-          this.value.message = tr('이 단계는 시작하지 못했거나 서버가 거절했습니다. 앞서 확인한 단계는 유지됩니다. 최신 설정을 확인한 뒤 명시적으로 남은 단계를 다시 진행할 수 있습니다.')
-        } else this.value.message = tr('이 단계의 응답을 확인하지 못했습니다. 이미 처리되었을 수 있어 다시 제출하지 않습니다. 현재 설정 조회는 과거 성공 증명과 구분합니다.')
+          this.value.message = tr('설정을 모두 저장하지 못했어요. «이어서 진행»을 눌러 주세요.')
+        } else this.value.message = '' // The box says it (channel-access-box.tsx), with the button that looks.
         return
       }
-      this.value.message = tr('모든 단계의 응답을 확인했습니다. 이후 다른 기기의 변경과 현재 서버 상태는 별도로 확인해 주세요.')
     })
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.job?.catch(() => {}); this.value.pending = null }

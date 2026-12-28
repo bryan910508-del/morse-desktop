@@ -69,6 +69,17 @@ function journal(server: () => string, late = false) {
 }
 const words = { waiting: 'w', denied: 'd', rejected: 'r', unknown: { accountUid: uid, meaning: (outcome: string): Ending | null => outcome === 'absent' ? 'not' : outcome === 'matching' ? 'done' : null, done: '만들었습니다', not: '못 만들었습니다' } }
 
+test('a refusal with words of its own says them (a full discussion), one without says the window\'s', async () => {
+  const refused = (message: string): Journal => {
+    let pending: { id: string; state: 'prepared' | 'rejected' } | null = null, said = ''
+    return { current: () => ({ status: 'ready', busy: false, canSend: true, message: said, pending }), refresh: async () => {}, prepare: async id => { pending = { id, state: 'prepared' }; show('ready') },
+      action: async action => { if (action.action === 'send') { pending = { id: action.id, state: 'rejected' }; said = message } else { pending = null; said = '' } show('ready') } }
+  }
+  show('ready')
+  await assert.rejects(runJournal(refused('이 토론방은 인원이 다 찼어요. 채널 글은 계속 받아볼 수 있어요.'), words, 'f1'), { message: '이 토론방은 인원이 다 찼어요. 채널 글은 계속 받아볼 수 있어요.' })
+  await assert.rejects(runJournal(refused(''), words, 'f2'), { message: 'r' })
+})
+
 test('one still unknown when the same is tried again: it did go — that is said, and nothing new is sent', async () => {
   show('ready'); const record = journal(() => 'matching'); record.submitted('old')
   await assert.rejects(runJournal(record.pipeline, words, 'new'), { name: 'SilentError' })
@@ -108,7 +119,7 @@ test('the second look is not the first one read again: the answer may come ahead
 test('…it cannot be told: the person is asked about it, as before', async () => {
   show('ready'); const record = journal(() => 'unavailable'); record.submitted('older')
   await assert.rejects(runJournal(record.pipeline, words, 'new'), { name: 'SilentError' })
-  assert.match(toast(), /이전 요청의 결과를 아직 몰라/); assert.deepEqual(record.done, ['check'])
+  assert.match(toast(), /됐는지 아직 확인하지 못했어요/); assert.deepEqual(record.done, ['check'])
 })
 
 test('the places that say so are followed, and none promises a check that nobody makes', () => {

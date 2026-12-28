@@ -68,7 +68,7 @@ test('PF-3 resource-exhausted without a reason is «busy», not a permission ref
   assert.equal(outbox.resumableIntent(stopped), true, 'the queue tries again')
   assert.equal(outbox.shownState(stopped), 'uploading', 'the clock')
   assert.notEqual(deliveryReason('upload-busy'), deliveryReason('upload-permission'))
-  assert.match(deliveryReason('upload-busy'), /요청이 많습니다|Too many requests/)
+  assert.match(deliveryReason('upload-busy'), /요청이 많아요|Too many requests/)
   assert.equal(typeof retryAfter, 'function')
   assert.deepEqual(retryAfter!(failure, 1000, { at: 0, attempts: 1 }), { at: 5000, attempts: 2 }, 'any other failure backs off as before')
   const tooLong = await prepareAnswers(429, { ...flood, details: { reason: 'FLOOD_WAIT', retryAfterSec: 3600 } })

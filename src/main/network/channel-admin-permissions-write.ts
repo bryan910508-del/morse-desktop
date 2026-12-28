@@ -7,7 +7,7 @@ import { database, documents, documentVersion, stringField, timestamp, type Fire
 import { tr } from '../../shared/i18n'
 
 export class ChannelAdminPermissionsWriteFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('권한 저장 결과를 확인하지 못했습니다. 다시 저장하지 않고 현재 관리자 정보를 확인해 주세요.') : tr('채널·관리자 정보가 변경되었거나 권한을 확인하지 못했습니다. 최신 목록에서 다시 편집해 주세요.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? tr('저장됐는지 확인하지 못했어요. 다시 열어 확인해 주세요.') : tr('저장하지 못했어요. 그사이 바뀌었거나 권한이 없어졌을 수 있어요. 다시 열어 확인해 주세요.')) }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeChannelAdminPermissions(client: CommitClient, auth: Metadata, uid: string, edit: ChannelAdminPermissionsEdit, channel: FirestoreDocument, admin: FirestoreDocument, signal: AbortSignal): Promise<void> {

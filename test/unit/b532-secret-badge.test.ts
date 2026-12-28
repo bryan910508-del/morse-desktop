@@ -11,26 +11,24 @@ const prefs = (patch: Record<string, unknown> = {}) => ({ showUnreadBadge: true,
 const me = (dialogs: DialogSummary[]) => [{ uid: 'me', dialogs }]
 const secret = (unread: number, extra: Partial<DialogSummary> = {}) => dialog('s', 'secret', unread, extra)
 
-test('a secret chat counts, by messages or as one chat, and a mark counts once', () => {
+// Decide-86c X6 (review 12-16 14:2x (가)) replaces B532 on Desktop: this app cannot open a v1 secret chat nor read it, so its
+// count would never clear here; it stays out of the badge, by messages or as one chat, a mark included.
+test('a secret chat is out of the badge, by messages or as one chat, and a mark too', () => {
   const rows: [Record<string, unknown>, DialogSummary[], { count: number; muted: boolean }][] = [
-    [{}, [secret(2)], { count: 2, muted: false }],
-    [{}, [dialog('d', 'direct', 1), secret(2)], { count: 3, muted: false }],
-    [{ badgeMode: 'chats' }, [dialog('d', 'direct', 1), secret(2)], { count: 2, muted: false }],
-    [{}, [secret(0, { markedUnread: true })], { count: 1, muted: false }],
+    [{}, [secret(2)], { count: 0, muted: false }],
+    [{}, [dialog('d', 'direct', 1), secret(2)], { count: 1, muted: false }],
+    [{ badgeMode: 'chats' }, [dialog('d', 'direct', 1), secret(2)], { count: 1, muted: false }],
+    [{}, [secret(0, { markedUnread: true })], { count: 0, muted: false }],
     [{}, [secret(0)], { count: 0, muted: false }]
   ]
   for (const [patch, dialogs, expected] of rows) assert.deepEqual(appBadgeState(prefs(patch), me(dialogs), true), expected, JSON.stringify([patch, dialogs.map(d => d.id)]))
 })
 
-test('a secret chat is muted by its own switch or by «개인 채팅», as a 1:1', () => {
-  assert.deepEqual(appBadgeState(prefs(), me([secret(2, { muted: true })]), true), { count: 2, muted: true })
-  assert.deepEqual(appBadgeState(prefs({ badgeIncludeMuted: false }), me([secret(2, { muted: true })]), true), { count: 0, muted: false })
-  assert.deepEqual(appBadgeState(prefs({ notifyPersonal: false }), me([secret(2)]), true), { count: 2, muted: true })
-  assert.deepEqual(appBadgeState(prefs({ notifyGroup: false }), me([secret(2)]), true), { count: 2, muted: false })
+test('a muted secret chat stays out too; the others count as before', () => {
+  assert.deepEqual(appBadgeState(prefs(), me([secret(2, { muted: true })]), true), { count: 0, muted: false })
   assert.deepEqual(appBadgeState(prefs({ notifyPersonal: false, badgeIncludeMuted: false }), me([secret(2), dialog('g', 'group', 1)]), true), { count: 1, muted: false })
 })
 
-test('archived or not this account\'s, it stays out as any chat does; the accounts list counts the same', () => {
-  assert.deepEqual(appBadgeState(prefs(), me([secret(2, { archived: true }), dialog('t', 'secret', 3, { participantUids: ['a', 'b'] })]), true), { count: 0, muted: false })
-  assert.deepEqual(accountBadgeState('me', [secret(2), dialog('d', 'direct', 1)], 'messages'), { count: 3, muted: false })
+test('the accounts list counts the same', () => {
+  assert.deepEqual(accountBadgeState('me', [secret(2), dialog('d', 'direct', 1)], 'messages'), { count: 1, muted: false })
 })

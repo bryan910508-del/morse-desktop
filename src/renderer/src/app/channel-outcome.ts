@@ -23,13 +23,13 @@ export function joinOutcome(accountUid: string, channelId: string, atOnce: boole
   let waiting = false
   return { look: async () => { const now = await standing(accountUid, channelId); waiting = now === 'pending'
     return now === 'joined' ? 'done' : now === 'pending' ? (atOnce ? null : 'done') : now ? 'not' : null },
-    ended: async ending => { if (ending === 'not') failed(tr('채널에 가입하지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
-      else controller.toast(waiting ? tr('가입 요청을 보냈어요. 채널 소유자 승인 후 입장됩니다.') : tr('채널에 가입했습니다.')) } }
+    ended: async ending => { if (ending === 'not') failed(tr('채널을 구독하지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
+      else controller.toast(waiting ? tr('구독 요청을 보냈어요. 채널 소유자 승인 후 입장됩니다.') : tr('채널을 구독했습니다.')) } }
 }
 export function leaveOutcome(accountUid: string, channelId: string): UnknownRequest {
   return { look: async () => { const now = await standing(accountUid, channelId); return now === 'joined' ? 'not' : now ? 'done' : null },
-    ended: async ending => { if (ending === 'not') { failed(tr('채널에서 나가지 못했습니다. 잠시 후 다시 시도해 주세요.')); return }
-      controller.toast(tr('채널에서 나갔습니다.')); if (ui().channelId === channelId) controller.closeChat() } }
+    ended: async ending => { if (ending === 'not') { failed(tr('구독을 취소하지 못했습니다. 잠시 후 다시 시도해 주세요.')); return }
+      controller.toast(tr('구독을 취소했습니다.')); if (ui().channelId === channelId) controller.closeChat(true) } }
 }
 export function deleteOutcome(accountUid: string, channelId: string, after: () => void): UnknownRequest {
   return { look: async () => { const now = await standing(accountUid, channelId); return now === 'gone' ? 'done' : now ? 'not' : null },

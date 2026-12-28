@@ -1,9 +1,8 @@
-import { observeCommentCreation } from './channel-comment-observation'
-import type { CommentCreationObservation } from '../../shared/channel-comment-creation'
 import type { CommentReplyTarget } from '../../shared/channel-comment-drafts'
 import { documents, ReadFailure, stringField } from '../network/firestore-values'
-import { commentCreationRequest, type CommentCreationPrepare, type CommentCreationRequest, type CommentCreationSnapshot, type PendingCommentCreation, type CommentCreationAction } from '../../shared/channel-comment-creation'
+import { commentCreationRequest, type CommentCreationAction, type CommentCreationPrepare, type CommentCreationRequest, type CommentCreationSnapshot, type CommentCreationState, type PendingCommentCreation } from '../../shared/channel-comment-creation'
 import type { CommentCreationCommand } from '../storage/channel-comment-creation-table'
+import { DeliveryCommandFailure } from '../storage/delivery-client'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { ChannelCommentCreationFailure } from '../network/channel-comment-creation-write'
 import type { FirestoreDocument } from '../network/firestore-values'
@@ -17,25 +16,41 @@ import { recordConnectionStep, recordRetry } from '../platform/connection-diagno
 // is back, and one whose outcome is unknown is looked for and sent again under the same id if it is not there (the
 // write creates the comment only while its id is free, so it cannot be posted twice). Before it goes again it is
 // brought up to date with the post's revision. Since B373 S2 it raises no count: the server counts the comments.
-type Attempt = 'confirmed' | 'rejected' | 'retry' | 'check' | 'retired'
+// #363 (iOS MorseChannelOperationQueue, Android AccountChannelCommentCreates): as many as are written wait here, also with the connection down, and are
+// shown in their post's list at once. One post's comments go in order; one that has to wait never holds another post's. One the server refuses keeps its
+// words here until the person takes them back, sends it again or deletes it.
+type Ended = 'confirmed' | 'rejected' | 'retired'
+type Attempt = Ended | 'retry'
 const request = (pending: PendingCommentCreation): CommentCreationRequest => { const { state: _state, ...value } = pending; return value }
+const waits = (pending: PendingCommentCreation): boolean => pending.state === 'prepared' || pending.state === 'submitted'
+const place = (pending: PendingCommentCreation): string => `${pending.channelId}/${pending.postId}`
+// A comment just posted stays in its list for this long (as channelOperationSettleMs): the server's own copy comes a moment later.
+export const postedCommentMs = 10000
 
 export class ChannelCommentCreation {
   private closed = false
+  private status: 'loading' | 'ready' | 'error' = 'loading'
+  private rows: PendingCommentCreation[] = []
+  private posted: PendingCommentCreation[] = []
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>()
+  // Deleted by the person: not shown and not sent, while its record is being closed.
+  private readonly dropped = new Set<string>()
+  private carrying: string | null = null
+  private reading: Promise<void> | null = null
   private job: Promise<void> | null = null
   private abort: AbortController | null = null
-  private observation: { scope: string; value: CommentCreationObservation } | null = null
-  private observationTimer: ReturnType<typeof setTimeout> | null = null
   private attempt = 0
   // The step that failed last and why, for connection-check.log.
   private failed: { stage: string; error: unknown } = { stage: '', error: null }
   private wake: ReturnType<typeof setTimeout> | null = null
-  private value: CommentCreationSnapshot = { observation: null, canCheck: false, status: 'loading', busy: false, canSend: false, pending: null, message: '' }
+  // The comment is on the server (session.ts: the open list looks at it).
+  written: (pending: PendingCommentCreation) => void = () => {}
+  // One the person deleted here that the server has, or may have: it is deleted there too.
+  removed: (pending: PendingCommentCreation) => void = () => {}
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: (network: boolean) => void,
     private readonly post: (target: CommentCreationPrepare) => FirestoreDocument,
     private readonly author: () => Pick<CommentCreationRequest, 'authorId' | 'authorName' | 'authorPhotoURL' | 'profileVersion'>,
     private readonly parent: (target: CommentCreationPrepare, parent: CommentReplyTarget) => string,
-    private readonly readScope: (target: CommentCreationPrepare) => string,
     private readonly store: <T>(command: CommentCreationCommand, validate: () => void) => Promise<T>, private readonly changed: () => void,
     // The reads and the write, over Firestore; a test gives its own.
     private readonly open: () => Pick<FirestoreReader, 'getDocument' | 'createChannelComment' | 'close'> = () => new FirestoreReader(auth),
@@ -47,122 +62,127 @@ export class ChannelCommentCreation {
     return voice?.ownerId === this.uid ? { ...author, authorName: voice.name, authorPhotoURL: null } : author
   }
   private validate(network = false): void { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); this.auth.signal.throwIfAborted(); this.allowed(network) }
-  private source(request: CommentCreationRequest): FirestoreDocument {
-    this.validate(true)
-    const post = this.post(request), author = this.signed(channelVoiceOf(this.channel(request)))
-    if (channelPostRevision(post) !== request.postRevision || Object.entries(author).some(([k, v]) => request[k as keyof CommentCreationRequest] !== v)) throw new Error(tr('현재 게시물 또는 작성자 정보가 변경되었습니다.'))
-    if (request.parent && this.parent(request, request.parent) !== request.parentAuthorName) throw new Error(tr('현재 원댓글의 작성자 정보가 변경되었습니다.'))
-    return post
-  }
+  private get shown(): PendingCommentCreation[] { return [...this.posted, ...this.rows].filter(row => !this.dropped.has(row.id)) }
   get snapshot(): CommentCreationSnapshot {
-    let canSend = false
-    if (this.value.status === 'ready' && !this.value.busy && this.value.pending?.state === 'prepared') { try { this.source(this.value.pending); canSend = true } catch { /* Explicit dismissal keeps the saved text available. */ } }
-    let scope: string | null = null
-    if (this.value.status === 'ready' && this.value.pending && ['submitted', 'confirmed'].includes(this.value.pending.state)) {
-      try { this.validate(true); scope = this.readScope(this.value.pending) } catch { /* Do not expose an observation beyond current parent access. */ }
-    }
-    const observation = scope && this.observation?.scope === scope && Date.now() - this.observation.value.observedAt < 30000 ? { ...this.observation.value } : null
-    return { ...this.value, observation, canCheck: Boolean(scope) && !this.value.busy, canSend, pending: this.value.pending ? { ...this.value.pending } : null }
+    return { items: this.shown.map(({ id, channelId, postId, text, parent, state }) => ({ id, channelId, postId, text, ...(parent ? { parent: { ...parent } } : {}), state })) }
   }
-  private clearObservation(): void { this.observation = null; if (this.observationTimer) clearTimeout(this.observationTimer); this.observationTimer = null }
+  // Those of one post, as its list draws them after the ones the server has (channel-comments.ts).
+  waiting(channelId: string, postId: string): PendingCommentCreation[] { return this.shown.filter(row => row.channelId === channelId && row.postId === postId) }
   private unschedule(): void { if (this.wake) clearTimeout(this.wake); this.wake = null }
-  // The connection went: what is in flight stops, and the comment waits as it is for resume().
-  pause(): void { this.abort?.abort(); this.clearObservation(); this.unschedule() }
-  // The connection is back: a comment still on its way goes at once.
-  // A record not read yet (the account connected under the lock) or whose store failed is read first; refresh() goes on from it.
-  resume(): void { this.attempt = 0; this.unschedule(); if (this.value.status === 'ready' || this.job) this.kick(); else void (async () => this.refresh())().catch(() => {}) }
   private publish(): void { if (!this.closed) this.changed() }
-  private run(operation: (signal: AbortSignal) => Promise<void>): Promise<void> {
-    this.validate()
-    if (this.job) throw new Error(tr('진행 중인 댓글 등록 기록을 확인해 주세요.'))
-    this.clearObservation(); this.unschedule()
-    const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
-    const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => {
-      this.value.status = 'error'; this.value.message = tr('댓글 등록 기록을 다시 읽어 주세요. 저장 응답이 불확실한 동안 새 등록을 준비하지 않습니다.'); throw error
-    }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
-    this.job = task; this.publish(); return task
-  }
+  // The connection went: what is in flight stops, and the comments wait as they are for resume().
+  pause(): void { this.abort?.abort(); this.unschedule() }
+  // The connection is back: what is still on its way goes at once.
+  // A record not read yet (the account connected under the lock) or whose store failed is read first; refresh() goes on from it.
+  resume(): void { this.attempt = 0; this.unschedule(); if (this.status === 'ready' || this.job) this.kick(); else void (async () => this.refresh())().catch(() => {}) }
   refresh(): Promise<void> {
-    return this.run(async signal => {
-      const validate = (): void => { signal.throwIfAborted(); this.validate() }
-      const pending = await this.store<PendingCommentCreation | null>({ kind: 'comment-creation-read' }, validate)
-      validate(); this.value.pending = pending; this.value.status = 'ready'
-    }).then(() => { this.kick() })
+    this.validate()
+    return this.reading ??= this.read().finally(() => { this.reading = null; this.publish(); this.kick() })
   }
-  prepare(input: CommentCreationPrepare): Promise<void> {
-    if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('이전 댓글 등록 기록을 먼저 확인해 주세요.'))
-    this.validate(true)
-    const post = this.post(input), request = commentCreationRequest({ ...input, ...this.signed(channelVoiceOf(this.channel(input))), postRevision: channelPostRevision(post), ...(input.parent ? { parentAuthorName: this.parent(input, input.parent) } : {}) })
-    return this.run(async signal => {
-      const validate = (): void => { signal.throwIfAborted(); this.source(request) }
-      this.value.pending = await this.store<PendingCommentCreation>({ kind: 'comment-creation-prepare', request }, validate)
-      this.value.status = 'ready'; this.value.message = tr('저장한 초안과 작성자 정보를 고정했습니다. 내용을 확인하고 댓글 등록을 눌러 주세요.')
-    })
+  private async read(): Promise<void> {
+    try {
+      const rows = await this.store<PendingCommentCreation[]>({ kind: 'comment-creation-list' }, () => this.validate())
+      // Posted by a version before #363, which closed its record in a second step.
+      for (const row of rows.filter(row => row.state === 'confirmed')) await this.store({ kind: 'comment-creation-state', id: row.id, expected: 'confirmed', state: 'dismissed' }, () => this.validate())
+      this.rows = rows.filter(row => row.state !== 'confirmed'); this.status = 'ready'
+    } catch (error) { this.status = 'error'; throw error }
+    // Deleted here while the sending of it broke off.
+    for (const id of [...this.dropped]) await this.drop(id).catch(() => {})
   }
-  action(action: CommentCreationAction): Promise<void> {
-    const pending = this.value.pending
-    if (this.value.status !== 'ready' || !pending || pending.id !== action.id || pending.state !== action.state || (action.action === 'send' && pending.state !== 'prepared') || (action.action === 'check' && !['submitted', 'confirmed'].includes(pending.state))) throw new Error(tr('최신 댓글 등록 기록을 확인해 주세요.'))
-    return this.run(async signal => {
-      const validate = (): void => { signal.throwIfAborted(); this.validate() }
-      if (action.action === 'check') {
-        this.validate(true)
-        const scope = this.readScope(pending), reader = new FirestoreReader(this.auth)
-        const access = (): void => { validate(); this.validate(true); if (this.readScope(pending) !== scope) throw new Error(tr('댓글 조회 범위가 변경되었습니다.')) }
-        try {
-          const doc = await reader.getDocument(`${documents}/channels/${pending.channelId}/posts/${pending.postId}/comments/${pending.id}`, signal, access)
-          access(); this.observation = { scope, value: observeCommentCreation(pending, doc) }
-        } catch {
-          try { access(); this.observation = { scope, value: { outcome: 'unavailable', observedAt: Date.now(), message: tr('현재 댓글 문서를 확인하지 못했습니다. 부재·삭제·거절로 판단하지 않습니다. 제출 기록과 초안을 유지합니다.') } } } catch { this.value.message = tr('현재 게시물 접근 범위가 변경되어 조회 결과를 표시하지 않습니다. 제출 기록은 유지합니다.') }
-        } finally { reader.close() }
-        if (this.observation) this.observationTimer = setTimeout(() => { this.clearObservation(); this.publish() }, 30000)
-        return
-      }
-      if (action.action === 'dismiss') {
-        this.value.pending = await this.store<null>({ kind: 'comment-creation-state', id: pending.id, expected: pending.state, state: 'dismissed' }, validate)
-        recordConnectionStep('comment-closed', `from ${pending.state}`)
-        this.value.message = tr('이 기기의 등록 기록을 닫았습니다. 서버 댓글을 삭제하거나 진행 중인 서버 작업을 취소하지 않습니다.'); return
-      }
-      this.attempt = 0
-      await this.carry(signal, validate)
-    }).then(() => { this.kick() })
+  // The device has it once this returns; it goes by itself.
+  async prepare(input: CommentCreationPrepare): Promise<void> {
+    this.validate()
+    const post = this.post(input), fixed = commentCreationRequest({ ...input, ...this.signed(channelVoiceOf(this.channel(input))), postRevision: channelPostRevision(post), ...(input.parent ? { parentAuthorName: this.parent(input, input.parent) } : {}) })
+    if (this.status !== 'ready') await this.refresh()
+    try { const row = await this.store<PendingCommentCreation>({ kind: 'comment-creation-prepare', request: fixed }, () => this.validate()); this.rows = [...this.rows, row] }
+    catch (error) {
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('처리 중인 채널 작업이 너무 많습니다. 잠시 뒤 다시 시도해 주세요.'))
+      throw error
+    }
+    this.publish(); this.now()
   }
+  async action(action: CommentCreationAction): Promise<void> {
+    this.validate()
+    const row = [...this.rows, ...this.posted].find(item => item.id === action.id)
+    if (!row || this.dropped.has(row.id)) return
+    if (action.action === 'retry') { if (row.state === 'rejected') { await this.move(row, 'prepared', () => this.validate()); this.now() } return }
+    this.dropped.add(row.id); this.publish()
+    // One being sent is closed when that attempt is over (round), so what became of it is known.
+    if (this.carrying !== row.id) await this.drop(row.id)
+  }
+  private async drop(id: string): Promise<void> {
+    try {
+      const row = this.rows.find(item => item.id === id), posted = this.posted.find(item => item.id === id)
+      if (row) { await this.move(row, 'dismissed', () => { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')) }); recordConnectionStep('comment-closed', `from ${row.state}`) }
+      this.posted = this.posted.filter(item => item.id !== id)
+      if (posted || row?.state === 'submitted') this.removed(posted ?? row!)
+    } finally { this.dropped.delete(id); this.publish() }
+  }
+  private put(id: string, row: PendingCommentCreation | null): void { this.rows = row ? this.rows.map(item => item.id === id ? row : item) : this.rows.filter(item => item.id !== id) }
+  private async move(row: PendingCommentCreation, state: CommentCreationState | 'dismissed', validate: () => void): Promise<PendingCommentCreation | null> {
+    const moved = await this.store<PendingCommentCreation | null>({ kind: 'comment-creation-state', id: row.id, expected: row.state, state }, validate)
+    this.put(row.id, moved); this.publish(); return moved
+  }
+  // A person's press: whatever waited for another try goes with it.
+  private now(): void { this.attempt = 0; this.unschedule(); this.kick() }
+  private next(held: ReadonlySet<string>): PendingCommentCreation | undefined { return this.rows.find(row => waits(row) && !this.dropped.has(row.id) && !held.has(place(row))) }
   private kick(): void {
-    const pending = this.value.pending
-    if (this.closed || this.job || this.wake || this.value.status !== 'ready' || !pending || !['prepared', 'submitted'].includes(pending.state)) return
+    if (this.closed || this.job || this.wake || this.status !== 'ready' || !this.next(new Set())) return
     try { this.validate(true) } catch { return } // resume() brings it back with the connection.
-    void this.run(async signal => { await this.carry(signal, () => { signal.throwIfAborted(); this.validate() }) }).then(() => { this.kick() }, () => {})
+    const abort = new AbortController(); this.abort = abort
+    const task = this.round(abort.signal).catch(() => { this.status = 'error'; if (!abort.signal.aborted) this.later() }).finally(() => {
+      this.job = null; this.carrying = null; if (this.abort === abort) this.abort = null
+      this.publish()
+      if (this.status === 'ready') this.kick()
+      else if (!this.wake) { try { this.validate(true); void this.refresh().catch(() => {}) } catch { /* resume() reads it again. */ } }
+    })
+    this.job = task
   }
   private later(): void {
     this.attempt += 1
     recordRetry('comment', this.failed.stage, this.failed.error, postRetryDelay(this.attempt))
     this.unschedule()
-    this.wake = setTimeout(() => { this.wake = null; this.kick() }, postRetryDelay(this.attempt))
+    this.wake = setTimeout(() => { this.wake = null; if (this.status === 'ready') this.kick(); else void (async () => this.refresh())().catch(() => {}) }, postRetryDelay(this.attempt))
   }
-  private async carry(signal: AbortSignal, validate: () => void): Promise<void> {
-    let pending = this.value.pending
-    if (!pending) return
-    if (pending.state === 'submitted') {
-      const seen = await this.look(pending, signal)
-      if (seen === 'retry') { if (!signal.aborted) this.later(); return }
-      if (seen === 'retired') { await this.settle(pending, 'retired', 'look', validate); return }
-      if (seen !== 'absent') { await this.settle(pending, seen, 'look', validate); return }
-      // The server's own copy has no such comment: the attempt being checked wrote nothing, so it goes again.
-      pending = this.value.pending = await this.store<PendingCommentCreation>({ kind: 'comment-creation-state', id: pending.id, expected: 'submitted', state: 'prepared' }, validate)
+  private async round(signal: AbortSignal): Promise<void> {
+    const held = new Set<string>()
+    for (let row = this.next(held); row && !signal.aborted; row = this.next(held)) {
+      this.carrying = row.id
+      const over = await this.carry(row, signal, () => { signal.throwIfAborted(); this.validate() })
+      this.carrying = null
+      if (this.dropped.has(row.id)) await this.drop(row.id)
+      else if (over) this.attempt = 0
+      else held.add(place(row))
     }
-    const outcome = await this.send(pending, signal, validate)
-    if (outcome === 'confirmed' || outcome === 'rejected') { await this.settle(this.value.pending!, outcome, 'send', validate); return }
-    // Posted once and deleted since: the job is over, with nothing to report as an error.
-    if (outcome === 'retired') { await this.settle(this.value.pending!, 'retired', 'send', validate); return }
-    if (!signal.aborted) this.later()
-    this.value.message = outcome === 'check' ? tr('댓글 등록 응답을 확인하지 못했습니다. 서버에 없으면 같은 댓글로 다시 보냅니다.') : tr('댓글을 보내지 못했습니다. 연결되면 이어서 등록합니다.')
+    if (held.size && !signal.aborted) this.later()
+  }
+  // Whether the comment is over: on the server, refused, or deleted since. If not, it waits for another try.
+  private async carry(row: PendingCommentCreation, signal: AbortSignal, validate: () => void): Promise<boolean> {
+    if (row.state === 'submitted') {
+      const seen = await this.look(row, signal)
+      if (seen === 'retry') return false
+      if (seen !== 'absent') { await this.settle(row, seen, 'look', validate); return true }
+      // The server's own copy has no such comment: the attempt being checked wrote nothing, so it goes again.
+      row = (await this.move(row, 'prepared', validate))!
+    }
+    if (this.dropped.has(row.id)) return false
+    const outcome = await this.send(row, signal, validate)
+    if (outcome === 'retry') return false
+    await this.settle(this.rows.find(item => item.id === row.id)!, outcome, 'send', validate)
+    return true
   }
   // How it ended is written to connection-check.log: a record that closes with no line before it was closed by a person.
-  private async settle(pending: PendingCommentCreation, ended: 'confirmed' | 'rejected' | 'retired', after: 'look' | 'send', validate: () => void): Promise<void> {
-    const outcome = ended === 'rejected' ? 'rejected' : 'confirmed'
-    this.value.pending = await this.store<PendingCommentCreation>({ kind: 'comment-creation-state', id: pending.id, expected: pending.state, state: outcome }, validate)
+  // retired: posted once and deleted since — over, with nothing to report as an error.
+  private async settle(row: PendingCommentCreation, ended: Ended, after: 'look' | 'send', validate: () => void): Promise<void> {
+    const kept = await this.store<PendingCommentCreation | null>({ kind: 'comment-creation-state', id: row.id, expected: row.state, state: ended === 'retired' ? 'dismissed' : ended }, validate)
     recordConnectionStep('comment-ended', `${ended} after ${after}`)
-    this.attempt = 0
-    this.value.message = ended === 'retired' ? tr('이미 삭제된 댓글이라 다시 올리지 않았습니다.') : (outcome === 'confirmed' ? tr('댓글 생성과 집계 증가 응답을 확인했습니다. 해당 버전의 기기 초안을 비웠습니다.') : tr('등록을 시작하지 못했거나 서버가 거절했습니다. 초안은 유지됩니다. 최신 게시물에서 다시 준비해 주세요.'))
+    if (ended === 'confirmed') {
+      this.posted = [...this.posted, { ...row, state: 'confirmed' }]
+      const timer = setTimeout(() => { this.timers.delete(timer); this.posted = this.posted.filter(item => item.id !== row.id); this.publish() }, postedCommentMs)
+      this.timers.add(timer)
+    }
+    this.put(row.id, kept); this.publish()
+    if (ended === 'confirmed') this.written(row)
   }
   private async look(pending: PendingCommentCreation, signal: AbortSignal): Promise<'confirmed' | 'rejected' | 'absent' | 'retired' | 'retry'> {
     const reader = this.open()
@@ -207,34 +227,37 @@ export class ChannelCommentCreation {
       throw error
     } finally { reader.close() }
   }
-  private async send(pending: PendingCommentCreation, signal: AbortSignal, validate: () => void): Promise<Attempt> {
+  private async send(row: PendingCommentCreation, signal: AbortSignal, validate: () => void): Promise<Attempt> {
     let post: FirestoreDocument
     try {
       this.validate(true)
-      const source = await this.current(pending, signal); validate()
+      const source = await this.current(row, signal); validate()
       post = source.post
-      const fresh = commentCreationRequest({ ...request(pending), ...this.signed(source.voice), postRevision: channelPostRevision(post),
-        ...(pending.parent ? { parentAuthorName: source.parentAuthorName } : {}) })
-      if (JSON.stringify(fresh) !== JSON.stringify(request(pending))) pending = this.value.pending = await this.store<PendingCommentCreation>({ kind: 'comment-creation-rebase', id: pending.id, expected: 'prepared', request: fresh }, validate)
-    } catch (error) { this.failed = { stage: 'source', error }; return error instanceof ChannelCommentCreationFailure && error.delivery === 'refused' ? 'rejected' : 'retry' }
-    this.value.pending = await this.store<PendingCommentCreation>({ kind: 'comment-creation-state', id: pending.id, expected: 'prepared', state: 'submitted' }, validate)
+      const fresh = commentCreationRequest({ ...request(row), ...this.signed(source.voice), postRevision: channelPostRevision(post),
+        ...(row.parent ? { parentAuthorName: source.parentAuthorName } : {}) })
+      if (JSON.stringify(fresh) !== JSON.stringify(request(row))) { const moved = await this.store<PendingCommentCreation>({ kind: 'comment-creation-rebase', id: row.id, expected: 'prepared', request: fresh }, validate); this.put(row.id, moved); row = moved }
+    } catch (error) { this.failed = { stage: 'source', error }; return error instanceof ChannelCommentCreationFailure && error.delivery === 'refused' ? this.refused(row, signal) : 'retry' }
+    row = (await this.move(row, 'submitted', validate))!
     const reader = this.open()
     try {
-      await reader.createChannelComment(this.uid, request(pending), signal, () => { validate(); this.validate(true); return post })
+      await reader.createChannelComment(this.uid, request(row), signal, () => { validate(); this.validate(true); return post })
       return 'confirmed'
     } catch (error) {
       this.failed = { stage: 'commit', error }
       const delivery = error instanceof ChannelCommentCreationFailure ? error.delivery : 'unknown'
-      // A refusal of a comment deleted elsewhere (its id or its post): over, not failed. The record unread: looked at later.
-      if (delivery === 'refused') {
-        try { return await this.deleted(reader, pending, signal, () => { signal.throwIfAborted(); this.validate(true) }) ? 'retired' : 'rejected' }
-        catch { return 'check' }
-      }
-      if (delivery === 'unknown') return 'check'
+      if (delivery === 'refused') return this.refused(row, signal)
       // It never left: it waits as prepared, not as a result someone has to look for.
-      this.value.pending = await this.store<PendingCommentCreation>({ kind: 'comment-creation-state', id: pending.id, expected: 'submitted', state: 'prepared' }, () => { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')) })
+      if (delivery !== 'unknown') await this.move(row, 'prepared', () => { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')) })
       return 'retry'
     } finally { reader.close() }
   }
-  async close(): Promise<void> { this.closed = true; this.pause(); await this.job?.catch(() => {}); this.value.pending = null }
+  // A refusal of a comment deleted elsewhere (its id or its post): over, not failed — a post that is gone has no list to let it go from. The
+  // record unread: looked at later — unless this account may not read there any more, which is a refusal too.
+  private async refused(row: PendingCommentCreation, signal: AbortSignal): Promise<Attempt> {
+    let reader: ReturnType<typeof this.open> | null = null
+    try { reader = this.open(); return await this.deleted(reader, row, signal, () => { signal.throwIfAborted(); this.validate(true) }) ? 'retired' : 'rejected' }
+    catch (error) { return error instanceof ReadFailure && error.code === 'permission' ? 'rejected' : 'retry' }
+    finally { reader?.close() }
+  }
+  async close(): Promise<void> { this.closed = true; this.pause(); for (const timer of this.timers) clearTimeout(timer); await this.job?.catch(() => {}); this.rows = []; this.posted = [] }
 }

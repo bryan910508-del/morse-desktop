@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Download, File as FileIcon, Forward, Link as LinkIcon, MessageSquare, Search, Trash2, X } from 'lucide-react'
 import { sharedMediaSearchable, type SearchSnapshot, type SharedMediaFilter } from '../../../shared/search'
 import type { ChatMessage, MessagePosition } from '../../../shared/model'
@@ -15,11 +15,14 @@ import { RoundVideo } from '../history/round-video'
 import { askRemoveMessages, messageRemovable, showInFolderItem } from '../history/history-widget'
 import { overlayMessage, useMessageOverlay } from '../history/message-overlay'
 import { popupMenu } from '../ui/popup-menu'
+import { FileName } from '../ui/file-name'
 import { controller } from '../app/ui'
 import { showMediaViewer } from '../media/media-viewer'
 import { copyText } from '../app/clipboard'
 import { tr } from '../../../shared/i18n'
 import { MediaStripFeed } from '../../../shared/media-strip'
+import { shownPictures } from '../channels/kept-channels'
+import { keptShared, panelKey } from './kept-panels'
 import { sectionKindFor, sectionsOf, sectionTitle } from './media-sections'
 
 // #81 ⓓ: tdesktop's voice list (Type::RoundVoiceFile, info_media_buttons.cpp:114) after the links, as TA's tabs put it
@@ -72,7 +75,7 @@ function SharedFileRow({ accountUid, chatId, message, part, sender, position, co
     ].filter(entry => entry !== null)) }}>
     <span className="shared-media-icon">{file?.state === 'loading' ? <><SendingRing value={total ? Math.min(1, file.loaded / total) : null} label={tr('내려받는 중')} /><X size={14} className="file-message-stop" /></>
       : file?.state === 'remote' ? <Download size={20} /> : <FileIcon size={20} />}</span>
-    <span className="shared-media-text"><strong className="ellipsis">{part.name}</strong><small className="ellipsis">{status} · {sender} · {dialogTime(positionMilliseconds(position))}</small></span>
+    <span className="shared-media-text"><FileName name={part.name} /><small className="ellipsis">{status} · {sender} · {dialogTime(positionMilliseconds(position))}</small></span>
   </button>
 }
 
@@ -102,8 +105,20 @@ export function SharedMedia({ accountUid, chatId, initialFilter = 'media' }: { a
   // session answers with the rows it kept for this one (session.ts sharedMedia), instead of being emptied first.
   const place = `${chatId}\n${filter}\n${applied}`
   const [shown, setShown] = useState<{ place: string; snapshot: SearchSnapshot } | null>(null)
-  const value = shown?.place === place ? shown.snapshot : null
+  // #1195: a tab opened again draws what it drew last, until main answers with its rows.
+  // Not where what was drawn may be gone by now (kept-views.ts takeKeptView): messages that delete themselves, a cleared history, a closed room.
+  const keeps = useDesktop(snapshot => { const room = dialogById(snapshot, chatId); return Boolean(room && !room.autoDeleteSeconds && !room.topCleared && !room.restricted) })
+  const keptKey = panelKey(accountUid, place), kept = useMemo(() => keeps ? keptShared.get(keptKey)?.snapshot ?? null : null, [keptKey, keeps])
+  const own = shown?.place === place && !(kept && shown.snapshot.status === 'loading' && !shown.snapshot.hits.length) ? shown.snapshot : null, value = own ?? kept
+  // The pictures on screen are taken as the list goes, while they are still in the page.
+  useLayoutEffect(() => {
+    if (own?.status !== 'ready' || !keeps) return
+    keptShared.keep(keptKey, { snapshot: own, pictures: keptShared.get(keptKey)?.pictures ?? [] })
+    return () => { if (root.current && keptShared.get(keptKey)?.snapshot === own) keptShared.keep(keptKey, { snapshot: own, pictures: shownPictures(root.current) }) }
+  }, [own, keptKey, keeps])
   const [error, setError] = useState('')
+  // Decide-86c E6: «다시 시도» reads the same tab again.
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     const words = query.trim()
     if (words === applied) return
@@ -118,17 +133,17 @@ export function SharedMedia({ accountUid, chatId, initialFilter = 'media' }: { a
     active.current = id; activePlace.current = `${chatId}\n${filter}\n${applied}`; revision.current = -1; setError('')
     void window.morse.sharedMedia(accountUid, chatId, id, filter, applied).then(apply).catch(reason => { if (active.current === id) setError(errorText(reason, tr('목록을 불러오지 못했습니다.'))) })
     return () => { active.current = null; void window.morse.closeSearch(accountUid, chatId, id).catch(() => {}) }
-  }, [accountUid, chatId, filter, applied])
+  }, [accountUid, chatId, filter, applied, attempt])
   async function more(): Promise<void> {
     const id = active.current
-    if (!id || value?.status !== 'ready') return
+    if (!id || own?.status !== 'ready') return
     setShown(current => current && { ...current, snapshot: { ...current.snapshot, status: 'loading' } })
     try { apply(await window.morse.moreSearch(accountUid, chatId, id)) }
     catch (reason) { if (active.current === id) setError(errorText(reason, tr('더 불러오지 못했습니다.'))) }
   }
   // P2 gaps-12 ★3 (ListWidget::checkPreload, info_media_list_widget.cpp:1150-1154): the list's end, in view, reads the next page —
   // watched again after each page (its revision), so a page that leaves it in view reads one more. No button to press.
-  const end = useRef<HTMLDivElement>(null), reading = value?.status === 'ready' && value.hasMore && !value.limited
+  const end = useRef<HTMLDivElement>(null), reading = own?.status === 'ready' && own.hasMore && !own.limited
   useEffect(() => {
     const mark = end.current
     if (!reading || !mark) return
@@ -140,7 +155,7 @@ export function SharedMedia({ accountUid, chatId, initialFilter = 'media' }: { a
   async function jump(messageId: string): Promise<void> {
     const id = active.current
     if (!id) return
-    try { await window.morse.jumpSearch(accountUid, chatId, id, messageId) }
+    try { await window.morse.jumpSearch(accountUid, chatId, id, messageId); controller.uncover() }
     catch (reason) { controller.toast(errorText(reason, tr('메시지로 이동하지 못했습니다.')), 'error') }
   }
   // P2 gaps-5: a media tile and a link take tdesktop's menu too (info_media_list_widget.cpp:1407) — «Go to message» first
@@ -157,10 +172,13 @@ export function SharedMedia({ accountUid, chatId, initialFilter = 'media' }: { a
   }
   // #804: one deleted here leaves the list at once, as it leaves the chat, and comes back when the delete is refused.
   const overlay = useMessageOverlay()
-  const hits = (value?.hits ?? []).filter(hit => hit.message && overlayMessage(hit.message))
+  const hits = (value?.hits ?? []).filter(hit => hit.message && overlayMessage(accountUid, hit.message))
   // #59 (가): a photo or video opened here pages through this list's (shared/media-strip.ts), as it grows with «더 보기».
   const strip = useRef(new MediaStripFeed())
-  useEffect(() => { strip.current.set(filter === 'media' ? hits.map(hit => ({ message: hit.message!, sender: hit.sender })) : []) }, [value, filter, overlay])
+  useEffect(() => {
+    strip.current.reaches = { older: value?.hasMore === false, newer: Boolean(value) }
+    strip.current.set(filter === 'media' ? hits.map(hit => ({ message: hit.message!, sender: hit.sender })) : [])
+  }, [value, filter, overlay])
   // #387: the viewer reads on from the oldest one listed, while there is more than the list shows.
   useEffect(() => { strip.current.ends = { older: filter === 'media' && value?.hasMore ? hits.at(-1)?.position ?? null : null, newer: null } }, [value, filter, overlay])
   // P2 gaps-7 ★3: the list in month sections (links by day), each with its title (media-sections.ts).
@@ -174,7 +192,7 @@ export function SharedMedia({ accountUid, chatId, initialFilter = 'media' }: { a
     <div className="shared-media-tabs" role="tablist">{tabs.map(tab => <button key={tab.id} type="button" role="tab" aria-selected={filter === tab.id}
       className={filter === tab.id ? 'active' : undefined} onClick={() => { if (tab.id !== filter) { setQuery(''); setApplied('') } setFilter(tab.id) }}>{tab.label}</button>)}</div>
     {sharedMediaSearchable(filter) && <SearchField value={query} label={searchLabel[filter]} onChange={setQuery} />}
-    {error && <p className="box-error side-note" role="alert">{error}</p>}
+    {error && <p className="box-error side-note" role="alert">{error} <button type="button" className="button flat" onClick={() => setAttempt(value => value + 1)}>{tr('다시 시도')}</button></p>}
     {filter === 'media' && parts.map(section => <div key={section.key}>{sectionHead(section)}<div className="shared-media-grid" style={{ gridTemplateColumns: `repeat(${columns}, 1fr)` }}>{section.items.flatMap(({ hit, hitIndex }) => (hit.message!.attachments ?? []).filter(part => !part.blind).map(part =>
       <span key={`${hit.id}:${part.index}`} className="shared-media-cell" onContextMenu={event => itemMenu(event, hit.id)}>
         <MediaTile accountUid={accountUid} chatId={chatId} message={hit.message!} part={part} single={false} ratio={null} grid
@@ -199,7 +217,7 @@ export function SharedMedia({ accountUid, chatId, initialFilter = 'media' }: { a
         <span className="shared-media-text"><strong className="ellipsis">{host}</strong><small className="ellipsis">{text.replace(/\s+/g, ' ')}</small><small className="ellipsis link">{hit.snippet}</small></span>
       </button>
     })}</div></div>)}
-    {value?.status === 'error' && !error && <p className="side-note" role="alert">{value.message}</p>}
+    {value?.status === 'error' && !error && <p className="side-note" role="alert">{value.message} <button type="button" className="button flat" onClick={() => setAttempt(value => value + 1)}>{tr('다시 시도')}</button></p>}
     {value?.status === 'loading' && <div className="side-note"><Spinner size={18} /></div>}
     {value?.status === 'ready' && !hits.length && !value.hasMore && <p className="side-note">{applied ? emptySearch[filter] : empty[filter]}</p>}
     {reading && <div ref={end} className="shared-media-end" aria-hidden="true" />}

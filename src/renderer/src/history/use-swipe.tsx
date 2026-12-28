@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { ArrowLeft, Reply } from 'lucide-react'
 import { desktop } from '../app/store'
+import { overlaid } from './overlaid'
 import { ScrollPhases } from './scroll-phases'
 import { SwipeGesture, swipeIdleEndMs, type SwipeDirection, type SwipeFrame, type SwipeKind } from './swipe-gesture'
 import type { SwipeReport } from '../../../shared/model'
@@ -28,8 +29,6 @@ export function scrollsSideways(target: Element | null, stop: Element, direction
   }
   return false
 }
-// A layer, a menu or the emoji panel open: no swipe (as Telegram's panels above the chat take the events).
-const overlaid = (): boolean => Boolean(document.querySelector('.layer, .popup-menu, .entity-panel'))
 
 function store() {
   let value: SwipeFrame | null = null

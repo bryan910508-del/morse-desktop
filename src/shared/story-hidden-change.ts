@@ -9,7 +9,7 @@ export interface StoryHiddenChangePrepare extends StoryHiddenAudienceRequest { m
 export interface StoryHiddenChangeRequest { id: string; ownerId: string; storyId: string; privacy: StoryPrivacy; version: string; expiresAt: number; caption: string; mode: 'add' | 'remove'; peerUid: string; displayName: string; contactVersion: string | null; original: string[]; desired: string[] }
 export type StoryHiddenChangeState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingStoryHiddenChange extends StoryHiddenChangeRequest { state: StoryHiddenChangeState }
-export interface StoryHiddenChangeObservation { outcome: 'matching' | 'original' | 'different' | 'expired' | 'absent' | 'unavailable'; observedAt: number; message: string }
+export interface StoryHiddenChangeObservation { outcome: 'matching' | 'original' | 'different' | 'expired' | 'absent' | 'unavailable'; observedAt: number }
 export interface StoryHiddenChangeSnapshot { observation: StoryHiddenChangeObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingStoryHiddenChange | null; message: string }
 export interface StoryHiddenChangeAction { id: string; state: StoryHiddenChangeState; action: 'send' | 'check' | 'dismiss' }
 function version(value: unknown): string { if (typeof value !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(value)) throw new Error(tr('현재 문서 버전을 확인해 주세요.')); return value }

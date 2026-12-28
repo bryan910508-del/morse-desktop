@@ -118,13 +118,9 @@ export class DialogPins {
       const rows = await reader.query(parent, dialogStateQuery(path), signal)
       signal.throwIfAborted(); this.source(attempt.request, false)
       if (rows.length > 1 || (rows[0] && rows[0].name !== path)) throw new Error('Pin lookup scope mismatch')
-      const current = rows[0] ? pin(rows[0]) : null
-      if (this.confirmed(attempt, rows[0])) {
-        attempt.value.state = 'saved'; attempt.value.message = tr('서버에서 이 고정 요청의 저장을 확인했습니다.')
-      } else {
-        attempt.value.state = 'observed'; attempt.value.message = tr('조회한 현재 상태는 {0}입니다. 이전 요청의 결과와는 구분되며, 최신 목록에서 다시 선택할 수 있습니다.', [current?.pinned ? tr('고정', [], 'state') : tr('고정 해제', [], 'state')])
-      }
-    } catch { attempt.value.message = tr('고정 상태를 조회하지 못했습니다. 자동으로 다시 저장하지 않습니다. 연결 후 다시 확인해 주세요.') }
+      if (rows[0]) pin(rows[0])
+      attempt.value.state = this.confirmed(attempt, rows[0]) ? 'saved' : 'observed'
+    } catch { /* Not read: it stays uncertain. */ }
     finally { reader?.close() }
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.active?.task; await this.ordering?.task.catch(() => {}); this.attempts.clear(); this.latest = null }

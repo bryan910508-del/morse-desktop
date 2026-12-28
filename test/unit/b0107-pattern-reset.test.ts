@@ -35,7 +35,7 @@ test('PR-2 the hash: area means of 9 × 8 cells, a bit where a cell is brighter 
 test('PR-3 the device background at start and the chats\' as the account opens', () => {
   const main = readFileSync('src/main/index.ts', 'utf8'), session = readFileSync('src/main/accounts/session.ts', 'utf8')
   const check = readFileSync('src/main/platform/pattern-background.ts', 'utf8')
-  assert.match(main, /await settings\.load\(\)\n\s+\/\/ [^\n]*\n\s+await resetPatternDeviceBackground\(settings\)\.catch\(\(\) => false\)/)
+  assert.match(main, /await settings\.load\(\)\n\s+settings\.onRead\([^\n]*\n\s+\/\/ [^\n]*\n\s+await resetPatternDeviceBackground\(settings\)\.catch\(\(\) => false\)/)
   assert.match(check, /if \(match\) await settings\.update\(\{ chatBackground: defaultChatBackground \}\)/)
   assert.match(check, /if \(!patternSize\(info\.width, info\.height\)\) return false/, 'only a picture of its size is decoded')
   assert.match(session, /void this\.resetPatternBackgrounds\(\)\.catch\(\(\) => \{\}\)/)

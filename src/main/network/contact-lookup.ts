@@ -78,8 +78,8 @@ export async function lookupContact(auth: ReadCredentials, publicId: string, own
     }
   }
   if (result.found === false || (privateIsMissing && result.found === true && result.isPrivate === true)) return null
-  if (result.found !== true || result.isPrivate === true || publicMorseId(result.userId) !== publicId) throw new Error(tr('검색 응답을 확인하지 못했습니다.'))
+  if (result.found !== true || result.isPrivate === true || publicMorseId(result.userId) !== publicId) throw new Error(tr('검색하지 못했어요. 다시 시도해 주세요.'))
   if (typeof result.displayName !== 'string' || !result.displayName.trim() || result.displayName.length > 512 ||
-    typeof result.photoURL !== 'string' || result.photoURL.length > 10000) throw new Error(tr('프로필 응답을 확인하지 못했습니다.'))
+    typeof result.photoURL !== 'string' || result.photoURL.length > 10000) throw new Error(tr('프로필을 불러오지 못했습니다.'))
   return { uid: identifier(result.uid), userId: publicId, displayName: result.displayName.trim(), photoURL: result.photoURL }
 }

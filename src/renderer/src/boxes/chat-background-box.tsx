@@ -108,7 +108,7 @@ function ChatBackgroundBox({ accountUid, chatId, close }: { accountUid: string; 
       controller.toast(tr('배경을 저장했습니다.'))
     } catch (reason) { setError(errorText(reason, tr('배경을 저장하지 못했습니다.'))); setBusy(null) }
   }
-  return <Box title={chatId ? tr('대화 배경') : tr('기본 채팅 배경')} width={760} buttons={<>
+  return <Box title={chatId ? tr('대화 배경') : tr('기본 채팅 배경')} width={760} className="plain-headings" buttons={<>
     <button className="button flat" disabled={busy === 'save'} onClick={close}>{tr('취소')}</button>
     <button className="button flat" disabled={Boolean(busy) || !record || (sameBackground(value, record.value) && theme === record.theme)} onClick={() => { void save() }}>{busy === 'save' && <Spinner size={14} />}{tr('저장')}</button>
   </>}>

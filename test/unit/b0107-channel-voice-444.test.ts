@@ -25,7 +25,7 @@ const contact = { uid: 'op', displayName: person, personalPhotoURL: photo, avata
 const none = (): void => {}
 let revision = 0
 const store = (extra: Record<string, unknown>): void => desktop.replace({ revision: ++revision, activeAccountUid: 'me', dialogs: [], contacts: { items: [contact] }, preferences: {}, inquirySends: [], ...extra } as unknown as DesktopSnapshot)
-const reactions = [{ emoji: '❤️', count: 1, selected: false, users: [{ uid: 'op', name: '참여자' }] }]
+const reactions = [{ emoji: '❤️', count: 1, selected: false, users: [{ uid: 'op', name: '멤버' }] }]
 const thread = (role: 'subscriber' | 'owner') => ({ requestId: 'r', inquiryId: 'ch_me', channelId: 'ch', role, title: channel, channelName: channel, status: 'ready', message: '', peerUid: '', pinnedIds: [], autoDeleteSeconds: 0,
   autoDeleteMyOnly: false, scheduled: [], outboxRead: null, unread: 0, readTill: null, hasMore: false, newerAvailable: false, items: [{ id: 'm1', own: true, senderType: 'subscriber', kind: 'text', text: '질문', label: '', createdAt: 1790121600000, edited: false, version: '1:1', reactions }] })
 function room(role: 'subscriber' | 'owner'): string {
@@ -43,13 +43,13 @@ function walk(node: ReactNode, found: ReactElement<Record<string, unknown>>[] = 
 
 test('an inquiry room: a reaction of the operator is the channel\'s to the person who asked — name and picture', () => {
   const asked = chips(room('subscriber'))
-  assert.match(asked, /❤️ 1 · 시험 채널/); assert.match(asked, /channel\.jpg/); assert.doesNotMatch(asked, /person\.jpg|참여자/)
+  assert.match(asked, /❤️ 1 · 시험 채널/); assert.match(asked, /channel\.jpg/); assert.doesNotMatch(asked, /person\.jpg|멤버/)
   assert.match(chips(room('owner')), /person\.jpg/, 'the operator\'s own screen is as it was')
 })
 
 test('an inquiry room: the list of who reacted names the channel, and a press opens the channel', async () => {
   const { channelReactors } = await import('../../src/shared/channel-inquiries') as unknown as { channelReactors?(list: typeof reactions, me: string, channel: { id: string; name: string; photo: string | null }): typeof reactions }
-  const users = channelReactors?.([{ ...reactions[0]!, users: [{ uid: 'me', name: '나' }, { uid: 'op', name: '참여자' }] }], 'me', { id: 'ch', name: channel, photo: channelPhoto })[0]!.users ?? reactions[0]!.users
+  const users = channelReactors?.([{ ...reactions[0]!, users: [{ uid: 'me', name: '나' }, { uid: 'op', name: '멤버' }] }], 'me', { id: 'ch', name: channel, photo: channelPhoto })[0]!.users ?? reactions[0]!.users
   store({}); showReactionPeople('❤️', 2, users, 'me')
   const box = ui().layers.at(-1)!.render(none) as ReactElement, html = renderToStaticMarkup(box)
   assert.match(html, /시험 채널/); assert.match(html, /channel\.jpg/); assert.match(html, />나</); assert.doesNotMatch(html, /person\.jpg/)
@@ -114,7 +114,7 @@ test('a forward of the owner\'s message names the channel in the bar and in the 
     store({ activeAccountUid: me })
     const html = renderToStaticMarkup(createElement(MessageView, { accountUid: me, chatId: 'x', message: shown[0]!, own: true, layout: { date: false, unread: false, top: false, bottom: false, name: false, photo: false, gutter: false, roomOnly: false }, read: 'sent', selecting: false, selected: false,
       highlighted: false, autoTranslate: false, onMenu: none, onReply: none, onJumpReply: none, onOpenMedia: none, onToggle: none, onReaction: none }))
-    assert.match(html, /전달됨: 시험 채널/); assert.doesNotMatch(html, /개인 이름/)
+    assert.match(html, /bubble-forward-kind">전달됨<.*시험 채널</); assert.doesNotMatch(html, /개인 이름/)
   }
   const member = words(dialogOf('me'), 'm2'); assert.equal(forwardPreviewBase(member, 'me', '저장한 멤버', 0).forward?.fromUid, 'm2', 'another member is named by their own name')
 })

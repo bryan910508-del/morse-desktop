@@ -35,14 +35,18 @@ export class StoryViewRecords {
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly source: (request: StoryViewRecordsRequest) => void,
     private readonly changed: (result: StoryViewRecordsResult) => void = () => {},
     private readonly makeReader: (auth: ReadCredentials) => FirestoreReader = auth => new FirestoreReader(auth),
-    private readonly record: (step: string, detail: string) => void = recordStoryStep) {}
+    private readonly record: (step: string, detail: string) => void = recordStoryStep,
+    // Who the viewers are: most of those of a story shown to everyone are no contacts, and are named by what they show to everyone.
+    private readonly people: { name(uid: string): string; leave(): void } = { name: () => '', leave: () => {} }) {}
+  // A viewer's name has come: the open list is drawn again.
+  named(): void { if (this.owner?.list === 'ready') this.publish(this.owner) }
   // story-check.log `viewer-listen`: each listen's start and end, by kind and a running number only (the line's `at` is
   // its time), so a paired check can see from the log that closing the list ended its listen (Android MorseStoryOwner).
   private seq = 0
   private log(kind: 'stats' | 'views', event: 'start' | 'end', extra = ''): void { this.record('viewer-listen', `${kind} ${event} #${++this.seq}${extra ? ` ${extra}` : ''}`) }
   pause(): void {
     const owner = this.owner; this.owner = null
-    if (owner?.stopViews) { owner.stopViews = null; this.log('views', 'end', `docs=${owner.views?.length ?? 0}`) }
+    if (owner?.stopViews) { owner.stopViews = null; this.people.leave(); this.log('views', 'end', `docs=${owner.views?.length ?? 0}`) }
     owner?.abort.abort(); owner?.reader.close()
   }
   dismiss(id: string): void { if (this.owner?.request.id === id) this.pause() }
@@ -51,7 +55,7 @@ export class StoryViewRecords {
   async close(): Promise<void> { this.closed = true; this.pause(); await Promise.allSettled([...this.jobs]) }
   read(input: StoryViewRecordsRequest): Promise<StoryViewRecordsResult> {
     const request = storyViewRecordsRequest(input)
-    if (this.closed || this.jobs.size >= 4) throw new Error(tr('현재 계정과 진행 중인 조회를 확인해 주세요.'))
+    if (this.closed || this.jobs.size >= 4) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
     this.auth.signal.throwIfAborted(); this.source(request); this.pause()
     const parent = `${documents}/users/${this.uid}/${ownStoryCollections[request.privacy]}/${request.storyId}`
     const owner: Owner = { request, abort: new AbortController(), reader: this.makeReader(this.auth), parent, expiresAt: 0, stats: null, views: null, list: 'closed', stopViews: null }
@@ -84,7 +88,7 @@ export class StoryViewRecords {
             reconnecting: () => {},
             // Counts that cannot be read at first are not shown as none; later, the last ones stay.
             state: state => { if (state === 'error' && this.current(owner) && first) { first = false; reject(new Error('no counts')) } }
-          }, 1, 256 * 1024)
+          }, 1, 256 * 1024, undefined, { shared: true })
         })
         validate()
         return this.result(owner)
@@ -100,7 +104,7 @@ export class StoryViewRecords {
     const owner = this.owner
     if (!owner || owner.request.id !== id || owner.abort.signal.aborted || !owner.expiresAt) return
     if (!open) {
-      if (owner.stopViews) { owner.stopViews(); this.log('views', 'end', `docs=${owner.views?.length ?? 0}`) }
+      if (owner.stopViews) { owner.stopViews(); this.people.leave(); this.log('views', 'end', `docs=${owner.views?.length ?? 0}`) }
       owner.stopViews = null; owner.views = null; owner.list = 'closed'; return
     }
     if (owner.stopViews) return
@@ -112,7 +116,7 @@ export class StoryViewRecords {
       // The list stays shown while its listen reconnects.
       reconnecting: () => {},
       state: state => { if (state === 'error' && this.current(owner) && owner.stopViews) { owner.list = 'unavailable'; this.publish(owner) } }
-    }, maxStoryViewRecords + 1, 8 * 1024 * 1024)
+    }, maxStoryViewRecords + 1, 8 * 1024 * 1024, undefined, { shared: true })
   }
   private current(owner: Owner): boolean { return !this.closed && this.owner === owner && !owner.abort.signal.aborted }
   private publish(owner: Owner): void {
@@ -126,6 +130,6 @@ export class StoryViewRecords {
     if (list === 'ready' && (owner.views?.length ?? 0) > maxStoryViewRecords) list = 'over'
     try { data = storyViewRecords(list === 'ready' ? owner.views ?? [] : [], `${owner.parent}/views`, owner.stats) }
     catch { list = 'unavailable'; data = storyViewRecords([], `${owner.parent}/views`, owner.stats) }
-    return { ...base, outcome: 'ready', list, current: { ...data, expiresAt: owner.expiresAt }, message: list === 'unavailable' ? unreadable : list === 'over' ? over : '' }
+    return { ...base, outcome: 'ready', list, current: { ...data, rows: data.rows.map(row => ({ ...row, name: this.people.name(row.uid) })), expiresAt: owner.expiresAt }, message: list === 'unavailable' ? unreadable : list === 'over' ? over : '' }
   }
 }

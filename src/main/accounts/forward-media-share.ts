@@ -1,9 +1,10 @@
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { callMorseFunction } from '../network/morse-callable'
-import { documents } from '../network/firestore-values'
+import { documents, ReadFailure } from '../network/firestore-values'
 import { featureAccessPath, featureOn, type FeatureSwitchName } from '../api/feature-switch'
 import { outgoingText } from '../../shared/validation'
 import { locate, placeAddress, placeOf, sharedObjectForm } from '../media/storage-place'
+import { postCardFrom, type PostCard } from '../../shared/post-card'
 
 // B585 (A), sending (iOS server report 2026-11-18-b585-server.md §1 · §7-2; contract «검토 정함 2–4»): with
 // forward_media_share on, a forward first asks shareMorseForwardMedia({sourceChatId, sourceMessageIds ≤ 100,
@@ -111,6 +112,16 @@ export function channelShareAnswer(raw: unknown, postId: string): ChannelShared 
       !sources.every(source => typeof source === 'string' && source.length <= 2048) || !sizes.every(size => Number.isSafeInteger(size) && size > 0)) return null
   return { sourceURLs: [...sources] as string[], resourceURLs: [...resources] as string[], resourceSizes: [...sizes] as number[] }
 }
+// #993 (contracts/993 «서버 답» ㉠): asked with `cards: true`, a post not everyone may see is answered with the card its reader will see.
+export interface ChannelPostAnswer { shared?: ChannelShared; card?: PostCard }
+export function channelPostAnswer(raw: unknown, channelId: string, postId: string): ChannelPostAnswer | null {
+  const shared = channelShareAnswer(raw, postId)
+  if (shared) return { shared }
+  const value = raw && typeof raw === 'object' ? raw as { ok?: unknown; cards?: unknown } : null
+  if (value?.ok !== true || !Array.isArray(value.cards)) return null
+  const card = postCardFrom((value.cards.slice(0, 100) as { postId?: unknown; postCard?: unknown }[]).find(entry => entry?.postId === postId)?.postCard)
+  return card && card.channelId === channelId && card.postId === postId ? { card } : null
+}
 // One message of a post's copies (§3 «대화 사본 꼴»), as the storage worker writes it (forward-table.ts channel copies).
 export type ChannelCopy = import('../storage/forward-table').ChannelCopy
 // A storage address as gs:// or a Firebase download URL, to pair the post's sources with the server's sourceURLs.
@@ -212,16 +223,23 @@ export class ChannelForwardShare {
   constructor(private readonly auth: ReadCredentials, private readonly switchOn: () => Promise<boolean>, private readonly call: Call = callMorseFunction,
     private readonly limitMs = channelShareLimitMs) {}
   // The chats the server shared the post with, each with its objects. Asked all at once; one that fails is left out.
-  async shared(channelId: string, postId: string, targets: readonly string[], signal: AbortSignal): Promise<Map<string, ChannelShared>> {
-    const found = new Map<string, ChannelShared>()
+  shared(channelId: string, postId: string, targets: readonly string[], signal: AbortSignal): Promise<Map<string, ChannelShared>> {
+    return this.asked({ sourceChannelId: channelId, sourcePostIds: [postId] }, answer => channelShareAnswer(answer, postId), targets, signal)
+  }
+  // #993: the chats that get the post, each as its objects or as its card.
+  answers(channelId: string, postId: string, targets: readonly string[], signal: AbortSignal): Promise<Map<string, ChannelPostAnswer>> {
+    return this.asked({ sourceChannelId: channelId, sourcePostIds: [postId], cards: true }, answer => channelPostAnswer(answer, channelId, postId), targets, signal)
+  }
+  private async asked<T>(source: object, read: (answer: unknown) => T | null, targets: readonly string[], signal: AbortSignal): Promise<Map<string, T>> {
+    const found = new Map<string, T>()
     if (!targets.length || !await this.switchOn().catch(() => false)) return found
     const ask = async (target: string): Promise<void> => {
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
         const answer = await Promise.race([
-          this.call(this.auth, 'shareMorseForwardMedia', { sourceChannelId: channelId, sourcePostIds: [postId], targetChatId: target }, signal, { timeout: this.limitMs, limit: 256 * 1024 }),
+          this.call(this.auth, 'shareMorseForwardMedia', { ...source, targetChatId: target }, signal, { timeout: this.limitMs, limit: 256 * 1024 }),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Share took too long')), this.limitMs) })])
-        const shared = channelShareAnswer(answer, postId)
+        const shared = read(answer)
         if (shared) found.set(target, shared)
       } catch { /* That chat gets the card. */ }
       finally { clearTimeout(timer) }
@@ -273,21 +291,28 @@ export function gsCopiesSwitch(forward: () => Promise<boolean>, gs: () => Promis
 // Backlog #37 ①-가 (contract B585 §4 덧): app_config/channel_forward_media.enabled or the account's
 // featureAccess.channelForwardMedia — read, as the share switch is, at most once a minute.
 export function channelForwardMediaSwitch(auth: ReadCredentials, uid: string): () => Promise<boolean> { return switchReader(auth, uid, 'channel_forward_media') }
+// #993: app_config/channel_post_share.enabled or the account's featureAccess.channelPostShare.
+export function channelPostShareSwitch(auth: ReadCredentials, uid: string): () => Promise<boolean> { return switchReader(auth, uid, 'channel_post_share') }
 // #171: app_config/group_add_privacy.enabled or the account's featureAccess.groupAddPrivacy — the «그룹 초대» settings row.
 export function groupAddPrivacySwitch(auth: ReadCredentials, uid: string): () => Promise<boolean> { return switchReader(auth, uid, 'group_add_privacy') }
 // #903: app_config/group_invite_links.enabled or the account's featureAccess.groupInviteLinks — where a group's owner makes and sends its links.
 export function groupInviteLinksSwitch(auth: ReadCredentials, uid: string): () => Promise<boolean> { return switchReader(auth, uid, 'group_invite_links') }
+// #477: app_config/group_new_member_history.enabled or the account's featureAccess.groupNewMemberHistory — the owner's «새 멤버의 지난 대화» row.
+export function newMemberHistorySwitch(auth: ReadCredentials, uid: string): () => Promise<boolean> { return switchReader(auth, uid, 'group_new_member_history') }
 // #170: app_config/profile_photo_privacy.enabled or the account's featureAccess.profilePhotoPrivacy — read at most once a minute.
 // Bundle 0315 security pass P2: one read of a switch that says when it could not be read — app_config not readable throws
 // (the account's own featureAccess may be refused by the rules and counts as none, as above). No caching here: the caller
-// keeps it (photo-addresses sharedSwitch), so «could not read» is never taken for «off».
-export function switchRead(auth: ReadCredentials, uid: string, name: FeatureSwitchName): () => Promise<boolean> {
+// keeps it (photo-addresses sharedSwitch), so «could not read» is never taken for «off». `whole` (#414): nor is the account's own that did not come,
+// unless the switch is on for everybody or the rules refuse it.
+export function switchRead(auth: ReadCredentials, uid: string, name: FeatureSwitchName, whole = false): () => Promise<boolean> {
   return async () => {
-    const reader = new FirestoreReader(auth), signal = AbortSignal.any([auth.signal, AbortSignal.timeout(15000)])
+    const reader = new FirestoreReader(auth), signal = AbortSignal.any([auth.signal, AbortSignal.timeout(15000)]); let missed: unknown = null
     try {
       const [config, access] = await Promise.all([reader.getDocument(`${documents}/app_config/${name}`, signal),
-        reader.getDocument(`${documents}/${featureAccessPath(uid)}`, signal).catch(() => null)])
-      return featureOn(name, config, access)
+        reader.getDocument(`${documents}/${featureAccessPath(uid)}`, signal).catch(error => { if (!(error instanceof ReadFailure && error.code === 'permission')) missed = error; return null })])
+      const on = featureOn(name, config, access)
+      if (whole && !on && missed) throw missed
+      return on
     } finally { reader.close() }
   }
 }

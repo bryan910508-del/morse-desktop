@@ -17,19 +17,33 @@ export type Returned = (reason: string) => void
 export class Reachability {
   private lostSince = 0
   private readonly listeners = new Set<Returned>()
+  // Decide-86b C1: told when `down` changes, so the window says it at once.
+  private readonly watchers = new Set<() => void>()
   // A request that never left this device: the network may be gone.
-  lost(): void { if (!this.lostSince) this.lostSince = Date.now() }
+  lost(): void { if (!this.lostSince) { this.lostSince = Date.now(); this.changed() } }
   // A request the server answered, or a connection that was made. It says the network is back only when requests
   // had been failing to leave.
   reached(reason: string): void {
     if (!this.lostSince) return
     this.lostSince = 0
+    this.changed()
     this.emit(reason)
   }
   // The system or a socket says the connection is there: always a reason to try now.
   returned(reason: string): void {
+    const was = this.lostSince
     this.lostSince = 0
+    if (was) this.changed()
     this.emit(reason)
+  }
+  watch(listener: () => void): () => void {
+    this.watchers.add(listener)
+    return () => { this.watchers.delete(listener) }
+  }
+  private changed(): void {
+    for (const listener of [...this.watchers]) {
+      try { listener() } catch { /* a listener's failure stays its own */ }
+    }
   }
   get down(): boolean { return this.lostSince !== 0 }
   subscribe(listener: Returned): () => void {
@@ -52,6 +66,8 @@ export class SystemNetwork {
   private state = true
   private since: number
   private readonly waiters = new Set<() => void>()
+  // Decide-86b C1: told when the system's word changes either way.
+  private readonly watchers = new Set<() => void>()
   constructor(private readonly now: () => number = Date.now) { this.since = now() }
   get online(): boolean { return this.state }
   // The moment the network last came back (or this reading began).
@@ -59,9 +75,16 @@ export class SystemNetwork {
   set(online: boolean): void {
     if (online === this.state) return
     this.state = online
+    for (const listener of [...this.watchers]) {
+      try { listener() } catch { /* a listener's failure stays its own */ }
+    }
     if (!online) return
     this.since = this.now()
     for (const wake of [...this.waiters]) wake()
+  }
+  watch(listener: () => void): () => void {
+    this.watchers.add(listener)
+    return () => { this.watchers.delete(listener) }
   }
   // Resolves once the network is there, or when the signal ends.
   whenOnline(signal: AbortSignal): Promise<void> {

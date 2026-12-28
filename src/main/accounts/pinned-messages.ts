@@ -1,26 +1,31 @@
 import { messageLineLabel } from '../../shared/message-kinds'
 import type { ChatMessage, MessagePosition } from '../../shared/model'
 import type { PinnedMessageItem, PinnedMessagesSnapshot } from '../../shared/pinned-messages'
+import { pinsInMessageOrder } from '../../shared/pinned-tracking'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { decodeMessage, documents, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import type { MessageBookmarkCommand } from '../storage/message-bookmark-table'
+import { watchMessages } from './held-messages'
+import { retryDelay } from './entry-wait'
 import { tr } from '../../shared/i18n'
+import { shownWords } from '../../shared/event-date'
 
 export function pinnedPreview(message: ChatMessage): string {
-  return message.kind === 'text' ? message.text.replace(/\s+/g, ' ').slice(0, 200) : [messageLineLabel(message), message.caption].filter(Boolean).join(' · ').slice(0, 200)
+  return message.kind === 'text' ? shownWords(message).replace(/\s+/g, ' ').slice(0, 200) : [messageLineLabel(message), message.caption].filter(Boolean).join(' · ').slice(0, 200)
 }
 interface Owner {
-  dialog: ReadDialog; reader: FirestoreReader; bookmarks: string[]
+  // here (#906): pinned for everyone, but on this device alone (setForAllHere).
+  dialog: ReadDialog; reader: FirestoreReader; bookmarks: string[]; here: string[]
   signature: string; docs: Map<string, FirestoreDocument>; loaded: boolean; stop(): void
 }
 
-// HistoryView pinned bar for the open chat (iOS MorseChatRoomPinnedBanner): messages pinned for
-// me first in pin order, then messages pinned for everyone. Only the pinned documents are watched,
-// so a pin far back in history still has its preview and position.
+// HistoryView pinned bar for the open chat (iOS MorseChatRoomPinnedBanner): messages pinned for me and for everyone, in the
+// order of the messages (backlog #234, shared/pinned-tracking.ts). Only the pinned documents are watched, so a pin far back in
+// history still has its preview and position.
 export class PinnedMessages {
   private owner: Owner | null = null
   // #1167: the pins of the rooms opened before, as each was left: the bar says its message in the frame the room opens. In memory only.
-  private readonly left = new Map<string, Pick<Owner, 'bookmarks' | 'docs'>>()
+  private readonly left = new Map<string, Pick<Owner, 'bookmarks' | 'here' | 'docs'>>()
   // "모두에게 고정" shows at once and until the chat document carries the change.
   private readonly expected = new Map<string, boolean>()
   constructor(private readonly signal: AbortSignal, private readonly store: <T>(command: MessageBookmarkCommand) => Promise<T>,
@@ -32,13 +37,16 @@ export class PinnedMessages {
     this.clear()
     if (dialog.summary.kind === 'secret' || this.signal.aborted) return
     const left = this.left.get(dialog.summary.id)
-    const owner: Owner = { dialog, reader, bookmarks: left?.bookmarks ?? [], signature: '', docs: left?.docs ?? new Map(), loaded: false, stop: () => {} }
+    const owner: Owner = { dialog, reader, bookmarks: left?.bookmarks ?? [], here: left?.here ?? [], signature: '', docs: left?.docs ?? new Map(), loaded: false, stop: () => {} }
     this.owner = owner
-    void this.store<string[]>({ kind: 'bookmarks-read', chatId: dialog.summary.id }).then(ids => {
-      if (this.owner !== owner) return
-      owner.bookmarks = ids; this.watch(owner); this.changed()
-    }, () => {})
+    void this.read(owner).catch(() => {})
     this.watch(owner)
+  }
+  private async read(owner: Owner): Promise<void> {
+    const chatId = owner.dialog.summary.id
+    const [mine, here] = await Promise.all([this.store<string[]>({ kind: 'bookmarks-read', chatId }), this.store<string[] | null>({ kind: 'bookmarks-read', chatId, all: true })])
+    if (this.owner !== owner) return
+    owner.bookmarks = mine; owner.here = here ?? []; this.watch(owner); this.changed()
   }
   updateDialog(dialog: ReadDialog): void {
     const owner = this.owner
@@ -53,7 +61,7 @@ export class PinnedMessages {
     const owner = this.owner, chatId = owner?.dialog.summary.id
     if (owner && chatId) {
       this.left.delete(chatId)
-      if (keep && owner.docs.size) this.left.set(chatId, { bookmarks: owner.bookmarks, docs: owner.docs })
+      if (keep && owner.docs.size) this.left.set(chatId, { bookmarks: owner.bookmarks, here: owner.here, docs: owner.docs })
       if (this.left.size > 100) this.left.delete(this.left.keys().next().value!)
     }
     owner?.stop()
@@ -67,6 +75,7 @@ export class PinnedMessages {
   private forAll(owner: Owner): string[] {
     const ids = (owner.dialog.summary.pinnedForAll ?? []).filter(id => this.expected.get(id) !== false)
     for (const [id, pinned] of this.expected) if (pinned && !ids.includes(id)) ids.push(id)
+    for (const id of owner.here) if (!ids.includes(id)) ids.push(id)
     return ids
   }
   private entries(owner: Owner): { id: string; forMe: boolean; forAll: boolean }[] {
@@ -80,31 +89,37 @@ export class PinnedMessages {
     const signature = names.join('\n')
     if (signature === owner.signature) return
     owner.stop(); owner.stop = () => {}; owner.signature = signature; owner.docs = new Map(names.flatMap(name => { const doc = owner.docs.get(name); return doc ? [[name, doc] as const] : [] })); owner.loaded = !names.length
-    if (!names.length) return
-    owner.stop = owner.reader.watch({ documents: { documents: names } }, this.signal, {
+    if (names.length) this.listen(owner, signature, names, 0)
+  }
+  private listen(owner: Owner, signature: string, names: string[], tries: number): void {
+    let again: ReturnType<typeof setTimeout> | undefined
+    const stop = watchMessages(owner.reader, owner.dialog, names, this.signal, {
       snapshot: rows => {
         if (this.owner !== owner || owner.signature !== signature) return
-        owner.docs = new Map(rows); owner.loaded = true; this.changed()
+        tries = 0; owner.docs = new Map(rows); owner.loaded = true; this.changed()
       },
       state: state => {
-        if (this.owner !== owner || owner.signature !== signature || state !== 'error') return
-        owner.docs = new Map(); owner.loaded = true; this.changed()
+        if (this.owner !== owner || owner.signature !== signature || again || state !== 'error') return
+        // #1186: not answered is not «no such message»: what was known of the pins stays, and they are asked for again.
+        again = setTimeout(() => { if (this.owner !== owner || owner.signature !== signature || this.signal.aborted) return; stop(); this.listen(owner, signature, names, tries + 1) }, retryDelay(tries))
       }
-      // On the stream rooms' histories ride, already open (#294): one of its own took the server a second more to start.
-    }, names.length, 4 * 1024 * 1024, undefined, { shared: true })
+      // On the stream rooms' histories ride, already open (#294, watchNamed): one of its own took the server a second more to start.
+    }, names.length, 4 * 1024 * 1024)
+    owner.stop = () => { clearTimeout(again); stop() }
   }
   // B354: a pin deleted for me leaves the bar, which shows the next one — tdesktop takes a removed message out of the
   // pinned index (HistoryItem::removeFromSharedMediaIndex, history_item.cpp:3231-3243) and PinnedTracker moves on. A pin
   // for everyone stays on the server; only this account's bar loses it.
   private items(owner: Owner): PinnedMessageItem[] {
     const chatId = owner.dialog.summary.id
-    return this.entries(owner).filter(entry => !this.hidden(chatId, entry.id)).map(entry => {
+    return pinsInMessageOrder(this.entries(owner).filter(entry => !this.hidden(chatId, entry.id)).map(entry => {
       const doc = owner.docs.get(`${documents}/chats/${chatId}/messages/${entry.id}`) ?? (owner.loaded ? undefined : this.held(chatId, entry.id) ?? undefined)
       let message: ChatMessage | null = null
       try { message = doc ? decodeMessage(doc, owner.dialog) : null } catch { message = null }
       const status: PinnedMessageItem['status'] = message && !message.system ? 'ready' : owner.loaded ? 'unavailable' : 'loading'
-      return { ...entry, status, preview: status === 'ready' && !message!.encrypted ? pinnedPreview(message!) : '', position: status === 'ready' ? { ...message!.position } : null }
-    })
+      return { ...entry, status, preview: status === 'ready' && !message!.encrypted ? pinnedPreview(message!) : '', position: status === 'ready' ? { ...message!.position } : null,
+        ...(status === 'ready' && message!.categoryId ? { categoryId: message!.categoryId } : {}) }
+    }))
   }
   snapshot(chatId: string, limit: number): PinnedMessagesSnapshot | null {
     const owner = this.owner
@@ -128,10 +143,16 @@ export class PinnedMessages {
     const owner = this.owner
     if (!owner || owner.dialog.summary.id !== chatId) throw new Error(tr('대화를 다시 선택해 주세요.'))
     await this.store({ kind: 'bookmark-set', chatId, messageId, on })
-    const ids = await this.store<string[]>({ kind: 'bookmarks-read', chatId })
-    if (this.owner !== owner) return
-    owner.bookmarks = ids; this.watch(owner); this.changed()
+    await this.read(owner)
   }
+  // #906: a pin for everyone that the other side is not to be told of. It is shown here as any other pin for everyone.
+  async setForAllHere(chatId: string, messageId: string, on: boolean): Promise<void> {
+    const owner = this.owner
+    if (!owner || owner.dialog.summary.id !== chatId) throw new Error(tr('대화를 다시 선택해 주세요.'))
+    await this.store({ kind: 'bookmark-set', chatId, messageId, on, all: true })
+    await this.read(owner)
+  }
+  forAllHere(chatId: string, messageId: string): boolean { return this.owner?.dialog.summary.id === chatId && this.owner.here.includes(messageId) }
   expectForAll(chatId: string, messageId: string, pinned: boolean): void {
     const owner = this.owner
     if (!owner || owner.dialog.summary.id !== chatId) return

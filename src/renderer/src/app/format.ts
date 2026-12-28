@@ -7,7 +7,7 @@ import { ownText, ownWordsName } from '../../../shared/own-words'
 const clock = new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit' })
 const weekday = new Intl.DateTimeFormat(locale(), { weekday: 'short' })
 const shortDate = new Intl.DateTimeFormat(locale(), { year: '2-digit', month: 'numeric', day: 'numeric' })
-const dayThisYear = new Intl.DateTimeFormat(locale(), { month: 'long', day: 'numeric', weekday: 'long' })
+const dayThisYear = new Intl.DateTimeFormat(locale(), { month: 'long', day: 'numeric' })
 const dayOtherYear = new Intl.DateTimeFormat(locale(), { year: 'numeric', month: 'long', day: 'numeric' })
 const full = new Intl.DateTimeFormat(locale(), { dateStyle: 'full', timeStyle: 'short' })
 
@@ -43,9 +43,20 @@ export function savedFromTime(time: number, now = Date.now()): string {
   if (sameDay(time, startOfDay(now) - 1)) return tr('어제 {0}', [clock.format(time)])
   return Math.abs(now - time) < 365 * 86400000 ? monthDayTime.format(time) : yearDayTime.format(time)
 }
-// Backlog #63: a list row's unread count (Ui::FormatUnreadCounter, ui/unread_counter_format.cpp @42f8a36d4) — the wide
-// list writes the whole number; only Telegram's narrow list (avatars only, which Desktop has not) shortens it.
+// Backlog #63: an unread count as a whole number (Ui::FormatUnreadCounter, ui/unread_counter_format.cpp @42f8a36d4) — on a room's ↓.
 export function unreadCounterText(count: number): string { return count > 0 ? String(count) : '' }
+// #1096 (the user 12-27 14:24, 2026-12-27-big-count-ask.png): the number of a row in a list, as iPhone MorseListUnreadBadgeNode draws it — thousands and
+// millions with one decimal, cut rather than rounded and left out when it is 0. What is read aloud stays the whole number.
+const decimalMark = new Intl.NumberFormat(locale()).formatToParts(1.2).find(part => part.type === 'decimal')?.value ?? '.'
+export function rowUnreadText(count: number, mark = decimalMark): string {
+  for (const [unit, suffix] of [[1_000_000, 'M'], [1_000, 'K']] as const) if (count >= unit) {
+    const tenth = Math.floor(count % unit / (unit / 10)); return `${Math.floor(count / unit)}${tenth ? `${mark}${tenth}` : ''}${suffix}`
+  }
+  return unreadCounterText(count)
+}
+// #898: a button's name is read in place of what stands in it, so the number it shows is in the name too (Telegram iOS names ↓ and
+// gives it «N unread messages» as its value, ChatHistoryNavigationButtons.swift:200-204).
+export function withUnread(name: string, count: number): string { return count > 0 ? `${name}, ${tr('읽지 않은 메시지 {0}개', [count])}` : name }
 export function fullTime(time: number): string { return full.format(time) }
 // HistoryView service date: current year omits the year.
 export function serviceDate(time: number, now = Date.now()): string {
@@ -56,19 +67,21 @@ export function duration(seconds: number): string {
   const total = Math.max(0, Math.round(seconds)), minutes = Math.floor(total / 60)
   return `${minutes}:${String(total % 60).padStart(2, '0')}`
 }
-// tdesktop Ui::FormatSizeText (ui/text/format_values.cpp:54-68): under 1 KB in bytes, then KB and MB with one decimal,
-// cut rather than rounded (1023 bytes are «1023 B», 1535 are «1.4 KB»). Morse adds GB the same way for large files.
+// #1077 (review 12-27 11:21): one way in the three apps, Android's (TransferBytes.size, AndroidUtilities.formatFileSize) —
+// 1,024 to a unit, under 1 KB in bytes, then one decimal, rounded, after the decimal point of the app's language («471.0 KB»,
+// Russian «471,0 KB»). tdesktop's FormatSizeText cuts instead, so one file read 2.0 MB here and 2.1 MB on the phone.
+// Nothing yet is «0 KB»; GB is for the cache.
 export function bytes(size: number): string {
   const whole = Math.max(0, Math.floor(size))
-  const tenths = (unit: number, name: string): string => { const value = Math.floor(whole * 10 / unit); return `${Math.floor(value / 10)}.${value % 10} ${name}` }
-  if (whole >= 1024 * 1024 * 1024) return tenths(1024 * 1024 * 1024, 'GB')
-  if (whole >= 1024 * 1024) return tenths(1024 * 1024, 'MB')
-  if (whole >= 1024) return tenths(1024, 'KB')
-  return `${whole} B`
+  if (whole > 0 && whole < 1024) return `${whole} B`
+  const [unit, name] = whole >= 1024 ** 3 ? [1024 ** 3, 'GB'] : whole >= 1024 ** 2 ? [1024 ** 2, 'MB'] : [1024, 'KB']
+  return `${whole ? (whole / unit).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false }) : 0} ${name}`
 }
-// Morse iOS AvatarView: the first character of the name, uppercased.
+// Morse iOS AvatarView: the first character of the name, uppercased — a whole one, as it is seen (#1096): a family of four or a flag is several code
+// points, and so is a 정 written by a Mac.
+const letters = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 export function initials(name: string): string {
-  return ([...name.trim()][0] ?? '?').toUpperCase()
+  return ([...letters.segment(name.trim())][0]?.segment ?? '?').toUpperCase()
 }
 export function errorText(error: unknown, fallback: string): string {
   // Electron prefixes invoke errors with the IPC channel; keep the product message.

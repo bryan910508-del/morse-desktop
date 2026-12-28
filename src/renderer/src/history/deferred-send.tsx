@@ -11,6 +11,7 @@ import { trackWrite } from '../app/drafts'
 import { Box, confirmBox } from '../ui/layers'
 import { pointFor, popupMenu, type MenuEntry } from '../ui/popup-menu'
 import { locale, tr } from '../../../shared/i18n'
+import { shownWords } from '../../../shared/event-date'
 import { copyText } from '../app/clipboard'
 
 const pad = (value: number): string => String(value).padStart(2, '0')
@@ -37,8 +38,9 @@ export function attachmentSendRows(accountUid: string, chatId: string, schedulab
   const label = saved ? tr('리마인더 설정') : tr('예약 전송')
   return [
     canSendSilently(accountUid, chatId) && { label: tr('무음 전송'), icon: <BellOff size={18} />, onSelect: () => run(true) },
-    later && !saved && onlineAllowed(accountUid, chatId) && { label: tr('온라인시 보내기'), icon: <Wifi size={18} />, onSelect: () => run(false, { kind: 'online', scheduledAt: null }) },
-    later && { label, icon: <Clock size={18} />, onSelect: () => showScheduleBox((at, silent) => run(silent, { kind: 'scheduled', scheduledAt: at }), label) }
+    // P2 gaps-39 3-1 (menu_send.cpp:747-768): silent, scheduled, then when online.
+    later && { label, icon: <Clock size={18} />, onSelect: () => showScheduleBox((at, silent) => run(silent, { kind: 'scheduled', scheduledAt: at }), label) },
+    later && !saved && onlineAllowed(accountUid, chatId) && { label: tr('온라인시 보내기'), icon: <Wifi size={18} />, onSelect: () => run(false, { kind: 'online', scheduledAt: null }) }
   ]
 }
 // The word the field says once a queued send is in (sendLater).
@@ -74,7 +76,7 @@ function ScheduleBox({ close, onPick, title }: { close(): void; onPick(at: numbe
   </>}>
     <p className="box-note">{tr('원하는 시간에 자동으로 전송돼요')}</p>
     <p className="box-note" aria-live="polite">{silent ? tr('받는 사람에게 소리 없이 알림이 가요') : tr('받는 사람에게 알림이 가요')}</p>
-    <input className="text-input schedule-input" type="datetime-local" value={value} min={localInput(Date.now() + minScheduleAheadMs)} max={localInput(Date.now() + maxScheduleAheadMs)}
+    <input className="text-input schedule-input" type="datetime-local" aria-label={tr('보낼 날짜와 시간')} value={value} min={localInput(Date.now() + minScheduleAheadMs)} max={localInput(Date.now() + maxScheduleAheadMs)}
       onChange={event => { setValue(event.target.value); setError('') }} data-autofocus />
     {error && <p className="box-error" role="alert">{error}</p>}
   </Box>
@@ -120,6 +122,8 @@ export function deferredTitle(item: DeferredItem): string {
   return firstLine(item.text) || tr('메시지')
 }
 
+// #963: an event waiting to go says its date as its bubble will.
+const deferredWords = (item: DeferredItem): string => shownWords({ kind: 'text', text: item.text, event: item.event })
 function DeferredRow({ item, actions }: { item: DeferredItem; actions: DeferredActions }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -147,10 +151,10 @@ function DeferredRow({ item, actions }: { item: DeferredItem; actions: DeferredA
       {refusal && <small className="deferred-refusal">{refusal}</small>}
     </button>
     {/* P2 gaps-11 #17 (the scheduled section's bubble and «Copy», history_view_context_menu.cpp:1883): opened, the whole text. */}
-    {open && item.text && !item.media && !item.voice && <p className="deferred-row-text selectable">{item.text}</p>}
+    {open && item.text && !item.media && !item.voice && <p className="deferred-row-text selectable">{deferredWords(item)}</p>}
     {open && <div className="deferred-row-actions">
       {item.retry && actions.retry && <button type="button" className="button flat" disabled={busy} onClick={() => { void retry() }}>{tr('다시 시도', [], 'deferred')}</button>}
-      {item.text && !item.media && !item.voice && actions.copyAllowed?.() && <button type="button" className="button flat" disabled={busy} onClick={() => controller.toast(copyText(item.text) ? tr('텍스트를 복사했습니다.') : tr('복사하지 못했습니다.'))}>{tr('텍스트 복사')}</button>}
+      {item.text && !item.media && !item.voice && actions.copyAllowed?.() && <button type="button" className="button flat" disabled={busy} onClick={() => controller.toast(copyText(deferredWords(item)) ? tr('텍스트를 복사했습니다.') : tr('복사하지 못했습니다.'))}>{tr('텍스트 복사')}</button>}
       <button type="button" className="button flat danger" disabled={busy} onClick={() => { void cancel() }}>{tr('취소')}</button>
     </div>}
   </div>
@@ -162,7 +166,7 @@ function DeferredListBox({ useItems, actions, close }: { useItems(): DeferredIte
     const head = deferredHead(item), last = groups.at(-1)
     if (last?.head === head) last.items.push(item); else groups.push({ head, items: [item] })
   }
-  return <Box title={tr('예약된 메시지')} width={420} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
+  return <Box title={tr('예약된 메시지')} width={420} className="plain-headings" onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
     {items.length ? <div className="deferred-list">{groups.map(group => <section key={group.head} className="deferred-group">
       <div className="section-label">{group.head}</div>
       {group.items.map(item => <DeferredRow key={`${item.kind}:${item.id}`} item={item} actions={actions} />)}

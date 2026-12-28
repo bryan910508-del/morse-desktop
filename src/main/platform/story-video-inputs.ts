@@ -67,7 +67,7 @@ export class StoryVideoInputs {
   }
   preparePoster(owner: BackgroundPhotoOwner, raw: StoryVideoPosterRequest, bytes: unknown): StoryVideoPoster {
     const request = storyVideoPosterRequest(raw), input = this.require(owner, request.sourceId), source = input.candidate
-    if (request.duration !== source.declaredDuration || request.width !== source.trackWidth || request.height !== source.trackHeight || !(bytes instanceof Uint8Array)) throw new Error(tr('브라우저 보고값과 컨테이너 선언값이 다릅니다. 자동 보정하지 않습니다.'))
+    if (request.duration !== source.declaredDuration || request.width !== source.trackWidth || request.height !== source.trackHeight || !(bytes instanceof Uint8Array)) throw new Error(tr('이 영상을 읽지 못했어요. 다른 영상을 골라 주세요.'))
     const image = backgroundImageInfo(bytes, true), ratio = Math.min(1, 360 / Math.max(request.width, request.height))
     if (image.width !== Math.max(1, Math.round(request.width * ratio)) || image.height !== Math.max(1, Math.round(request.height * ratio))) throw new Error(tr('포스터 크기를 확인해 주세요.'))
     const info: StoryVideoPoster = { sourceId: source.id, posterId: request.posterId, width: image.width, height: image.height, frameTime: request.frameTime, bytes: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') }

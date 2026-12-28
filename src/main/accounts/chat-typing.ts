@@ -1,6 +1,7 @@
 import type { FirestoreReader, WatchEvents } from '../network/firestore-rpc'
 import { documents, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
 import { positionMilliseconds, type DialogSummary } from '../../shared/model'
+import { blockedPeerOf } from '../../shared/account-tools'
 
 // iOS ChatRoomView typing (Telegram PeerInputActivityManager): chats/{chatId}/watchers/{uid} carries
 // typing + typingAt; a writer repeats "typing" at most every 5 seconds and a reader trusts it for 8.
@@ -48,6 +49,7 @@ export class ChatTyping {
       state: () => {}
     }, 500, 2 * 1024 * 1024)
   }
+  get room(): string | null { return this.owner?.chatId ?? null }
   clear(): void {
     this.owner?.stop()
     this.owner = null
@@ -85,6 +87,11 @@ const listTypingGroupMembers = 100
 // One room the list follows: the target is ChatTyping's (typingTarget), the members are what its row says now.
 export interface ListTypingRoom { chatId: string; peer: string | null; members: string }
 
+// The room whose header follows «입력 중...»: any but a secret one and the memo space — and not a 1:1 with someone this account blocked (#906): what they
+// write is not shown to it, as it is not told them (roomMarkShown). `blocked`: null while the list is not known.
+export function typingFollowed(dialog: Pick<DialogSummary, 'id' | 'kind' | 'participantUids'>, me: string, blocked: readonly string[] | null): boolean {
+  return dialog.kind !== 'secret' && !dialog.id.startsWith('memo_') && !blockedPeerOf(dialog, me, blocked)
+}
 export function listTypingRooms(dialogs: readonly DialogSummary[], me: string): ListTypingRoom[] {
   const rooms: ListTypingRoom[] = []
   let followed = 0

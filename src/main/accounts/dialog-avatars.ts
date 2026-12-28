@@ -128,7 +128,7 @@ export class DialogAvatars {
     for (const id of this.wanted) {
       const entry = this.entries.get(id)
       if (entry && entry.photo.snapshot.status === 'ready') raws.add(entry.raw)
-      const raw = this.direct.get(id)?.drawnRaw
+      const raw = this.direct.get(id)?.drawnKey
       if (raw) raws.add(raw)
     }
     return [...raws]

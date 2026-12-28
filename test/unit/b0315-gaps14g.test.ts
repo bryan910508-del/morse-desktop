@@ -26,7 +26,7 @@ test('G14H-2 the sticker tab shows the field; found stickers send from their set
   const panel = readFileSync('src/renderer/src/history/entity-panel.tsx', 'utf8')
   assert.match(panel, /const found = tab === 'stickers' && search\.query\.trim\(\) \? stickersForEmoji\(packs \?\? \[\], stickerSearchEmoji\(search\.query, search\.results\)\) : null/)
   assert.match(panel, /<EmojiSearchField search=\{search\} label=\{tr\('스티커 검색'\)\} \/>/)
-  assert.match(panel, /data-hold=\{`s:\$\{hit\.pack\.id\}:\$\{hit\.item\.id\}`\} title=\{hit\.item\.emoji \|\| undefined\} onClick=\{\(\) => onPackSticker\(hit\.pack\.id, hit\.item\.id\)\}/)
+  assert.match(panel, /data-hold=\{`s:\$\{hit\.pack\.id\}:\$\{hit\.item\.id\}`\} aria-label=\{stickerName\(hit\.item\.emoji\)\} title=\{hit\.item\.emoji \|\| undefined\} onClick=\{\(\) => onPackSticker\(hit\.pack\.id, hit\.item\.id\)\}/)
   assert.match(panel, /tr\('스티커를 찾지 못했어요'\)/)
   for (const file of ['en', 'ru', 'ja']) {
     const table = JSON.parse(readFileSync(`src/shared/i18n/${file}.json`, 'utf8')) as Record<string, string>

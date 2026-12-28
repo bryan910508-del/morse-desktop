@@ -20,9 +20,9 @@ test('the panels close by the shortcut stack at 95, not by a window keydown of t
   // Review 12-02 15:3x ③: the tone picker is the emoji grid's, one for both panels (b0218-comment-emoji-tones), and takes
   // «back» at 96 — above the panels, so it still closes first.
   // #143 (merged in the next bundle over the one grid): each panel's Esc empties a search being typed first.
-  assert.match(panel, /if \(command !== 'back'\) return false\n\s+if \(search\.clear\(\)\) return true\n\s+onClose\(\); return true/)
+  assert.match(panel, /if \((?:!open \|\| )?command !== 'back'\) return false\n\s+if \(search\.clear\(\)\) return true\n\s+onClose\(\); return true/)
   assert.match(panel, /if \(command !== 'back'\) return false\n\s+if \(first\(\)\) return true\n\s+onClose\(\); return true/)
-  assert.match(panel, /useShortcut\((?:inBox \? 96 \+ inBoxLevel : )?96, command => \{\n\s+if \(command !== 'back' \|\| !pickerOpen\.current\) return false\n\s+setPicker\(null\); return true/)
+  assert.match(panel, /useShortcut\((?:inBox \? 96 \+ inBoxLevel : )?96, command => \{\n\s+if \(command !== 'back' \|\| !pickerOpen\.current(?: \|\| emojiBox\.current\?\.closest\('\.entity-panel\.closed'\))?\) return false\n\s+setPicker\(null\); return true/)
   const layers = readFileSync('src/renderer/src/ui/layers.tsx', 'utf8'), section = readFileSync('src/renderer/src/channels/channel-section.tsx', 'utf8')
   assert.match(layers, /useShortcut\(100, command/)
   assert.match(section, /useShortcut\(90, command/)

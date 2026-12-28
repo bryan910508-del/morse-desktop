@@ -62,7 +62,9 @@ test('the server read: the 24 newest notes by updatedAt, a note it cannot read l
     fields: { title: { stringValue: title }, body: { stringValue: `${title} body` }, updatedAt: { timestampValue: { seconds: String(seconds), nanos: 0 } }, isPinned: { booleanValue: pinned } } } as unknown as FirestoreDocument)
   const broken = { name: `${documents}/users/me/spaceNotes/bad`, updateTime: { seconds: '99', nanos: 0 }, fields: { title: { integerValue: '1' } } } as unknown as FirestoreDocument
   const asked: unknown[] = []
-  const query = FirestoreReader.prototype.query
+  // #1149: the row's line is the notes' first page, opened ahead; read by itself only when that page cannot be shown, as here.
+  const query = FirestoreReader.prototype.query, watch = FirestoreReader.prototype.watch
+  FirestoreReader.prototype.watch = function (_target, _signal, events) { queueMicrotask(() => events.state('error')); return () => {} }
   FirestoreReader.prototype.query = async function (_parent: string, structured: unknown) { asked.push(structured); return [broken, note('a', 50, 'newest'), note('b', 10, 'pinned', true)] }
   try {
     const reader = new SpaceNotesReader('me', { signal: new AbortController().signal, authorize: async () => { throw new Error('unused') } } as never, () => true, () => {})
@@ -71,7 +73,7 @@ test('the server read: the 24 newest notes by updatedAt, a note it cannot read l
     assert.deepEqual(asked[0], { from: [{ collectionId: 'spaceNotes' }], orderBy: [{ field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' }], limit: { value: 24 } })
     const locked = new SpaceNotesReader('me', { signal: new AbortController().signal, authorize: async () => { throw new Error('unused') } } as never, () => false, () => {})
     await assert.rejects(locked.listPreview(), 'nothing is read while locked')
-  } finally { FirestoreReader.prototype.query = query }
+  } finally { FirestoreReader.prototype.query = query; FirestoreReader.prototype.watch = watch }
 })
 
 test('the list: the row with the pins while pinned, among the chats by its note once not, its own menu, its own place in a drag', () => {
@@ -87,6 +89,6 @@ test('the list: the row with the pins while pinned, among the chats by its note 
   assert.match(menu, /pinnedNow \? tr\('고정 해제'\) : tr\('고정'\)/)
   assert.doesNotMatch(menu, /보관/, 'never archived')
   assert.match(widget, /onContextMenu=\{event => \{ event\.preventDefault\(\); openNotesMenu\(pointFor\(event, event\.currentTarget\)\) \}\}/)
-  assert.match(widget, /useEffect\(\(\) => \{ if \(section !== 'notes'\) refreshNotesPreview\(accountUid\) \}, \[accountUid, section\]\)/, 'read when the list shows and when the notes screen closes')
+  assert.match(widget, /useEffect\(\(\) => \{ if \(section !== 'notes' && chatsShown\) refreshNotesPreview\(accountUid\) \}, \[accountUid, section, chatsShown\]\)/, 'read when the list shows and when the notes screen closes')
   assert.match(widget, /snapshot\.spaceNotes\.page\.number === 1 \? snapshot\.spaceNotes\.rows : null/)
 })

@@ -84,7 +84,9 @@ export class AheadQueue {
   }
 }
 
-const topKey = (dialog: ReadDialog): string => { const { top, topMessageId } = dialog.summary; return top ? `${top.seconds}.${top.nanoseconds}.${topMessageId ?? ''}` : '' }
+// The room's own newest line, by which a page of its messages is judged, not what the list shows in its place (held-messages.ts).
+const topOf = (dialog: ReadDialog): NonNullable<ReadDialog['roomTop']> => dialog.roomTop ?? dialog.summary
+const topKey = (dialog: ReadDialog): string => { const { top, topMessageId } = topOf(dialog); return top ? `${top.seconds}.${top.nanoseconds}.${topMessageId ?? ''}` : '' }
 
 export interface HistoriesAheadHost {
   uid(): string
@@ -145,9 +147,9 @@ export class HistoriesAhead {
     if (!dialog || dialog.summary.kind === 'secret' || !historyReadable(dialog)) return false
     const kept = this.host.kept.peek(chatId, queryOf(dialog)), heard = this.heard.get(chatId)
     if (heard && !kept?.documents.some(doc => doc.name.endsWith(`/messages/${heard}`))) return true
-    if (!dialog.summary.top) return false
+    if (!topOf(dialog).top) return false
     // The page and the room's line are of one message, or not: newer ones came, or the newest was taken back.
-    if (kept?.documents[0] && compareTop(dialog.summary, rawPosition(kept.documents[0], chatId)) === 0) { this.done.delete(chatId); return false }
+    if (kept?.documents[0] && compareTop(topOf(dialog), rawPosition(kept.documents[0], chatId)) === 0) { this.done.delete(chatId); return false }
     return this.done.get(chatId) !== topKey(dialog)
   }
 

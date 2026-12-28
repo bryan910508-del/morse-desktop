@@ -231,7 +231,7 @@ export class PersonalChannels {
   async save(link: PersonalChannelLink): Promise<'done' | 'unconfirmed'> {
     if (this.closed || this.locked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     // The chooser offers only this account's channels (Telegram's server accepts only its own list, for_personal).
-    if (link.channelId !== null && !(this.owned?.status === 'ready' && this.owned.rows.some(row => row.id === link.channelId))) throw new Error(tr('현재 내 채널 목록에서 채널을 확인해 주세요.'))
+    if (link.channelId !== null && !(this.owned?.status === 'ready' && this.owned.rows.some(row => row.id === link.channelId))) throw new Error(tr('지금은 이 채널의 게시물을 볼 수 없어요. 채널을 다시 열어 주세요.'))
     const task = this.writing.catch(() => {}).then(() => this.write(link.channelId))
     this.writing = task
     return task

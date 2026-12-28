@@ -30,7 +30,7 @@
 .history-background-photo.blurred { filter: blur(18px); transform: scale(1.08) }
 .history-background-shade { position: absolute; inset: 0 }
 .history-scroll { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; outline: none }
-.history-inner { position: relative; width: 100% }
+.history-inner { position: relative; width: 100%; container-type: inline-size }
 .history-row { position: absolute; top: 0; left: 0; width: 100% }
 /* chat.style msgServiceMargin 10/10/10/2 */
 .history-date { display: flex; justify-content: center; padding: 10px 10px 4px }
@@ -72,6 +72,7 @@
 .history-message.own { justify-content: flex-end; padding-left: var(--msg-margin-right); padding-right: var(--msg-margin-left) }
 .history-message.selecting { padding-left: 52px; cursor: pointer }
 .history-message.selecting .bubble { pointer-events: none }
+.history-message.selecting :is(.bubble-reactions button, .bubble-link-card, .bubble-forward, .bubble-notice-action):disabled { opacity: 1 }
 .history-message.selected::before { content: ''; position: absolute; inset: 0; background: var(--accent-soft) }
 /* B519: while a drag chooses messages no text is selected under it (use-drag-select.ts). */
 .history-scroll.drag-choosing .selectable { user-select: none; cursor: default }
@@ -109,6 +110,10 @@ button.bubble-name:hover { text-decoration: underline }
 /* B263: «Forwarded from» (tdesktop fwdTextStyle: the sender's colour, one line). A sticker has no bubble, so it sits on a
    chip over the picture's top as tdesktop's drawSurrounding puts it on a service background. */
 .bubble-forward { display: block; max-width: 100%; margin-bottom: 2px; padding: 0; border: 0; background: none; color: var(--accent); font-size: var(--t-caption); font-weight: 500; text-align: left }
+.bubble-forward.from { font-weight: 400 }
+.bubble-forward-kind { display: block; color: var(--text-weak) }
+.history-message.own .bubble-forward-kind, .bubble.round .bubble-forward-kind { color: inherit; opacity: .8 }
+.bubble-forward-from { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 18px; font-weight: 500 }
 button.bubble-forward { cursor: pointer }
 button.bubble-forward:hover { text-decoration: underline }
 .history-message.own .bubble-forward { color: inherit; opacity: .9 }
@@ -143,6 +148,11 @@ button.bubble-forward:hover { text-decoration: underline }
 .history-message.own .bubble-text em { color: rgb(255 255 255 / .8) }
 .bubble-link { color: var(--link); text-decoration: none; overflow-wrap: anywhere; cursor: pointer }
 .bubble-link:hover { text-decoration: underline }
+/* #342: the words a room's search looks for, in the bubbles it found — the link's ink at Android's strength: 20 %, 30 % in light. Only a colour behind
+   the letters, so the text keeps its lines. */
+.found-words { --found: var(--link); border-radius: 3px; background: color-mix(in srgb, var(--found) 20%, transparent); color: inherit }
+:root[data-theme=light] .found-words { background: color-mix(in srgb, var(--found) 30%, transparent) }
+.history-message.own .found-words { --found: #fff }
 .history-message.own .bubble-link { color: #fff; text-decoration: underline }
 .history-message.selecting .bubble-link { pointer-events: none }
 /* MorseChatManualTextBubble link card: the first address's host and the address, or a shared channel's name. */
@@ -162,7 +172,8 @@ button.bubble-forward:hover { text-decoration: underline }
 .history-message .bubble.emoji-only { padding: 0 0 20px; background: transparent; box-shadow: none; color: var(--text) }
 .bubble-emoji { line-height: 1.12; white-space: pre-wrap }
 .history-message.own .bubble-emoji { text-align: right }
-.bubble.emoji-only .bubble-meta, .history-message.own .bubble.emoji-only .bubble-meta { right: 4px; bottom: 2px; color: var(--text-medium) }
+/* P2 gaps-37 #6 (media_unwrapped.cpp:276-283 InfoDisplayType::Background): the time and checks on a dark rounded background, readable on any theme. */
+.bubble.emoji-only .bubble-meta, .history-message.own .bubble.emoji-only .bubble-meta { right: 4px; bottom: 2px; padding: 3px 7px; border-radius: 10px; background: rgb(0 0 0 / .45); color: #fff }
 .history-message.own .bubble.emoji-only .bubble-meta .read-mark { color: var(--read-check) }
 .history-message.own .bubble.emoji-only .bubble-quote { border-left-color: var(--accent); background: var(--bubble-in) }
 .history-message.own .bubble.emoji-only .bubble-quote strong { color: var(--accent) }
@@ -179,6 +190,17 @@ button.bubble-forward:hover { text-decoration: underline }
 .bubble-meta { position: absolute; right: 10px; bottom: 6px; display: inline-flex; align-items: center; gap: 3px; font-size: 12px; line-height: 1; color: var(--text-weak); white-space: nowrap; pointer-events: none }
 .history-message.own .bubble-meta { color: rgb(255 255 255 / .78) }
 .bubble-meta .read-mark, .history-message.own .bubble-meta .read-mark { color: var(--read-check); flex: none }
+/* #933 (contracts/933-group-unread-count.md §7): how many have not read it, first in the date line — a pill of the time's colour with the number cut out of it
+   (unread-count.tsx). */
+.bubble-unread { flex: none }
+.bubble-unread text { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums }
+/* What is seen and its hidden twin share one place: the twin, as wide as a bubble's inside may be here, gives the height and no width. It reaches to the left, where
+   the row has that room, so nothing stands out to the right. */
+.bubble-sized { display: grid; grid-template-columns: minmax(0, auto) }
+.bubble-sized > * { grid-area: 1 / 1; min-width: 0 }
+.bubble-twin { --row-pads: calc(var(--msg-margin-left) + var(--msg-margin-right)); --inside: calc(min(var(--msg-max), 100cqw - var(--row-pads)) - 2 * var(--msg-pad-x));
+  justify-self: end; width: var(--inside); margin-left: calc(-1 * var(--inside)); visibility: hidden; pointer-events: none; user-select: none }
+.history-message.selecting .bubble-twin { --row-pads: calc(var(--msg-margin-left) + 52px) }
 .bubble.media-only { padding: 4px }
 .bubble.media-only .media-grid { margin: 0 }
 /* F1·F3 (tdesktop Media::customInfoLayout): the time of a photo, a video or a sticker shown alone is on the picture itself —
@@ -213,7 +235,9 @@ button.bubble-forward:hover { text-decoration: underline }
   display: grid; gap: 1px; width: 100%; min-width: 0; margin: 2px 0 6px; padding: 4px 8px 4px 10px; border-left: 2px solid var(--accent);
   border-radius: 4px 8px 8px 4px; background: var(--accent-soft); color: inherit; font-size: var(--t-caption); text-align: left
 }
-.bubble-quote strong { display: flex; align-items: center; gap: 4px; min-width: 0; font-weight: 600; color: var(--accent) }
+/* #1096: not a flex line, whose words are cut with no dots. */
+.bubble-quote strong { min-width: 0; font-weight: 600; color: var(--accent) }
+.bubble-quote strong svg { vertical-align: -2px }
 .bubble-quote span { opacity: .86 }
 button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-border) }
 .history-message.own .bubble-quote { border-left-color: #fff; background: rgb(255 255 255 / .16) }
@@ -222,7 +246,14 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .media-grid { position: relative; display: grid; gap: 2px; width: 320px; margin: -4px -7px 4px; overflow: hidden; border-radius: 12px }
 /* B331 (tdesktop Photo::countCurrentSize(newWidth)): media is sized inside the width its bubble is given where it is
    shown — the chat, a channel's comments pane, an inquiry pane — not by the window's; its height follows (aspect-ratio). */
-.media-grid { max-width: 100% }
+/* Over a caption it is drawn 7 px out on both sides (its margins), so it may be that much wider than the words: held to them it left the right side empty. */
+.media-grid { max-width: calc(100% + 14px) }
+.bubble.media-only .media-grid, .bubble.bare .media-grid { max-width: 100% }
+/* The picture says how wide its bubble is, as on the phones and in tdesktop (Message::resizeContentGetHeight: contentWidth = mediaWidth): its words, reply and
+   reactions go over lines within that (a bubble of 200 px at least, historyPhotoBubbleMinWidth), where long ones drew it out to 430 px and left that much empty beside the picture.
+   The hidden twin that holds the height (.bubble-twin) then has the same width as what is seen. */
+.bubble:has(> .media-grid, > .bubble-media > .media-grid) > :not(.media-grid, .bubble-media, .bubble-meta) { width: 0; min-width: max(100%, 178px) }
+.bubble:has(> .media-grid) .bubble-twin { width: 100%; margin-left: 0 }
 .media-grid.count-1 { grid-template-columns: 1fr }
 .media-grid.count-2, .media-grid.count-3, .media-grid.count-4 { grid-template-columns: 1fr 1fr }
 .media-tile { display: grid; place-content: center; justify-items: center; gap: 6px; aspect-ratio: 4 / 3; background: var(--media-empty); color: inherit; font-size: 12px }
@@ -252,6 +283,8 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 /* B558: tdesktop's cancel in a turning ring while the picture loads (history_view_photo.cpp:445-456). */
 .media-download.media-loading { position: relative }
 .media-download.media-loading .spinner { position: absolute; top: 2px; left: 2px }
+.media-tile > span.media-length, .media-tile.placeholder > span.media-length { position: absolute; z-index: 1; top: 6px; left: 6px; margin: 0; padding: 3px 6px; border-radius: 9px; background: rgb(0 0 0 / .45); color: #fff; font-size: 11px; line-height: 1.1; text-shadow: none }
+.media-tile:has(> .media-length) { position: relative }
 .media-tile.previewed { background: transparent }
 .media-tile.previewed > span { position: absolute; margin: 6px; padding: 1px 6px; border-radius: 8px; background: rgb(0 0 0 / .45); color: #fff }
 .media-tile.previewed { position: relative; place-content: stretch; justify-items: stretch }
@@ -274,6 +307,7 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .voice-message-play { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff }
 .history-message.own .voice-message-play { background: #fff; color: var(--accent) }
 .voice-message-body { display: grid; gap: 4px; min-width: 0 }
+.voice-message:not(.local) > .voice-message-body { cursor: pointer }
 .voice-message-wave { display: flex; align-items: center; gap: 2px; height: 22px }
 .voice-message-wave i { width: 2px; border-radius: 1px; background: color-mix(in srgb, currentColor 32%, transparent) }
 .voice-message-wave i.played { background: currentColor }
@@ -286,6 +320,10 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .file-message-icon { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff }
 .history-message.own .file-message-icon { background: #fff; color: var(--accent) }
 .file-message-text { display: grid; gap: 2px; min-width: 0 }
+/* The time stands on the size's line, as on the phones: the room it takes (.bubble-meta-space) is the end of that line. */
+.file-message.with-time, .bubble.media-only:has(> .bubble-reactions) > .file-message:not(.thumbed) { padding: 4px 0 }
+.file-message.with-time .file-message-text { padding-right: 6px }
+.bubble.media-only:has(> .file-message.with-time) > .bubble-meta { bottom: 12px }
 .file-message-text strong { font-size: var(--t-body); font-weight: 600 }
 .file-message-text small { font-size: 12px; opacity: .78 }
 /* B269: a file on its way is drawn as the file it is (tdesktop draws it whole, the radial in its icon's place). */
@@ -329,14 +367,19 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .sending-ring.waiting svg { animation: sending-ring-turn 1s linear infinite }
 @keyframes sending-ring-turn { to { transform: rotate(270deg) } }
 .sending-ring.over-media { position: absolute; top: 50%; left: 50%; width: 48px; height: 48px; padding: 4px; margin: -24px 0 0 -24px; border-radius: 50%; background: rgb(0 0 0 / .45); color: #fff; pointer-events: none; z-index: 2 }
+/* P2 gaps-34 #4 (history_view_photo.cpp:772 · :975): an album's photo carries its own ring, at its place in the mosaic. */
+.album-ring { position: absolute; pointer-events: none; z-index: 2 }
+.local-media:has(> .album-ring) .media-tile > svg { visibility: hidden }
 /* P2 gaps 11-27 #7: the ring while it goes up is the medium's cancel, its ✕ in the middle (tdesktop _cancell). */
 .sending-ring.cancel { pointer-events: auto; cursor: pointer; border: 0; font: inherit; color: inherit }
 .sending-ring.cancel > * { grid-area: 1 / 1 }
 .sending-ring.cancel.over-media { color: #fff }
 .bubble-progress i { display: block; height: 100%; background: #fff; transition: width .2s }
-.history-message.failed .bubble { background: color-mix(in srgb, var(--accent) 75%, var(--failed)) }
-.history-failed { align-self: center; margin-right: 6px; color: var(--failed) }
-.history-failed-reason { flex-basis: 100%; padding-top: 3px; font-size: 12px; color: var(--failed); text-align: right }
+.history-failed { order: 1; align-self: flex-end; height: 22px; margin: 0 0 1px 6px; color: var(--failed) }
+.history-failed svg { display: block }
+.history-failed circle { fill: currentColor }
+.history-failed line { stroke: #fff; stroke-width: 2.6 }
+.history-failed-reason { order: 2; flex-basis: 100%; padding-top: 3px; font-size: 12px; color: var(--failed); text-align: right }
 
 /* chat_helpers.style historyToDownPosition 12/10, historyToDownBadgeSize 22 */
 .history-down { position: absolute; right: 12px; bottom: 10px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--card); color: var(--icon); box-shadow: var(--shadow-elevated) }
@@ -351,7 +394,7 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .drop-zone strong { font-size: var(--t-headline); font-weight: 600 }
 .drop-zone span { font-size: var(--t-caption) }
 .drop-zone.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent) }
-.drop-zone.disabled { grid-row: span 2 }
+.drop-zone.disabled, .drop-zone.full { grid-row: span 2 }
 
 .compose { flex: none; border-top: 1px solid var(--divider); background: var(--card) }
 /* gaps-4 #11: the stickers of the one emoji in the field, a row over it (tdesktop's FieldAutocomplete sticker strip). */
@@ -381,7 +424,7 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .compose-bar-text.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
 /* F-forward «검토 정함 4»: the options box (tdesktop EditDraftOptions) — the preview, then the option rows. */
 .forward-options-box .box-content { padding-left: 0; padding-right: 0 }
-.forward-options-preview { max-height: 46vh; overflow-y: auto; padding: 8px 0; background: var(--window-bg) }
+.forward-options-preview { max-height: max(72px, min(46vh, calc(100vh - 420px))); overflow-y: auto; padding: 8px 0; background: var(--window-bg) }
 .forward-options-rows { pointer-events: none }
 .forward-options-preview .history-message.own { padding-left: 40px; padding-right: 14px }
 .forward-options-rows > .box-note { padding: 0 22px }
@@ -421,7 +464,7 @@ button.bubble-quote:hover:not([aria-disabled=true]) { background: var(--accent-b
 .reaction-strip .reaction-expand { color: var(--icon-muted); font-size: 0 }
 .reaction-strip .reaction-expand:hover { transform: none }
 /* Inside the menu's own width (320px, less the header's 8px sides), its scroll bar too. */
-.reaction-panel { width: 304px; max-height: min(360px, 70vh); padding: 2px 0 }
+.reaction-panel { width: 304px; height: min(360px, 70vh); align-content: start }
 /* #983: in a box of a narrow window (380) the box is the narrower one: its content could be pushed sideways. */
 .box .reaction-panel { max-width: 100% }
 .reaction-panel button[aria-pressed=true] { background: var(--accent-soft) }
@@ -499,7 +542,7 @@ button.voice-message-play:disabled { opacity: .7 }
 .compose-deferred { position: relative; color: var(--text-weak) }
 .compose-deferred:hover { color: var(--accent) }
 .compose-deferred-dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger-fill); box-shadow: 0 0 0 2px var(--window-bg) }
-.deferred-list { display: grid; gap: 4px; max-height: 360px; overflow-y: auto }
+.deferred-list { display: grid; gap: 4px; max-height: min(360px, calc(100vh - 260px)); overflow-y: auto }
 .deferred-group { display: grid }
 .deferred-row { border-bottom: 1px solid var(--divider) }
 .deferred-row-main { display: grid; gap: 2px; width: 100%; min-width: 0; padding: 8px 4px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer }
@@ -521,6 +564,7 @@ button.voice-message-play:disabled { opacity: .7 }
 .playback-bar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px; border-bottom: 1px solid var(--divider); background: var(--window-bg) }
 .playback-bar-body { display: flex; flex-direction: column; flex: 1; min-width: 0 }
 .playback-bar-title { font-size: 13px; font-weight: 600; color: var(--text); text-align: left }
+.playback-bar-title small { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--text-weak) }
 .playback-bar-track { display: flex; align-items: center; gap: 8px }
 .playback-bar-track input { flex: 1; height: 14px; accent-color: var(--accent) }
 .playback-bar-track small { flex: none; font-size: 11px; color: var(--text-weak); font-variant-numeric: tabular-nums }
@@ -530,7 +574,7 @@ button.voice-message-play:disabled { opacity: .7 }
 /* B312: the Morse apps' rim — 1 px of white at 75% (iOS MorseReactionParticipants.swift:28-29, Android MessageReactionUi.kt:55-56). */
 .bubble-reaction-faces .avatar { border: 1px solid rgb(255 255 255 / .75); font-size: 9px !important }
 .bubble-reaction-faces .avatar + .avatar { margin-left: -6px }
-.reaction-people { display: grid; gap: 2px; max-height: 360px; overflow-y: auto }
+.reaction-people { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: min(360px, calc(100vh - 260px)); overflow-y: auto }
 .reaction-people-row { display: flex; align-items: center; gap: 12px; padding: 6px 2px; font-size: 15px }
 .reaction-people-row .ellipsis { flex: 1; min-width: 0 }
 button.reaction-people-row { width: 100%; border: 0; border-radius: 8px; background: none; color: inherit; text-align: left; cursor: pointer }
@@ -576,6 +620,7 @@ button.service-pill { cursor: pointer }
 .entity-emoji-picker button.active { background: var(--card-pressed) }
 /* Review 12-02 15:0x ③: the «기본 피부색» button at the end of the «이모지» label (tdesktop's color-all button), its picker's label. */
 .entity-emoji .entity-emoji-all { float: right; height: 20px; padding: 0 4px; border-radius: 6px; font-size: 15px }
+.entity-emoji .entity-emoji-all { position: relative } .entity-emoji .entity-emoji-all::after { content: ''; position: absolute; inset: -2px } /* #1014 */
 .entity-emoji-picker-label { grid-column: 1 / -1; padding: 2px 4px 4px; font-size: 12px; font-weight: 600; color: var(--text-weak) }
 .entity-emoji button.toned { position: relative }
 .entity-emoji button.toned::after { content: ''; position: absolute; right: 3px; bottom: 3px; border: 3px solid transparent; border-right-color: var(--text-weak); border-bottom-color: var(--text-weak); opacity: .6 }
@@ -602,7 +647,7 @@ button.service-pill { cursor: pointer }
 .sticker-pack-sub { margin: 0 0 8px; font-size: 12px; color: var(--text-weak) }
 .sticker-pack-loading { display: grid; place-items: center; height: 160px }
 .sticker-pack-empty { margin: 24px 0; font-size: 13px; color: var(--text-weak); text-align: center }
-.sticker-pack-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-height: 360px; overflow-y: auto }
+.sticker-pack-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-height: min(360px, calc(100vh - 260px)); overflow-y: auto }
 .sticker-pack-item { aspect-ratio: 1; border-radius: 10px; display: grid; place-items: center; padding: 6px }
 .sticker-pack-item:hover:not(:disabled) { background: var(--card-pressed) }
 .sticker-pack-item.highlighted { background: var(--accent-soft) }
@@ -622,7 +667,7 @@ button.service-pill { cursor: pointer }
 .sticker-editor-preview img, .sticker-editor-preview video { max-width: 100%; max-height: 100%; object-fit: contain }
 .sticker-editor-actions { display: flex; justify-content: center; gap: 8px; margin-top: 8px }
 /* The sticker editor's destination step. */
-.sticker-destinations { display: grid; gap: 2px }
+.sticker-destinations { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px }
 .sticker-destination { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 10px; border-radius: var(--r-control); color: var(--text); text-align: left }
 .sticker-destination:hover:not(:disabled) { background: var(--card-pressed) }
 .sticker-destination:disabled { opacity: .5 }
@@ -634,27 +679,43 @@ button.service-pill { cursor: pointer }
 /* 연락처 공유와 투표 카드. 말풍선 안에 들어가므로 말풍선 색을 그대로 쓰고, 카드 자체는 버튼이 아니다
    — 투표 카드 안에 선택지가 들어가고 버튼 안의 버튼은 눌리지 않는다. */
 .attachment-card { display: grid; gap: 6px; width: min(340px, 100%); text-align: left }
+/* One's own card stands on the accent in the classic look, where the weak grey and the accent itself cannot be read: white there, as the time is. A picture
+   theme's bubble is its own colour (chat-themes.css). */
+.history-widget:not([data-chat-picture]) .history-message.own .attachment-card { --text-weak: rgb(255 255 255 / .78); --accent: #fff; --good: #b6f5c6 }
 .contact-card { grid-template-columns: auto 1fr; align-items: center; gap: 10px }
 .attachment-card-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%;
   background: rgb(127 127 127 / .18); color: var(--text-weak) }
 .attachment-card-text { display: grid; gap: 2px; min-width: 0 }
 .attachment-card-text small { color: var(--text-weak) }
 
-.poll-card-kind { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-weak);
-  text-transform: uppercase; letter-spacing: .02em }
+.poll-card { min-width: 246px }
+.poll-card-kind { margin-top: -4px; font-size: 12px; color: var(--text-weak) }
 .poll-card-question { font-size: 15px; line-height: 1.35 }
 .poll-card-options { display: grid; gap: 8px; margin: 2px 0 0; padding: 0; list-style: none }
 .poll-card-option { display: grid; gap: 4px }
 .poll-card-option-line { display: flex; align-items: center; gap: 6px; min-width: 0 }
 .poll-card-option-text { flex: 1; min-width: 0; overflow-wrap: anywhere }
-.poll-card-option-percent { color: var(--text-weak); font-variant-numeric: tabular-nums }
+.poll-card-option-percent { flex: none; width: 34px; color: inherit; font-size: 12px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums }
+.poll-card-option-votes { color: var(--text-weak); font-size: 12px }
+.poll-card-bar-line { position: relative; display: block; padding-left: 40px }
+.poll-card-mark { position: absolute; left: 20px; top: 50%; display: grid; place-items: center; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%; background: var(--accent); color: var(--poll-ink, #fff) }
+.poll-card-mark.several { border-radius: 4px }
+.poll-card-mark.correct { background: var(--good, #2e9e5b) }
+.poll-card-mark.wrong { background: var(--danger); color: #fff }
+.poll-card-choice { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-right: 2px; border: 1.5px solid color-mix(in srgb, var(--text-weak) 60%, transparent); border-radius: 50% }
+.poll-card-choice.several { border-radius: 5px }
+.poll-card-option.picked .poll-card-choice { border-color: var(--accent); background: var(--accent); color: var(--poll-ink, #fff) }
+/* On one's own blue bubble the card's accent is white, so what stands on that white is the bubble's blue. */
+.history-message.own .bubble { --bubble-blue: var(--accent) }
+.history-widget:not([data-chat-picture]) .history-message.own .poll-card { --poll-ink: var(--bubble-blue) }
 .poll-card-option.picked .poll-card-option-text { font-weight: 600 }
 /* 퀴즈의 정답은 결과를 볼 수 있을 때만 표시된다 (렌더러가 그때만 correct 를 붙인다). */
 .poll-card-option.correct .poll-card-option-text { color: var(--good, #2e9e5b) }
 .poll-card-bar { display: block; height: 4px; border-radius: 2px; background: rgb(127 127 127 / .22) }
-.poll-card-bar-fill { display: block; height: 100%; border-radius: 2px; background: var(--accent);
+.poll-card-bar-fill { display: block; height: 100%; min-width: 4px; border-radius: 2px; background: var(--accent);
   transition: width .18s ease }
-.poll-card-option.correct .poll-card-bar-fill { background: var(--good, #2e9e5b) }
+.poll-card-option.correct.picked .poll-card-bar-fill { background: var(--good, #2e9e5b) }
+.poll-card-option.wrong .poll-card-bar-fill { background: var(--danger) }
 /* An option is a button while the poll still takes a vote, and plain text once it does not. */
 .poll-card-option-button { display: grid; gap: 4px; width: 100%; padding: 4px 6px; margin: -4px -6px; border: 0;
   border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer }
@@ -664,7 +725,7 @@ button.service-pill { cursor: pointer }
 .poll-card-vote { align-self: stretch; padding: 7px 10px; border: 0; border-radius: 8px; background: rgb(127 127 127 / .14);
   color: var(--accent); font: inherit; font-weight: 600; cursor: pointer }
 .poll-card-vote:disabled { color: var(--text-weak); cursor: default }
-.poll-card-total { display: flex; align-items: center; gap: 4px; color: var(--text-weak) }
+.poll-card-total { display: flex; align-items: center; justify-content: center; gap: 4px; color: var(--text-weak) }
 /* B58 (Telegram SetupSwipeBack, swipe_handler.cpp:395-534): the plate a swipe back slides in from the left edge, and
    the reply arrow beside the bubble (history_view_message.cpp:2236-2310). Both bounce once when the swipe is reached. */
 .swipe-back { position: absolute; top: 50%; z-index: 30; width: 150px; height: 150px; margin-top: -75px; pointer-events: none }
@@ -690,3 +751,42 @@ button.service-pill { cursor: pointer }
 /* P2 gaps-11 #11 · #17: the words found in a search result; a queued message's whole text when opened. */
 .search-hit-text mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px }
 .deferred-row-text { margin: 0; padding: 4px 16px 8px; white-space: pre-wrap; word-break: break-word; font-size: var(--t-body) }
+.entity-panel.closed { visibility: hidden; pointer-events: none }
+
+/* #993 (contracts/993-share-channel-post.md §3, picture channel-share-1226.png): a channel's post for its subscribers, shared as a card. The channel's name over
+   the picture, which reaches the bubble's edges; the friend's button under it. */
+.bubble.has-post-card { overflow: hidden }
+.post-card { width: min(300px, 100cqw - var(--msg-margin-left) - var(--msg-margin-right)); margin: 0 calc(-1 * var(--msg-pad-x)) calc(-1 * var(--msg-pad-y)); text-align: left }
+.post-card:not(:last-child) { margin-bottom: 0 }
+.post-card-head { display: grid; gap: 1px; padding: 0 12px 7px }
+.post-card-head strong { font-size: var(--t-body); font-weight: 600; color: var(--accent) }
+.post-card-head small { font-size: var(--t-caption); color: var(--text-weak) }
+.post-card-picture { position: relative; display: grid; place-content: center; justify-items: center; gap: 8px; width: 100%; padding: 0; overflow: hidden; background: #4a4d57; color: #fff }
+.post-card-picture > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
+.post-card-picture > img.blurred { inset: -20px; width: calc(100% + 40px); height: calc(100% + 40px); filter: blur(8px) brightness(.86) }
+.post-card-picture > span { position: relative }
+.post-card-lock { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: rgb(0 0 0 / .62) }
+.post-card-hint { font-size: var(--t-body); font-weight: 600; text-shadow: 0 1px 3px rgb(0 0 0 / .45) }
+.post-card-picture:disabled { opacity: 1 }
+.post-card-foot { display: flex; align-items: flex-end; gap: 8px; min-height: 34px; padding: 8px 12px }
+.post-card-foot.none { min-height: 6px; padding: 0 }
+.post-card-foot > span:first-child { flex: 1; min-width: 0 }
+.post-card-note { overflow: hidden; font-size: var(--t-caption); color: var(--text-weak); white-space: nowrap; text-overflow: ellipsis }
+.post-card-words, .post-card-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: pre-wrap; overflow-wrap: anywhere }
+.post-card-foot .bubble-meta { position: static; padding-bottom: 2px }
+/* A post with no picture is written where its lock stood. */
+.post-card-picture.plain:has(.post-card-text) { place-content: center stretch; justify-items: stretch; padding: 12px; background: var(--accent-soft); color: inherit; text-align: left }
+.post-card-text { -webkit-line-clamp: 5; font-size: var(--message-font-size); line-height: 1.42 }
+.post-card-text svg { margin-right: 6px; vertical-align: -2px }
+.post-card-join-button { display: flex; align-items: center; justify-content: center; gap: 6px; width: calc(100% - 24px); min-height: 36px; margin: 0 12px 12px; border-radius: 18px; background: var(--accent-soft); color: var(--accent); font-size: var(--t-body); font-weight: 600 }
+.post-card-join-button:hover:not(:disabled) { background: var(--accent-border) }
+.post-card-join-button:disabled { opacity: 1; background: var(--card-pressed); color: var(--text-weak) }
+.history-message.own .post-card-head strong { color: inherit }
+.history-message.own :is(.post-card-head small, .post-card-note) { color: rgb(255 255 255 / .78) }
+/* The box a press on the blurred picture opens. */
+.post-card-join .box-content { display: grid; justify-items: center; gap: 4px; padding: 24px 24px 12px; text-align: center }
+.post-card-join h2 { max-width: 100%; margin: 10px 0 0; font-size: var(--t-title3); line-height: 1.3; overflow-wrap: anywhere }
+.post-card-join .button.flat { color: var(--text-weak) }
+.post-card-join small { color: var(--text-weak) }
+.post-card-join p { margin: 14px 0 16px; line-height: 1.5 }
+.post-card-join .button.primary { width: 100%; min-height: 42px; border-radius: 21px }

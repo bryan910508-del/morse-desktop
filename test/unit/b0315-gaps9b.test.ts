@@ -20,7 +20,7 @@ test('G9B-1 stories keep the viewer\'s sound off', () => {
 
 test('G9B-2 the comments: twice to reply, a letter typed goes to the field', () => {
   const panel = readFileSync('src/renderer/src/channels/channel-comments-panel.tsx', 'utf8')
-  assert.match(panel, /onDoubleClick=\{event => \{ if \(!onMessageText\(event\.target, event\.clientX, event\.clientY\)\) \{ window\.getSelection\(\)\?\.removeAllRanges\(\); replyTo\(item\) \} \}\}/)
+  assert.match(panel, /onDoubleClick=\{event => \{ if \(onCommentBlank\(event\.target, event\.clientX, event\.clientY\)\) \{ window\.getSelection\(\)\?\.removeAllRanges\(\); replyTo\(item\) \} \}\}/)
   assert.match(panel, /<div className="channel-comments-list" data-copy-protected=\{copyProtected \|\| undefined\} tabIndex=\{-1\}/)
   assert.match(panel, /onKeyDown=\{event => \{ if \(typesIntoComposer\(event\.nativeEvent, event\.target as Element\)\) event\.currentTarget\.parentElement\?\.querySelector<HTMLTextAreaElement>\('\.comment-compose textarea'\)\?\.focus\(\) \}\}/)
 })

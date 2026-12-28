@@ -83,5 +83,5 @@ test('the row: «{from}: » before the line, as the draft\'s «작성 중: »; t
   for (const line of [/preview: messageListPreview\(message\), position: message\.position, fromMe: message\.senderId === this\.profile\.uid, messageId: message\.id, senderId: rowSender\(message\)/,
     /preview: messageListPreview\(messages\[index\]!\), position: messages\[index\]!\.position, fromMe: messages\[index\]!\.senderId === this\.profile\.uid, messageId: messages\[index\]!\.id, senderId: rowSender\(messages\[index\]!\)/,
     /preview: messageListPreview\(next\), position: next\.position, fromMe: next\.senderId === this\.profile\.uid, messageId: next\.id, senderId: rowSender\(next\)/,
-    /mine: index => snapshot\.messages\[index\]!\.senderId === this\.profile\.uid, sender: index => rowSender\(snapshot\.messages\[index\]!\)/]) assert.match(session, line)
+    /mine: index => messages\[index\]!\.senderId === this\.profile\.uid, sender: index => rowSender\(messages\[index\]!\)/]) assert.match(session, line)
 })

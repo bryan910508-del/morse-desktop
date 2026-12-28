@@ -69,7 +69,7 @@ test('main: the card is read from the channel as it is now, and every chat must 
     channels: { shareText: (request: typeof share) => { assert.deepEqual(request, share); return card }, forwardPost: () => ({ doc: { fields: {} }, text: '' }) },
     forwardDestination: (chatId: string) => destinations.includes(chatId) ? { chatId } : null,
     // Step 2 (channel-post-forward-copies.test.ts): the server shared nothing here — the card.
-    credentials: {}, channelShare: () => ({ shared: async () => new Map() }),
+    credentials: {}, channelPostShareOn: async () => false, channelShare: () => ({ shared: async () => new Map() }),
     delivery: { pendingDirect: () => false, enqueueShareText: async (request: unknown, prepare: () => string) => { queued = request; prepared = prepare } }
   })
   const request = { id: 'op1', share, targets: [{ chatId: 'c1', messageId: 'm1' }], contacts: [] }
@@ -88,9 +88,9 @@ test('the wiring: targets and send over IPC, checked in main', () => {
   assert.match(preload, /channelForwardTargets: \(uid, share\) => ipcRenderer\.invoke\('morse:channel-forward-targets', uid, share\)/)
   assert.match(preload, /forwardChannelPostLink: \(uid, request\) => ipcRenderer\.invoke\('morse:forward-channel-post-link', uid, request\)/)
   assert.match(model, /channelForwardTargets\(accountUid: string, share: import\('\.\/channel-share'\)\.ChannelShareRequest\): Promise<ForwardTarget\[\]>/)
-  assert.match(model, /forwardChannelPostLink\(accountUid: string, request: import\('\.\/channel-share'\)\.ChannelPostForwardRequest\): Promise<\{ sent: number; unsent: number \}>/)
+  assert.match(model, /forwardChannelPostLink\(accountUid: string, request: import\('\.\/channel-share'\)\.ChannelPostForwardRequest\): Promise<import\('\.\/channel-share'\)\.ChannelPostForwarded>/)
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /channelForwardTargets\(share: ChannelShareRequest\): ForwardTarget\[\] \{\n\s+this\.channels\.forwardPost\(share\)\n\s+return this\.savedFirst\(/)
+  assert.match(session, /channelForwardTargets\(share: ChannelShareRequest\): ForwardTarget\[\] \{\n\s+if \(this\.sharesPosts && share\.post\) this\.postToShare\(share\.channelId, share\.post\.id\); else this\.channels\.forwardPost\(share\)\n\s+return this\.savedFirst\(/)
 })
 
 test('the post menu: «전달» where «링크 복사» is, opening the box that sends the card', () => {

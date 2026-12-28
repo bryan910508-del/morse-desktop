@@ -1,5 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
+import { inquiryOfQueueChatId } from '../../shared/channel-inquiries'
 import { hidePostWrite, type HiddenPostChange } from './hidden-post-write'
 import { randomBytes } from 'node:crypto'
 import { channelStoryCreateWrite, channelStoryDeleteWrite } from './channel-story-write'
@@ -11,7 +12,7 @@ import { recordStoryStep } from '../platform/story-diagnostics'
 import { clientAgent } from './client-agent'
 import { recordConnectionStep, recordWatch } from '../platform/connection-diagnostics'
 import { reachability } from './reachability'
-import { connectMs, connectTimedOut, held, outageRetryDelay, outageRetryMs, unreached } from './outage-retry'
+import { broke, connectMs, connectTimedOut, held, outageRetryDelay, outageRetryMs, unreached } from './outage-retry'
 import { grpcCode, grpcDelivery, serverAnswered } from './grpc-delivery'
 import { writeStoryVideoPublication, StoryVideoPublicationFailure } from './story-video-publication-write'
 import type { StoryVideoPublicationCommitRequest } from '../../shared/story-video-publication-commit'
@@ -84,8 +85,8 @@ import { Client, connectivityState, credentials, loadPackageDefinition, Metadata
 import { fromJSON } from '@grpc/proto-loader'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { database, document, documents, positionValue, timestamp, ReadFailure, type FirestoreDocument, type WireObject } from './firestore-values'
-import { object } from '../../shared/validation'
+import { database, document, documents, inquiryBanPath, positionValue, timestamp, ReadFailure, type FirestoreDocument, type WireObject } from './firestore-values'
+import { object, identifier } from '../../shared/validation'
 import { MessageMutationFailure, NotEmitted } from './contracts'
 import { AuthenticationFailure } from '../auth/contracts'
 import type { PublicContact } from './contact-lookup'
@@ -105,6 +106,8 @@ import { ProfileDisplayWriteFailure, writeProfileDisplay, type ProfileDisplayEdi
 import { tr } from '../../shared/i18n'
 import { ListenTargets, type ListenOptions } from './firestore-listen'
 import { serverNow } from './server-clock'
+import { firestoreChannel, firestoreHost, systemProxy } from './system-proxy'
+import { closingSsl } from './given-up-lines'
 // Backlog #338 ① (contracts/secret-chat-local-only.md «예외 — 알림 끔»): users/{uid}/settings/dialog_secret2_* is iOS's mute of a
 // secret chat, which the server's push reads (morse-secret-push.js:91 · :95-96); iOS writes it with isArchived always false
 // (MorseDialogMuteSync.swift:16-18). Only the archive mark an earlier Desktop put there is taken off — never the document, and
@@ -228,7 +231,10 @@ function newClient(): FirestoreClient {
     })
     service = (loadPackageDefinition(definition) as unknown as { google: { firestore: { v1: { Firestore: FirestoreService } } } }).google.firestore.v1.Firestore
   }
-  return new service('firestore.googleapis.com:443', credentials.createSsl(), {
+  // #384: by the system's proxy when it is set to one.
+  const channel = firestoreChannel(systemProxy.route(firestoreHost))
+  return new service(channel.address, closingSsl(), {
+    ...channel.options,
     'grpc.max_receive_message_length': 2 * 1024 * 1024,
     'grpc.max_send_message_length': 2 * 1024 * 1024,
     // Telegram Desktop `Api::Updates::_noUpdatesTimer` (kNoUpdatesTimeout, 60s):
@@ -253,6 +259,12 @@ function observe(error: { code?: number; details?: string } | null): void {
   if (!error || serverAnswered(error.code)) reachability.reached('firestore')
   else if (typeof error.code === 'number' && grpcDelivery(error, []) === 'not-sent') reachability.lost()
 }
+// When something last came from the server on a line.
+const heard = new WeakMap<FirestoreClient, number>()
+const up = (client: FirestoreClient): boolean => { try { return client.getChannel().getConnectivityState(false) === connectivityState.READY } catch { return false } }
+// A line that looks up and says nothing to a read for this long is not waited for alone; a write goes on another reader's line only when that line
+// has said something this lately, so one that went without a word (up to 80 s, keepalive) leaves no write in doubt.
+const quietMs = 1000, provenMs = 10000
 // Every open reader, so that the network coming back reaches each of them. A gRPC channel that failed to connect
 // waits out its own backoff before it tries again (@grpc/grpc-js subchannel: 1 s growing by 1.6 to 120 s), and until
 // then fails every call at once with «No connection established»; it cannot be told to try now (pick_first's
@@ -261,9 +273,30 @@ function observe(error: { code?: number; details?: string } | null): void {
 const live = new Set<FirestoreReader>()
 reachability.subscribe(reason => {
   let made = 0, woken = 0
-  for (const reader of [...live]) { const done = reader.reconnectNow(); made += done.made; woken += done.woken }
+  for (const reader of [...live]) { const done = reader.reconnectNow(reason); made += done.made; woken += done.woken }
   if (made || woken) recordConnectionStep('firestore-now', `${reason} channels=${made} watches=${woken}`)
 })
+// The line of an account's lists, made while its sign-in is still being renewed (index.ts `opening`): token, proof and session are asked one after another, and
+// the lists' own line was made only after them (measured 12-25 without sign-in: 5.5–5.9 s to their first answer, 2.5–2.6 s with this, storage-line.ts and
+// morseFetch's turn). tdesktop connects a session as it is made. One not taken goes after a while, and one made before the network or the proxy changed at once.
+const ahead = new Map<string, { client: FirestoreClient; end: ReturnType<typeof setTimeout> }>(), aheadMs = 30000
+export function takeLine(uid: string): FirestoreClient | null {
+  const made = ahead.get(uid)
+  if (!made) return null
+  clearTimeout(made.end); ahead.delete(uid)
+  try { if (![connectivityState.TRANSIENT_FAILURE, connectivityState.SHUTDOWN].includes(made.client.getChannel().getConnectivityState(false))) return made.client } catch { /* closed */ }
+  made.client.close(); return null
+}
+export function lineAhead(uid: string, connect: (client: FirestoreClient) => void = client => { client.getChannel().getConnectivityState(true) }): void {
+  let client = takeLine(uid)
+  if (!client) { client = newClient(); connect(client) }
+  ahead.set(uid, { client, end: setTimeout(() => { takeLine(uid)?.close() }, aheadMs) })
+}
+reachability.subscribe(reason => { if (reason === 'system' || reason === 'proxy') for (const uid of [...ahead.keys()]) takeLine(uid)?.close() })
+// A listen as its reader sees it: rests and listens again (pause, resume); renew: goes over to the reader's present line from its last
+// consistent snapshot, saying nothing — false when it has none or is not listening now; later: does so once it has one.
+// on: its stream now.
+export interface ListenControl { hold(): void; release(): void; renew(): boolean; later(): void; on(): object | null }
 // Readers are numbered for connection-check.log, so a watch that stays down can be told from one that comes back.
 let readers = 0
 const channelStates = ['IDLE', 'CONNECTING', 'READY', 'TRANSIENT_FAILURE', 'SHUTDOWN']
@@ -276,29 +309,68 @@ export class FirestoreReader {
   // Watches waiting out their retry, each with a way to listen again at once.
   private readonly waiting = new Set<() => void>()
   // Every watch of this reader, each with a way to rest and to listen again (pause, resume).
-  private readonly watches = new Set<{ hold(): void; release(): void }>()
+  private readonly watches = new Set<ListenControl>()
   private resting = false
   // When the channel now in use was made, and the one whose connecting is watched for those waiting (wakeOnReady).
   private madeAt = Date.now()
   private watched: FirestoreClient | null = null
-  constructor(private readonly auth: ReadCredentials) {
-    this.client = newClient()
+  // The channel whose line is followed while it is up (follow), and the last time the listens left one the server let go.
+  private followed: FirestoreClient | null = null
+  private moving: ReturnType<typeof setTimeout> | undefined
+  private movedAt = 0
+  constructor(private readonly auth: ReadCredentials, line: FirestoreClient | null = null) {
+    this.client = line ?? newClient()
     live.add(this)
   }
-  // The network is back (reachability.ts): a channel in its reconnect wait is made anew, and waiting watches go.
-  reconnectNow(): { made: number; woken: number } {
+  // The network is back (reachability.ts): a channel in its reconnect wait is made anew, and waiting watches go. With the
+  // system's proxy changed (#384) every channel is, as tdesktop restarts its sessions on a proxy change (application.cpp:907-909).
+  // On the system's own word every channel is too, whatever it looks like (mtp_instance.cpp:348-351 at be80088b6): a line that
+  // lost its network without a word says nothing for up to 80 s. What listens on it goes on from where it was, and only a line
+  // that cannot be made is told.
+  reconnectNow(reason: string): { made: number; woken: number } {
     if (this.closed) return { made: 0, woken: 0 }
+    const all = reason === 'proxy', system = reason === 'system'
     let made = 0
     try {
-      if (this.client.getChannel().getConnectivityState(false) === connectivityState.TRANSIENT_FAILURE) {
+      if (all || system || this.client.getChannel().getConnectivityState(false) === connectivityState.TRANSIENT_FAILURE) {
         const old = this.client
         this.client = newClient(); this.madeAt = Date.now(); old.close(); made = 1
       }
     } catch { /* a closed channel has nothing to wait for */ }
+    if ((all || system) && !this.resting) for (const watch of [...this.watches]) if (all || !watch.renew()) { watch.hold(); watch.release() }
     const wakers = [...this.waiting]
     this.waiting.clear()
     for (const wake of wakers) wake()
     return { made, woken: wakers.length }
+  }
+  // The server lets a line go once it is about an hour old, as the next listen is opened on it (the user's log, 12-24 · 12-25:
+  // GOAWAY). What is on it goes on, but the channel says READY no more, and grpc-js drops what is left with its next keepalive,
+  // a minute at most. So every listen moves to the channel's next line first, without a word, as at a planned renewal.
+  // Called with the first answer on a line. One the server lets go again within a minute is not run after.
+  private follow(client: FirestoreClient): void {
+    if (this.closed || client !== this.client || this.followed === client) return
+    try {
+      const channel = client.getChannel()
+      if (channel.getConnectivityState(false) !== connectivityState.READY) { this.letGo(client); return }
+      this.followed = client
+      channel.watchConnectivityState(connectivityState.READY, Infinity, () => { if (this.followed === client) this.followed = null; this.letGo(client) })
+    } catch { if (this.followed === client) this.followed = null }
+  }
+  private letGo(client: FirestoreClient): void {
+    if (this.closed || client !== this.client || this.moving || Date.now() - this.movedAt < 60000) return
+    // A line that broke takes its listens with it at once, and they say so themselves and begin again; those on the same stream a moment
+    // later are on a line let go.
+    const there = [...this.watches].map(watch => ({ watch, stream: watch.on() }))
+    this.moving = setTimeout(() => {
+      this.moving = undefined
+      if (this.closed || client !== this.client || this.resting) return
+      const left = there.filter(({ watch, stream }) => stream && watch.on() === stream)
+      if (!left.length) return
+      this.movedAt = Date.now()
+      recordConnectionStep('line-let-go', `${this.where()} watches=${left.length}`)
+      for (const { watch } of left) if (!watch.renew()) watch.later()
+    }, 200)
+    this.moving.unref?.()
   }
   // #458: grpc-js gives a connection being made no time limit, so one begun while the line was dead holds the channel for the system's own
   // minute or more. A listen whose channel has not connected in 8 s ends as one that could not get out, and the channel is left for a new
@@ -367,37 +439,68 @@ export class FirestoreReader {
   // (UNAUTHENTICATED — the clock set back after the last answer, a token revoked) takes the token anew and reads once
   // more, as a watch listens again with a renewed token (watch `force`) and a download's second try renews
   // (download-media.ts). The second refusal is the refusal ('permission'); a renewal with no network is the network (B612).
-  private async readOnce<T>(bounded: AbortSignal, before: () => void, read: (authorization: ReadAuthorization) => Promise<T>): Promise<T> {
+  private async readOnce<T>(bounded: AbortSignal, before: () => void, read: (authorization: ReadAuthorization, client: FirestoreClient, signal: AbortSignal) => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       bounded.throwIfAborted(); before()
       const authorization = await this.readAuthorization(bounded, attempt > 0)
       bounded.throwIfAborted(); before()
-      try { return await read(authorization) } catch (error) {
+      try { return await this.ask(bounded, (client, signal) => read(authorization, client, signal)) } catch (error) {
         if (attempt === 0 && !(error instanceof ReadFailure) && (error as { code?: number } | null)?.code === status.UNAUTHENTICATED) continue
         throw failure(error)
       }
     }
   }
+  // The account's line that is up, for a reader whose own is not: nearly every action makes a reader for its one read and its one write, and a line
+  // made for them took 1.2–1.3 s more than one that is there (measured 12-25: 0.30 s and 1.5–1.6 s). tdesktop asks everything over its session's one
+  // line. The line of a reader that listens — the oldest, the account's lists —, which stays.
+  private near(): FirestoreClient | null {
+    if (up(this.client)) return null
+    for (const reader of live) if (reader !== this && reader.auth === this.auth && reader.watches.size && !reader.resting && up(reader.client)) return reader.client
+    return null
+  }
+  private writing(): FirestoreClient {
+    const near = this.near()
+    return near && Date.now() - (heard.get(near) ?? 0) < provenMs ? near : this.client
+  }
+  // One read on that line, and on this reader's own as well when nothing has come on that one for a moment, or it broke.
+  private async ask<T>(bounded: AbortSignal, read: (client: FirestoreClient, signal: AbortSignal) => Promise<T>): Promise<T> {
+    const near = this.near()
+    if (!near) return read(this.client, bounded)
+    const stop = new AbortController(), signal = AbortSignal.any([bounded, stop.signal]), from = Date.now()
+    const first = read(near, signal).then(value => { heard.set(near, Date.now()); return { value } }, (error: unknown) => { if (unreached(error) || broke(error)) return null; throw error })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      let got = await Promise.race([first, new Promise<'quiet'>(resolve => { timer = setTimeout(() => resolve('quiet'), quietMs) })])
+      if (got === 'quiet' && (heard.get(near) ?? 0) > from) got = await first
+      if (got && got !== 'quiet') return got.value
+      const own = read(this.client, signal)
+      if (!got) return await own
+      return await new Promise<T>((resolve, reject) => {
+        first.then(late => { if (late) resolve(late.value) }, reject)
+        own.then(resolve, (error: unknown) => { if (unreached(error) || broke(error)) first.then(late => { if (!late) reject(error) }, reject); else reject(error) })
+      })
+    } finally { clearTimeout(timer); stop.abort() }
+  }
   async getDocument(path: string, signal: AbortSignal, validate: () => void = () => {}): Promise<FirestoreDocument | null> {
     if (!path.startsWith(`${documents}/`)) throw new ReadFailure('data')
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(35000)])
-    return this.readOnce(bounded, validate, authorization => new Promise((resolve, reject) => {
+    return this.readOnce(bounded, validate, (authorization, client, asked) => new Promise((resolve, reject) => {
       let settled = false
       const finish = (error: unknown, value: FirestoreDocument | null = null): void => {
         if (settled) return
-        settled = true; bounded.removeEventListener('abort', cancel)
+        settled = true; asked.removeEventListener('abort', cancel)
         if (!error) { try { validate() } catch (scopeError) { error = scopeError } }
         if (error) reject(error); else resolve(value)
       }
       const cancel = (): void => { call.cancel(); finish(new ReadFailure('cancelled')) }
-      const call = this.client.getDocument({ name: path }, metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
+      const call = client.getDocument({ name: path }, metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
         observe(error)
         if (error?.code === status.NOT_FOUND) { finish(null); return }
         if (error) { finish(error); return }
         try { const doc = document(response); if (doc.name !== path) throw new ReadFailure('data'); finish(null, doc) }
         catch (error) { finish(error) }
       })
-      bounded.addEventListener('abort', cancel, { once: true }); if (bounded.aborted) cancel()
+      asked.addEventListener('abort', cancel, { once: true }); if (asked.aborted) cancel()
     }))
   }
   async applyUploadedGroupPhoto(request: { id: string; chatId: string; version: string; url: string }, signal: AbortSignal,
@@ -411,7 +514,7 @@ export class FirestoreReader {
       await beforeCommit()
       bounded.throwIfAborted(); doc = source()
     } catch { throw new GroupPhotoApplyFailure(false) }
-    try { await applyGroupPhoto(this.client, metadata(authorization), request, doc, bounded) }
+    try { await applyGroupPhoto(this.writing(), metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof GroupPhotoApplyFailure ? error : new GroupPhotoApplyFailure(true) }
   }
   async clearGroupPhoto(request: GroupPhotoClear, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -422,7 +525,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new GroupPhotoWriteFailure(false) }
-    try { await clearGroupPhoto(this.client, metadata(authorization), request, doc, bounded) }
+    try { await clearGroupPhoto(this.writing(), metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof GroupPhotoWriteFailure ? error : new GroupPhotoWriteFailure(true) }
   }
   async applyUploadedChannelPhoto(uid: string, request: { id: string; channelId: string; version: string; url: string; kind: ChannelPhotoKind }, signal: AbortSignal,
@@ -434,7 +537,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); source()
     } catch { throw new ChannelMetadataWriteFailure(false, tr('채널 사진 적용을 시작하지 못했습니다. 최신 채널 정보를 확인해 주세요.')) }
-    await writeChannelMetadata(this.client, metadata(authorization), uid, { kind: 'apply-photo', edit: request, beforeCommit }, bounded, () => { source() })
+    await writeChannelMetadata(this.writing(), metadata(authorization), uid, { kind: 'apply-photo', edit: request, beforeCommit }, bounded, () => { source() })
   }
   async clearChannelPhoto(uid: string, request: ChannelPhotoClear, signal: AbortSignal, source: () => FirestoreDocument): Promise<number> {
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
@@ -444,7 +547,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); source()
     } catch { throw new ChannelMetadataWriteFailure(false, tr('채널 사진 해제를 시작하지 못했습니다. 연결과 최신 채널 정보를 확인해 주세요.')) }
-    return writeChannelMetadata(this.client, metadata(authorization), uid, { kind: 'clear-photo', edit: request }, bounded, () => { source() })
+    return writeChannelMetadata(this.writing(), metadata(authorization), uid, { kind: 'clear-photo', edit: request }, bounded, () => { source() })
   }
   async setChannelName(uid: string, request: ChannelNameEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<number> {
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
@@ -454,7 +557,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); source()
     } catch { throw new ChannelNameWriteFailure(false, tr('채널 이름 저장을 시작하지 못했습니다. 연결과 최신 채널 정보를 확인해 주세요.')) }
-    return writeChannelName(this.client, metadata(authorization), uid, request, bounded, () => { source() })
+    return writeChannelName(this.writing(), metadata(authorization), uid, request, bounded, () => { source() })
   }
   async setChannelAccess(uid: string, request: ChannelAccessRequest, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
@@ -464,7 +567,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new ChannelAccessFailure(false) }
-    try { await writeChannelAccess(this.client, metadata(authorization), uid, request, doc, bounded) }
+    try { await writeChannelAccess(this.writing(), metadata(authorization), uid, request, doc, bounded) }
     catch (error) { throw error instanceof ChannelAccessFailure ? error : new ChannelAccessFailure(true) }
   }
   async setChannelAdminAppointment(uid: string, request: ChannelAdminAppointment, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -482,7 +585,7 @@ export class FirestoreReader {
       if (admin) throw new Error('Administrator already exists')
       subscriber = current
     } catch { throw new ChannelAdminAppointmentWriteFailure(false) }
-    try { await writeChannelAdminAppointment(this.client, metadata(authorization), uid, request, channel, subscriber, bounded) }
+    try { await writeChannelAdminAppointment(this.writing(), metadata(authorization), uid, request, channel, subscriber, bounded) }
     catch (error) { throw error instanceof ChannelAdminAppointmentWriteFailure ? error : new ChannelAdminAppointmentWriteFailure(true) }
   }
   async setChannelAdminRemoval(uid: string, request: ChannelAdminRemoval, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -497,7 +600,7 @@ export class FirestoreReader {
       if (!current) throw new Error('Administrator no longer exists')
       admin = current
     } catch { throw new ChannelAdminRemovalWriteFailure(false) }
-    try { await writeChannelAdminRemoval(this.client, metadata(authorization), uid, request, channel, admin, bounded) }
+    try { await writeChannelAdminRemoval(this.writing(), metadata(authorization), uid, request, channel, admin, bounded) }
     catch (error) { throw error instanceof ChannelAdminRemovalWriteFailure ? error : new ChannelAdminRemovalWriteFailure(true) }
   }
   async setChannelAdminPermissions(uid: string, request: ChannelAdminPermissionsEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -512,7 +615,7 @@ export class FirestoreReader {
       if (!current) throw new Error('Administrator no longer exists')
       admin = current
     } catch { throw new ChannelAdminPermissionsWriteFailure(false) }
-    try { await writeChannelAdminPermissions(this.client, metadata(authorization), uid, request, channel, admin, bounded) }
+    try { await writeChannelAdminPermissions(this.writing(), metadata(authorization), uid, request, channel, admin, bounded) }
     catch (error) { throw error instanceof ChannelAdminPermissionsWriteFailure ? error : new ChannelAdminPermissionsWriteFailure(true) }
   }
   async setChannelTags(request: ChannelTagsEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -523,7 +626,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new ChannelTagsWriteFailure(false) }
-    try { await writeChannelTags(this.client, metadata(authorization), request, doc, bounded) }
+    try { await writeChannelTags(this.writing(), metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof ChannelTagsWriteFailure ? error : new ChannelTagsWriteFailure(true) }
   }
   // #338 ② restore: a notify document made in part gets its missing parts (notifyRepairWrite); any failure leaves it for the next sign-in.
@@ -539,7 +642,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted() }
     catch { throw new ReactionSettingsWriteFailure(false) }
-    try { await writeReactionSettings(this.client, metadata(authorization), uid, patch, bounded, path => this.getDocument(path, bounded)) }
+    try { await writeReactionSettings(this.writing(), metadata(authorization), uid, patch, bounded, path => this.getDocument(path, bounded)) }
     catch (error) { throw error instanceof ReactionSettingsWriteFailure ? error : new ReactionSettingsWriteFailure(true) }
   }
   // #113 ②: as setReactionSettings, the invite notice's own field.
@@ -548,7 +651,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted() }
     catch { throw new ContactJoinedWriteFailure(false) }
-    try { await writeContactJoined(this.client, metadata(authorization), uid, muted, bounded, path => this.getDocument(path, bounded)) }
+    try { await writeContactJoined(this.writing(), metadata(authorization), uid, muted, bounded, path => this.getDocument(path, bounded)) }
     catch (error) { throw error instanceof ContactJoinedWriteFailure ? error : new ContactJoinedWriteFailure(true) }
   }
   async setChannelIntroduction(request: ChannelIntroductionEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -559,7 +662,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new ChannelIntroductionWriteFailure(false) }
-    try { await writeChannelIntroduction(this.client, metadata(authorization), request, doc, bounded) }
+    try { await writeChannelIntroduction(this.writing(), metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof ChannelIntroductionWriteFailure ? error : new ChannelIntroductionWriteFailure(true) }
   }
   async setSpaceNotePin(uid: string, request: NotePinRequest, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -570,7 +673,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new NotePinFailure(false) }
-    try { await writeSpaceNotePin(this.client, metadata(authorization), uid, request, doc, bounded) }
+    try { await writeSpaceNotePin(this.writing(), metadata(authorization), uid, request, doc, bounded) }
     catch (error) { throw error instanceof NotePinFailure ? error : new NotePinFailure(true) }
   }
   async setChannelPostLike(uid: string, request: ChannelPostLikeRequest, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -581,7 +684,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new ChannelPostLikeFailure(false) }
-    try { await writeChannelPostLike(this.client, metadata(authorization), uid, request, doc, bounded) }
+    try { await writeChannelPostLike(this.writing(), metadata(authorization), uid, request, doc, bounded) }
     catch (error) { throw error instanceof ChannelPostLikeFailure ? error : new ChannelPostLikeFailure(true) }
   }
   async resolveChannelPostPin(uid: string, request: ChannelPostPinResolution, signal: AbortSignal, source: () => PinResolutionWriteSource): Promise<void> {
@@ -589,7 +692,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization, current: PinResolutionWriteSource
     try { bounded.throwIfAborted(); source(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); current = source() }
     catch { throw new ChannelPostPinResolutionFailure(false) }
-    try { await writeChannelPostPinResolution(this.client, metadata(authorization), uid, request, current, bounded) }
+    try { await writeChannelPostPinResolution(this.writing(), metadata(authorization), uid, request, current, bounded) }
     catch (error) { throw error instanceof ChannelPostPinResolutionFailure ? error : new ChannelPostPinResolutionFailure(true) }
   }
   async clearChannelPostExtraPin(uid: string, request: ChannelPostExtraPinRequest, signal: AbortSignal, source: () => ExtraPinWriteSource): Promise<void> {
@@ -597,7 +700,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization, current: ExtraPinWriteSource
     try { bounded.throwIfAborted(); source(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); current = source() }
     catch { throw new ChannelPostExtraPinFailure(false) }
-    try { await writeChannelPostExtraPin(this.client, metadata(authorization), uid, request, current, bounded) }
+    try { await writeChannelPostExtraPin(this.writing(), metadata(authorization), uid, request, current, bounded) }
     catch (error) { throw error instanceof ChannelPostExtraPinFailure ? error : new ChannelPostExtraPinFailure(true) }
   }
   async saveChannelPostPin(uid: string, request: ChannelPostPinEdit, signal: AbortSignal, source: () => ChannelPinWriteSource): Promise<void> {
@@ -605,7 +708,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization, current: ChannelPinWriteSource
     try { bounded.throwIfAborted(); source(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); current = source() }
     catch { throw new ChannelPostPinFailure(false) }
-    try { await writeChannelPostPin(this.client, metadata(authorization), uid, request, current, bounded) }
+    try { await writeChannelPostPin(this.writing(), metadata(authorization), uid, request, current, bounded) }
     catch (error) { throw error instanceof ChannelPostPinFailure ? error : new ChannelPostPinFailure(true) }
   }
   async saveChannelPostText(uid: string, request: ChannelPostTextEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -613,7 +716,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization, post: FirestoreDocument
     try { bounded.throwIfAborted(); source(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); post = source() }
     catch { throw new ChannelPostTextFailure(false) }
-    try { await writeChannelPostText(this.client, metadata(authorization), uid, request, post, bounded) }
+    try { await writeChannelPostText(this.writing(), metadata(authorization), uid, request, post, bounded) }
     catch (error) { throw error instanceof ChannelPostTextFailure ? error : new ChannelPostTextFailure(true) }
   }
   async setChannelPostVisibility(uid: string, request: PostVisibilityRequest, signal: AbortSignal, source: () => PostVisibilitySource): Promise<void> {
@@ -621,7 +724,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization, current: PostVisibilitySource
     try { bounded.throwIfAborted(); source(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); current = source() }
     catch { throw new ChannelPostVisibilityFailure(false) }
-    try { await writeChannelPostVisibility(this.client, metadata(authorization), uid, request, current, bounded) }
+    try { await writeChannelPostVisibility(this.writing(), metadata(authorization), uid, request, current, bounded) }
     catch (error) { throw error instanceof ChannelPostVisibilityFailure ? error : new ChannelPostVisibilityFailure(true) }
   }
   async removeChannelPost(uid: string, request: PostRemovalTarget, signal: AbortSignal, source: () => PostRemovalSource): Promise<void> {
@@ -629,7 +732,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization, current: PostRemovalSource
     try { bounded.throwIfAborted(); source(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); current = source() }
     catch { throw new ChannelPostRemovalFailure(false) }
-    try { await writeChannelPostRemoval(this.client, metadata(authorization), uid, request, current, bounded) }
+    try { await writeChannelPostRemoval(this.writing(), metadata(authorization), uid, request, current, bounded) }
     catch (error) { throw error instanceof ChannelPostRemovalFailure ? error : new ChannelPostRemovalFailure(true) }
   }
   async publishVideoStory(uid: string, request: StoryVideoPublicationCommitRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -637,7 +740,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new StoryVideoPublicationFailure(false) }
-    try { await writeStoryVideoPublication(this.client, metadata(authorization), uid, request, bounded) }
+    try { await writeStoryVideoPublication(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof StoryVideoPublicationFailure ? error : new StoryVideoPublicationFailure(true) }
   }
   async publishStory(uid: string, request: StoryPublicationCommitRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -645,7 +748,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new StoryPublicationFailure(false) }
-    try { await writeStoryPublication(this.client, metadata(authorization), uid, request, bounded) }
+    try { await writeStoryPublication(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof StoryPublicationFailure ? error : new StoryPublicationFailure(true) }
   }
   async saveStoryCaption(uid: string, request: StoryCaptionSaveRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -661,7 +764,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate()
       if (expiresAt <= serverNow()) throw new Error('Story expired before commit')
     } catch { throw new StoryCaptionSaveFailure(false) }
-    try { await writeStoryCaptionSave(this.client, metadata(authorization), uid, request, bounded) }
+    try { await writeStoryCaptionSave(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof StoryCaptionSaveFailure ? error : new StoryCaptionSaveFailure(true) }
   }
   async saveSpaceNoteText(uid: string, request: NoteTextSaveRequest, signal: AbortSignal, validate: () => void): Promise<string> {
@@ -669,7 +772,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new NoteTextSaveFailure('not-sent') }
-    try { return await writeNoteTextSave(this.client, metadata(authorization), uid, request, bounded) }
+    try { return await writeNoteTextSave(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof NoteTextSaveFailure ? error : new NoteTextSaveFailure('unknown') }
   }
   async changeCloseFriend(uid: string, request: CloseFriendChangeRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -677,7 +780,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new CloseFriendChangeFailure(false) }
-    try { await writeCloseFriendChange(this.client, metadata(authorization), uid, request, bounded) }
+    try { await writeCloseFriendChange(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof CloseFriendChangeFailure ? error : new CloseFriendChangeFailure(true) }
   }
   // users/{uid}/stickerSets/{setId}: install or remove a sticker set for this account.
@@ -686,7 +789,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new StickerPackInstallFailure(false) }
-    try { await writeStickerPackInstall(this.client, metadata(authorization), uid, pack, bounded, validate) }
+    try { await writeStickerPackInstall(this.writing(), metadata(authorization), uid, pack, bounded, validate) }
     catch (error) { throw error instanceof StickerPackInstallFailure ? error : new StickerPackInstallFailure(true) }
   }
   async uninstallStickerPack(uid: string, setId: string, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -694,7 +797,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new StickerPackInstallFailure(false) }
-    try { await writeStickerPackUninstall(this.client, metadata(authorization), uid, setId, bounded, validate) }
+    try { await writeStickerPackUninstall(this.writing(), metadata(authorization), uid, setId, bounded, validate) }
     catch (error) { throw error instanceof StickerPackInstallFailure ? error : new StickerPackInstallFailure(true) }
   }
   // users/{uid}/settings/dialog_{chatId}: this account's chat mute/archive, read by the push functions.
@@ -707,16 +810,16 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new DialogPreferenceWriteFailure(false) }
-    try { await writeDialogPreference(this.client, metadata(authorization), uid, request, bounded, validate) }
+    try { await writeDialogPreference(this.writing(), metadata(authorization), uid, request, bounded, validate) }
     catch (error) { throw error instanceof DialogPreferenceWriteFailure ? error : new DialogPreferenceWriteFailure(true) }
   }
   // B530: users/{uid}/composerDrafts/{chatId}, the account's cloud copy of a chat's unsent text ('' deletes it).
-  async writeComposerDraft(uid: string, chatId: string, text: string, signal: AbortSignal, validate: () => void): Promise<CommitTime> {
+  async writeComposerDraft(uid: string, chatId: string, text: string, signal: AbortSignal, validate: () => void, replyTo: string | null = null): Promise<CommitTime> {
     const bounded = AbortSignal.any([this.bounded(signal), AbortSignal.timeout(60000)])
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new ComposerDraftWriteFailure(true) }
-    try { return await writeComposerDraft(this.client, metadata(authorization), uid, chatId, text, bounded, validate) }
+    try { return await writeComposerDraft(this.writing(), metadata(authorization), uid, chatId, text, bounded, validate, replyTo) }
     catch (error) { throw error instanceof ComposerDraftWriteFailure ? error : new ComposerDraftWriteFailure(true) }
   }
   async changeStoryHiddenAudience(uid: string, request: StoryHiddenChangeRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -729,7 +832,7 @@ export class FirestoreReader {
       if (!doc) throw new Error('Source story missing')
       current = doc; authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate()
     } catch { throw new StoryHiddenChangeFailure(false) }
-    try { await writeStoryHiddenChange(this.client, metadata(authorization), uid, request, current, bounded) }
+    try { await writeStoryHiddenChange(this.writing(), metadata(authorization), uid, request, current, bounded) }
     catch (error) { throw error instanceof StoryHiddenChangeFailure ? error : new StoryHiddenChangeFailure(true) }
   }
   async moveStoryPrivacy(uid: string, request: StoryPrivacyMoveRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -742,7 +845,7 @@ export class FirestoreReader {
       if (!doc) throw new Error('Source story missing')
       current = doc; authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate()
     } catch { throw new StoryPrivacyMoveFailure(false) }
-    try { await writeStoryPrivacyMove(this.client, metadata(authorization), uid, request, current, bounded) }
+    try { await writeStoryPrivacyMove(this.writing(), metadata(authorization), uid, request, current, bounded) }
     catch (error) { throw error instanceof StoryPrivacyMoveFailure ? error : new StoryPrivacyMoveFailure(true) }
   }
   async removeStory(uid: string, request: StoryRemovalRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -750,7 +853,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new StoryRemovalFailure(false) }
-    try { await writeStoryRemoval(this.client, metadata(authorization), uid, request, bounded) }
+    try { await writeStoryRemoval(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof StoryRemovalFailure ? error : new StoryRemovalFailure(true) }
   }
   async removeSpaceNote(uid: string, request: NoteRemovalRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -758,7 +861,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new NoteRemovalFailure(false) }
-    try { await writeNoteRemoval(this.client, metadata(authorization), uid, request, bounded) }
+    try { await writeNoteRemoval(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof NoteRemovalFailure ? error : new NoteRemovalFailure(true) }
   }
   async createSpaceNote(uid: string, request: NoteCreationRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -766,7 +869,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new NoteCreationFailure('not-sent') }
-    try { await writeNoteCreation(this.client, metadata(authorization), uid, request, bounded) }
+    try { await writeNoteCreation(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof NoteCreationFailure ? error : new NoteCreationFailure('unknown') }
   }
   async createChannel(uid: string, request: ChannelCreationRequest, signal: AbortSignal, validate: () => void): Promise<void> {
@@ -774,7 +877,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new ChannelCreationFailure(false) }
-    try { await writeChannelCreation(this.client, metadata(authorization), uid, request, bounded) }
+    try { await writeChannelCreation(this.writing(), metadata(authorization), uid, request, bounded) }
     catch (error) { throw error instanceof ChannelCreationFailure ? error : new ChannelCreationFailure(true) }
   }
   async createChannelPost(uid: string, request: PostCreationRequest, signal: AbortSignal, source: () => PostCreationSource): Promise<void> {
@@ -784,7 +887,7 @@ export class FirestoreReader {
     // account's proof) only holds it back.
     try { bounded.throwIfAborted(); source(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); current = source() }
     catch (error) { throw error instanceof ChannelPostCreationFailure ? error : new ChannelPostCreationFailure('not-sent') }
-    try { await writeChannelPostCreation(this.client, metadata(authorization), uid, request, current, bounded) }
+    try { await writeChannelPostCreation(this.writing(), metadata(authorization), uid, request, current, bounded) }
     catch (error) { throw error instanceof ChannelPostCreationFailure ? error : new ChannelPostCreationFailure('unknown') }
   }
   async createChannelComment(uid: string, request: CommentCreationRequest, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -793,7 +896,7 @@ export class FirestoreReader {
     // Nothing has left yet: a post that no longer takes the comment refuses it, anything else only holds it back.
     try { bounded.throwIfAborted(); source(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); post = source() }
     catch (error) { throw error instanceof ChannelCommentCreationFailure ? error : new ChannelCommentCreationFailure('not-sent') }
-    try { await writeChannelCommentCreation(this.client, metadata(authorization), uid, request, post, bounded) }
+    try { await writeChannelCommentCreation(this.writing(), metadata(authorization), uid, request, post, bounded) }
     catch (error) { throw error instanceof ChannelCommentCreationFailure ? error : new ChannelCommentCreationFailure('unknown') }
   }
   async removeChannelComment(uid: string, request: ChannelCommentRemoval, signal: AbortSignal, source: () => CommentRemovalSource): Promise<void> {
@@ -804,7 +907,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new ChannelCommentRemovalFailure(false) }
-    try { await writeChannelCommentRemoval(this.client, metadata(authorization), uid, request, doc, bounded) }
+    try { await writeChannelCommentRemoval(this.writing(), metadata(authorization), uid, request, doc, bounded) }
     catch (error) { throw error instanceof ChannelCommentRemovalFailure ? error : new ChannelCommentRemovalFailure(true) }
   }
   async setGroupAnnouncement(request: GroupAnnouncementEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -815,7 +918,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new GroupAnnouncementWriteFailure(false) }
-    try { await writeGroupAnnouncement(this.client, metadata(authorization), request, doc, bounded) }
+    try { await writeGroupAnnouncement(this.writing(), metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof GroupAnnouncementWriteFailure ? error : new GroupAnnouncementWriteFailure(true) }
   }
   async setMemberRights(request: MemberRightsEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -826,7 +929,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new MemberRightsWriteFailure(false) }
-    try { await writeMemberRights(this.client, metadata(authorization), request, doc, bounded) }
+    try { await writeMemberRights(this.writing(), metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof MemberRightsWriteFailure ? error : new MemberRightsWriteFailure(true) }
   }
   async setGroupName(request: GroupNameEdit, signal: AbortSignal, source: () => FirestoreDocument): Promise<void> {
@@ -837,7 +940,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new GroupNameWriteFailure(false) }
-    try { await writeGroupName(this.client, metadata(authorization), request, doc, bounded) }
+    try { await writeGroupName(this.writing(), metadata(authorization), request, doc, bounded) }
     catch (error) { throw error instanceof GroupNameWriteFailure ? error : new GroupNameWriteFailure(true) }
   }
   async setDialogPin(uid: string, request: DialogPinRequest, rank: number, signal: AbortSignal, source: () => FirestoreDocument | undefined): Promise<void> {
@@ -848,7 +951,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); doc = source()
     } catch { throw new DialogPinWriteFailure(false) }
-    try { await writeDialogPin(this.client, metadata(authorization), uid, request, rank, doc, bounded) }
+    try { await writeDialogPin(this.writing(), metadata(authorization), uid, request, rank, doc, bounded) }
     catch (error) { throw error instanceof DialogPinWriteFailure ? error : new DialogPinWriteFailure(true) }
   }
   async setDialogPinOrder(uid: string, request: DialogPinOrderRequest, signal: AbortSignal, source: () => FirestoreDocument[]): Promise<void> {
@@ -859,7 +962,7 @@ export class FirestoreReader {
       authorization = await this.auth.authorize(bounded, false)
       bounded.throwIfAborted(); docs = source()
     } catch { throw new DialogPinWriteFailure(false) }
-    try { await writeDialogPinOrder(this.client, metadata(authorization), uid, request, docs, bounded) }
+    try { await writeDialogPinOrder(this.writing(), metadata(authorization), uid, request, docs, bounded) }
     catch (error) { throw error instanceof DialogPinWriteFailure ? error : new DialogPinWriteFailure(true) }
   }
   async addParticipantContact(uid: string, chatId: string, peerUid: string, signal: AbortSignal, resolve: (doc?: FirestoreDocument) => ContactCreateFields): Promise<'added' | 'exists'> {
@@ -867,7 +970,7 @@ export class FirestoreReader {
     bounded.throwIfAborted(); resolve()
     const authorization = await this.auth.authorize(bounded, false)
     bounded.throwIfAborted(); resolve()
-    return createParticipantContact(this.client, metadata(authorization), uid, chatId, peerUid, bounded, resolve)
+    return createParticipantContact(this.writing(), metadata(authorization), uid, chatId, peerUid, bounded, resolve)
   }
   async addContact(uid: string, peer: PublicContact, signal: AbortSignal): Promise<'added' | 'exists'> {
     const bounded = this.bounded(signal)
@@ -882,7 +985,7 @@ export class FirestoreReader {
         if (error) reject(error); else resolve(result!)
       }
       const cancel = (): void => { call.cancel(); finish(undefined, new ContactWriteFailure(true)) }
-      const call = this.client.commit({ database, writes: [{
+      const call = this.writing().commit({ database, writes: [{
         update: { name: `${documents}/users/${uid}/contacts/${peer.uid}`, fields: {
           userId: { stringValue: peer.userId }, displayName: { stringValue: peer.displayName }, photoURL: { stringValue: peer.photoURL }
         } }, updateTransforms: [{ fieldPath: 'addedAt', setToServerValue: 'REQUEST_TIME' }], currentDocument: { exists: false }
@@ -929,6 +1032,11 @@ export class FirestoreReader {
   async deleteBlockedUser(uid: string, peerUid: string, signal: AbortSignal): Promise<void> {
     await this.commitWrites([{ delete: `${documents}/users/${uid}/blocked/${peerUid}` }], signal)
   }
+  // #626: a channel takes no more inquiries from a person, or takes them again (its owner writes it; the same again is taken: a write whose answer was lost).
+  async setInquiryBan(channelId: string, uid: string, on: boolean, signal: AbortSignal): Promise<void> {
+    const name = inquiryBanPath(channelId, uid)
+    await this.commitWrites([on ? { update: { name, fields: { uid: { stringValue: uid } } }, updateTransforms: [{ fieldPath: 'at', setToServerValue: 'REQUEST_TIME' }] } : { delete: name }], signal)
+  }
   // reports/{auto-id} with addDocument's 20-character id.
   async createReport(id: string, fields: Record<string, WireObject>, signal: AbortSignal): Promise<void> {
     await this.commitWrites([{ update: { name: `${documents}/reports/${id}`, fields }, currentDocument: { exists: false } }], signal)
@@ -943,10 +1051,10 @@ export class FirestoreReader {
   }
   // #451: one hidden channel post in that same document, its own path only (hidden-post-write.ts).
   async changeHiddenPost(uid: string, change: HiddenPostChange, signal: AbortSignal): Promise<void> { await this.commitWrites([hidePostWrite(uid, change)], signal) }
-  // D12 (contracts/quick-reaction.md): the account's quick reaction, the one field.
-  async setAccountQuickReaction(uid: string, emoji: string, signal: AbortSignal): Promise<void> {
+  // D12 (contracts/quick-reaction.md): the account's quick reaction, the one field; null takes the field away (#925).
+  async setAccountQuickReaction(uid: string, emoji: string | null, signal: AbortSignal): Promise<void> {
     await this.commitWrites([{ update: { name: `${documents}/users/${uid}/private/chatSettings`,
-      fields: { quickReaction: { stringValue: emoji } } },
+      fields: emoji === null ? {} : { quickReaction: { stringValue: emoji } } },
       updateMask: { fieldPaths: ['quickReaction'] } }], signal)
   }
   // updateData on the account's own user document (the named fields only).
@@ -1058,8 +1166,9 @@ export class FirestoreReader {
     } }, updateMask: { fieldPaths: ['autoDeleteSeconds', 'autoDeleteMyOnly', 'autoDeleteLastSetByUid'] }, currentDocument: { exists: true } }], signal)
   }
   // ChannelInquiryService.editMessage / deleteMessage on an existing message.
-  async editInquiryMessage(inquiryId: string, messageId: string, text: string, signal: AbortSignal): Promise<void> {
-    await this.commitWrites([{ update: { name: `${documents}/channelInquiries/${inquiryId}/messages/${messageId}`, fields: { text: { stringValue: text }, isEdited: { booleanValue: true } } },
+  // `held` (#626): one the server keeps for this account alone, where it is kept.
+  async editInquiryMessage(inquiryId: string, messageId: string, text: string, signal: AbortSignal, held = false): Promise<void> {
+    await this.commitWrites([{ update: { name: `${documents}/channelInquiries/${inquiryId}/${held ? 'senderOnly' : 'messages'}/${messageId}`, fields: { text: { stringValue: text }, isEdited: { booleanValue: true } } },
       updateMask: { fieldPaths: ['text', 'isEdited'] }, currentDocument: { exists: true } }], signal)
   }
   // The room itself. Both sides may remove it (firestore.rules channelInquiries delete), and it is one
@@ -1083,7 +1192,7 @@ export class FirestoreReader {
         if (error) reject(error); else resolve()
       }
       const cancel = (): void => { call.cancel(); finish(new DocumentWriteFailure(true)) }
-      const call = this.client.commit({ database, writes }, metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
+      const call = this.writing().commit({ database, writes }, metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
         if (error) {
           const definite = [status.PERMISSION_DENIED, status.UNAUTHENTICATED, status.FAILED_PRECONDITION, status.NOT_FOUND, status.INVALID_ARGUMENT].includes(error.code)
           finish(new DocumentWriteFailure(!definite, error.code, writeDetail(error))); return
@@ -1111,7 +1220,7 @@ export class FirestoreReader {
       }
       const cancel = (): void => { call.cancel(); finish(new ProfileWriteFailure(true)) }
       sending()
-      const call = this.client.commit({ database, writes: [{
+      const call = this.writing().commit({ database, writes: [{
         update: { name: doc.name, fields: { bio: { stringValue: bio } } },
         updateMask: { fieldPaths: ['bio'] }, currentDocument: { updateTime: doc.updateTime }
       }] }, metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
@@ -1133,7 +1242,7 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch { throw new ProfileDisplayWriteFailure(false, tr('현재 계정과 프로필을 확인하지 못했습니다. 프로필 표시 정보는 변경하지 않았습니다.')) }
-    return writeProfileDisplay(this.client, metadata(authorization), uid, change, bounded, validate, beforeCommit)
+    return writeProfileDisplay(this.writing(), metadata(authorization), uid, change, bounded, validate, beforeCommit)
   }
   async deleteContact(uid: string, peerUid: string, doc: FirestoreDocument, signal: AbortSignal, validate: () => void = () => {}): Promise<void> {
     if (!doc.updateTime || doc.name !== `${documents}/users/${uid}/contacts/${peerUid}` || uid === peerUid) throw new ContactWriteFailure(false)
@@ -1149,7 +1258,7 @@ export class FirestoreReader {
         if (error) reject(error); else resolve()
       }
       const cancel = (): void => { call.cancel(); finish(new ContactWriteFailure(true)) }
-      const call = this.client.commit({ database, writes: [{ delete: doc.name, currentDocument: { updateTime: doc.updateTime } }] },
+      const call = this.writing().commit({ database, writes: [{ delete: doc.name, currentDocument: { updateTime: doc.updateTime } }] },
         metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
           if (error) {
             const definite = [status.PERMISSION_DENIED, status.UNAUTHENTICATED, status.FAILED_PRECONDITION, status.NOT_FOUND, status.INVALID_ARGUMENT].includes(error.code)
@@ -1166,7 +1275,8 @@ export class FirestoreReader {
   async editText(doc: FirestoreDocument, text: string, signal: AbortSignal): Promise<void> {
     if (!doc.updateTime) throw new MessageMutationFailure(tr('메시지 버전을 확인하지 못했습니다.'), true)
     await this.commitMessage([{ update: { name: doc.name, fields: { text: { stringValue: text }, isEdited: { booleanValue: true } } },
-      updateMask: { fieldPaths: ['text', 'isEdited'] }, currentDocument: { updateTime: doc.updateTime } }], signal)
+      // Its time says that these are the newer words, also over ones kept for this account alone (#906).
+      updateMask: { fieldPaths: ['text', 'isEdited'] }, updateTransforms: [{ fieldPath: 'editedAt', setToServerValue: 'REQUEST_TIME' }], currentDocument: { updateTime: doc.updateTime } }], signal)
   }
   async deleteMessage(doc: FirestoreDocument, chatId: string, messageId: string, uid: string, signal: AbortSignal): Promise<void> {
     if (!doc.updateTime || doc.name !== `${documents}/chats/${chatId}/messages/${messageId}`) throw new MessageMutationFailure(tr('메시지 버전을 확인하지 못했습니다.'), true)
@@ -1187,6 +1297,12 @@ export class FirestoreReader {
         updateTransforms: [{ fieldPath: 'deletedAt', setToServerValue: 'REQUEST_TIME' }], currentDocument: { exists: false } },
       ...(message ? [{ delete: message.name, currentDocument: { updateTime: message.updateTime } }] : []),
     ], signal)
+  }
+  // #906: a message the server keeps for this account alone (held-messages.ts), taken away — one delete, for this account and for everyone alike: nobody
+  // else had it, so nothing is left of it in the room. One that is gone already is no failure.
+  async deleteHeld(chatId: string, messageId: string, signal: AbortSignal): Promise<void> {
+    const inquiryId = inquiryOfQueueChatId(chatId), room = inquiryId ? `channelInquiries/${inquiryId}` : `chats/${identifier(chatId)}` // #626
+    await this.commitMessage([{ delete: `${documents}/${room}/senderOnly/${identifier(messageId)}` }], signal)
   }
   // Several messages of one room in one commit, each as deleteMessage writes it. `tombstone` false only takes away
   // a message whose revokedForAll record is already there.
@@ -1215,17 +1331,17 @@ export class FirestoreReader {
         settled = true; bounded.removeEventListener('abort', cancel)
         if (error) reject(error); else resolve()
       }
-      const cancel = (): void => { call.cancel(); finish(new MessageMutationFailure(tr('요청 결과를 확인해야 합니다.'))) }
-      const call = this.client.commit({ database, writes }, metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
+      const cancel = (): void => { call.cancel(); finish(new MessageMutationFailure(tr('됐는지 확인하지 못했어요. 다시 확인해 주세요.'))) }
+      const call = this.writing().commit({ database, writes }, metadata(authorization), { deadline: new Date(Date.now() + 30000) }, (error, response) => {
         if (error) {
           const definitive = [status.PERMISSION_DENIED, status.UNAUTHENTICATED, status.FAILED_PRECONDITION, status.ALREADY_EXISTS, status.NOT_FOUND, status.INVALID_ARGUMENT].includes(error.code)
-          finish(new MessageMutationFailure(definitive ? tr('메시지가 변경되었거나 작업 권한이 없습니다. 최신 메시지에서 다시 선택해 주세요.') : tr('요청 결과를 확인해야 합니다.'), definitive, error.code === status.FAILED_PRECONDITION))
+          finish(new MessageMutationFailure(definitive ? tr('메시지가 변경되었거나 작업 권한이 없습니다. 최신 메시지에서 다시 선택해 주세요.') : tr('됐는지 확인하지 못했어요. 다시 확인해 주세요.'), definitive, error.code === status.FAILED_PRECONDITION))
           return
         }
         try {
           if (!Array.isArray(response.writeResults) || response.writeResults.length !== writes.length || !response.commitTime) throw new Error('Invalid commit')
           timestamp(response.commitTime, ''); finish()
-        } catch { finish(new MessageMutationFailure(tr('서버 저장 응답을 확인하지 못했습니다.'))) }
+        } catch { finish(new MessageMutationFailure(tr('저장됐는지 확인하지 못했어요. 다시 열어 확인해 주세요.'))) }
       })
       bounded.addEventListener('abort', cancel, { once: true })
       if (bounded.aborted) cancel()
@@ -1236,39 +1352,44 @@ export class FirestoreReader {
     let authorization: ReadAuthorization
     try { bounded.throwIfAborted(); validate(); authorization = await this.auth.authorize(bounded, false); bounded.throwIfAborted(); validate() }
     catch (error) { throw failure(error) }
-    return queryPublicChannels(this.client, metadata(authorization), query, kind, bounded, validate)
+    return queryPublicChannels(this.writing(), metadata(authorization), query, kind, bounded, validate)
   }
   // B546 ②: `readAt`, when given, hears the time the server read the result at (runQuery's readTime); other readers do
   // not ask for it.
   async query(parent: string, structuredQuery: WireObject, signal: AbortSignal, readAt?: (readTime: WatchReadTime) => void): Promise<FirestoreDocument[]> {
     const bounded = this.bounded(signal)
-    return this.readOnce(bounded, () => {}, authorization => new Promise((resolve, reject) => {
+    // A page of no rows (pageQuery: up from a place at or before the account's own boundary) has nothing to ask.
+    if ((structuredQuery.limit as { value?: unknown } | undefined)?.value === 0) { if (bounded.aborted) throw new ReadFailure('cancelled'); return [] }
+    return this.readOnce(bounded, () => {}, (authorization, client, asking) => new Promise((resolve, reject) => {
       const rows: FirestoreDocument[] = []
+      // A page and one more; #932: as many as were asked for, when that is more (the read times of a group's 100).
+      const asked = Number((structuredQuery.limit as { value?: unknown } | undefined)?.value), most = asked > 81 ? asked : 81
       let bytes = 0, settled = false, readTime: WatchReadTime | null = null
-      const stream = this.client.runQuery({ parent, structuredQuery }, metadata(authorization), { deadline: new Date(Date.now() + 30000) })
+      const stream = client.runQuery({ parent, structuredQuery }, metadata(authorization), { deadline: new Date(Date.now() + 30000) })
       const done = (error?: unknown): void => {
         if (settled) return
         settled = true
-        bounded.removeEventListener('abort', cancel)
+        asking.removeEventListener('abort', cancel)
         if (error) { stream.cancel(); reject(error) }
         else { if (readAt && readTime) readAt(readTime); resolve(rows) }
       }
       const cancel = (): void => done(new ReadFailure('cancelled'))
-      bounded.addEventListener('abort', cancel, { once: true })
+      asking.addEventListener('abort', cancel, { once: true })
       stream.on('data', (raw: WireObject) => {
+        heard.set(client, Date.now())
         if (settled) return
         try {
           if (readAt) readTime = readTimeOf(raw.readTime) ?? readTime
           if (raw.document) {
             bytes += JSON.stringify(raw.document).length
-            if (rows.length >= 81 || bytes > 16 * 1024 * 1024) throw new ReadFailure('data')
+            if (rows.length >= most || bytes > 16 * 1024 * 1024) throw new ReadFailure('data')
             rows.push(document(raw.document))
           }
         } catch (error) { done(error) }
       })
       stream.on('error', done)
       stream.on('end', () => done())
-      if (bounded.aborted) cancel()
+      if (asking.aborted) cancel()
     }))
   }
 
@@ -1276,11 +1397,7 @@ export class FirestoreReader {
   // a stream already started, a removeTarget when stopped — instead of a stream of its own. A resume from a read time
   // (B546 ②) is a stream's own; a token resume rides the shared one.
   watch(target: WireObject, signal: AbortSignal, events: WatchEvents, maxDocuments: number, maxBytes = 32 * 1024 * 1024, resume?: WatchResume, options: { shared?: boolean } = {}): () => void {
-    if (options.shared && !resume?.readTime && !signal.aborted && !this.closed) {
-      const stop = this.historyTargets().add(target, events, maxDocuments, maxBytes, resume?.token ? { token: resume.token, documents: resume.documents } : undefined)
-      signal.addEventListener('abort', stop, { once: true })
-      return () => { signal.removeEventListener('abort', stop); stop() }
-    }
+    if (options.shared && !resume?.readTime && !signal.aborted && !this.closed) return this.ride(target, signal, events, maxDocuments, maxBytes, resume)
     const local = new AbortController(), bounded = this.bounded(AbortSignal.any([signal, local.signal]))
     let stream: ClientDuplexStream<WireObject, WireObject> | null = null
     let retry: ReturnType<typeof setTimeout> | undefined
@@ -1298,6 +1415,8 @@ export class FirestoreReader {
     // The stream a planned renewal is handing over from: open until the new one is current, closed with any stop.
     let outgoing: ClientDuplexStream<WireObject, WireObject> | null = null
     const letGo = (): void => { outgoing?.cancel(); outgoing = null }
+    // Its line was let go before it was current: it moves once it is.
+    let onward = false
     const relisten = (reason?: ReadFailure): void => { if (everCurrent && events.reconnecting) events.reconnecting(reason); else events.state('loading', reason) }
     const stopCycle = (): void => {
       generation++
@@ -1305,7 +1424,7 @@ export class FirestoreReader {
       since = 0
       clearTimeout(timeout)
       clearTimeout(renewal)
-      connected()
+      connected(); onward = false
       stream?.cancel(); stream = null
       letGo()
     }
@@ -1315,7 +1434,10 @@ export class FirestoreReader {
     const control = {
       // Review 12-03 18:1x ⓔ: a held or cancelled listen lets its last snapshot go (it starts from nothing again anyway).
       hold: (): void => { resting = true; lastConsistent = undefined; clearTimeout(retry); if (waker) { this.waiting.delete(waker); waker = undefined }; stopCycle() },
-      release: (): void => { if (!resting) return; resting = false; attempt = 0; outage = 0; void run() }
+      release: (): void => { if (!resting) return; resting = false; attempt = 0; outage = 0; void run() },
+      renew: (): boolean => { if (resting || !stream || !lastConsistent || seed) return false; void run(true); return true },
+      later: (): void => { if (stream) onward = true },
+      on: () => stream
     }
     this.watches.add(control)
     const cancel = (): void => { lastConsistent = undefined; clearTimeout(retry); if (waker) this.waiting.delete(waker); this.watches.delete(control); stopCycle() }
@@ -1340,10 +1462,10 @@ export class FirestoreReader {
         if (!active() || ended) return
         ended = true
         letGo()
-        const reason = failure(error), away = unreached(error)
+        const reason = failure(error), away = unreached(error), again = current && held(since) && broke(error)
         // #458: what could not be reached said nothing against the snapshot it was to go on from, so the next try goes on from it — as
         // Firestore's own clients do — and reads only what changed; anything else reads everything again, as before.
-        if (away) seed = lastConsistent ?? from; else lastConsistent = undefined
+        if (away || again) seed = lastConsistent ?? from; else lastConsistent = undefined
         if ((error as { code?: number } | null)?.code === status.UNAUTHENTICATED && !force) force = true
         else if (!away && from?.readTime && !current) {
           // B546 ②: a listen started from a query's read time that the server ends before it is current listens once
@@ -1355,7 +1477,7 @@ export class FirestoreReader {
         stopCycle()
         relisten(reason)
         if (bounded.aborted || this.closed) return
-        const wait = away ? outageRetryDelay(outage++) : Math.min(30000, 1000 * 2 ** Math.min(attempt++, 5)) * (0.8 + Math.random() * 0.4)
+        const wait = again ? 0 : away ? outageRetryDelay(outage++) : Math.min(30000, 1000 * 2 ** Math.min(attempt++, 5)) * (0.8 + Math.random() * 0.4)
         recordWatch(error, wait, this.where()); lost = true
         observe(error as { code?: number; details?: string } | null)
         const wake = (): void => { if (waker === wake) waker = undefined; this.waiting.delete(wake); clearTimeout(retry); attempt = 0; outage = 0; void run() }
@@ -1370,13 +1492,18 @@ export class FirestoreReader {
         if (lifetime < 1000) throw new ReadFailure('permission')
         const renewAfter = Math.min(lifetime, 45 * 60000)
         this.freshen()
-        stream = this.client.listen(metadata(authorization), { deadline: new Date(Date.now() + renewAfter + 30000) })
+        const line = this.client
+        stream = line.listen(metadata(authorization), { deadline: new Date(Date.now() + renewAfter + 30000) })
         connected = this.connecting(() => end(new ReadFailure('network', connectTimedOut)))
         renewal = setTimeout(() => { void run(true) }, renewAfter)
         const currentStream = stream
         timeout = setTimeout(() => end(new ReadFailure('network')), 45000)
+        let answered = false
         currentStream.on('data', (raw: WireObject) => {
+          heard.set(line, Date.now())
           if (!active() || ended) return
+          // The server has answered on this line: it was connected, whatever its channel says from now on.
+          if (!answered) { answered = true; connected(); this.follow(line) }
           try {
             if (raw.documentChange) {
               const change = object(raw.documentChange)
@@ -1425,6 +1552,7 @@ export class FirestoreReader {
                 reachability.reached('firestore')
                 since ||= Date.now(); force = false; everCurrent = true; events.state('ready')
                 if (active() && change.resumeToken) events.resumeToken?.(change.resumeToken as WatchResumeToken)
+                if (active() && onward) { onward = false; void run(true) }
               }
             }
           } catch (error) { end(error instanceof ReadFailure ? error : new ReadFailure('data')) }
@@ -1436,6 +1564,30 @@ export class FirestoreReader {
     }
     if (!bounded.aborted) void run()
     return () => { local.abort(); bounded.removeEventListener('abort', cancel); cancel() }
+  }
+  // The stream is the one the account's lists keep open for rooms, for a reader that keeps none itself: a list a person opens (the notes, who saw a
+  // story, a public channel, the channels tab) made a line and a stream on it, 0.9 s and 1.7 s. It rests, wakes and closes with this reader as
+  // its own do; the lists' reader closing (they are begun anew), it goes on from its last snapshot on a stream of this one.
+  private ride(target: WireObject, signal: AbortSignal, events: WatchEvents, maxDocuments: number, maxBytes: number, resume?: WatchResume): () => void {
+    let documents = resume?.documents, from = resume?.token ? { token: resume.token, documents: resume.documents } : undefined
+    let host: FirestoreReader | null = null, remove = (): void => {}
+    const heeded: WatchEvents = { ...events, state: (state, error) => { if (state === 'error') stop(); events.state(state, error) },
+      snapshot: (rows, at) => { documents = rows; events.snapshot(rows, at) }, resumeToken: token => { if (documents) from = { token, documents }; events.resumeToken?.(token) } }
+    const leave = (): void => { host?.abort.signal.removeEventListener('abort', go); host = null; remove(); remove = () => {} }
+    const go = (): void => {
+      leave()
+      if (this.closed || signal.aborted) return
+      if (!this.resting && !this.history) for (const reader of live) if (reader.auth === this.auth && reader.warmed && !reader.resting && up(reader.client)) { host = reader; break }
+      remove = (host ?? this).historyTargets().add(target, heeded, maxDocuments, maxBytes, from)
+      host?.abort.signal.addEventListener('abort', go, { once: true })
+    }
+    // On this reader's own stream its targets rest and wake with that (listenTargets).
+    let rested = false
+    const control: ListenControl = { hold: () => { if (host) { rested = true; leave() } }, release: () => { if (rested) { rested = false; go() } }, renew: () => true, later: () => {}, on: () => null }
+    const stop = (): void => { signal.removeEventListener('abort', stop); this.abort.signal.removeEventListener('abort', stop); this.watches.delete(control); rested = false; leave() }
+    signal.addEventListener('abort', stop, { once: true }); this.abort.signal.addEventListener('abort', stop, { once: true }); this.watches.add(control)
+    go()
+    return stop
   }
   // B277 ②: many targets over one Listen stream, each added and removed on its own (firestore-listen.ts). It rests,
   // wakes and closes with this reader as its watches do.
@@ -1449,7 +1601,8 @@ export class FirestoreReader {
         if (lifetime < 1000) throw new ReadFailure('permission')
         const renewAfter = Math.min(lifetime, 45 * 60000)
         this.freshen()
-        return { stream: this.client.listen(metadata(authorization), { deadline: new Date(Date.now() + renewAfter + 30000) }), renewAfter }
+        const line = this.client
+        return { stream: line.listen(metadata(authorization), { deadline: new Date(Date.now() + renewAfter + 30000) }), renewAfter, answered: () => this.follow(line), came: () => { heard.set(line, Date.now()) } }
       },
       closed: () => this.closed,
       resting: () => this.resting,
@@ -1471,8 +1624,9 @@ export class FirestoreReader {
     return this.history
   }
   // Opens that stream before any room is opened (no target: no reads), so the first room of a run is quick too.
-  warmHistory(): void { if (!this.closed) this.historyTargets().warm() }
-  close(): void { if (!this.closed) { this.closed = true; live.delete(this); this.waiting.clear(); this.watches.clear(); this.abort.abort(); this.client.close() } }
+  private warmed = false
+  warmHistory(): void { if (!this.closed) { this.warmed = true; this.historyTargets().warm() } }
+  close(): void { if (!this.closed) { this.closed = true; live.delete(this); this.waiting.clear(); this.watches.clear(); clearTimeout(this.moving); this.abort.abort(); this.client.close() } }
   // Which reader, how old, and its gRPC channel's state: numbers and a state name only.
   private where(): string {
     let state = 'UNKNOWN'

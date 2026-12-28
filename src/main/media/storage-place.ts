@@ -7,11 +7,10 @@
 //   not be lost on the way: code that knows only bare paths finds no folder it knows in the second form, and reads nothing.
 // - This module is reached from worker threads: nothing here may need electron.
 export const storageBucket = 'talky-a38c3.firebasestorage.app'
-// None until the user has named and made it (§0): an app must not trust a name anyone could still take.
-const seoulBucket: string | null = null
-let second: string | null = seoulBucket
-export function readSecondBucketForTest(name: string | null): void { second = name ?? seoulBucket }
-const known = (bucket: string): boolean => bucket === storageBucket || (second !== null && bucket === second)
+// The one in Seoul, named and made by the user (§0, 12-22): a name goes in only once it is made, for anyone could take it until then. It is read
+// from, and nothing is sent to it.
+export const seoulBucket = 'morse-media-kr'
+const known = (bucket: string): boolean => bucket === storageBucket || bucket === seoulBucket
 
 export interface StoragePlace { bucket: string; path: string }
 export function placeOf({ bucket, path }: StoragePlace): string { return bucket === storageBucket ? path : `gs://${bucket}/${path}` }

@@ -32,7 +32,7 @@ test('main: the open room\'s watcher rows say who is typing, named as the room k
   const state = (AccountSession.prototype as unknown as { typingState(this: unknown): unknown }).typingState
   const owner = (kind: string) => ({ closed: false, locked: false, typing: { snapshot: () => ({ chatId: 'g1', until: 5, uids: ['u2', 'u9'] }) },
     selected: { dialog: { summary: { id: 'g1', kind }, participantNames: { u2: '민수' } } } })
-  assert.deepEqual(state.call(owner('group')), { chatId: 'g1', until: 5, names: ['민수', tr('참여자')] })
+  assert.deepEqual(state.call(owner('group')), { chatId: 'g1', until: 5, names: ['민수', tr('멤버')] })
   assert.deepEqual(state.call(owner('direct')), { chatId: 'g1', until: 5 }, 'a 1:1 carries no names')
 })
 

@@ -27,13 +27,18 @@ test('a server copy after it: two moments keep the later; any other status is th
   assert.deepEqual(presenceFromCopy(undefined, { s: 'lastWeek' }), { s: 'lastWeek' })
 })
 
-test('only a person\'s live socket message counts — not a service line, a channel\'s post copy or a scheduled send', () => {
+// #962: a message no longer says that the server sent it at a time set before — everyone in the room could read it — so nothing is made of a message's
+// coming either. When its sender last was is the server's to say, for all three apps.
+test('a message says nothing of its sender being here, nor that it was sent later', () => {
   const body = { id: 'm1', chatId: 'c1', senderId: 'peer', type: 'text', text: 'hi', createdAt: at }
-  assert.equal(incomingMessage(body).wasScheduled, undefined)
-  assert.equal(incomingMessage({ ...body, wasScheduled: true }).wasScheduled, true, 'server B467b wasScheduled')
-  const controller = readFileSync('src/main/auth/controller.ts', 'utf8')
-  assert.match(controller, /message\.senderId !== record\.profile\.uid\) \{[^]*?if \(!message\.system && message\.kind !== 'channelPost' && !message\.wasScheduled\) this\.accounts\.peerMessage\?\.\(record\.profile\.uid, message\.senderId, positionMilliseconds\(message\.position\)\)/)
+  assert.equal('wasScheduled' in incomingMessage({ ...body, wasScheduled: true }), false)
+  for (const file of ['auth/controller.ts', 'auth/domain.ts', 'index.ts', 'accounts/session.ts', 'network/firestore-values.ts', 'network/contracts.ts', 'messaging/notifications.ts'])
+    assert.doesNotMatch(readFileSync(`src/main/${file}`, 'utf8'), /peerMessage|wasScheduled/, file)
   const presence = readFileSync('src/main/accounts/presence.ts', 'utf8')
   assert.match(presence, /messageSeen\(peerUid: string, at: number\): void \{\s*if \(this\.closed \|\| !this\.watched\.has\(peerUid\)\) return/, 'only people on screen')
   assert.equal((presence.match(/this\.values\.set\(/g) ?? []).length, 2, 'every copy goes through remember(), and messageSeen')
+})
+test('someone who is online is shown so by the server\'s copy alone, at once, as before: a message never made anyone online', () => {
+  for (const s of ['present', 'online', 'hidden', 'lastWeek', 'none'] as const) assert.notEqual(presenceAfterMessage({ s, t: seconds - 60 }, at)?.s, 'online', s)
+  assert.deepEqual(presenceFromCopy({ s: 'present', t: seconds - 60 }, { s: 'online' }), { s: 'online' })
 })

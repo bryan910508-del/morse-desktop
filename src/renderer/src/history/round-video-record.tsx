@@ -6,7 +6,8 @@ import { maxRoundVideoBytes, maxRoundVideoSeconds, roundVideoSide, type RoundVid
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
-import { longestVideo, recordTips, takeHold, useRecordEscape, type HeldRef } from './record-button'
+import { longestVideo, recordTips, takeHold, useLeaveQuestion, useRecordEscape, type HeldRef } from './record-button'
+import { useRecordingHere } from './recording-now'
 import { tr } from '../../../shared/i18n'
 import { captureMessage } from '../app/capture-message'
 import { startVoiceRecorder, voiceAudioConstraints } from './voice-capture-format'
@@ -33,6 +34,7 @@ const videoTypes = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1.42
 // resume: the video message the app's lock took this room's bar away from (resting-recording.ts).
 export function RoundVideoRecorder({ target, resume, held, onClose }: { target: RoundVideoTarget; resume?: RestingVideo; held?: HeldRef; onClose(): void }) {
   const [phase, setPhase] = useState<'starting' | 'recording' | 'sending' | 'kept'>(resume ? 'kept' : 'starting')
+  useRecordingHere(phase === 'starting' || phase === 'recording')
   const phaseRef = useRef(phase); phaseRef.current = phase
   const [elapsed, setElapsed] = useState(resume?.seconds ?? 0), [locked, setLocked] = useState(!held)
   const preview = useRef<HTMLVideoElement | null>(null)
@@ -108,6 +110,7 @@ export function RoundVideoRecorder({ target, resume, held, onClose }: { target: 
     current.stop()
   }
   const actions = useRef({ send, end, cancel, discard, rest }); actions.current = { send, end, cancel, discard, rest }
+  useLeaveQuestion((locked && phase === 'recording') || phase === 'kept', tr('찍은 영상 메시지를 버릴까요?'))
   useRecordEscape(phase === 'kept', false, tr('찍은 영상 메시지를 버릴까요?'), () => { if (phaseRef.current === 'kept') discard(); else cancel() })
 
   useEffect(() => {

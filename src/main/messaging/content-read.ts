@@ -5,6 +5,7 @@ import { documents, type FirestoreDocument } from '../network/firestore-values'
 import { featureAccessPath, featureOn } from '../api/feature-switch'
 import { FloodWaited } from '../network/contracts'
 import { contentReadListOf } from '../../shared/voice-listened'
+import { wireTimeMs } from '../../shared/wire-time'
 import type { ContentReadCommand, StoredContentRead } from '../storage/content-read-table'
 
 // #179 (contracts/voice-listened.md; server plan reports/server/2026-12-04-plan-179-voice-listened-server.md §3): playing a
@@ -128,9 +129,7 @@ export function voiceListenedReader(auth: ReadCredentials, uid: string): () => P
   }
 }
 export function sinceOf(config: FirestoreDocument | null): number | null {
-  const raw = (config?.fields as Record<string, { timestampValue?: unknown }> | undefined)?.since?.timestampValue
-  const ms = typeof raw === 'string' ? Date.parse(raw) : NaN
-  return Number.isFinite(ms) ? ms : null
+  return wireTimeMs((config?.fields as Record<string, { timestampValue?: unknown }> | undefined)?.since?.timestampValue)
 }
 
 // The open group's own list (users/{me}/contentRead/{chatId}), followed while that group is open; nothing for any other room.

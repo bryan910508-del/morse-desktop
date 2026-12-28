@@ -13,8 +13,8 @@ const model = readFileSync('src/shared/model.ts', 'utf8')
 
 test('share box: one chat sets the draft and opens that chat, sending nothing', () => {
   const submit = box.slice(box.indexOf('  async function submit(silent = false): Promise<void> {'), box.indexOf('  // The chats go through the delivery queue'))
-  assert.match(submit, /if \(!silent && forwardOpensDraft\(\{ chats: selected, rooms: selectedRooms\.length, savedId, sourceChatId: sourceOf\.chatId, fromInquiry: inquiry \}\)\) \{/)
-  const opens = submit.slice(submit.indexOf('if (!silent && forwardOpensDraft('), submit.indexOf('if (selected.length)'))
+  assert.match(submit, /if \(!silent && !words && forwardOpensDraft\(\{ chats: selected, rooms: selectedRooms\.length, savedId, sourceChatId: sourceOf\.chatId, fromInquiry: inquiry \}\)\) \{/)
+  const opens = submit.slice(submit.indexOf('if (!silent && !words && forwardOpensDraft('), submit.indexOf('if (selected.length)'))
   assert.match(opens, /window\.morse\.(setForwardDraft|moveForwardDraft)\(/)
   assert.match(opens, /close\(\)/)
   assert.match(opens, /controller\.openChat\(target\)/)

@@ -133,7 +133,7 @@ test('a deletion that cannot be stored is undone and reported', async () => {
   const disk = device()
   const hidden = new HiddenChats(disk.store, () => {})
   hidden.load(); await disk.settle()
-  const outcome = assert.rejects(hidden.hide('a'), /목록에서 지우지 못했습니다/)
+  const outcome = assert.rejects(hidden.hide('a'), /목록에서 지우지 못했어요/)
   await disk.settle(true)
   await outcome
   assert.equal(hidden.cutoff('a'), null)

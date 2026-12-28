@@ -9,6 +9,11 @@
 export function voiceBubbleTime(inPlayer: boolean, played: number, length: number, format: (seconds: number) => string): string {
   return inPlayer ? `${format(Math.floor(Math.max(0, played)))} / ${format(length)}` : format(length)
 }
+// #927 C9 (tdesktop history_view_document.cpp:1584-1595 @be80088b6: beside a voice message's button the row is `_openl` as well, but for the waveform
+// of the one in the player, :1494-1520; the phones' waveform plays since 12-25): whether a press there plays it.
+export function voiceBodyPlays(voice: { available: boolean; seekable: boolean; loading: boolean }): boolean {
+  return voice.available && !voice.seekable && !voice.loading
+}
 export function waveSeekFraction(x: number, box: { left: number; width: number }): number {
   if (!(box.width > 0)) return 0
   return Math.min(1, Math.max(0, (x - box.left) / box.width))

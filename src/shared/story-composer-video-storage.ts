@@ -18,6 +18,6 @@ export function storyComposerVideoWrite(raw: unknown): StoryComposerVideoWrite {
   const v = object(raw)
   if (Object.keys(v).some(k => !['id', 'draftRevision', 'expected', 'expectedPhoto', 'revision', 'media'].includes(k))) throw new Error(tr('현재 영상 저장본을 확인해 주세요.'))
   const media = v.media === null ? null : object(v.media)
-  if (media && Object.keys(media).some(k => !['sourceId', 'posterId'].includes(k))) throw new Error(tr('영상과 포스터 식별자를 확인해 주세요.'))
+  if (media && Object.keys(media).some(k => !['sourceId', 'posterId'].includes(k))) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
   return { ...storyComposerPhotoTarget({ id: v.id, draftRevision: v.draftRevision }), expected: v.expected === null ? null : backgroundPhotoId(v.expected), expectedPhoto: v.expectedPhoto === null ? null : backgroundPhotoId(v.expectedPhoto), revision: backgroundPhotoId(v.revision), media: media ? { sourceId: backgroundPhotoId(media.sourceId), posterId: backgroundPhotoId(media.posterId) } : null }
 }

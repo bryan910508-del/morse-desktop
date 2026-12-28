@@ -60,9 +60,9 @@ test('② no first unread in the pages after the read position, the room still u
   assert.match(body, /if \(read\) \{ jumping = true; const around = await history\.jump\(read, 'read'\); done\('read'\); return around \}/)
   assert.match(body, /this\.entryWait\.armUnread\(history, cursor, this\.profile\.uid, stillUnread\)/)
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /const standAtRead = \(id: string\): void => \{\n\s+firstUnread\.current = null; holdStart\.current = id; holdPlace\.current = null\n\s+pendingScroll\.current = \{ key: id, align: 'start' \}; bottom\.current = false/)
-  assert.match(widget, /if \(next\.entry === 'read'\) standAtRead\(next\.focusMessageId!\)\n\s+else openAt\(entry\.kind === 'message' \? entry\.id : null\)/)
-  assert.match(widget, /if \(next\.entry === 'read'\) standAtRead\(next\.focusMessageId\)\n\s+else openAt\(next\.focusMessageId\)/, 'after the #5-D wait too')
+  assert.match(widget, /const standAtRead = \(read: string, page: readonly ChatMessage\[\]\): void => \{\n\s+const id = inTopic\(read, page\)\n\s+if \(!id\) \{ openAt\(null\); return \}\n\s+firstUnread\.current = null; holdStart\.current = id; holdPlace\.current = null\n\s+pendingScroll\.current = \{ key: id, align: 'start' \}; bottom\.current = false/)
+  assert.match(widget, /if \(next\.entry === 'read'\) standAtRead\(next\.focusMessageId!, next\.messages\)\n\s+else openAt\(entry\.kind === 'message' \? entry\.id : null, next\.messages\)/)
+  assert.match(widget, /if \(next\.entry === 'read'\) standAtRead\(next\.focusMessageId, next\.messages\)\n\s+else openAt\(next\.focusMessageId, next\.messages\)/, 'after the #5-D wait too')
 })
 
 // Self-review 15 F1: the #5-D wait (no network for the read around) asked only for the first unread once live; finding

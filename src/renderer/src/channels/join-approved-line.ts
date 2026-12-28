@@ -1,4 +1,4 @@
-// B515: a channel joined by an approved request shows «가입 요청이 승인되었어요» once, on this device, the first time it is
+// B515: a channel joined by an approved request shows «구독 요청이 승인되었어요» once, on this device, the first time it is
 // opened — Telegram's service message in the person's own history (Telegram-iOS `.joinedByRequest`, «Your request to join
 // the channel was approved», ServiceMessageStrings.swift:425-427; Telegram-Android RequestToJoinChannelApproved). A Morse
 // channel's posts are everyone's, so the line is drawn here and remembered here (the server report b515 §5).

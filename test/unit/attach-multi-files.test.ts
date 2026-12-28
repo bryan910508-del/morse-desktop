@@ -81,7 +81,7 @@ test('several files hold their paths and read each on its turn; a file changed s
   try {
     const draft = (await staging.pick('chat1', 'file', () => true, async () => paths))!
     const [a, , c] = draft.items
-    assert.throws(() => staging.prepare('me', 'chat1', draft.id, '', [a!.id], null, false, staging.messageId(draft.id, [a!.id])), /첨부를 준비하지 못했습니다/, 'nothing is held before its turn')
+    assert.throws(() => staging.prepare('me', 'chat1', draft.id, '', [a!.id], null, false, staging.messageId(draft.id, [a!.id])), /첨부를 준비하지 못했어요/, 'nothing is held before its turn')
     await staging.load(draft.id, [a!.id])
     const { wire } = staging.prepare('me', 'chat1', draft.id, '', [a!.id], null, false, staging.messageId(draft.id, [a!.id]))
     assert.equal(wire.type, 'file')

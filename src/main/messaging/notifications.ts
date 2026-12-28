@@ -8,11 +8,14 @@ import { callIsNews } from '../../shared/call-line'
 import { alerting, notificationAlerts } from '../../shared/notification-alerts'
 import type { NotificationCommand } from '../storage/notification-protocol'
 import type { FirestoreReader } from '../network/firestore-rpc'
-import { decodeMessage, documents, expiry, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { decodeMessage, documents, expiry, stringField, unlessBeforeMyLine, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 import { notifyView, type NotifyView } from '../../shared/notify-view'
 import { messageListPreview } from '../../shared/chat-list-preview'
+import { eventLine } from '../../shared/event-date'
 import { channelNotice, type ChannelNotice } from '../accounts/channel-notification-info'
+import { watchMessages } from '../accounts/held-messages'
+import { cutWhole, nameInLine } from '../../shared/cut-whole'
 
 // picture (P2 gaps #6): the chat's picture as this account holds it, only where the words show.
 export interface NotificationContent { chatId: string; title: string; body: string; silent: boolean; picture?: { bytes: Buffer; mime: string } }
@@ -36,6 +39,8 @@ export interface NotificationHost {
   dropped?(): boolean
   hidden?(): boolean
   foreground(chatId: string): boolean
+  // Decide-86b N4: a discussion chat whose channel screen is open and read — its post cards are on view.
+  channelOnView?(chatId: string): boolean
   // The window is in front and being used (iOS «앱 사용 중»).
   appActive(): boolean
   show(content: NotificationContent, click: () => void, dismiss: () => void, actions?: NotificationActions): (() => void) | null
@@ -82,7 +87,7 @@ export function channelPostNotice(doc: FirestoreDocument, fallbackTitle: string)
 export function postWords(text: string, kind: string): string {
   return text || (kind === 'image' ? tr('📷 새 사진 게시물') : kind === 'video' ? tr('🎬 새 영상 게시물') : tr('새 게시물이 올라왔어요'))
 }
-const clean = (value: string, max: number) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, max)
+const clean = (value: string, max: number) => cutWhole(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '), max)
 // The title and words of a message's notification: the chat (or the channel) over the message, or only that something came.
 export function noticeText(message: ChatMessage, doc: FirestoreDocument, chatTitle: string, view: NotifyView, forwarded = 1): { title: string; body: string } {
   // onChannelPostCreated's push: the channel's name over the post's words, or a line for a photo or video post.
@@ -93,14 +98,14 @@ export function noticeText(message: ChatMessage, doc: FirestoreDocument, chatTit
   if (view === 'name') return { title: clean(post ? post.title : chatTitle, 80), body: generic }
   if (post) return { title: clean(post.title, 80), body: clean(post.body, 240) }
   // backlog #209: several forwarded at once say how many (lng_forward_messages), the sender before it as on one message.
-  if (forwarded > 1) return { title: clean(chatTitle, 80), body: clean(`${message.senderName ? `${message.senderName}: ` : ''}${tr('전달된 메시지 {0}개', [forwarded])}`, 240) }
-  return { title: clean(chatTitle, 80), body: clean(`${message.senderName ? `${message.senderName}: ` : ''}${messageWords(message)}`, 240) }
+  if (forwarded > 1) return { title: clean(chatTitle, 80), body: clean(`${message.senderName ? `${nameInLine(message.senderName)}: ` : ''}${tr('전달된 메시지 {0}개', [forwarded])}`, 240) }
+  return { title: clean(chatTitle, 80), body: clean(`${message.senderName ? `${nameInLine(message.senderName)}: ` : ''}${messageWords(message)}`, 240) }
 }
 // A message's own words for a notice — P2 gaps-12 ★1: the chat list's line for it (messageListPreview: a poll's question, a file's
 // name, an event's title, a contact), then its caption, as tdesktop builds both from the media's preview (data_media_types.cpp
 // :2439-2445 · :1341-1342). A channel post keeps its own word (reaction notices); nothing to say is «메시지».
 export function messageWords(message: ChatMessage): string {
-  if (message.kind === 'text') return message.text
+  if (message.kind === 'text') return eventLine(message) ?? message.text
   if (message.kind === 'channelPost') return [tr('게시물', [], 'kind'), message.caption].filter(Boolean).join(' · ')
   return [messageListPreview(message) || tr('메시지'), message.caption].filter(Boolean).join(' · ')
 }
@@ -116,6 +121,8 @@ export class AccountNotifications {
   private recent = new Set<string>()
   private displayed = new Map<string, Displayed>()
   private groups = new Map<string, ForwardGroup>()
+  // This account's own messages known to have been sent at the time set for them (sentLater).
+  private readonly later = new Set<string>()
   private task: Promise<void> | null = null
   private wake?: ReturnType<typeof setTimeout>
   constructor(private readonly uid: string, private readonly ownerSignal: AbortSignal,
@@ -152,7 +159,7 @@ export class AccountNotifications {
     // F-RT-004: this account's own message the server sent at the time set for it is announced to its sender, even in a muted
     // chat and read or not (tdesktop computeSkipState showForMuted = item->out() && item->isFromScheduled(),
     // window/notifications_manager.cpp:348-350).
-    const reminder = Boolean(message && message.senderId === this.uid && message.wasScheduled)
+    const reminder = Boolean(message && message.senderId === this.uid && this.later.has(shownKey(chatId, message.id)))
     if (dialog.summary.muted && !reminder) return 'muted'
     // A channel post arrives as the server's «channelPost» card in the channel's discussion chat.
     const channelPost = Boolean(message && message.kind === 'channelPost' && message.system && dialog.summary.discussion)
@@ -165,7 +172,7 @@ export class AccountNotifications {
     if (message.kind === 'call' && !callIsNews(message.call)) return 'call-not-missed'
     // P2 gaps-82 N1 (data_histories.cpp:276; iOS AppState.swift:7939-7945): a channel post read in the channel is read here too.
     if (!reminder && (readCovers(dialog.summary.readPositions[this.uid], readCursor(message.position)) || postCovered(message, dialog.summary.postReadMark))) return 'read-position'
-    if (suppressForeground && this.host.foreground(chatId)) return 'foreground'
+    if (suppressForeground && (this.host.foreground(chatId) || (channelPost && this.host.channelOnView?.(chatId) === true))) return 'foreground'
     return message
   }
   private kick(): void {
@@ -203,15 +210,31 @@ export class AccountNotifications {
     try { return channelNotice(await reader.getDocument(`${documents}/users/${this.uid}/subscriptions/${channelId}`, AbortSignal.any([signal, AbortSignal.timeout(5000)]))) }
     catch { return 'on' }
   }
+  // #962: that a message was sent at a time set before is its sender's own to know: the server's answer to what waited (users/{uid}/deferredOutcomes/
+  // {kind}_{messageId}, which that account alone may read, written with the message) says so, not the message, which everyone in the room reads.
+  // Asked only of one that would be shown if it is. «messageExists» is one that had been sent before its time came.
+  private async sentLater(doc: FirestoreDocument, hint: Pending, reader: FirestoreReader, signal: AbortSignal): Promise<boolean> {
+    const key = shownKey(hint.chatId, hint.id)
+    let sent = false
+    this.later.add(key)
+    try {
+      if (!this.message(doc, hint.chatId)) return false
+      const answers = await Promise.all((['scheduled', 'online'] as const).map(kind => reader.getDocument(`${documents}/users/${this.uid}/deferredOutcomes/${kind}_${hint.id}`, signal)))
+      return sent = answers.some(answer => answer !== null && stringField(answer.fields, 'state', 16) === 'sent' && stringField(answer.fields, 'reason', 64) === 'accepted')
+    } finally { if (!sent) this.later.delete(key) }
+  }
   private async confirm(hint: Pending, signal: AbortSignal): Promise<void> {
     const reader = this.context().reader
     const candidateDialog = this.context().dialogs.get(hint.chatId)
     if (!reader || !this.active(signal) || !candidateDialog || !historyReadable(candidateDialog)) return
     const name = `${documents}/chats/${hint.chatId}/messages/${hint.id}`
-    const rows = await reader.query(`${documents}/chats/${hint.chatId}`, { from: [{ collectionId: 'messages' }],
-      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }, limit: { value: 1 } }, signal)
-    if (!this.active(signal) || Date.now() - hint.at > 60000 || rows.length !== 1 || rows[0]!.name !== name) return
-    const doc = rows[0]!, sent = this.message(doc, hint.chatId)
+    const rows = await unlessBeforeMyLine(candidateDialog, reader.query(`${documents}/chats/${hint.chatId}`, { from: [{ collectionId: 'messages' }],
+      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }, limit: { value: 1 } }, signal), [])
+    // #906: this account's own sent at its time may be kept for it alone (held-messages.ts), and is announced as any other.
+    const doc = rows.length ? rows[0]! : candidateDialog.held?.get(hint.id)
+    if (!this.active(signal) || Date.now() - hint.at > 60000 || rows.length > 1 || !doc || doc.name !== name) return
+    if (stringField(doc.fields, 'senderId', 160) === this.uid && !await this.sentLater(doc, hint, reader, signal)) return
+    const sent = this.message(doc, hint.chatId)
     if (!sent || !sent.version) return
     const channel = await this.channelNotice(sent, reader, signal)
     if (channel === 'off' || !this.active(signal)) return
@@ -315,7 +338,7 @@ export class AccountNotifications {
       const before = decodeMessage(entry.doc, this.context().dialogs.get(hint.chatId)!)
       return says(verdict, doc) !== (before ? says(before, entry.doc) : entry.shown) ? 'edited' : verdict
     }
-    entry.stop = reader.watch({ documents: { documents: [name] } }, signal, {
+    entry.stop = watchMessages(reader, this.context().dialogs.get(hint.chatId)!, [name], signal, {
       snapshot: rows => {
         if (this.displayed.get(key) !== entry) return
         try {

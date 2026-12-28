@@ -57,7 +57,7 @@ test('a failure that is not about the password is told as what it is, not as one
   await assert.rejects(failing(new MorseCallableFailure('not-sent', 'UNAVAILABLE')), /연결을 확인한 뒤 다시 시도해 주세요/)
   // #829: said in a window, as what may have begun.
   for (const code of ['DEADLINE_EXCEEDED', 'INTERNAL']) assert.equal((await failing(new MorseCallableFailure('unknown', code)) as { reason?: string }).reason, 'unsure')
-  await assert.rejects(failing(refused('expected-uid')), /^Error: 계정을 삭제하지 못했습니다\.$/)
+  await assert.rejects(failing(refused('expected-uid')), /^Error: 계정을 삭제하지 못했어요\.$/)
   const odd = await deleteOwnAccount('u1', null, async () => answer, async () => ({ ok: true, deletedUid: 'u2' }))
   assert.equal(!odd.ok && odd.reason, 'unsure'); assert.match(odd.ok ? '' : odd.message, /이미 시작돼 채널이나 정보 일부가 지워졌을 수 있어요/)
 })

@@ -84,7 +84,7 @@ export class ProfilePhotoUpload {
     await this.run(async () => {
       try {
         this.replace(await this.store({ kind: 'profile-upload-read' })); this.loaded = true
-      } catch { this.failed = true; throw new Error(tr('사진 준비 기록을 읽지 못했습니다. 원본 기록은 보존됩니다. 앱을 다시 열어 주세요.')) }
+      } catch { this.failed = true; throw new Error(tr('사진을 준비하지 못했어요. 앱을 다시 열어 주세요.')) }
     })
   }
   // #856: the old photos are kept on this device, their files on the server, and another device of the account may have deleted one. Before one is chosen the

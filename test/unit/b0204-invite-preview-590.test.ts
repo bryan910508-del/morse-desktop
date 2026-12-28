@@ -31,7 +31,7 @@ test('#590 an invitation shows the closed channel it opens', async () => {
 })
 
 test('#590 without a code, or with one that ended, nothing is told of it', async () => {
-  assert.deepEqual(await asked(link), { bodies: [{ channelId: 'ch_1' }], shown: ['! 채널을 찾지 못했습니다.'] })
-  assert.deepEqual(await asked(`${link}?invite=Old`), { bodies: [{ channelId: 'ch_1', inviteCode: 'Old' }], shown: ['! 채널을 찾지 못했습니다.'] })
+  assert.deepEqual(await asked(link), { bodies: [{ channelId: 'ch_1' }], shown: ['! 채널을 찾지 못했어요.'] })
+  assert.deepEqual(await asked(`${link}?invite=Old`), { bodies: [{ channelId: 'ch_1', inviteCode: 'Old' }], shown: ['! 채널을 찾지 못했어요.'] })
   assert.throws(() => publicChannelLinkRequest({ requestId: 'r1', url: link, inviteCode: 'a b' }))
 })

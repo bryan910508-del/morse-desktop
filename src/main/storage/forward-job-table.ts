@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { createHash } from 'node:crypto'
 import { maxQueuedMessages } from '../../shared/delivery'
 import type { SendWire, TextSendWire } from '../../shared/model'
+import { eventFields, eventWire } from '../../shared/event-date'
 import { identifier, object, outgoingText } from '../../shared/validation'
 import { textDigest } from '../messaging/text-identity'
 import { storageNow } from './storage-clock'
@@ -54,7 +55,8 @@ function jobContent(raw: ForwardJobContent, request: ForwardJobRequest): Forward
     if (typeof own.text !== 'string' || outgoingText(own.text) !== own.text || typeof own.isSilent !== 'boolean') throw invalid()
     const forwarded = own.forwarded === undefined ? undefined : object(own.forwarded)
     if (forwarded && (forwarded.isForwarded !== true || !forwarded.forwardSource || typeof forwarded.forwardSource !== 'object')) throw invalid()
-    return { text: own.text, isSilent: own.isSilent, ...(forwarded ? { forwarded: forwarded as NonNullable<ForwardJobTexts['items'][number]['forwarded']> } : {}) }
+    const event = own.event === undefined ? undefined : object(own.event), kept = event && eventFields(event.title, event.at)
+    return { text: own.text, isSilent: own.isSilent, ...(kept ? { event: kept } : {}), ...(forwarded ? { forwarded: forwarded as NonNullable<ForwardJobTexts['items'][number]['forwarded']> } : {}) }
   })
   if (request.targets.some(target => target.messageIds.length !== items.length)) throw invalid()
   return { kind: 'texts', items }
@@ -75,18 +77,25 @@ const targetAt = (starts: number[], index: number): number => {
 // The copy of the job's row `index`. Its id is the chat's messageIds entry — '' once let go (dropForwardJobCopy). A media
 // job's copy that uploads names that chat's own upload of each part (step 4-b), its bytes the job's item `item`'s.
 interface JobCopy { wire: SendWire; uploads: UploadDescriptor[] | null; item: number }
+// Decide-86b F4 (iOS destinationCategory, MorseForwardPreparationCoordinator.swift:577-582): the topic a forum chat's copies go
+// to, as the outbox named it beside the request when the forward was made.
+export function jobTopic(topics: Readonly<Record<string, string>> | undefined, chatId: string): { categoryId?: string } {
+  const id = topics && Object.hasOwn(topics, chatId) ? topics[chatId] : undefined
+  return typeof id === 'string' ? { categoryId: identifier(id) } : {}
+}
+const topicOf = (target: ForwardJobTarget): { categoryId?: string } => target.categoryId ? { categoryId: target.categoryId } : {}
 function copyAt(uid: string, request: ForwardJobRequest, content: ForwardJobContent, index: number, starts: number[]): JobCopy {
   const at = targetAt(starts, index), target = request.targets[at]!, slot = index - starts[at]!, id = target.messageIds[slot]!
   if (content.kind === 'wires') return { wire: { ...target.wires![slot]!, id }, uploads: null, item: slot }
   if (content.kind === 'media') {
     const item = content.items[slot]!, own = { chatId: target.chatId, messageId: id || 'dropped' }, options = { source: item.source, ...(item.drop ? { drop: item.drop } : {}) }
-    if (item.kind === 'text') return { wire: { ...forwardTextWire(uid, options, own, item.text, item.isSilent), id }, uploads: null, item: slot }
+    if (item.kind === 'text') return { wire: { ...forwardTextWire(uid, item.postCard ? { source: item.source } : options, own, item.text, item.isSilent, item.event), ...(item.postCard ? { postCard: item.postCard } : {}), ...topicOf(target), id }, uploads: null, item: slot }
     const copy = forwardMediaCopy(uid, options, item.media, own)
-    return { wire: { ...copy.wire, id }, uploads: copy.uploads && copy.uploads.map(upload => ({ ...upload, id })), item: slot }
+    return { wire: { ...copy.wire, ...topicOf(target), id }, uploads: copy.uploads && copy.uploads.map(upload => ({ ...upload, id })), item: slot }
   }
   const item = content.items[slot]!
   const wire: TextSendWire = { id, chatId: target.chatId, senderId: uid, type: 'text', text: item.text, isSilent: item.isSilent,
-    isEncrypted: false, protocolVersion: 3, ...(item.forwarded ?? {}) }
+    isEncrypted: false, protocolVersion: 3, ...eventWire(item.text, item.event), ...(item.forwarded ?? {}), ...topicOf(target) }
   return { wire, uploads: null, item: slot }
 }
 // A job and its kept originals go together (done, or every copy let go). Only a media job keeps any.
@@ -111,6 +120,11 @@ export function insertForwardJob(db: Database.Database, uid: string, id: string,
 // Every job and its kept originals go — a purge, another account in the same folder (delivery-worker.ts, both lists).
 export function forgetForwardJobs(db: Database.Database): void {
   db.exec('DELETE FROM forward_jobs; DELETE FROM forward_job_parts;')
+}
+// 0.241.63 and before do not know these tables: a sign-out in one put back empties the rest, a forward's receipt with it, and the job stays. Every job is
+// written with its receipt, so one without it was let go by that sign-out, and is not sent.
+export function forgetForwardJobsSignedOut(db: Database.Database): void {
+  db.exec('DELETE FROM forward_jobs WHERE operation_id NOT IN (SELECT operation_id FROM forward_receipts); DELETE FROM forward_job_parts WHERE operation_id NOT IN (SELECT operation_id FROM forward_jobs);')
 }
 
 // Feeds every job, oldest first, as far as the queue lets it; returns how many copies went in.

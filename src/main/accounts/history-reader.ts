@@ -1,15 +1,15 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import type { ChatMessage, HistorySnapshot, MessagePosition, ReplyPreview } from '../../shared/model'
-import { comparePosition, compareTop, positionAt } from '../../shared/model'
+import { comparePosition, compareTop, positionAt, withinCutoff } from '../../shared/model'
 import { compareReadTime, FirestoreReader, type WatchReadTime, type WatchResumeToken } from '../network/firestore-rpc'
 import type { KeptHistory } from './kept-histories'
-import { decodeMessage, senderNameOf, documents, documentVersion, expiry, firstPageSize, historyReadable, historyLimit, messagesQuery, newerMessagesQuery, pageSize, positionValue, rawPosition, ReadFailure, type FirestoreDocument, type ReadDialog, roomMediaNames } from '../network/firestore-values'
+import { decodeMessage, senderNameOf, documents, documentVersion, expiry, firstPageSize, historyReadable, historyLimit, messagesQuery, newerMessagesQuery, pageSize, positionValue, rawPosition, refusedWithoutLine, ReadFailure, unlessBeforeMyLine, type FirestoreDocument, type ReadDialog, roomMediaNames } from '../network/firestore-values'
 import { messageContent } from '../../shared/message-content'
 import { serverNow } from '../network/server-clock'
 import type { MediaRequest } from '../../shared/media'
 import { mediaResources } from '../media/media-document'
-import { originalPreview, replyOriginal, ReplyContext } from './reply-context'
+import { originalPreview, replyOriginal, ReplyContext, shownReplies } from './reply-context'
 import { ExpiredMessages } from './expired-messages'
 import { recordHistoryStep } from '../platform/history-diagnostics'
 import { RowGroups } from './row-groups'
@@ -129,6 +129,7 @@ export class HistoryReader {
     // Review 12-02 15:3x ① (P3 ③): the pictures of messages gone from this room, with what still points to a path
     // (deleted-photo-cache.ts — tdesktop schedulePhotoCacheClear · photoHasItemReferences).
     private readonly photosDropped: (gone: GonePhotos[], inUse: (path: string) => boolean) => void = () => {}) {
+    this.heldBefore = this.held()
     this.replies = new ReplyContext(dialog, reader, this.abort.signal, () => this.publish())
     this.rowGroups = new RowGroups({ reader, signal: this.abort.signal, pageSize,
       rows: () => this.rows, readTime: doc => this.readAt.get(doc), stamp: (docs, readTime) => this.stamp(docs, readTime),
@@ -152,6 +153,39 @@ export class HistoryReader {
       undefined, () => { if (!this.closed && !this.failed) this.publish() })
   }
   get snapshot(): HistorySnapshot { return { ...this.value, messages: [...this.value.messages] } }
+  // #906 (held-messages.ts): this account's own messages of this room that the server keeps for it alone. They are not among the rows: the pages
+  // and their cursors are the server's messages, and these are laid between them as they are drawn (heldShown).
+  private held(): readonly FirestoreDocument[] { return this.dialog.held?.list() ?? [] }
+  // A message of this room as it is held here: one of the rows, or one kept for this account alone.
+  private docOf(messageId: string): FirestoreDocument | undefined {
+    const name = `${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`
+    return this.rows.get(name) ?? this.dialog.held?.get(messageId) ?? undefined
+  }
+  // Those that belong between the rows shown: none above the oldest row while there is more to read up there, none under the newest while there is more
+  // down there. One from before the room was cleared is not decoded (decodeMessage).
+  private heldShown(): FirestoreDocument[] {
+    const held = this.held(); if (!held.length || this.value.status !== 'ready') return []
+    const chat = this.dialog.summary.id, rows = this.sorted(this.rows.values()), newest = rows[0], oldest = rows.at(-1)
+    return held.filter(doc => {
+      const at = rawPosition(doc, chat)
+      return !this.rows.has(doc.name) &&
+        !(oldest && (this.value.hasMore || this.firstLine) && comparePosition(at, rawPosition(oldest, chat)) < 0) &&
+        !(newest && this.value.newerAvailable && comparePosition(at, rawPosition(newest, chat)) > 0)
+    })
+  }
+  heldChanged(): void {
+    this.photosGone(this.heldGone())
+    if (!this.closed && !this.failed && this.value.status === 'ready') this.publish()
+  }
+  // Those no longer kept since it last said so: their photos leave this device's cache as a row's do (photosGone).
+  private heldBefore: readonly FirestoreDocument[]
+  private heldGone(): FirestoreDocument[] {
+    const now = this.held(), left = new Set(now.map(doc => doc.name)), gone = this.heldBefore.filter(doc => !left.has(doc.name) && !this.rows.has(doc.name))
+    this.heldBefore = now
+    return gone.filter(doc => !this.clearedHidden.has(doc.name.slice(doc.name.lastIndexOf('/') + 1)))
+  }
+  // Every message of this room here, the rows and those kept for this account alone.
+  private allDocs(): FirestoreDocument[] { return [...this.rows.values(), ...this.held().filter(doc => !this.rows.has(doc.name))] }
   mediaResource(request: MediaRequest) {
     const message = this.shownMessage(request.messageId, request.version)
     // A channel post card is the one system message that carries a picture of its own, and
@@ -159,7 +193,7 @@ export class HistoryReader {
     // Refusing every system message here left the card's bubble in the discussion room with nothing
     // inside it, which is what iOS draws from the same mirrored message (MorseChatUIKitNativeChannelPostRow).
     if (!message || message.encrypted || (message.system && message.kind !== 'channelPost') || !message.readEligible) return null
-    const doc = this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${request.messageId}`)!
+    const doc = this.docOf(request.messageId)!
     return mediaResources(doc, roomMediaNames(doc, this.dialog), message.kind, false)[request.index] ?? null
   }
   // Not open yet, neither shown nor failed (opening-rooms.ts).
@@ -170,20 +204,20 @@ export class HistoryReader {
   // (tdesktop: reading history is a request of its own, history_widget.cpp:5059-5061, and touches no photo's loader).
   private shownMessage(messageId: string, version: string) {
     if (this.closed || this.failed || this.value.status !== 'ready') return null
-    const doc = this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`)
+    const doc = this.docOf(messageId)
     const message = doc ? decodeMessage(doc, this.dialog) : null
     return message?.version === version && this.value.messages.some(value => value.id === messageId) ? message : null
   }
   // #619 S3: the version the message is held at now, whatever the one asked with.
   versionOf(messageId: string): string | null {
-    const doc = this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`)
+    const doc = this.docOf(messageId)
     return doc?.updateTime ? documentVersion(doc) : null
   }
   // #619 S9: a shown message as the history holds it, for the viewer or the player that opens it (viewed-message.ts).
-  mediaDocument(messageId: string): FirestoreDocument | null { return this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`) ?? null }
+  mediaDocument(messageId: string): FirestoreDocument | null { return this.docOf(messageId) ?? null }
   // #456: the message as it is held now, when it is still what the person saw (`seen`, message-content.ts) though its document moved.
   sameMessage(messageId: string, seen: string | undefined) {
-    const doc = seen === undefined ? undefined : this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`)
+    const doc = seen === undefined ? undefined : this.docOf(messageId)
     const message = doc?.updateTime ? this.actionMessage(messageId, documentVersion(doc)) : null
     return message && messageContent(message) === seen ? message : null
   }
@@ -191,7 +225,7 @@ export class HistoryReader {
     const source = this.actionMessage(messageId, version)
     // B354: an original deleted for me has nowhere to go, as a deleted one (tdesktop clearData, _unavailable).
     if (!source?.replyToId || source.replyToId === source.id || source.encrypted || this.hidden(source.replyToId)) return null
-    const original = this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${source.replyToId}`)
+    const original = this.docOf(source.replyToId)
     return original ? replyOriginal(original, this.dialog)?.position ?? null : this.replies.target(source.replyToId)
   }
   visibleReadTarget(revision: number, messageId: string, uid: string): MessagePosition | null {
@@ -222,16 +256,16 @@ export class HistoryReader {
   }
   // #1167: also while the page a closed room was being read for is on its way (session.ts openHistory).
   showLine(): void {
-    const line = this.dialog.topLine, summary = this.dialog.summary
+    const line = this.dialog.topLine, summary = this.dialog.summary, room = this.dialog.roomTop ?? summary
     if (this.closed || this.failed || this.firstLine || this.rows.size || !historyReadable(this.dialog) || summary.kind === 'secret' ||
-      !line || !summary.top || summary.unreadCount || summary.markedUnread || this.hidden(line.id)) return
+      !line || !room.top || summary.unreadCount || summary.markedUnread || this.hidden(line.id)) return
     // #294 first open D (review 18:3x · 18:5x): with no kept page, the room's last message as the list has it
     // (firestore-values roomTopLine) is drawn at once, marked stale as a kept page older than the room is (#294 (가)) —
     // the window decides nothing on it, reads nothing from it and pages nothing from it — and the stream's first
     // snapshot replaces it; its document of the same id is the same row. tdesktop draws a dialog's last message before its
     // history comes (History::lastMessage). Only with nothing unread: then the window waits for the first unread's page.
     const doc = { name: `${documents}/chats/${summary.id}/messages/${line.id}`, updateTime: { seconds: '0', nanos: 0 },
-      fields: { createdAt: { timestampValue: { seconds: String(summary.top.seconds), nanos: summary.top.nanoseconds } }, senderId: { stringValue: line.senderId },
+      fields: { createdAt: { timestampValue: { seconds: String(room.top.seconds), nanos: room.top.nanoseconds } }, senderId: { stringValue: line.senderId },
         text: { stringValue: line.text }, type: { stringValue: 'text' }, status: { stringValue: 'sent' } } } as unknown as FirestoreDocument
     this.firstLine = true
     this.top = [doc]; this.rows = new Map([[doc.name, doc]])
@@ -252,6 +286,7 @@ export class HistoryReader {
     // B87: the messages this chat had when it was last open show at once, as Telegram draws a History it already has;
     // the listen then asks only for what changed since (a RESET or a mismatch reads everything again).
     const kept = useKept && !stays ? this.kept(this.query) : null
+    const room = this.dialog.roomTop ?? this.dialog.summary
     this.stays = stays
     this.limit = kept?.limit ?? (useKept && !(this.dialog.summary.unreadCount > 0) ? firstPageSize : pageSize) + 1
     const structuredQuery = messagesQuery(this.dialog, undefined, this.limit)
@@ -272,7 +307,7 @@ export class HistoryReader {
       // decides the unread entry, a notice's message and the left place only on the first current snapshot (or on this page
       // once the listen does not come — showKept), and reads nothing from it meanwhile.
       const newest = this.top[0]
-      if (newest && compareTop(this.dialog.summary, rawPosition(newest, this.dialog.summary.id)) > 0) {
+      if (newest && compareTop(room, rawPosition(newest, this.dialog.summary.id)) > 0) {
         this.keptHeld = true
         recordHistoryStep('history-kept', `${this.top.length} held`)
         this.keptTimer = setTimeout(() => this.showKept(), keptHoldMs)
@@ -397,8 +432,14 @@ export class HistoryReader {
     const live = this.following || this.attached ? new Set(this.top.slice(0, this.livePage).map(doc => doc.name)) : new Set<string>()
     this.rowGroups.observe(new Set([...this.rows.keys()].filter(name => !live.has(name))))
   }
+  // #571 ㉢: a page asked for without a line the server had already drawn. The room is opened again under it first (a microtask), so its reader ends as one
+  // whose room was closed does: with nothing said.
+  private async ask(...asked: Parameters<FirestoreReader['query']>): Promise<FirestoreDocument[]> {
+    try { return await this.reader.query(...asked) }
+    catch (error) { if (refusedWithoutLine(this.dialog, error)) await null; throw error }
+  }
   private fail(error: ReadFailure): void {
-    if (this.closed || this.failed) return
+    if (this.closed || this.failed || refusedWithoutLine(this.dialog, error)) return
     this.markLive()
     recordHistoryStep('history-failed', error.code)
     this.releaseNextLive()
@@ -420,29 +461,35 @@ export class HistoryReader {
     if (this.closed) return
     clearTimeout(this.expiryTimer)
     try {
-      const raw = this.sorted(this.rows.values())
-      this.value.after = raw[0] ? rawPosition(raw[0], this.dialog.summary.id) : null
+      const rows = this.sorted(this.rows.values()), held = this.heldShown(), raw = held.length ? this.sorted([...rows, ...held]) : rows
+      const kept = new Set(held)
+      this.value.after = rows[0] ? rawPosition(rows[0], this.dialog.summary.id) : null
       if (this.rows.size + pageSize > historyLimit) this.value.full = true; else delete this.value.full
-      if (raw.reduce((total, doc) => total + JSON.stringify(doc).length, 0) > 32 * 1024 * 1024) throw new ReadFailure('data')
+      // The rows' bound; those kept for this account alone have the same one on their own listen (held-messages.ts).
+      if (rows.reduce((total, doc) => total + JSON.stringify(doc).length, 0) > 32 * 1024 * 1024) throw new ReadFailure('data')
       const messages = raw.map(doc => {
         const message = decodeMessage(doc, this.dialog)
-        const updated = message && !message.encrypted ? this.reactionUpdates.reactions(message.id, doc, this.dialog.accountUid, id => senderNameOf(this.dialog, id)) : null
-        const shown = message && updated ? { ...message, reactions: updated } : message
+        const own = message && !message.encrypted ? this.dialog.held?.reactions(message.id) ?? null : null
+        const updated = message && !message.encrypted ? this.reactionUpdates.reactions(message.id, doc, this.dialog.accountUid, id => senderNameOf(this.dialog, id), own?.mine ?? null) : null
+        const mine = message && updated ? { ...message, reactions: updated, ...(own ? { ownReactions: own.version } : {}) } : message, words = message && this.dialog.held?.edit?.(message.id)?.version
+        const shown = mine && (kept.has(doc) || words) ? { ...mine, ...(kept.has(doc) ? { held: true as const } : {}), ...(words ? { ownWords: words } : {}) } : mine
         // The poll's own answer for this account, read beside the message (poll-votes.ts).
         return shown?.poll ? { ...shown, poll: { ...shown.poll, mine: this.pollVotes.mine(shown.id) } } : shown
       }).filter((message): message is ChatMessage => message !== null && !this.hidden(message.id)).reverse()
-      const name = (id: string): string => `${documents}/chats/${this.dialog.summary.id}/messages/${id}`
       // Loaded rows retain their existing authoritative owner. Only off-window
       // originals need separate, bounded document targets; never recurse replies.
       const local = this.value.status === 'ready' ? [...new Set(this.localReplies())] : []
-      this.replies.setTargets(this.value.status === 'ready' ? [...new Set([...messages.flatMap(message =>
-        message.replyToId && message.replyToId !== message.id ? [message.replyToId] : []), ...local])].filter(id => !this.rows.has(name(id))) : [])
+      // The newest come first: past the bound (#915, hundreds kept for this account alone), one further up is asked for when its answer is on screen (replyShown).
+      const wanted = new Set(this.value.status !== 'ready' ? [] : [...new Set([...local, ...[...messages].reverse().flatMap(message =>
+        message.replyToId && message.replyToId !== message.id ? [message.replyToId] : [])])].filter(id => !this.docOf(id)))
+      const asked = new Set([...[...wanted].slice(0, historyLimit), ...this.onScreen.filter(id => wanted.has(id))])
+      this.replies.setTargets([...asked])
       const quote = (replyToId: string): ReplyPreview => {
         // B354: a quote of a message deleted for me is the quote of a deleted one — tdesktop removeDependencyMessage →
         // HistoryMessageReply::clearData (history_item_components.cpp:659-703), drawn «Deleted message».
         if (this.hidden(replyToId)) return { state: 'unavailable' }
-        const original = this.rows.get(name(replyToId))
-        return original ? originalPreview(replyOriginal(original, this.dialog), this.dialog) : this.replies.preview(replyToId)
+        const original = this.docOf(replyToId)
+        return original ? originalPreview(replyOriginal(original, this.dialog), this.dialog) : wanted.has(replyToId) && !asked.has(replyToId) ? { state: 'loading', unasked: true } : this.replies.preview(replyToId)
       }
       this.value.messages = messages.map(message => {
         if (!message.replyToId) return message
@@ -454,16 +501,25 @@ export class HistoryReader {
       const now = serverNow(), nextExpiry = [...raw.map(expiry), this.replies.nextExpiry()].filter((time): time is number => time !== null && time > now).sort((a, b) => a - b)[0]
       if (nextExpiry) this.expiryTimer = setTimeout(() => this.publish(), Math.min(2147483647, Math.max(1, nextExpiry - now + 1)))
       // What has already expired is taken from the server as well, so it is gone for the other side too.
-      if (this.value.status === 'ready') this.expired.sweep(raw)
+      if (this.value.status === 'ready') this.expired.sweep(rows)
     } catch {
       this.fail(new ReadFailure('data')); return
     }
     this.value.revision = this.nextRevision(); this.changed(this.snapshot)
   }
+  // An answer on screen whose original was past the bound: asked for with the others of its screen, the last ones shown first.
+  private onScreen: string[] = []
+  private screenTimer: ReturnType<typeof setTimeout> | undefined
+  replyShown(messageId: string): void {
+    const reply = this.closed || this.failed ? undefined : this.value.messages.find(message => message.id === messageId), id = reply?.replyToId
+    if (!id || reply?.reply?.state !== 'loading' || !reply.reply.unasked) return
+    this.onScreen = [id, ...this.onScreen.filter(other => other !== id)].slice(0, shownReplies)
+    this.screenTimer ??= setTimeout(() => { this.screenTimer = undefined; if (!this.closed && !this.failed && this.value.status === 'ready') this.publish() }, 30)
+  }
   // reactionUpdated for a message of this history: shown at once, until its document says as much.
   reactionUpdated(messageId: string, map: Record<string, unknown>, version: number): void {
     if (this.closed || this.failed) return
-    const doc = this.rows.get(`${documents}/chats/${this.dialog.summary.id}/messages/${messageId}`)
+    const doc = this.docOf(messageId)
     if (!doc) return
     if (this.reactionUpdates.remember(messageId, map, version, doc) && this.value.status === 'ready') this.publish()
   }
@@ -478,7 +534,7 @@ export class HistoryReader {
   // account's queue, which clears each path no row still shown points to (photoHasItemReferences, :2464-2467).
   private readonly clearedHidden = new Set<string>()
   private newlyHidden(): FirestoreDocument[] {
-    return [...this.rows.values()].filter(doc => {
+    return this.allDocs().filter(doc => {
       const id = doc.name.slice(doc.name.lastIndexOf('/') + 1)
       if (!this.hidden(id) || this.clearedHidden.has(id)) return false
       this.clearedHidden.add(id); return true
@@ -493,7 +549,7 @@ export class HistoryReader {
   // Review 12-02 15:3x ③ (tdesktop History::clearUpTill, history.cpp:4518-4540): the photos of the rows this window holds at
   // or before a new boundary — the ones a history clear took — and what the rows after it still point to.
   clearedPhotos(cutoff: MessagePosition | null | undefined): { gone: GonePhotos[]; inUse: (path: string) => boolean } {
-    const { cleared, left } = splitAtCutoff(this.rows.values(), cutoff, doc => rawPosition(doc, this.dialog.summary.id))
+    const { cleared, left } = splitAtCutoff(this.allDocs(), cutoff, doc => rawPosition(doc, this.dialog.summary.id))
     const kept = new Set(left.flatMap(doc => this.photoPaths(doc)))
     return { gone: this.gonePhotos(cleared), inUse: path => kept.has(path) }
   }
@@ -504,8 +560,10 @@ export class HistoryReader {
     if (this.closed || !docs.length) return
     const gone = this.gonePhotos(docs)
     if (!gone.length) return
-    this.photosDropped(gone, path => [...this.rows.values()].some(doc =>
-      !this.hidden(doc.name.slice(doc.name.lastIndexOf('/') + 1)) && this.photoPaths(doc).includes(path)))
+    // Asked once the queue runs, for every path of them: the room's messages are read once for all.
+    let shown: Set<string> | null = null
+    this.photosDropped(gone, path => (shown ??= new Set(this.allDocs().flatMap(doc =>
+      this.hidden(doc.name.slice(doc.name.lastIndexOf('/') + 1)) ? [] : this.photoPaths(doc)))).has(path))
   }
   latest(): HistorySnapshot {
     if (this.value.status !== 'ready') return this.snapshot
@@ -522,16 +580,23 @@ export class HistoryReader {
     this.value.focusMessageId = undefined; this.value.focusSeq = undefined; this.value.entry = undefined
     this.following = true; this.attached = false; this.start(true, true); this.observeRows()
   }
+  // Where a read forward starts: at the moment asked for, or after this account's own boundary when that is later. Never on it (#477): what lies there is not
+  // shown, and the rules may refuse a list that takes it in (contracts/group-invite-link.md §10-7 1).
+  private readFrom(start: MessagePosition): { from: MessagePosition; op: 'GREATER_THAN' | 'GREATER_THAN_OR_EQUAL' } {
+    const line = this.dialog.cutoff
+    return line && withinCutoff(start, line) ? { from: line, op: 'GREATER_THAN' } : { from: start, op: 'GREATER_THAN_OR_EQUAL' }
+  }
   // Telegram's jump to date (resolveJumpToDate: the first message at or after the day's start), found with an
   // ascending query from that moment; null when nothing that can be shown comes after it.
   async dateTarget(at: number): Promise<MessagePosition | null> {
     if (this.closed || this.failed || this.paging || this.value.status !== 'ready' || !Number.isSafeInteger(at) || at < 0) throw new Error(tr('기록을 불러온 뒤 다시 선택해 주세요.'))
     const start = positionAt(at, '')
-    const from = this.dialog.cutoff && comparePosition(this.dialog.cutoff, start) > 0 ? this.dialog.cutoff : start
-    const query = { from: [{ collectionId: 'messages' }], where: { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'GREATER_THAN_OR_EQUAL', value: positionValue(from) } },
+    const { from, op } = this.readFrom(start)
+    const query = { from: [{ collectionId: 'messages' }], where: { fieldFilter: { field: { fieldPath: 'createdAt' }, op, value: positionValue(from) } },
       orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'ASCENDING' }, { field: { fieldPath: '__name__' }, direction: 'ASCENDING' }], limit: { value: 20 } }
-    const rows = await this.reader.query(`${documents}/chats/${this.dialog.summary.id}`, query, this.abort.signal)
-    for (const doc of this.sorted(rows).reverse()) {
+    const rows = await this.ask(`${documents}/chats/${this.dialog.summary.id}`, query, this.abort.signal)
+    const chat = this.dialog.summary.id, held = this.held().filter(doc => comparePosition(rawPosition(doc, chat), from) >= 0)
+    for (const doc of this.sorted([...rows, ...held]).reverse()) {
       const message = decodeMessage(doc, this.dialog)
       if (message && !this.hidden(message.id)) return message.position
     }
@@ -541,8 +606,9 @@ export class HistoryReader {
   async messageTarget(messageId: string): Promise<MessagePosition | null> {
     if (this.closed || this.failed || this.paging || this.value.status !== 'ready') throw new Error(tr('기록을 불러온 뒤 다시 선택해 주세요.'))
     const chat = this.dialog.summary.id, name = `${documents}/chats/${chat}/messages/${messageId}`
-    const rows = await this.reader.query(`${documents}/chats/${chat}`, { from: [{ collectionId: 'messages' }],
-      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }, limit: { value: 1 } }, this.abort.signal)
+    const here = this.held().find(row => row.name === name)
+    const rows = here ? [here] : await unlessBeforeMyLine(this.dialog, this.reader.query(`${documents}/chats/${chat}`, { from: [{ collectionId: 'messages' }],
+      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }, limit: { value: 1 } }, this.abort.signal), [])
     const doc = rows.find(row => row.name === name), message = doc ? decodeMessage(doc, this.dialog) : null
     return message && !this.hidden(message.id) ? message.position : null
   }
@@ -553,16 +619,16 @@ export class HistoryReader {
     // #479: also while the first page is on its way — the target search goes alongside it (session.ts jumpUnread).
     if (this.closed || this.failed || this.paging || (this.value.status !== 'ready' && this.value.status !== 'loading') || !Number.isSafeInteger(cursor.at) || cursor.at < 0) throw new Error(tr('기록을 불러온 뒤 다시 선택해 주세요.'))
     const start = positionAt(cursor.at, '')
-    const from = this.dialog.cutoff && comparePosition(this.dialog.cutoff, start) > 0 ? this.dialog.cutoff : start
+    const { from, op } = this.readFrom(start)
     const chat = this.dialog.summary.id
     // B606 덧 (self-review #3): rows that are not candidates (post copies read in the channel, my own) can fill the
     // first 20 after the read position; the next 20 are read then, up to unreadPages pages, before «nothing to go to».
     let after: FirestoreDocument | null = null
     for (let page = 0; page < unreadPages; page++) {
-      const query = { from: [{ collectionId: 'messages' }], where: { fieldFilter: { field: { fieldPath: 'createdAt' }, op: 'GREATER_THAN_OR_EQUAL', value: positionValue(from) } },
+      const query = { from: [{ collectionId: 'messages' }], where: { fieldFilter: { field: { fieldPath: 'createdAt' }, op, value: positionValue(from) } },
         orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'ASCENDING' }, { field: { fieldPath: '__name__' }, direction: 'ASCENDING' }], limit: { value: unreadPageRows },
         ...(after ? { startAt: { before: false, values: [positionValue(rawPosition(after, chat)), { referenceValue: after.name }] } } : {}) }
-      const rows = await this.reader.query(`${documents}/chats/${chat}`, query, this.abort.signal)
+      const rows = await this.ask(`${documents}/chats/${chat}`, query, this.abort.signal)
       if (this.closed || this.failed) return null
       const ascending = this.sorted(rows).reverse()
       if (page === 0 && seen) seen.full = ascending.length >= unreadPageRows
@@ -617,13 +683,11 @@ export class HistoryReader {
   adoptUnread(early: EarlyUnread): void { this.earlyUnread = { ...early, at: Date.now() } }
   private async aroundRows(target: MessagePosition, signal: AbortSignal): Promise<AroundRows> {
     const half = Math.floor(pageSize / 2), chat = this.dialog.summary.id
-    const earlier = messagesQuery(this.dialog)
-    earlier.limit = { value: half + 1 }
-    earlier.startAt = { before: true, values: [positionValue(target), { referenceValue: `${documents}/chats/${chat}/messages/${target.id}` }] }
+    const earlier = messagesQuery(this.dialog, target, half + 1, true)
     let olderTime: WatchReadTime | undefined, newerTime: WatchReadTime | undefined
     const [olderRows, newerRows] = await Promise.all([
-      this.reader.query(`${documents}/chats/${chat}`, earlier, signal, time => { olderTime = time }),
-      this.reader.query(`${documents}/chats/${chat}`, newerMessagesQuery(this.dialog, target, half + 1), signal, time => { newerTime = time })])
+      this.ask(`${documents}/chats/${chat}`, earlier, signal, time => { olderTime = time }),
+      this.ask(`${documents}/chats/${chat}`, newerMessagesQuery(this.dialog, target, half + 1), signal, time => { newerTime = time })])
     return { target, olderRows, newerRows, olderTime, newerTime }
   }
   async jump(target: MessagePosition, entry?: 'unread' | 'read', early?: Promise<AroundRows | null> | null): Promise<HistorySnapshot> {
@@ -651,7 +715,7 @@ export class HistoryReader {
         if (epoch !== this.epoch) return cut()
         this.stamp(olderRows, olderTime); this.stamp(newerRows, newerTime)
         const before = this.sorted(olderRows), after = this.sorted(newerRows).reverse()
-        const selected = before.find(doc => rawPosition(doc, chat).id === target.id)
+        const selected = before.find(doc => rawPosition(doc, chat).id === target.id) ?? this.held().find(doc => comparePosition(rawPosition(doc, chat), target) === 0)
         const reason = before.some(doc => comparePosition(rawPosition(doc, chat), target) > 0) || after.some(doc => comparePosition(rawPosition(doc, chat), target) <= 0) ? 'cursor'
           : !selected ? 'target-missing' : !decodeMessage(selected, this.dialog) ? 'target-hidden' : ''
         if (reason) { recordHistoryStep('jump-check', `${reason} rows=${before.length}+${after.length}`); missing = reason !== 'cursor'; throw new ReadFailure('data') }
@@ -712,7 +776,7 @@ export class HistoryReader {
       try {
         const chat = this.dialog.summary.id
         let readTime: WatchReadTime | undefined
-        const rows = await this.reader.query(`${documents}/chats/${chat}`, newerMessagesQuery(this.dialog, after), AbortSignal.any([this.abort.signal, pageAbort.signal]), time => { readTime = time })
+        const rows = await this.ask(`${documents}/chats/${chat}`, newerMessagesQuery(this.dialog, after), AbortSignal.any([this.abort.signal, pageAbort.signal]), time => { readTime = time })
         if (this.closed || this.failed || epoch !== this.epoch) return this.snapshot
         this.stamp(rows, readTime)
         const ascending = this.sorted(rows).reverse()
@@ -753,7 +817,7 @@ export class HistoryReader {
     const task = (async (): Promise<HistorySnapshot> => {
       try {
         let readTime: WatchReadTime | undefined
-        const rows = await this.reader.query(`${documents}/chats/${this.dialog.summary.id}`, messagesQuery(this.dialog, before), AbortSignal.any([this.abort.signal, pageAbort.signal]), time => { readTime = time })
+        const rows = await this.ask(`${documents}/chats/${this.dialog.summary.id}`, messagesQuery(this.dialog, before), AbortSignal.any([this.abort.signal, pageAbort.signal]), time => { readTime = time })
         if (this.closed || this.failed || epoch !== this.epoch) return this.snapshot
         this.stamp(rows, readTime)
         // Validate every raw cursor before deriving page progress, including rows
@@ -782,7 +846,7 @@ export class HistoryReader {
   private cancelPage(): void { this.epoch++; this.pageAbort?.abort(); this.pageAbort = null; this.paging = null }
   close(): void {
     if (this.closed) return
-    this.closed = true; this.earlyUnread = null; this.keptHeld = false; clearTimeout(this.keptTimer); this.markLive(); this.releaseNextLive(); this.cancelPage(); this.abort.abort(); this.expired.close(); this.stopTail?.(); this.stopGroups(); this.replies.clear(); this.expired.close(); this.pollVotes.close(); clearTimeout(this.expiryTimer)
+    this.closed = true; this.earlyUnread = null; this.keptHeld = false; clearTimeout(this.keptTimer); this.markLive(); this.releaseNextLive(); this.cancelPage(); this.abort.abort(); this.expired.close(); this.stopTail?.(); this.stopGroups(); this.replies.clear(); this.expired.close(); this.pollVotes.close(); clearTimeout(this.expiryTimer); clearTimeout(this.screenTimer)
     this.rows.clear(); this.top = []
   }
 }

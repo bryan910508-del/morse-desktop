@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { ChevronLeft, ChevronRight, Download, Film, Image as ImageIcon, Play } from 'lucide-react'
 import type { ChannelHomeImage } from '../../../shared/channel-home'
 import { inlineJpegSrc } from '../../../shared/media-metadata'
@@ -6,10 +6,11 @@ import { channelFeedAspect } from '../../../shared/photo-sizes'
 import { tr } from '../../../shared/i18n'
 import { Spinner } from '../ui/controls'
 import { WheelSteps, wheelSettleMs } from './channel-video-steps'
-import { decodingOf } from './kept-channels'
+import { FeedFilm, type FilmOf } from './feed-film'
+import { decodingOf, keepPage, keptPage } from './kept-channels'
 
 // #557 (the user 12-23; iOS MorseChannelFeedMediaPager, 1.0.34): a post's pictures turn in its feed card. The frame keeps the first one's shape, so the
-// list under it never moves; one of another shape is shown whole on black; a video's page is its thumbnail, played in the viewer only.
+// list under it never moves; one of another shape is shown whole on black; a video's page is its thumbnail, and plays there as a post's one film does (#453, feed-film.tsx).
 const slack = .02
 function fills(image: ChannelHomeImage | null, first: ChannelHomeImage | null): boolean {
   return !image?.width || !image.height || Math.abs(channelFeedAspect(image.width, image.height) / channelFeedAspect(first?.width ?? 0, first?.height ?? 0) - 1) <= slack
@@ -43,7 +44,7 @@ function pagePicture(image: ChannelHomeImage | null, first: ChannelHomeImage | n
   return image?.video ? <Film size={28} /> : <ImageIcon size={28} />
 }
 
-export function FeedPagesView({ pages, page, frame, onTurn, onOpen }: { pages: readonly (ChannelHomeImage | null)[]; page: number; frame?: RefObject<HTMLDivElement | null>; onTurn(step: 1 | -1): void; onOpen(): void }) {
+export function FeedPagesView({ pages, page, frame, film, onTurn, onOpen }: { pages: readonly (ChannelHomeImage | null)[]; page: number; frame?: RefObject<HTMLDivElement | null>; film?(whole: boolean): ReactNode; onTurn(step: 1 | -1): void; onOpen(): void }) {
   const first = pages[0] ?? null, image = pages[page] ?? null, before = page > 0, after = page < pages.length - 1
   const keys = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
@@ -53,6 +54,7 @@ export function FeedPagesView({ pages, page, frame, onTurn, onOpen }: { pages: r
   return <div className="channel-home-pages">
     <div ref={frame} className="channel-home-post-image channel-home-pages-frame" style={{ aspectRatio: String(channelFeedAspect(first?.width ?? 0, first?.height ?? 0)) }} onKeyDown={keys}>
       <button type="button" className="channel-home-page" onClick={onOpen} aria-label={image?.status === 'held' && !image.video ? tr('사진 내려받기') : image?.video ? tr('동영상 {0} 열기', [page + 1]) : tr('사진 {0} 열기', [page + 1])}>{pagePicture(image, first)}</button>
+      {film?.(!fills(image, first))}
       {before && <button type="button" className="channel-home-page-arrow previous" aria-label={tr('이전 사진')} onClick={() => onTurn(-1)}><ChevronLeft size={20} /></button>}
       {after && <button type="button" className="channel-home-page-arrow next" aria-label={tr('다음 사진')} onClick={() => onTurn(1)}><ChevronRight size={20} /></button>}
       <span className="channel-home-post-count">{page + 1}/{pages.length}</span>
@@ -61,9 +63,9 @@ export function FeedPagesView({ pages, page, frame, onTurn, onOpen }: { pages: r
   </div>
 }
 
-export function FeedPages({ accountUid, channelId, postId, pages, onOpen }: { accountUid: string; channelId: string; postId: string; pages: readonly (ChannelHomeImage | null)[]; onOpen(page: number): void }) {
-  const [turned, setTurned] = useState(0), page = Math.min(turned, pages.length - 1)
-  const frame = useRef<HTMLDivElement>(null), swipes = useRef(new FeedSwipe()), first = useRef(true); first.current = page === 0
+export function FeedPages({ accountUid, channelId, postId, pages, filmOf, onOpen }: { accountUid: string; channelId: string; postId: string; pages: readonly (ChannelHomeImage | null)[]; filmOf(page: number): FilmOf | null; onOpen(page: number): void }) {
+  const [turned, setTurned] = useState(() => keptPage(accountUid, channelId, postId)), page = Math.min(turned, pages.length - 1), film = filmOf(page)
+  const frame = useRef<HTMLDivElement>(null), swipes = useRef(new FeedSwipe()), first = useRef(true), standing = useRef(page); first.current = page === 0; standing.current = page
   // Main reads the page after the one said: said once the card has been on screen, and at every turn.
   const say = (at: number): void => { void window.morse.showChannelHomePage(accountUid, channelId, postId, at).catch(() => {}) }
   function turn(step: 1 | -1): void {
@@ -72,13 +74,13 @@ export function FeedPages({ accountUid, channelId, postId, pages, onOpen }: { ac
     // An arrow that goes at the end leaves the keyboard on the picture.
     if ((next === 0 || next === pages.length - 1) && document.activeElement?.classList.contains('channel-home-page-arrow') && frame.current?.contains(document.activeElement))
       frame.current.querySelector<HTMLElement>('.channel-home-page')?.focus({ preventScroll: true })
-    setTurned(next); say(next)
+    setTurned(next); keepPage(accountUid, channelId, postId, next); say(next)
   }
   const latest = useRef(turn); latest.current = turn
   useEffect(() => {
     const element = frame.current
     if (!element) return
-    const seen = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { seen.disconnect(); say(0) } })
+    const seen = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { seen.disconnect(); say(standing.current) } })
     seen.observe(element)
     // Not passive, as React's own is: a sideways swipe over the picture does not move the list.
     const wheel = (event: WheelEvent): void => {
@@ -89,6 +91,6 @@ export function FeedPages({ accountUid, channelId, postId, pages, onOpen }: { ac
     element.addEventListener('wheel', wheel, { passive: false })
     return () => { seen.disconnect(); element.removeEventListener('wheel', wheel) }
   }, [accountUid, channelId, postId])
-  return <FeedPagesView pages={pages} page={page} frame={frame} onTurn={turn}
+  return <FeedPagesView pages={pages} page={page} frame={frame} film={whole => film && <FeedFilm accountUid={accountUid} film={film} whole={whole} />} onTurn={turn}
     onOpen={() => { if (pages[page]?.status === 'held' && !pages[page]!.video) void window.morse.fetchChannelPicture(accountUid, 'home', { channelId, postId, index: page }).catch(() => {}); else onOpen(page) }} />
 }

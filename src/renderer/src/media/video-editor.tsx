@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Reac
 import { Pause, Pencil, Play, Redo2, Undo2 } from 'lucide-react'
 import { controller } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
+import { DiscardQuestion, sameList } from './discard-changes'
 import { letterKey } from '../../../shared/shortcuts'
 import { duration as formatDuration, errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
@@ -66,6 +67,8 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState('')
   const drag = useRef<{ pointer: number; handle: 'start' | 'end' } | null>(null)
+  const opened = useRef<{ start: number; end: number } | null>(null)
+  const question = useRef(new DiscardQuestion())
   const frames = useFrames(source, duration)
   const stage = useRef<HTMLDivElement>(null)
   const sketch = useRef<HTMLCanvasElement>(null)
@@ -110,7 +113,8 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
       if (!Number.isFinite(length) || length < minimumLength) { setFailure(tr('편집할 수 없는 동영상입니다.')); return }
       setDuration(length)
       const start = initial ? Math.min(initial.start, length - minimumLength) : 0
-      setRange({ start, end: initial ? Math.min(length, Math.max(start + minimumLength, initial.end)) : length })
+      opened.current = { start, end: initial ? Math.min(length, Math.max(start + minimumLength, initial.end)) : length }
+      setRange(opened.current)
       element.currentTime = start
     }
     element.onerror = () => setFailure(tr('동영상을 불러오지 못했습니다.'))
@@ -226,9 +230,16 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
       close()
     } catch (reason) { setFailure(errorText(reason, tr('동영상을 편집하지 못했습니다.'))); setSaving(false) }
   }
+  // #927 C20: against what it opened with; a handle put back a hair away is where it was.
+  const changed = Boolean(range && opened.current) && (Math.abs(range!.start - opened.current!.start) > 0.01 || Math.abs(range!.end - opened.current!.end) > 0.01 ||
+    preset !== (initial?.preset ?? preferred) || !sameList(strokes, initial?.strokes ?? []))
+  function leave(): void {
+    if (drawing) void question.current.leave(!sameList(strokes, entry), () => stopDrawing(false))
+    else void question.current.leave(changed, close)
+  }
   useShortcut(140, command => {
-    if (command !== 'back') return false
-    if (!saving) { if (drawing) stopDrawing(false); else close() }
+    if (command !== 'back' || question.current.asking) return false
+    if (!saving) leave()
     return true
   })
 
@@ -267,7 +278,7 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
       <span>{formatDuration(Math.round(range?.end ?? 0))}</span>
     </div>
     <div className="photo-editor-bar">
-      <button type="button" className="photo-editor-text" disabled={saving} onClick={() => { if (drawing) stopDrawing(false); else close() }}>{tr('취소')}</button>
+      <button type="button" className="photo-editor-text" disabled={saving} onClick={leave}>{tr('취소')}</button>
       {drawing ? <div className="photo-editor-tools">
         <button type="button" disabled={!strokes.length} aria-label={tr('되돌리기')} title={tr('되돌리기')} onClick={undoStroke}><Undo2 size={22} /></button>
         <button type="button" disabled={!redo.length} aria-label={tr('다시 실행')} title={tr('다시 실행')} onClick={redoStroke}><Redo2 size={22} /></button>

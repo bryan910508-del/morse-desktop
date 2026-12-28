@@ -67,6 +67,18 @@ export function unreadEntry(page: { messages: ChatMessage[]; hasMore: boolean },
   return unread.length ? { kind: 'message', id: unread[0]!.id } : { kind: 'bottom' }
 }
 
+// With one topic chosen a room opens at that topic's own first unread: of the messages from `id` on, the first the topic shows and that counts — none: at its
+// end (null). The topic the person chose is never changed by opening the room. A message this page does not hold is left as it is.
+export function entryInTopic(messages: readonly ChatMessage[], id: string, shown: (message: ChatMessage) => boolean, counts: (message: ChatMessage) => boolean = () => true): string | null {
+  const from = messages.findIndex(message => message.id === id)
+  if (from < 0) return id
+  return messages.slice(from).find(message => shown(message) && (message.id === id || counts(message)))?.id ?? null
+}
+// Whether the chosen topic hides something still unread: the room at its end is not read whole then (visible-read.ts).
+export function unreadHidden(messages: readonly ChatMessage[], shown: (message: ChatMessage) => boolean, counts: (message: ChatMessage) => boolean): boolean {
+  return messages.some(message => !shown(message) && counts(message))
+}
+
 // B598: where a room opened for a notice's message (this account's own message, or the one a reaction was put on) opens
 // — tdesktop's showHistory(peer, showAtMsgId): a message the loaded history already holds is shown at once
 // (History::isReadyFor, history.cpp:3090-3091 → countInitialScrollTop, history_widget.cpp:8448-8459); any other is read

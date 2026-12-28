@@ -92,7 +92,7 @@ for (const [name, make] of [['profile', profile], ['group', group], ['channel', 
   })
 }
 // Words of the app's own, as main gives them (#476: nothing else is shown).
-const stopped = '사진 업로드가 중단되었습니다. 연결을 확인한 뒤 다시 시도해 주세요.'
+const stopped = '사진 업로드가 중단됐어요. 연결을 확인한 뒤 다시 시도해 주세요.'
 test('no words name a button that is not there', () => {
   for (const file of ['src/main/accounts/profile-photo-upload.ts', 'src/main/accounts/group-photo-upload.ts', 'src/main/accounts/channel-photo-upload.ts', 'src/main/network/profile-photo-upload-api.ts', 'src/main/network/group-photo-upload-api.ts',
     'src/main/network/channel-photo-upload-api.ts', 'src/shared/i18n/en.json']) assert.doesNotMatch(readFileSync(file, 'utf8'), /업로드 계속을/, file)

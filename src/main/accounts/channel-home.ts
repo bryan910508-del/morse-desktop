@@ -11,7 +11,8 @@ import { callMorseFunction } from '../network/morse-callable'
 import { downloadChannelPostMedia } from '../network/channel-post-media'
 import { channelPostMedia, channelPostMediaPath } from '../media/channel-post-media-document'
 import type { ChannelPostMediaRequest, ChannelPostMediaSnapshot } from '../../shared/channel-post-media'
-import { ChannelPostMediaSession } from './channel-post-media'
+import { ChannelPostMediaSession, channelVideoAhead } from './channel-post-media'
+import type { AheadVideo } from '../media/videos-ahead'
 import { ChannelImages } from './channel-images'
 import { ChannelPostPictures, type PictureSource } from './channel-post-pictures'
 import { decodeChannelPost, publicChannelPosts } from './channel-posts'
@@ -46,7 +47,7 @@ const nothingHidden: HiddenFeedPosts = { has: () => false, count: () => 0, ready
 interface FeedPost { channelId: string; doc: FirestoreDocument; post: ChannelPostText; promoted: boolean; scope?: 'public' | 'member' }
 // #891: how far down a channel has been read. `end` is the oldest post read; of one not read yet, the time of its last post (nothing of it can be newer).
 // `failed`: its first read did not come, so nothing waits for it.
-interface ReadTo { end: MessagePosition; name: string; more: boolean; read: boolean; failed?: boolean }
+interface ReadTo { end: MessagePosition; name: string; more: boolean; read: boolean; failed?: boolean; refused?: true }
 const unreadTo = (at: MessagePosition | null, failed = false): ReadTo => ({ end: { seconds: at?.seconds ?? 0, nanoseconds: at?.nanoseconds ?? 0, id: '\uffff' }, name: '', more: true, read: false, failed })
 const newest = (a: FeedPost, b: FeedPost): number => comparePosition(b.post.position, a.post.position)
 // A post by its time and the server's order within it; null for a time that cannot be read.
@@ -105,7 +106,7 @@ export class ChannelHome {
   private waiting: ReturnType<typeof setTimeout> | null = null
   private forcePending = false
   // The account's channels and their last post times the feed was read for.
-  private loadedSignature = ''
+  private loadedSignature: string | null = ''
   private jobSignature = ''
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly listed: ListedChannels,
     private readonly allowed: () => boolean, private readonly changed: () => void, since: (() => Promise<number | null>) | null = null,
@@ -118,11 +119,19 @@ export class ChannelHome {
     const same = (item: FeedPost | null): boolean => item?.channelId === request.channelId && item.post.id === request.postId
     return [...this.boosted, ...this.feed].find(same) ?? (same(this.opened) ? this.opened : null)
   }
+  // #993: a post of the feed, or the one open from it, to share.
+  feedPost(channelId: string, postId: string): FirestoreDocument | null {
+    return this.closed || !this.allowed() || this.hidden.has(channelId, postId) ? null : this.postOf({ channelId, postId })?.doc ?? null
+  }
   private mediaSource(request: ChannelPostMediaRequest): string {
     const item = this.closed || !this.allowed() || this.hidden.has(request.channelId, request.postId) ? null : this.postOf(request)
     const path = item && channelPostMediaPath(item.doc, request.channelId, request.index, request.presentation)
     if (!path) throw new Error('Post media unavailable')
     return path
+  }
+  // #453: the same file, for the one that plays in its card.
+  film(request: ChannelPostMediaRequest): AheadVideo | null {
+    try { return channelVideoAhead(this.auth, this.mediaSource({ ...request, presentation: 'video' }), request.postId) } catch { return null }
   }
   get viewer(): { postId: string | null; media: ChannelPostMediaSnapshot | null } {
     const item = this.closed || !this.allowed() || !this.opened || this.hidden.has(this.opened.channelId, this.opened.post.id) ? null : this.opened
@@ -271,7 +280,7 @@ export class ChannelHome {
     // What the tab still has is asked for at once, also while the feed is being read (then, or when that reading had failed, it was not,
     // and pictures already here stayed blurred until the reading ended).
     this.wantImages()
-    this.schedule(false)
+    this.askUnread()
     this.changed()
   }
   // The pictures stay in memory while the tab is closed, so opening the channels tab again does not load them once more; a lock
@@ -297,7 +306,14 @@ export class ChannelHome {
       this.category = null; this.loadedAt = 0; this.status = 'loading'; this.discoverStatus = 'loading'
     }
   }
-  resume(): void { if (this.visible) { this.hidden.resume(); this.schedule(false) } }
+  resume(): void {
+    if (!this.visible) return
+    this.hidden.resume()
+    this.askUnread()
+    if (this.category?.status === 'error') void this.openCategory(this.category.id).catch(() => {})
+  }
+  // The minute the tab holds is not for a list of channels to explore that could not be read (no line): it is asked for again.
+  private askUnread(): void { if (this.discoverStatus === 'error') this.loadedSignature = null; this.schedule(false) }
   // ChannelsSession changed: a new subscription or a channel's new post (lastPostAt) reads the feed again,
   // as iOS inserts a created post at once instead of waiting for the one-minute refresh.
   listChanged(): void { if (this.visible && !this.closed && this.allowed()) this.schedule(false) }
@@ -341,7 +357,8 @@ export class ChannelHome {
     const old = this.reads.get(channelId), before = this.feed.filter(item => item.channelId === channelId)
     const kept = !anew && to.more && old?.read && this.joins(channelId, to.end) && comparePosition(old.end, to.end) < 0
     const older = kept ? before.filter(item => comparePosition(item.post.position, to.end) < 0) : []
-    this.reads.set(channelId, kept ? old : to)
+    // Refused further down, and read now: it is asked again from there.
+    this.reads.set(channelId, !kept ? to : old.refused ? { ...old, more: true, refused: undefined } : old)
     this.feed = [...this.feed.filter(item => item.channelId !== channelId), ...this.decoded(channelId, docs), ...older].sort(newest)
   }
   private takeMore(channelId: string, docs: FirestoreDocument[], to: ReadTo): void {
@@ -373,7 +390,7 @@ export class ChannelHome {
         let docs: FirestoreDocument[]
         try { docs = await this.postsOf(channelId, limit, from, reader, signal) } catch (error) {
           // A channel that may no longer be read holds up none of the others.
-          if (!signal.aborted && error instanceof ReadFailure && error.code === 'permission') { if (this.reads.get(channelId) === from) this.reads.set(channelId, { ...from, more: false }); continue }
+          if (!signal.aborted && error instanceof ReadFailure && error.code === 'permission') { if (this.reads.get(channelId) === from) this.reads.set(channelId, { ...from, more: false, refused: true }); continue }
           throw error
         }
         if (this.moreJob !== abort || this.closed || !this.allowed()) return
@@ -421,6 +438,7 @@ export class ChannelHome {
     const signal = AbortSignal.any([abort.signal, this.auth.signal, AbortSignal.timeout(90000)])
     const current = (): void => { signal.throwIfAborted(); if (this.closed || this.job !== abort || !this.allowed()) throw new Error('Channel tab changed') }
     const reader = this.reader()
+    if (this.discoverStatus === 'error' && !this.trending.length && !this.newest.length) { this.discoverStatus = 'loading'; this.changed() }
     if (!this.loadedAt) { this.status = 'loading'; this.changed() }
     try {
       const items = this.listed.items().filter(item => item.status === 'ready').slice(0, maxFeedChannels)
@@ -520,10 +538,12 @@ export class ChannelHome {
       current()
       this.boosted = boosted
       this.promoted = promoted
-      this.trending = trending.status === 'fulfilled' ? trending.value : []
-      this.newest = newest.status === 'fulfilled' ? newest.value : []
-      this.discoverStatus = trending.status === 'fulfilled' || newest.status === 'fulfilled' ? 'ready' : 'error'
-      for (const id of this.category?.ids ?? []) { const doc = this.others.get(id); if (doc && !others.has(id)) others.set(id, doc) }
+      // One that could not be read keeps what it had, and is not taken for an empty one.
+      const kept = [...trending.status === 'fulfilled' ? [] : this.trending, ...newest.status === 'fulfilled' ? [] : this.newest]
+      if (trending.status === 'fulfilled') this.trending = trending.value
+      if (newest.status === 'fulfilled') this.newest = newest.value
+      this.discoverStatus = trending.status === 'fulfilled' && newest.status === 'fulfilled' ? 'ready' : 'error'
+      for (const id of [...kept, ...this.category?.ids ?? []]) { const doc = this.others.get(id); if (doc && !others.has(id)) others.set(id, doc) }
       this.others = others
       this.avatars.prune()
       this.wantImages()

@@ -38,7 +38,7 @@ test('the session: send now uses the same states, empties the field when none is
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   const send = session.slice(session.indexOf('async sendForwardDraft('), session.indexOf('// A message forwarded into rooms'))
   assert.match(send, /const left = leftForSendNow\(read, source => forwardCopyId\(this\.profile\.uid, chatId, held\.key, held\.sourceChatId, source\.message\.id\), id => states\.get\(id\) \?\? 'none'\)/)
-  assert.match(send, /if \(!left\.length\) \{\n\s*this\.forwardDrafts\.clear\(chatId, held\.revision\)/)
+  assert.match(send, /if \(!left\.length\) \{\n(?:\s*\/\/[^\n]*\n)?\s*if \(comment\) await this\.delivery\.enqueue\([^\n]*\n\s*this\.forwardDrafts\.clear\(chatId, held\.revision\)/)
   const schedule = session.slice(session.indexOf('async scheduleForwardDraft('), session.indexOf('async cancelDeferred('))
   const checked = schedule.indexOf("if (!copiesWritable(states)) throw new Error(tr('이 전달은 지금 보내기로만 할 수 있습니다.'))"), wrote = schedule.indexOf('await this.writeDeferredText(target, text)\n      const kind')
   assert.ok(checked > 0 && wrote > checked, 'checked before the text is written')

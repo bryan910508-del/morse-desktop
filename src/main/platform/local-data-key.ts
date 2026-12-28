@@ -64,7 +64,7 @@ export class LocalDataKey {
   get protectedByPasscode(): boolean { return this.record?.mode === 'passcode' }
   // The key as SQLite3 Multiple Ciphers takes a raw key: PRAGMA key = "x'…'".
   hex(): string {
-    if (!this.key) throw new Error(tr('로컬 암호를 입력해 주세요.'))
+    if (!this.key) throw new Error(tr('앱 잠금 암호를 입력해 주세요.'))
     return this.key.toString('hex')
   }
 
@@ -100,7 +100,7 @@ export class LocalDataKey {
   // Domain::setPasscode: only the key is wrapped again; an empty passcode puts it back in the keychain.
   protect(passcode: string | null): Promise<void> {
     return this.serial(async () => {
-      if (!this.key) throw new Error(tr('로컬 암호를 입력해 주세요.'))
+      if (!this.key) throw new Error(tr('앱 잠금 암호를 입력해 주세요.'))
       await this.write(passcode ? await wrapLocalKey(this.key, passcode) : { version: 1, mode: 'keychain', key: this.key.toString('base64') })
     })
   }

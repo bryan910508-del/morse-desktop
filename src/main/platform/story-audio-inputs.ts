@@ -6,6 +6,7 @@ import { open } from 'node:fs/promises'
 import type { BackgroundPhotoOwner } from './background-photos'
 import { maxStoryAudioInputBytes,type StoryAudioCandidate } from '../../shared/story-composer-audio'
 import { storyAudioHeaders } from '../media/story-audio-headers'
+import { noPersonInWAV } from '../media/sound-metadata'
 import { tr } from '../../shared/i18n'
 import { fileWords, foreignError } from './foreign-error'
 import { recordStoryStep } from './story-diagnostics'
@@ -30,7 +31,9 @@ export class StoryAudioInputs {
         while (offset < bytes.length) { validate(); const part = await file.read(bytes, offset, bytes.length - offset, offset); if (!part.bytesRead) break; offset += part.bytesRead }
         const after = await file.stat(); validate()
         if (offset !== before.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new Error(tr('선택한 오디오 파일이 변경되었습니다. 다시 선택해 주세요.'))
-        const value = bytes.subarray(0, offset), info = storyAudioHeaders(value), id = randomUUID(), expiresAt = Date.now() + 15 * 60 * 1000
+        // #959: nothing but its sound, and before it is measured, so what is heard, kept and sent is one and the same.
+        const value = bytes.subarray(0, offset); noPersonInWAV(value, true)
+        const info = storyAudioHeaders(value), id = randomUUID(), expiresAt = Date.now() + 15 * 60 * 1000
         const candidate: StoryAudioCandidate = { ...info, id, bytes: value.length, sha256: createHash('sha256').update(value).digest('hex'), expiresAt }
         const timer = setTimeout(() => this.release(id), expiresAt - Date.now()); timer.unref()
         this.input = { owner, bytes: Buffer.from(value), candidate, timer, token:null, confirmed:false }

@@ -39,7 +39,7 @@ test('①-b a refused delete for everyone brings the message and the list line b
   assert.equal(tops.forget!('c1'), true)
   const back = row() as { preview: string }; tops.apply(back as never)
   assert.equal(back.preview, '마지막')
-  assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /if \(snapshot\.items\.some\(item => item\.kind === 'delete' && item\.state === 'failed'\) && this\.chatListTops\.forget\(chatId\)/)
+  assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /const refused = snapshot\.items\.filter\(item => item\.kind === 'delete' && item\.state === 'failed'\)[^\n]*\n\s*if \(refused\.length && \(this\.chatListTops\.forget\(chatId\) \|\| held\.length\)/)
 })
 
 // ② The wrong passcode count lived in memory (a restart gave three free tries again) and waited 30 s at most. It is kept

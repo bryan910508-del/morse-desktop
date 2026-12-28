@@ -66,9 +66,9 @@ export function translationMessage(result: TranslationResult, target?: string | 
 // Its words are the caption (imageCaption / videoCaption, what the server's textOf reads, morse-translation.js:90-102),
 // never `text`, which on a photo is a local key or an address. A caption of spaces or zero-width characters is none,
 // as the bubble draws none (message.tsx blankCaption).
-export interface TranslatableMessage { kind: string; text: string; caption?: string; encrypted?: boolean; system?: boolean }
+export interface TranslatableMessage { kind: string; text: string; caption?: string; encrypted?: boolean; system?: boolean; postCard?: unknown }
 export function translationText(message: TranslatableMessage, roomKind?: string): string {
-  if (message.encrypted || message.system || roomKind === 'secret') return ''
+  if (message.encrypted || message.system || message.postCard || roomKind === 'secret') return ''
   if (message.kind === 'text') return message.text
   if (message.kind !== 'image' && message.kind !== 'video') return ''
   const caption = message.caption ?? ''

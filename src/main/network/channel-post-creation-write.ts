@@ -13,7 +13,7 @@ export interface PostCreationSource { channel: FirestoreDocument; admin: Firesto
 // same id if it is not there; 'refused' — the channel or the server said no — ends the post.
 export class ChannelPostCreationFailure extends Error {
   // code: the gRPC status behind it, for connection-check.log only.
-  constructor(readonly delivery: WriteDelivery, readonly code = '') { super(delivery === 'refused' ? tr('현재 채널 조건이 변경되었거나 서버가 글 게시를 거절했습니다. 최신 정보에서 다시 준비해 주세요.') : tr('글 게시 응답을 확인하지 못했습니다.')) }
+  constructor(readonly delivery: WriteDelivery, readonly code = '') { super(delivery === 'refused' ? tr('글을 올리지 못했어요. 채널을 다시 열고 시도해 주세요.') : tr('글 게시 응답을 확인하지 못했습니다.')) }
   get uncertain(): boolean { return this.delivery === 'unknown' }
 }
 // ALREADY_EXISTS, FAILED_PRECONDITION and ABORTED are not taken as refusals: an earlier attempt may have created the
@@ -34,8 +34,10 @@ export async function writeChannelPostCreation(client: CommitClient, auth: Metad
   if (signal.aborted) throw new ChannelPostCreationFailure('not-sent')
   if (request.authorId !== uid) throw new ChannelPostCreationFailure('refused')
   validatePostCreationSource(uid, request, source)
-  const fields: WireObject = Object.fromEntries(Object.entries({ id: request.id, channelId: request.channelId, authorId: uid, text: request.text, visibility: request.visibility, aspectRatio: '4:5' }).map(([key, value]) => [key, { stringValue: value }]))
+  const fields: WireObject = Object.fromEntries(Object.entries({ id: request.id, channelId: request.channelId, authorId: uid, text: request.text, visibility: request.visibility === 'open' ? 'public' : request.visibility, aspectRatio: '4:5' }).map(([key, value]) => [key, { stringValue: value }]))
   fields.likeCount = { integerValue: '0' }; fields.commentCount = { integerValue: '0' }; fields.likedBy = { arrayValue: { values: [] } }; fields.isPinned = { booleanValue: false }
+  // #993: what its author chose in a private channel, «구독자만» too: a post without it is one from before (shared/post-audience.ts).
+  if ((request.asked || request.visibility === 'open') && !request.publicChannel) fields.openToAll = { booleanValue: request.visibility === 'open' }
   // ChannelService.createPost: mediaKeys hold gs:// paths in order, mediaTypes the matching kinds.
   if (request.photos.length) {
     const gs = (path: string): { stringValue: string } => ({ stringValue: `gs://${storageBucket}/${path}` })

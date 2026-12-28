@@ -33,8 +33,10 @@
 .box-content { flex: 1; min-height: 0; overflow: auto; padding: 6px 22px 14px }
 .box-content > * + * { margin-top: 12px }
 .box-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; padding: 6px 12px 12px }
+.stacked-buttons .box-buttons { flex-direction: column; flex-wrap: nowrap; align-items: stretch }
 .box-text { margin: 2px 0 6px; font-size: var(--t-body); line-height: 1.55; color: var(--text-medium); white-space: pre-wrap; user-select: text }
-.box-note { margin: 0; font-size: var(--t-caption); line-height: 1.5; color: var(--text-weak) }
+.box-note { margin: 0; font-size: var(--t-caption); line-height: 1.5; color: var(--text-weak); white-space: pre-line }
+.box:not(.settings-list-box) :is(.field, .event-field) + .box-note { margin-top: 8px }
 /* P2 gaps-22 ★9: a link under a box's choices (tdesktop st::boxLinkButton). */
 .box-link { align-self: flex-start; margin-top: 10px; padding: 0; border: 0; background: none; font: inherit; font-size: var(--t-body); color: var(--accent); cursor: pointer }
 .box-link:hover { text-decoration: underline }
@@ -46,6 +48,7 @@
   background: rgb(23 25 29 / .9); color: #fff; font-size: var(--t-caption); line-height: 1.45; box-shadow: var(--shadow-elevated); pointer-events: auto;
   animation: morse-fade-in .15s ease-out
 }
+.toast, .popup-menu button[role=menuitem], .service-pill { overflow-wrap: anywhere } /* #1096: words in a flex row stay as wide as their longest one, so there it may break too */
 .toast.error { background: color-mix(in srgb, var(--danger-fill) 90%, #000) }
 .toast button { flex: none; color: #9CCBFF; font-weight: 600 }
 
@@ -62,7 +65,7 @@
   text-align: left; font-size: var(--t-body); color: var(--text)
 }
 .popup-menu button[role=menuitem] svg { flex: none; color: var(--icon-muted) }
-.popup-menu button[role=menuitem] .menu-detail { margin-left: auto; padding-left: 12px; font-size: var(--t-caption); color: var(--text-weak) }
+.popup-menu button[role=menuitem] .menu-detail { margin-left: auto; padding-left: 12px; font-size: var(--t-caption); color: var(--text-weak); overflow-wrap: normal }
 /* What cannot be changed is still read. */
 .popup-menu button[role=menuitem]:disabled:has(.menu-detail) { opacity: 1; color: var(--text-weak) }
 .popup-menu button[role=menuitem]:hover:not(:disabled), .popup-menu button[role=menuitem]:focus-visible { background: var(--card-pressed); outline: none }
@@ -90,10 +93,10 @@
 /* iOS ProfileShareSheet. */
 .profile-share { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center }
 .profile-share strong { margin-top: 8px; font-size: 20px; font-weight: 700 }
-.profile-share > span { font-size: 13px; color: var(--text-medium) }
+.profile-share > span:not(.avatar) { font-size: 13px; color: var(--text-medium) }
 .profile-share-qr { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 16px 0 8px; padding: 16px; border-radius: 16px; background: var(--card) }
 .profile-share-qr .qr-code { border-radius: 12px }
-.profile-share-qr small { font-size: 13px; color: var(--text-weak) }
+.profile-share-qr small { font-size: 13px; color: var(--text-weak); text-align: center; word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance }
 .profile-share-link { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border-radius: 12px; background: var(--card); color: var(--accent) }
 .profile-share-link span { flex: 1; min-width: 0; font-size: 13px; color: var(--text); text-align: left }
 

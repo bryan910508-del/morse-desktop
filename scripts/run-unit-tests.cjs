@@ -4,9 +4,10 @@
 // script spawnSync cannot start (the first Windows run ended at once with no output). 12-24: Node is given one pattern
 // for them all: 843 names in one command line had grown past Windows' 32,767 characters, and no test ran there.
 const { spawnSync } = require('node:child_process')
-const { mkdirSync, readdirSync, rmSync } = require('node:fs')
+const { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const esbuild = require('esbuild')
+const { inOwnTemp } = require('./test-temp.cjs')
 // The bundles stay inside the project so that a module left external (@grpc/proto-loader for the
 // wire-format tests) still resolves from node_modules when Node runs them.
 const root = resolve(__dirname, '..'), unit = join(root, 'test/unit'), out = join(root, '.build-cache/unit-tests')
@@ -28,6 +29,10 @@ for (const name of tests) {
     process.exit(1)
   }
 }
-const run = spawnSync(process.execPath, ['--test', '.build-cache/unit-tests/*.test.cjs'], { cwd: root, stdio: 'inherit' })
+const asked = join(out, 'asked-outside.txt')
+const run = inOwnTemp(env => spawnSync(process.execPath, ['--require', join(__dirname, 'tests-stay-here.cjs'), '--test', '.build-cache/unit-tests/*.test.cjs'], { cwd: root, stdio: 'inherit', env: { ...env, MORSE_TESTS_OUT: asked } }))
 if (run.error) console.error(run.error.message)
-process.exit(run.status ?? 1)
+// A test that asked another computer for something is red, though it was refused (tests-stay-here.cjs).
+const outside = existsSync(asked) ? [...new Set(readFileSync(asked, 'utf8').trim().split('\n'))].sort() : []
+if (outside.length) console.error(`# outside this computer (${outside.length}):\n${outside.map(line => `#   ${line}`).join('\n')}`)
+process.exit(outside.length ? 1 : run.status ?? 1)

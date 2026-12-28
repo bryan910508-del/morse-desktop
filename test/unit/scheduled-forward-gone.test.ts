@@ -17,7 +17,7 @@ test('F3: all gone, some gone, none gone', () => {
 test('F3: all gone — the field empties, the text is written alone, and the composer hears «원본이 사라짐»', () => {
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
   const body = session.slice(session.indexOf('async scheduleForwardDraft('), session.indexOf('async cancelDeferred('))
-  assert.match(body, /const left = draftSourcesLeft\(held\.sources\.length, sources\.length\)\n\s*if \(left === 'gone'\) \{\n\s*this\.forwardDrafts\.clear\(dialog\.id, held\.revision\)\n\s*const gone = tr\('원본이 변경되었거나 만료되었습니다\. 최신 메시지를 다시 선택해 주세요\.'\)\n\s*if \(!text\) throw new Error\(gone\)\n\s*await this\.writeDeferredText\(target, text\)\n\s*return \{ partial: gone \}\n\s*\}/)
+  assert.match(body, /const left = draftSourcesLeft\(held\.sources\.length, sources\.length\)\n\s*if \(left === 'gone'\) \{\n\s*this\.forwardDrafts\.clear\(dialog\.id, held\.revision\)\n\s*const gone = tr\('전달하지 못했어요\. 메시지를 다시 골라 주세요\.'\)\n\s*if \(!text\) throw new Error\(gone\)\n\s*await this\.writeDeferredText\(target, text\)\n\s*return \{ partial: gone \}\n\s*\}/)
   assert.match(body, /if \(left === 'some'\) throw new Error\(tr\('이 전달은 지금 보내기로만 할 수 있습니다\.'\)\)/)
 })
 

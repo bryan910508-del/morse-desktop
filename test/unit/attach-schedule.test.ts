@@ -66,7 +66,7 @@ test('the outbox: a queued attachment is not a chat message, and once up it is w
   const outbox = readFileSync('src/main/messaging/outbox.ts', 'utf8')
   assert.match(outbox, /this\.queuedRows = rows\.filter\(row => row\.queued\)\n\s*rows = rows\.filter\(row => !row\.queued\)/)
   const drain = outbox.slice(outbox.indexOf('private async drain('), outbox.indexOf('private startUpload('))
-  assert.ok(drain.indexOf('if (intent.queued) {') > 0 && drain.indexOf('if (intent.queued) {') < drain.indexOf('this.auth.sender.send(intent.wire, signal)'))
+  assert.ok(drain.indexOf('if (intent.queued) {') > 0 && drain.indexOf('if (intent.queued) {') < drain.indexOf('this.auth.sender.send(sentWire(intent.wire), signal)'))
   assert.match(drain, /if \(failure\?\.code === 9 \|\| failure\?\.code === 6\) return 'queued' as const/, 'a second create refused: the first landed')
   assert.match(drain, /outcome === 'queued'\) \{ this\.retryAt\.delete\(intent\.id\); await this\.store\(\{ kind: 'finish', id: intent\.id, discarded: true \}\) \}/)
 })

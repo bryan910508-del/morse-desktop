@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import './no-line'
 import './b384-dom-stub'
-import { isValidElement, type ReactElement, type ReactNode } from 'react'
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ChannelHome } from '../../src/main/accounts/channel-home'
 import type { ReadCredentials } from '../../src/main/network/firestore-rpc'
@@ -96,4 +97,18 @@ test('the channel opens at the picture the card was on', () => {
   controller.openChannel('a', 'p', 2); assert.deepEqual([ui().channelPostId, ui().channelPostMedia], ['p', 2])
   controller.clearChannelPost(); assert.deepEqual([ui().channelPostId, ui().channelPostMedia], [null, null])
   controller.openChannel('a', 'p'); assert.equal(ui().channelPostMedia, null)
+})
+
+// #1025: the tab left and opened again stood where it was, but every card had gone back to its first picture.
+test('a card drawn again stands at the picture it was turned to; the first is not kept, and the lock forgets', async () => {
+  const kept = await import('../../src/renderer/src/channels/kept-channels'), { FeedPages } = await import('../../src/renderer/src/channels/feed-pages')
+  const draw = (accountUid = 'me'): string => /(\d)\/4</.exec(renderToStaticMarkup(createElement(FeedPages, { accountUid, channelId: 'a', postId: 'p', pages, filmOf: () => null, onOpen: () => {} })))![1]!
+  assert.equal(draw(), '1')
+  kept.keepPage('me', 'a', 'p', 2); assert.deepEqual([draw(), draw('other')], ['3', '1'])
+  kept.keepPage('me', 'a', 'p', 0); assert.equal(draw(), '1')
+  for (let post = 0; post <= 100; post++) kept.keepPage('me', 'a', `p${post}`, 1)
+  assert.deepEqual([kept.keptPage('me', 'a', 'p0'), kept.keptPage('me', 'a', 'p100')], [0, 1], 'the last hundred')
+  kept.forgetKeptChannels(); assert.equal(kept.keptPage('me', 'a', 'p100'), 0)
+  const code = readFileSync('src/renderer/src/channels/feed-pages.tsx', 'utf8')
+  assert.match(code, /setTurned\(next\); keepPage\(accountUid, channelId, postId, next\); say\(next\)/); assert.match(code, /say\(standing\.current\)/)
 })

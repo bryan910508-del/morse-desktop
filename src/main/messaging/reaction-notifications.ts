@@ -4,7 +4,8 @@ import { readCovers, readCursor, type ReadCursor } from '../../shared/read-recei
 import { alerting, notificationAlerts } from '../../shared/notification-alerts'
 import type { NotificationCommand } from '../storage/notification-protocol'
 import type { FirestoreReader } from '../network/firestore-rpc'
-import { decodeMessage, documents, historyReadable, mapField, stringField, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { decodeMessage, documents, historyReadable, mapField, stringField, unlessBeforeMyLine, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { nameInLine } from '../../shared/cut-whole'
 import { cleanNotice, messageWords, type NotificationHost } from './notifications'
 import { decodePeerProfile, publicProfilePath } from '../accounts/peer-profiles'
 import { tr } from '../../shared/i18n'
@@ -73,7 +74,7 @@ export function reactionNoticeText(chatTitle: string, name: string, emoji: strin
   if (view === 'nothing' || !name.trim() || !preview.trim()) return { title: 'Morse', body: tr('새 반응') }
   // gaps-3 #4 (ShowName): the chat's name, not who reacted or to what.
   if (view === 'name') return { title: cleanNotice(chatTitle, 80), body: tr('새 반응') }
-  return { title: cleanNotice(chatTitle, 80), body: cleanNotice(tr('{0}님이 {1} 반응: “{2}”', [name, emoji, preview]), 240) }
+  return { title: cleanNotice(chatTitle, 80), body: cleanNotice(tr('{0}님이 {1} 반응: “{2}”', [nameInLine(name), emoji, preview]), 240) }
 }
 
 interface Shown { hint: ReactionHint; position: MessagePosition; read: ReadCursor | undefined; detailed: boolean; close(): void; stop(): void; timer?: ReturnType<typeof setTimeout> }
@@ -126,8 +127,8 @@ export class ReactionNotifications {
     const pair = `${hint.chatId}|${hint.messageId}|${hint.actorUid}`, last = this.sent.get(pair)
     if (last !== undefined && this.now() - last < hour) return
     const name = `${documents}/chats/${hint.chatId}/messages/${hint.messageId}`
-    const rows = await reader.query(`${documents}/chats/${hint.chatId}`, { from: [{ collectionId: 'messages' }],
-      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }, limit: { value: 1 } }, signal)
+    const rows = await unlessBeforeMyLine(opened, reader.query(`${documents}/chats/${hint.chatId}`, { from: [{ collectionId: 'messages' }],
+      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }, limit: { value: 1 } }, signal), [])
     // Review 12-05 09:28 ② (#187): tdesktop names the reacting user always — the user comes with the update and its name is
     // the saved one or their own (history_item_helpers.cpp:1323-1338, window/notifications_manager.cpp:1584-1587). The room's
     // names list only its members; for one who has left, and whom this device does not know, the public profile is read

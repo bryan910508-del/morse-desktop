@@ -29,6 +29,26 @@ export async function placeNew(from: string, to: string): Promise<void> {
     await copyFile(from, to, constants.COPYFILE_EXCL)
   }
 }
+// The bytes beside the place first, then into it whole: nothing half-written is ever seen there. `still` throws once the save is no longer wanted.
+export async function writeSaved(bytes: Uint8Array, destination: string, exclusive: boolean, still: () => void = () => {}, signal?: AbortSignal): Promise<void> {
+  let temporary: string | null = null
+  try {
+    temporary = join(dirname(destination), `.morse-save-${randomUUID()}.part`)
+    const file = await open(temporary, 'wx', 0o600)
+    try {
+      still()
+      await file.writeFile(bytes, { signal }); await file.sync()
+    } finally { await file.close() }
+    still()
+    // Exclusive: placed beside the temporary file, which then goes (finally); chosen in the dialog: moved over.
+    if (exclusive) await placeNew(temporary, destination)
+    else { await rename(temporary, destination); temporary = null }
+    // B377: a saved attachment is a file from the Internet to Windows (zone-mark.ts).
+    await markDownloaded(destination)
+  } finally {
+    if (temporary) await unlink(temporary).catch(() => {})
+  }
+}
 
 interface OwnedMedia {
   chatId: string
@@ -41,6 +61,8 @@ interface OwnedMedia {
   ready: MediaReady | null
   // B371: an ordinary video playing while it downloads; its bytes come from here until it is whole.
   ranged: RangedVideo | null
+  // #1211: it is such a video, also before its first part has come.
+  streams?: boolean
 }
 
 function format(bytes: Buffer, resource: MediaResource): { mime: string; presentation: MediaReady['presentation']; extension: string } {
@@ -80,7 +102,9 @@ export class MediaSession {
     private readonly resolve: (chatId: string, request: MediaRequest) => MediaResource | null,
     private readonly progress: (requestId: string, loaded: number, total: number | null) => void,
     // Backlog #80: a protected room's media is not saved (tdesktop hasCopyMediaRestriction, history_inner_widget.cpp:3917-3919).
-    private readonly savable: (chatId: string) => boolean = () => true) {}
+    private readonly savable: (chatId: string) => boolean = () => true,
+    // #1211: a video closed before all of it came: the rest is read to the disk (videos-ahead.ts toEnd).
+    private readonly rest: (chatId: string, request: MediaRequest, resource: MediaResource) => void = () => {}) {}
 
   private current(owner: OwnedMedia): boolean {
     if (this.closed || this.credentials.signal.aborted || owner.abort.signal.aborted || this.selected !== owner) return false
@@ -93,8 +117,9 @@ export class MediaSession {
   prune(): void { if (this.selected && !this.current(this.selected)) this.clear() }
   clear(requestId?: string): void {
     if (!this.selected || (requestId && this.selected.request.requestId !== requestId)) return
-    const owner = this.selected
+    const owner = this.selected, rest = owner.streams && !owner.ranged?.complete && !owner.bytes && this.current(owner)
     this.selected = null; owner.abort.abort(); owner.ranged?.close(); owner.ranged = null; owner.bytes?.fill(0); owner.bytes = null; owner.ready = null
+    if (rest) this.rest(owner.chatId, owner.request, owner.resource)
   }
   async close(): Promise<void> {
     this.closed = true; this.clear()
@@ -117,7 +142,7 @@ export class MediaSession {
     this.selected = owner
     const task = this.download(owner).then(result => { this.requireCurrent(owner); return result }).catch(error => {
       const cancelled = owner.abort.signal.aborted || this.credentials.signal.aborted
-      if (this.selected === owner) this.clear()
+      if (this.selected === owner) { owner.streams = false; this.clear() }
       throw error instanceof MediaFailure ? error : new MediaFailure(cancelled ? tr('다운로드가 취소되었습니다.') : tr('첨부를 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.'))
     })
     this.downloading = task
@@ -146,6 +171,7 @@ export class MediaSession {
     if (!bytes && owner.resource.streamable && cache) {
       const ranged = new RangedVideo(this.credentials, path, storageRange(this.credentials, path, undefined, owner.resource.shared), cache, () => this.requireCurrent(owner))
       let streams = false
+      owner.streams = true
       try { streams = await ranged.start(total => total < maxReceivedMediaBytes) === 'stream' } catch (error) { ranged.close(); if (!this.current(owner)) throw error }
       if (streams) {
         this.requireCurrent(owner)
@@ -155,6 +181,7 @@ export class MediaSession {
           name: safeFileName(owner.resource.summary.name + (ranged.mime === 'video/quicktime' ? '.mov' : '.mp4')), size: ranged.total }
         return owner.ready
       }
+      owner.streams = false
       ranged.close()
     }
     if (!bytes) {
@@ -168,7 +195,7 @@ export class MediaSession {
     this.requireCurrent(owner)
     if (owner.resource.summary.kind === 'file') {
       let restored: Buffer
-      try { restored = await restoreFile(bytes, signal) } catch (error) { throw new MediaFailure(ownText(error) ?? tr('압축 파일을 복원하지 못했습니다.')) }
+      try { restored = await restoreFile(bytes, signal) } catch (error) { throw new MediaFailure(ownText(error) ?? tr('파일을 불러올 수 없어요.')) }
       if (!this.current(owner)) { restored.fill(0); this.requireCurrent(owner) }
       if (restored !== bytes) { bytes.fill(0); bytes = restored; owner.bytes = bytes }
     }
@@ -220,23 +247,7 @@ export class MediaSession {
   }
 
   private async write(owner: OwnedMedia, destination: string, exclusive: boolean): Promise<boolean> {
-    let temporary: string | null = null
-    try {
-      temporary = join(dirname(destination), `.morse-save-${randomUUID()}.part`)
-      const file = await open(temporary, 'wx', 0o600)
-      try {
-        this.requireCurrent(owner)
-        await file.writeFile(owner.bytes!, { signal: owner.abort.signal }); await file.sync()
-      } finally { await file.close() }
-      this.requireCurrent(owner)
-      // Exclusive: placed beside the temporary file, which then goes (finally); chosen in the dialog: moved over.
-      if (exclusive) await placeNew(temporary, destination)
-      else { await rename(temporary, destination); temporary = null }
-      // B377: a saved attachment is a file from the Internet to Windows (zone-mark.ts).
-      await markDownloaded(destination)
-      return true
-    } finally {
-      if (temporary) await unlink(temporary).catch(() => {})
-    }
+    await writeSaved(owner.bytes!, destination, exclusive, () => this.requireCurrent(owner), owner.abort.signal)
+    return true
   }
 }

@@ -29,10 +29,10 @@ test('SV-1 a straight save places the file only where nothing is — never over 
 
 test('SV-2 save-media refuses while locked, and a straight save asks for a name that is not taken, exclusively', () => {
   const index = readFileSync('src/main/index.ts', 'utf8')
-  const handler = index.slice(index.indexOf("handle('save-media'"), index.indexOf("handle('download-folder'"))
+  const place = index.indexOf('const savePlace = async'), handler = index.slice(index.indexOf("handle('save-media'"), index.indexOf("handle('download-folder'"))
   assert.match(handler, /if \(screenLocked\) throw new Error\(tr\('화면 잠금을 해제해 주세요\.'\)\)[\s\S]*media\.save\(/, 'refused before anything')
-  assert.match(handler, /async name => \{\s*if \(screenLocked\) throw new Error/, 'and again when the place is chosen (a video completed meanwhile)')
-  assert.match(handler, /exclusive: true/)
+  assert.match(index.slice(place), /^const savePlace = async \(name: string\): Promise<SaveTarget \| null> => \{\s*if \(screenLocked\) throw new Error/, 'and again when the place is chosen (a video completed meanwhile)')
+  assert.match(handler, /const target = await savePlace\(name\)/); assert.match(index.slice(place, index.indexOf("handle('save-media'")), /exclusive: true/)
   const session = readFileSync('src/main/media/media-session.ts', 'utf8')
   assert.match(session, /code === 'EEXIST'\) continue/, 'a name taken meanwhile is asked again')
 })

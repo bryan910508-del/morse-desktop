@@ -23,7 +23,7 @@ const row = (id: string, at: number, own: boolean, kind?: string) => ({ item: { 
 const rows = [row('p1', 1, false), row('t', 2, true, 'text'), row('p2', 3, true), row('v', 4, false, 'video')]
 function stripOf(hasMore: boolean): MediaStripFeed {
   let feed!: MediaStripFeed
-  const Panel = (): null => { feed = useInquiryStrip(rows, { title: '채널', hasMore, newerAvailable: false }); return null }
+  const Panel = (): null => { feed = useInquiryStrip(rows, { title: '채널', hasMore, newerAvailable: false, status: 'ready' }); return null }
   mounted({ type: Panel, props: {} }); return feed
 }
 const viewer = (feed: MediaStripFeed, removal?: ViewerRemoval, room?: ViewerRoom) => {
@@ -34,7 +34,8 @@ const viewer = (feed: MediaStripFeed, removal?: ViewerRemoval, room?: ViewerRoom
 test('#990 the inquiry room gives the viewer its photos and videos, with whose they are', () => {
   const feed = stripOf(false)
   assert.deepEqual(feed.get().map(entry => [entry.message.id, entry.sender]), [['p1', '채널'], ['t', '나'], ['p2', '나'], ['v', '채널']])
-  assert.equal(feed.partial, false); assert.equal(stripOf(true).partial, true)
+  assert.equal(feed.partial, false); assert.deepEqual(feed.reaches, { older: true, newer: true })
+  assert.deepEqual([stripOf(true).partial, stripOf(true).reaches.older], [true, false])
 })
 
 test('#990 it goes on both ways, says how many only when they are all here, and reads nothing from the server', () => {

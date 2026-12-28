@@ -4,6 +4,7 @@ import type { NotificationContent, NotificationHost } from '../messaging/notific
 import { alerting, notificationAlerts } from '../../shared/notification-alerts'
 import { tr } from '../../shared/i18n'
 import { notifyView } from '../../shared/notify-view'
+import { nameInLine } from '../../shared/cut-whole'
 
 // B515: a join request the channel's owner approved. Telegram tells the person with a service message in their history —
 // «Your request to join the channel was approved» (Telegram-iOS `.joinedByRequest`, ServiceMessageStrings.swift:425-427;
@@ -68,7 +69,7 @@ export class ChannelJoinApprovals {
   close(): void { this.closed = true; this.pause(); for (const notice of this.shown.values()) notice.close(); this.shown.clear() }
 
   private dropped(): boolean { return this.host.dropped ? this.host.dropped() : this.host.locked() }
-  // The server's push: «"<채널>" 가입 요청이 승인되었어요», by the person's channel notification switch and sound
+  // The server's push: «"<채널>" 구독 요청이 승인되었어요», by the person's channel notification switch and sound
   // (channelJoinApprovedNotifyRequester, morse-push-text.js); the app's lock hides the channel's name.
   private async announce(reader: FirestoreReader, channelId: string): Promise<void> {
     const preferences = this.host.preferences()
@@ -83,7 +84,7 @@ export class ChannelJoinApprovals {
     // gaps-3 #4: the channel's name alone, or the line naming it too (shared/notify-view.ts).
     const view = notifyView(this.host.preferences(), this.host.hidden?.() === true)
     const content: NotificationContent = { chatId: `channel:${channelId}`, title: view === 'nothing' ? 'Morse' : name || tr('채널'),
-      body: view !== 'preview' || !name ? tr('가입 요청이 승인되었어요.') : tr('"{0}" 가입 요청이 승인되었어요.', [name.slice(0, 80)]), silent: !this.host.preferences().notificationSound }
+      body: view !== 'preview' || !name ? tr('구독 요청이 승인되었어요.') : tr('"{0}" 구독 요청이 승인되었어요.', [nameInLine(name)]), silent: !this.host.preferences().notificationSound }
     this.shown.get(channelId)?.close()
     const close = this.host.show(content, () => { this.shown.delete(channelId); this.host.open(channelId) }, () => { this.shown.delete(channelId) })
     if (close) this.shown.set(channelId, { close, detailed: view !== 'nothing' && Boolean(name) })

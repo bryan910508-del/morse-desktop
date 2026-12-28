@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { mock, test } from 'node:test'
+import './no-line'
 import type { ChatMessage } from '../../src/shared/model'
 import { ChannelImages } from '../../src/main/accounts/channel-images'
 import { ChannelPostMediaSession } from '../../src/main/accounts/channel-post-media'
@@ -97,7 +98,7 @@ test('#619 S21: a story\'s picture stays while a reply is written, to the story\
 test('#619 S22: a story of a picture with sound that could not be read says so to its viewer', async () => {
   const pair = new PeerStoryPhotoAudio('me', account(async () => { throw new Error('refused') }), () => ({ ownerId: 'peer', storyPath: 'x', story: story(Date.now() + 3_600_000, 'attached'), image: 'stories/peer/i.jpg', audio: 'stories/peer/a.m4a', poster: null }) as never, () => {})
   const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
-  await assert.rejects(pair.open({ requestId: id(1), storyId: 's1', version: '1:0', selectionId: id(2) }), /스토리를 불러오지 못했습니다/)
+  await assert.rejects(pair.open({ requestId: id(1), storyId: 's1', version: '1:0', selectionId: id(2) }), /스토리를 불러오지 못했어요/)
   await pair.close()
   const viewer = text('src/renderer/src/stories/story-viewer.tsx'), channel = text('src/renderer/src/channels/channel-stories.tsx')
   for (const file of [viewer, channel]) { assert.match(file, /useLineBack\(Boolean\((problem|error)\)/); assert.match(file, /<StoryProblem text=/); assert.match(file, /useStoryProblem\(/) }

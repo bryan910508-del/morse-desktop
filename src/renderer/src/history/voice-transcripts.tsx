@@ -49,6 +49,12 @@ export function useVoiceTranscript(accountUid: string, chatId: string, message: 
     } }
 }
 
+// P2 gaps-88 C3: the transcript shown under a voice message, for the copy of chosen messages.
+export function shownTranscript(accountUid: string, chatId: string, messageId: string): string {
+  const key = transcriptKey(accountUid, chatId, messageId), known = transcripts.get(key)
+  return known?.status === 'ok' && expanded.has(key) ? known.text : ''
+}
+
 // The menu's sign for writing a voice message out: sound bars (a waveform, not a speaker), drawn here.
 export function SoundBars({ size }: { size: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" aria-hidden="true">

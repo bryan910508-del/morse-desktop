@@ -1,5 +1,4 @@
 import type { ManualUnreadRequest, ManualUnreadSnapshot } from '../../shared/manual-unread'
-import { effectiveUnreadCount } from '../../shared/manual-unread'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { decodeDialog, documents } from '../network/firestore-values'
 import { ManualUnreadFailure, setManualUnread } from '../network/manual-unread-api'
@@ -25,6 +24,9 @@ export class ManualUnread {
     if (!this.active) return
     try { this.validate(this.active.attempt.request, false) } catch { this.pause() }
   }
+  // Decide-86c U2: told when a change is taken (shown at once, accounts/local-reads.ts) and when the server refuses it.
+  onSet?: (request: ManualUnreadRequest) => void
+  onRefused?: (chatId: string) => void
   set(request: ManualUnreadRequest): Promise<void> {
     if (this.closed) throw new Error(tr('계정을 다시 연결해 주세요.'))
     const previous = this.attempts.get(request.chatId)
@@ -34,6 +36,7 @@ export class ManualUnread {
     }
     if (!this.canChange(request.chatId) || [...this.attempts.values()].some(item => item.request.id === request.id)) throw new Error(tr('이전 읽음 요청의 결과를 먼저 확인해 주세요.'))
     this.validate(request, true)
+    this.onSet?.(request)
     const abort = new AbortController()
     const attempt: Attempt = { request, task: Promise.resolve(), value: { id: request.id, chatId: request.chatId, markedUnread: request.markedUnread,
       state: 'saving', checking: false, message: tr('읽음 동기화를 확인하고 표시를 변경하고 있습니다…') } }
@@ -45,9 +48,10 @@ export class ManualUnread {
   private async write(attempt: Attempt, signal: AbortSignal): Promise<void> {
     try {
       await this.guard(attempt.request.chatId, signal, () => setManualUnread(this.auth, attempt.request.chatId, attempt.request.markedUnread, signal, () => this.validate(attempt.request, true), attempt.request.readToEnd !== false))
-      attempt.value.state = 'saved'; attempt.value.message = attempt.request.markedUnread ? tr('읽지 않음 표시를 저장했습니다. 목록은 서버 상태로 갱신됩니다.') : tr('읽음 처리를 저장했습니다. 목록은 서버 상태로 갱신됩니다.')
+      attempt.value.state = 'saved'
     } catch (error) {
       attempt.value.state = error instanceof ManualUnreadFailure && error.uncertain ? 'uncertain' : 'rejected'
+      if (attempt.value.state === 'rejected') this.onRefused?.(attempt.request.chatId)
       attempt.value.message = error instanceof ManualUnreadFailure || error instanceof ManualReadBlocked ? error.message : tr('변경을 시작하지 못했습니다. 연결과 최신 대화 상태를 확인해 주세요.')
     }
   }
@@ -72,8 +76,7 @@ export class ManualUnread {
       // There is no server operation receipt. A matching Boolean cannot prove
       // which client changed it, or prove that an earlier request was cancelled.
       attempt.value.state = 'observed'
-      attempt.value.message = tr('조회한 현재 상태: {0}, 미읽음 {1}개. 이전 요청의 성공 여부를 확정한 것은 아닙니다.', [dialog.markedUnread ? tr('수동 읽지 않음 표시 있음') : tr('수동 읽지 않음 표시 없음'), effectiveUnreadCount(dialog)])
-    } catch { attempt.value.message = tr('현재 읽음 상태를 조회하지 못했습니다. 자동으로 다시 변경하지 않습니다. 연결 후 다시 확인해 주세요.') }
+    } catch { /* Not read: it stays uncertain. */ }
     finally { reader?.close() }
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.active?.task; this.attempts.clear(); this.latest = null }

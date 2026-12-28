@@ -32,7 +32,7 @@ export class GroupPhotoEditor {
     try {
       reader = new FirestoreReader(this.auth)
       await reader.clearGroupPhoto(request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('그룹 대표 사진 해제 응답을 확인했습니다. 최신 서버 정보에 반영되며 원본 파일은 유지됩니다.') }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof GroupPhotoWriteFailure && error.uncertain ? 'uncertain' : 'rejected',
         message: error instanceof GroupPhotoWriteFailure ? error.message : tr('그룹 사진 해제를 시작하지 못했습니다. 연결과 최신 그룹 정보를 확인해 주세요.') }

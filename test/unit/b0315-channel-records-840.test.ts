@@ -14,7 +14,7 @@ test('joining a discussion: in it, not in it (the server refuses its reading), o
   const at = async (value: FirestoreDocument | Error) => {
     const record = new ChannelDiscussionJoin('me', auth, () => {}, () => {}, async () => pending as never, () => {}, reads({ 'chats/d1': value }))
     await record.refresh(); await record.action({ id, state: 'submitted', action: 'check' })
-    const seen = record.snapshot.observation!; assert.ok(seen.observedAt > 0); assert.equal(seen.message, record.snapshot.message)
+    const seen = record.snapshot.observation!; assert.ok(seen.observedAt > 0)
     await record.refresh(); assert.equal(record.snapshot.observation, null, 'an earlier check is not taken for the next')
     return seen.outcome
   }

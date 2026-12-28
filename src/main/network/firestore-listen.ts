@@ -3,17 +3,18 @@ import { database, document, ReadFailure, type FirestoreDocument, type WireObjec
 import { object } from '../../shared/validation'
 import { recordWatch } from '../platform/connection-diagnostics'
 import { reachability } from './reachability'
-import { connectTimedOut, held, outageRetryDelay, unreached } from './outage-retry'
-import { readTimeOf, type WatchEvents, type WatchResumeToken } from './firestore-rpc'
+import { broke, connectTimedOut, held, outageRetryDelay, unreached } from './outage-retry'
+import { readTimeOf, type ListenControl, type WatchEvents, type WatchResumeToken } from './firestore-rpc'
 
 // What a FirestoreReader lends the targets of one Listen stream: its channel and sign-in, and its rest, wake-up and
 // close (FirestoreReader.listenTargets).
 export interface ListenHost {
   bounded(signal: AbortSignal): AbortSignal
-  open(signal: AbortSignal, force: boolean): Promise<{ stream: ClientDuplexStream<WireObject, WireObject>; renewAfter: number }>
+  // answered: the stream's first message came (FirestoreReader.follow); came: one came.
+  open(signal: AbortSignal, force: boolean): Promise<{ stream: ClientDuplexStream<WireObject, WireObject>; renewAfter: number; answered?: () => void; came?: () => void }>
   closed(): boolean
   resting(): boolean
-  register(control: { hold(): void; release(): void }): () => void
+  register(control: ListenControl): () => void
   waitFor(wake: () => void): () => void
   connecting(gaveUp: () => void): () => void
   failure(error: unknown): ReadFailure
@@ -95,7 +96,8 @@ export class ListenTargets {
 
   constructor(private readonly host: ListenHost, signal: AbortSignal, private readonly options: ListenOptions = {}) {
     this.signal = host.bounded(AbortSignal.any([signal, this.local.signal]))
-    this.unregister = host.register({ hold: () => this.hold(), release: () => this.release() })
+    this.unregister = host.register({ hold: () => this.hold(), release: () => this.release(), later: () => {}, on: () => this.stream,
+      renew: () => { if (!this.stream || this.held) return false; void this.run(true); return true } })
     this.signal.addEventListener('abort', () => this.stop(), { once: true })
   }
 
@@ -227,7 +229,9 @@ export class ListenTargets {
     target.retry = setTimeout(go, wait)
   }
 
-  private async run(): Promise<void> {
+  // planned: the stream is changed on purpose, for its sign-in's end or its line's. A target with a consistent snapshot goes on from it
+  // and its watcher is told nothing, as in FirestoreReader.watch; if the new stream fails, that is told (ended).
+  private async run(planned = false): Promise<void> {
     if (this.signal.aborted || this.host.closed() || (!this.targets.size && !this.options.keepOpen)) return
     if (this.host.resting()) { this.hold(); return }
     this.cancelRetry()
@@ -242,16 +246,17 @@ export class ListenTargets {
     }
     this.end = end
     try {
-      for (const target of this.targets) this.relisten(target)
+      for (const target of this.targets) if (!planned || !target.everCurrent || !target.token) this.relisten(target)
       this.opening = true
       let opened: Awaited<ReturnType<ListenHost['open']>>
       try { opened = await this.host.open(this.signal, this.force) } finally { if (cycle === this.generation) this.opening = false }
-      const { stream, renewAfter } = opened
+      const { stream, renewAfter, answered, came } = opened
       if (!active()) { stream.cancel(); return }
       this.stream = stream
       this.connected = this.host.connecting(() => end(new ReadFailure('network', connectTimedOut)))
-      this.renewal = setTimeout(() => { void this.run() }, renewAfter)
-      stream.on('data', (raw: WireObject) => { if (active() && !ended) { try { this.data(raw) } catch (error) { end(error instanceof ReadFailure ? error : new ReadFailure('data')) } } })
+      this.renewal = setTimeout(() => { void this.run(true) }, renewAfter)
+      let heard = false
+      stream.on('data', (raw: WireObject) => { came?.(); if (active() && !ended) { if (!heard) { heard = true; this.connected(); answered?.() } try { this.data(raw) } catch (error) { end(error instanceof ReadFailure ? error : new ReadFailure('data')) } } })
       stream.on('error', end)
       stream.on('end', () => end(new ReadFailure('network')))
       for (const target of [...this.targets]) this.send(target, false)
@@ -270,11 +275,12 @@ export class ListenTargets {
       for (const target of [...this.targets]) this.fail(target, reason)
       return
     }
+    const again = held(this.since) && broke(error)
     this.stopCycle()
     for (const target of this.targets) this.relisten(target, reason)
     // An empty stream (keepOpen) is not retried: the next target opens it again.
     if (this.signal.aborted || this.host.closed() || !this.targets.size) return
-    const wait = unreached(error) ? outageRetryDelay(this.outage++) : backoff(this.attempt++)
+    const wait = again ? 0 : unreached(error) ? outageRetryDelay(this.outage++) : backoff(this.attempt++)
     recordWatch(error, wait, this.host.where()); this.lost = true
     this.host.observe(error)
     const wake = (): void => { this.cancelRetry(); this.attempt = 0; this.outage = 0; void this.run() }
@@ -308,8 +314,9 @@ export class ListenTargets {
   private data(raw: WireObject): void {
     if (raw.documentChange) {
       const change = object(raw.documentChange)
-      const item = document(change.document)
       const into = this.listed(change.targetIds)
+      let item: FirestoreDocument
+      try { item = document(change.document) } catch { for (const target of into) this.fail(target, new ReadFailure('data')); return }
       if (into.length) this.tally.documents++
       for (const target of into) this.take(target, item)
       for (const target of this.listed(change.removedTargetIds)) this.leave(target, item.name)
@@ -356,7 +363,11 @@ export class ListenTargets {
     // boundary.
     if (target.received.size > target.maxDocuments) { this.fail(target, new ReadFailure('data')); return }
     // The snapshot's read time, as FirestoreReader.watch gives it: a room's rows are stamped with it (history-reader stamp).
-    if (target.dirty) { target.dirty = false; target.events.snapshot(new Map(target.received), readTimeOf(readTime) ?? undefined) }
+    // A watcher that cannot take its rows ends alone, as it did with a stream of its own.
+    if (target.dirty) {
+      target.dirty = false
+      try { target.events.snapshot(new Map(target.received), readTimeOf(readTime) ?? undefined) } catch (error) { this.fail(target, error instanceof ReadFailure ? error : new ReadFailure('data')); return }
+    }
     if (!this.targets.has(target)) return
     if (this.lost) recordWatch(null, undefined, this.host.where())
     this.lost = false

@@ -6,7 +6,7 @@ export interface StoryRemovalPrepare extends StoryCaptionDraftTarget { id: strin
 export interface StoryRemovalRequest extends StoryCaptionDraftTarget { id: string; version: string; caption: string; mediaType: 'image' | 'video' | 'unknown'; expiresAt: number; ownerId: string }
 export type StoryRemovalState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingStoryRemoval extends StoryRemovalRequest { state: StoryRemovalState }
-export interface StoryRemovalObservation { outcome: 'original' | 'different' | 'expired' | 'absent' | 'unavailable'; observedAt: number; message: string }
+export interface StoryRemovalObservation { outcome: 'original' | 'different' | 'expired' | 'absent' | 'unavailable'; observedAt: number }
 export interface StoryRemovalSnapshot { observation: StoryRemovalObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingStoryRemoval | null; message: string }
 export interface StoryRemovalAction { id: string; state: StoryRemovalState; action: 'send' | 'check' | 'dismiss' }
 function version(raw: unknown): string { if (typeof raw !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(raw)) throw new Error(tr('현재 스토리의 버전을 확인해 주세요.')); return raw }

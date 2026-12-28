@@ -45,6 +45,13 @@ export class NoteRemoval {
       validate(); this.value.pending = pending; this.value.status = 'ready'
     })
   }
+  // As the account opens. One the app was closed over before it was sent never goes by itself, and holds nothing up any more.
+  async start(): Promise<void> {
+    await this.refresh()
+    const left = this.value.pending
+    if (left?.state === 'prepared') await this.action({ id: left.id, state: 'prepared', action: 'dismiss' })
+    this.value.message = ''; this.publish()
+  }
   prepare(input: NoteRemovalPrepare): Promise<void> {
     if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('이전 노트 삭제 기록을 먼저 확인해 주세요.'))
     const { id, noteId, version } = input

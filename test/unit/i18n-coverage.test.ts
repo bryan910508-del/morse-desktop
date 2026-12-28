@@ -23,10 +23,12 @@ test('every Korean word passed to tr() is in the English and Russian tables', ()
   const missing: string[] = []
   for (const path of files('src')) {
     const source = readFileSync(path, 'utf8').replace(/^[ \t]*\/\/.*$/gm, '')
-    for (const [, , raw] of source.matchAll(/\btr\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/gs)) {
+    for (const [, , raw, context] of source.matchAll(/\btr\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1(?:\s*,\s*\[[^\]]*\]\s*,\s*'([^']+)')?/gs)) {
       const key = decode(raw as string)
       if (!/[가-힣]/.test(key)) continue
-      const gaps = [key in en ? '' : 'en', key in ru || waitingWords.ru.includes(key) ? '' : 'ru'].filter(Boolean)
+      // A word said for one place only (tr's third value) is under that place's name in the tables.
+      const has = (table: object): boolean => key in table || (context !== undefined && `${key}\u0004${context}` in table)
+      const gaps = [has(en) ? '' : 'en', has(ru) || waitingWords.ru.includes(key) ? '' : 'ru'].filter(Boolean)
       if (gaps.length) missing.push(`${path}: ${JSON.stringify(key)} → ${gaps.join(', ')}`)
     }
   }

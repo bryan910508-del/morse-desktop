@@ -4,7 +4,8 @@ import type { DialogSummary, Preferences } from './model'
 import { effectiveUnreadCount } from './manual-unread'
 
 export interface AppBadgeState { count: number; muted: boolean }
-export interface AppBadgeAccount { uid: string; dialogs: DialogSummary[] }
+// B327: an account's own personal · group switches, which mark its chats muted for the badge as its notices are.
+export interface AppBadgeAccount { uid: string; dialogs: DialogSummary[]; categories?: BadgeCategories }
 
 // B353: one account's count — tdesktop Session::unreadWithMentionsBadge (data_session.cpp:3648-3654; Morse has no
 // mention counts, so it is computeUnreadBadge, :3716-3721) with its default includeMutedCounter = true (core_settings.h:1103):
@@ -32,6 +33,8 @@ export function accountBadgeState(uid: string, dialogs: DialogSummary[], badgeMo
     // applyUnreadForNewChatMessage (:1438-1465) does for messages made outside the socket, and a read recounts it
     // (morse-read-marker.js:158-189). A secret chat v2 keeps no server count (morse-secret-push.js:13) and is not listed here.
     if (dialog.archived || dialog.service || !dialog.participantUids.includes(uid) || !Number.isSafeInteger(unread) || unread <= 0) continue
+    // Decide-86c X6 (review 12-16 14:2x): Desktop cannot open a v1 secret chat nor read it, so its count stays out of the badge.
+    if (dialog.kind === 'secret') continue
     const muted = badgeMuted(dialog, categories)
     if (muted && !includeMuted) continue
     count = Math.min(100000, count + (badgeMode === 'chats' ? 1 : unread))
@@ -45,8 +48,8 @@ export function accountBadgeState(uid: string, dialogs: DialogSummary[], badgeMo
 export function appBadgeState(preferences: Pick<Preferences, 'showUnreadBadge' | 'badgeMode' | 'badgeIncludeMuted'> & BadgeCategories, accounts: AppBadgeAccount[], available: boolean): AppBadgeState {
   let count = 0, unmuted = false
   if (available && preferences.showUnreadBadge) {
-    for (const { uid, dialogs } of accounts) {
-      const account = accountBadgeState(uid, dialogs, preferences.badgeMode, preferences.badgeIncludeMuted, preferences)
+    for (const { uid, dialogs, categories } of accounts) {
+      const account = accountBadgeState(uid, dialogs, preferences.badgeMode, preferences.badgeIncludeMuted, categories ?? preferences)
       count = Math.min(100000, count + account.count)
       if (account.count > 0 && !account.muted) unmuted = true
     }

@@ -7,7 +7,7 @@ import { forwardToRooms } from '../../src/shared/forward-rooms'
 import { OwnWords } from '../../src/shared/own-words'
 import type { InquiryForwardOutcome, InquiryForwardRequest } from '../../src/shared/channel-inquiries'
 
-// #837: a forward to several places that reached only some said «메시지를 전달하지 못했습니다.», and pressed again went to the first ones twice. Now it says how
+// #837: a forward to several places that reached only some said «메시지를 전달하지 못했어요.», and pressed again went to the first ones twice. Now it says how
 // many it reached, keeps only the rest chosen, and a copy already in a room (or waiting to go there) stays one.
 const roomMessageId = /^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/
 
@@ -45,7 +45,7 @@ test('main: a room that is not reached does not stop the others, and is named wi
 
 test('main: a reason that is not the app\'s own words is not shown, and a locked screen ends it', async () => {
   const first = session({ a_1: new TypeError('x is undefined') })
-  assert.equal((await first.forward(request)).message, '메시지를 전달하지 못했습니다.')
+  assert.equal((await first.forward(request)).message, '메시지를 전달하지 못했어요.')
   const second = session({})
   second.fake.channelInquiries.deliverForward = async () => { second.fake.locked = true; throw new Error('late') }
   await assert.rejects(second.forward(request), /화면 잠금/)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
+import './no-line'
 import { mediaResources } from '../../src/main/media/media-document'
 import { channelPostCardPath, channelPostMedia } from '../../src/main/media/channel-post-media-document'
 import { ownStoryMediaPath } from '../../src/main/media/own-story-photo-document'
@@ -13,21 +14,22 @@ import { grantedRange } from '../../src/main/network/granted-range'
 import { readGrantedStorageObject } from '../../src/main/network/granted-storage-read'
 import { channelPostCopies, sharedObjectAddress, sharedTargets } from '../../src/main/accounts/forward-media-share'
 import { photoSizePath } from '../../src/shared/photo-sizes'
-import { placeURL, readSecondBucketForTest, splitPlace } from '../../src/main/media/storage-place'
+import { placeURL, seoulBucket, splitPlace } from '../../src/main/media/storage-place'
 
-// #399 (contracts/399-two-buckets.md §10): the second bucket, with a name for the tests only — the app itself trusts one until the
-// user has made the other.
-const us = 'talky-a38c3.firebasestorage.app', kr = 'talky-a38c3-morse-kr'
+// #399 (contracts/399-two-buckets.md §10): the second bucket, by the name the user gave it and made it with (§0).
+const us = 'talky-a38c3.firebasestorage.app', kr = 'morse-media-kr'
 const web = (path: string, bucket = kr): string => `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(path)}?alt=media&token=t`, gs = (path: string, bucket = kr): string => `gs://${bucket}/${path}`
 const text = (value: string) => ({ stringValue: value }), list = (...values: string[]) => ({ arrayValue: { values: values.map(text) } })
 const message = (fields: Record<string, unknown>) => ({ name: 'projects/p/databases/(default)/documents/chats/room/messages/m1', fields }) as never
 const one = (raw: string, kind = 'image', scope: 'chat' | 'inquiry' = 'chat') => mediaResources(message({ mediaUrl: text(raw) }), 'room', kind, false, scope)[0]!
 const signed = (bucket: string, path: string): string => `https://storage.googleapis.com/${bucket}/${path}?X-Goog-Signature=x`
-before(() => readSecondBucketForTest(kr)); after(() => readSecondBucketForTest(null))
 
-test('#399 KR-0: the app as it goes out trusts the first bucket only', () => {
-  readSecondBucketForTest(null)
-  try { assert.equal(one(web('chat_media/room/a.jpg')).path, null); assert.equal(sharedObjectAddress(gs('chat_media/room/a.jpg')), false); assert.throws(() => splitPlace(gs('chat_media/room/a.jpg'))) } finally { readSecondBucketForTest(kr) }
+test('#399 KR-0: two names are read and no other, letter by letter', () => {
+  assert.equal(seoulBucket, kr)
+  for (const other of ['morse-media-kr2', 'morse-media-kr.evil.example', 'Morse-Media-KR', 'morse-kr-media', 'talky-a38c3-morse-kr']) {
+    assert.equal(one(web('chat_media/room/a.jpg', other)).path, null, other); assert.equal(one(gs('chat_media/room/a.jpg', other)).path, null, other)
+    assert.equal(sharedObjectAddress(gs('chat_media/room/a.jpg', other)), false, other); assert.throws(() => splitPlace(gs('chat_media/room/a.jpg', other)), other)
+  }
 })
 
 test('#399 KR-1: its addresses carry the bucket on, under the same rules for the path', () => {
@@ -97,7 +99,7 @@ test('#399 KR-7: a forward pairs objects by bucket and path, and names the one t
 })
 
 test('#399: the name is this app\'s own, and no upload knows it', () => {
-  const place = readFileSync('src/main/media/storage-place.ts', 'utf8'); assert.match(place, /const seoulBucket: string \| null = null\n/)
+  const place = readFileSync('src/main/media/storage-place.ts', 'utf8'); assert.match(place, /export const seoulBucket = 'morse-media-kr'\n/)
   assert.equal(placeURL('chat_media/room/a b.jpg'), `https://firebasestorage.googleapis.com/v0/b/${us}/o/chat_media%2Froom%2Fa%20b.jpg`)
   for (const file of ['network/media-upload-api', 'network/storage-object', 'storage/upload-table']) assert.doesNotMatch(readFileSync(`src/main/${file}.ts`, 'utf8'), /storage-place/)
   assert.doesNotMatch(place, /electron'/)

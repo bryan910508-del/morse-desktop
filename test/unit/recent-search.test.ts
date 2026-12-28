@@ -31,10 +31,10 @@ test('what this device kept is read with care: only short strings, each once, at
   assert.equal(recentIds(Array.from({ length: 60 }, (_, index) => `c${index}`)).length, 48)
 })
 
-test('only chats still in the list show: a chat left, deleted for me or gone is not a row; the notes chat never is', () => {
+test('only chats still in the list show: a chat left, deleted for me or gone is not a row; the room of one\'s own is one as any (#1150)', () => {
   const dialogs = [{ id: 'a' }, { id: 'b' }, { id: 'memo_me' }]
-  assert.deepEqual(recentDialogs(['b', 'gone', 'a', 'memo_me'], dialogs, 'memo_me').map(dialog => dialog.id), ['b', 'a'])
-  assert.deepEqual(recentDialogs([], dialogs, 'memo_me'), [])
+  assert.deepEqual(recentDialogs(['b', 'gone', 'a', 'memo_me'], dialogs).map(dialog => dialog.id), ['b', 'a', 'memo_me'])
+  assert.deepEqual(recentDialogs([], dialogs), [])
 })
 
 test('the chat list: bumped on a row chosen while searching, shown with the focus and no query, kept per account and forgotten with it', () => {

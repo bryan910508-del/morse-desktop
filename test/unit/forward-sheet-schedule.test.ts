@@ -112,7 +112,7 @@ test('silent now: the batch carries it, and the box sends it at once', () => {
   assert.equal('silent' in forwardBatchRequest({ id: 'op1', sources, targets: [{ chatId: 'a', messageIds: ['x1'] }] }), false, 'an old request keeps its identity')
   const batch = session.slice(session.indexOf('  forwardBatch(request: ForwardBatchRequest)'), session.indexOf('  setForwardDraft('))
   assert.match(batch, /this\.forwardShare\(request\.sources\[0\]!\.chatId, request\.targets\.map\(target => target\.chatId\)\), request\.silent === true\)/)
-  assert.match(box, /if \(!silent && forwardOpensDraft\(/)
+  assert.match(box, /if \(!silent && !words && forwardOpensDraft\(/)
 })
 
 test('the presence of the one 1:1 chosen is watched while the box is open', () => {

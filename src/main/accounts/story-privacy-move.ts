@@ -35,7 +35,7 @@ export class StoryPrivacyMove {
     this.clearObservation()
     const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
     const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => {
-      this.value.status = 'error'; this.value.message = tr('스토리 공개 범위 변경 기록을 다시 읽어 주세요. 응답이 불확실한 동안 새 공개 범위 변경을 준비하지 않습니다.'); throw error
+      this.value.status = 'error'; this.value.message = tr('앞에서 한 일을 아직 확인하고 있어요. 잠시 후 다시 시도해 주세요.'); throw error
     }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
     this.job = task; this.publish(); return task
   }
@@ -53,7 +53,7 @@ export class StoryPrivacyMove {
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.validate(true); this.source(input) }
       this.value.pending = await this.store<PendingStoryPrivacyMove>({ kind: 'story-privacy-move-prepare', request }, validate)
-      this.value.status = 'ready'; this.value.message = tr('원래 공개 범위와 변경할 범위를 보관했습니다. 내용을 확인한 뒤 변경해 주세요. 기기 설명 초안은 원래 공개 범위에 남습니다.')
+      this.value.status = 'ready'
     })
   }
   action(action: StoryPrivacyMoveAction): Promise<void> {
@@ -72,15 +72,15 @@ export class StoryPrivacyMove {
           const destination = await reader.getDocument(`${documents}/users/${this.uid}/${ownStoryCollections[pending.desired]}/${pending.storyId}`, bounded, access)
           access(); this.observation = observeStoryPrivacyMove(pending, source, destination)
         } catch {
-          try { access(); this.observation = { outcome: 'unavailable', observedAt: Date.now(), message: tr('두 공개 범위의 현재 문서를 확인하지 못했습니다. 일부 조회만으로 이동 결과를 판단하지 않으며 기록과 초안을 유지합니다.') } }
-          catch { this.value.message = tr('현재 계정과 조회 조건이 변경되어 결과를 표시하지 않습니다. 공개 범위 변경 기록은 유지합니다.') }
+          try { access(); this.observation = { outcome: 'unavailable', observedAt: Date.now() } }
+          catch { /* The account, the place or the record changed meanwhile: nothing is told. */ }
         } finally { reader.close() }
         if (this.observation) this.observationTimer = setTimeout(() => { this.clearObservation(); this.publish() }, 30000)
         return
       }
       if (action.action === 'dismiss') {
         this.value.pending = await this.store<null>({ kind: 'story-privacy-move-state', id: pending.id, expected: pending.state, state: 'dismissed' }, validate)
-        this.value.message = tr('이 기기의 공개 범위 변경 기록을 닫았습니다. 이미 시작된 변경을 취소하거나 이전 공개 범위를 복원하지 않습니다.'); return
+        return
       }
       this.validate(true)
       this.value.pending = await this.store<PendingStoryPrivacyMove>({ kind: 'story-privacy-move-state', id: pending.id, expected: 'prepared', state: 'submitted' }, validate)
@@ -92,11 +92,9 @@ export class StoryPrivacyMove {
         outcome = 'confirmed'
       } catch (error) {
         if (error instanceof StoryPrivacyMoveFailure && !error.uncertain) outcome = 'rejected'
-        else this.value.message = tr('스토리 공개 범위 변경 결과 미확인입니다. 요청 식별자와 검토 원문을 보존하며 자동 재전송하지 않습니다.')
       } finally { reader?.close() }
       if (outcome) {
         this.value.pending = await this.store<PendingStoryPrivacyMove>({ kind: 'story-privacy-move-state', id: pending.id, expected: 'submitted', state: outcome }, validate)
-        this.value.message = outcome === 'confirmed' ? tr('공개 범위 변경 응답을 확인했습니다. 새 공개 범위의 목록을 다시 읽어 주세요. 기기 초안은 원래 범위에 남습니다.') : tr('변경을 시작하지 못했거나 서버가 거절했습니다. 두 범위의 현재 문서를 확인해 주세요.')
       }
     })
   }

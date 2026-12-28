@@ -55,7 +55,7 @@ test('F2: a draft cancelled or changed meanwhile queues nothing', async () => {
 test('F3: a copy that cannot be made refuses as «지금 보내기로만»', async () => {
   const sticker = { kind: 'sticker', metadata: {}, caption: '', isSilent: false, blind: false, parts: [], sticker: { id: 'a'.repeat(64), kind: 'png', setId: 'bad/id' } } as unknown as PreparedForwardMedia
   const run = input({ sources: [{ ...voice, message: { ...voice.message, id: 's1', kind: 'sticker' } as ChatMessage }], prepare: async () => [{ kind: 'media', media: sticker }] })
-  await assert.rejects(schedule(run), /^Error: 이 전달은 지금 보내기로만 할 수 있습니다\.$/)
+  await assert.rejects(schedule(run), /^Error: 이 전달은 지금 보내기로만 할 수 있어요\.$/)
   assert.equal(run.submitted.length, 0)
 })
 

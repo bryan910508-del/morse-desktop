@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
+import './no-line'
 import { grantedRange } from '../../src/main/network/granted-range'
 import { storageBucket } from '../../src/main/media/media-document'
 import { partBytes, RangedVideo, type RangeFetch } from '../../src/main/media/ranged-video'

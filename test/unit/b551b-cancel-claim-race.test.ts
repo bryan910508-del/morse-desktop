@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import Database from 'better-sqlite3-multiple-ciphers'
 
-// Review 12-22 23:5x ③ (#551): «보내기 취소» read the row (queued), decided «drop it here», and wrote that apart — and a
+// Review 12-22 23:5x ③ (#551): «전송 취소» read the row (queued), decided «drop it here», and wrote that apart — and a
 // claim and its send could come in between (the drain takes queued rows as they are due): the row was then dropped as
 // never sent while its send was on its way, so the server kept a copy no revoke went after. The decision is now made in
 // the worker in one step with the row as it is then (cancelIntent): one claimed — 'uncertain', out or going out — is

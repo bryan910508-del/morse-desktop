@@ -7,14 +7,14 @@ import { legalLanguage, legalPageURL } from '../../src/shared/legal-links'
 // 6A-3: the privacy policy, the community guidelines and the terms open in the app's language — Korean, English or
 // Russian — and in English for any other; one function picks it for all three.
 test('each page opens in the app language, at the address the site answers without a redirect', () => {
-  assert.equal(legalPageURL('privacy', 'ko'), 'https://talky-a38c3.web.app/privacy/ko/')
-  assert.equal(legalPageURL('community', 'en'), 'https://talky-a38c3.web.app/community/en/')
-  assert.equal(legalPageURL('terms', 'ru'), 'https://talky-a38c3.web.app/terms/ru/')
+  assert.equal(legalPageURL('privacy', 'ko'), 'https://morsemessenger.web.app/privacy/ko/')
+  assert.equal(legalPageURL('community', 'en'), 'https://morsemessenger.web.app/community/en/')
+  assert.equal(legalPageURL('terms', 'ru'), 'https://morsemessenger.web.app/terms/ru/')
 })
 
 test('any other language opens the English page', () => {
   for (const other of ['ja', 'de', 'ko-KR', '', 'EN']) assert.equal(legalLanguage(other), 'en', other)
-  assert.equal(legalPageURL('terms', 'ja'), 'https://talky-a38c3.web.app/terms/en/')
+  assert.equal(legalPageURL('terms', 'ja'), 'https://morsemessenger.web.app/terms/en/')
 })
 
 test('the terms sit beside the privacy policy in settings, in each language', () => {

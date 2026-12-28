@@ -60,7 +60,7 @@ function videoPoster(url: string, candidate: StoryVideoCandidate): Promise<{ byt
     video.onerror = () => fail(tr('이 영상을 읽지 못했습니다. 다른 MP4 영상을 선택해 주세요.'))
     video.onloadeddata = () => {
       void (async () => {
-        if (video.duration !== candidate.declaredDuration || video.videoWidth !== candidate.trackWidth || video.videoHeight !== candidate.trackHeight) { fail(tr('영상 정보가 파일 기록과 달라 사용할 수 없습니다.')); return }
+        if (video.duration !== candidate.declaredDuration || video.videoWidth !== candidate.trackWidth || video.videoHeight !== candidate.trackHeight) { fail(tr('이 영상은 쓸 수 없어요. 다른 영상을 골라 주세요.')); return }
         const width = video.videoWidth, height = video.videoHeight, ratio = Math.min(1, 360 / Math.max(width, height))
         const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * ratio)), Math.max(1, Math.round(height * ratio)))
         const context = canvas.getContext('2d', { alpha: false })
@@ -137,10 +137,7 @@ async function publishStory(accountUid: string, request: { draftId: string; draf
     () => window.morse.storyPublicationAction(accountUid, { id: previous.id, state: 'submitted', action: 'dismiss' })) : true
   if (room === false) throw new SilentError()
   if (previous && room === null) {
-    offerRecovery(`story-photo:${previous.id}`, async () => {
-      await window.morse.storyPublicationAction(accountUid, { id: previous.id, state: 'submitted', action: 'check' })
-      return await waitFor(() => { const value = idle(); return value?.observation ? value.observation.message : null }, 5000).catch(() => null)
-    }, () => window.morse.storyPublicationAction(accountUid, { id: previous.id, state: 'submitted', action: 'dismiss' }))
+    offerRecovery(`story-photo:${previous.id}`, () => window.morse.storyPublicationAction(accountUid, { id: previous.id, state: 'submitted', action: 'dismiss' }))
     throw new SilentError()
   }
   if (previous && previous.state !== 'submitted') await trackWrite(window.morse.storyPublicationAction(accountUid, { id: previous.id, state: previous.state, action: 'dismiss' }))
@@ -177,8 +174,7 @@ async function publishVideoStory(accountUid: string, request: { draftId: string;
   const room = previous?.state === 'submitted' ? await makeRoom(unknownVideoStory(accountUid, previous.id), () => window.morse.dismissStoryVideoPublication(accountUid, previous.id)) : true
   if (room === false) throw new SilentError()
   if (previous && room === null) {
-    offerRecovery(`story-video:${previous.id}`, async () => (await window.morse.checkStoryVideoPublication(accountUid, { id: previous.id, state: 'submitted' })).message,
-      () => window.morse.dismissStoryVideoPublication(accountUid, previous.id))
+    offerRecovery(`story-video:${previous.id}`, () => window.morse.dismissStoryVideoPublication(accountUid, previous.id))
     throw new SilentError()
   }
   if (previous && previous.state !== 'submitted') await trackWrite(window.morse.dismissStoryVideoPublication(accountUid, previous.id))
@@ -315,7 +311,7 @@ function StoryComposer({ accountUid, back, close, onPublished }: { accountUid: s
       if (!candidate) return
       const source = { id: draftId, draftRevision: revision, sourceId: candidate.id }
       const length = await audioDuration(await window.morse.previewStoryComposerAudio(accountUid, source))
-      if (length !== candidate.declaredDuration) throw new Error(tr('소리 길이가 파일 기록과 달라 사용할 수 없습니다.'))
+      if (length !== candidate.declaredDuration) throw new Error(tr('이 소리 파일은 쓸 수 없어요. 다른 파일을 골라 주세요.'))
       const ready = await window.morse.confirmStoryComposerAudio(accountUid, { ...source, duration: length })
       if (ready.sourceId !== candidate.id || ready.sha256 !== candidate.sha256) throw new Error(tr('소리를 준비하지 못했습니다.'))
       const current = await window.morse.readStoryComposerAudio(accountUid, target), next = crypto.randomUUID()

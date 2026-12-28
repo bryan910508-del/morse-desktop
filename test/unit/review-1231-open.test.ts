@@ -67,7 +67,7 @@ test('② a CANCELLED while the read was alive: the network wording, and it trie
   let reads = 0
   const rig = open(async () => { reads++; throw new ReadFailure('network', 'CANCELLED/rst-stream') }, account)
   await rig.settle()
-  assert.deepEqual([rig.thread()?.value.status, rig.thread()?.value.message], ['error', '문의를 열지 못했습니다. 연결을 확인해 주세요.'])
+  assert.deepEqual([rig.thread()?.value.status, rig.thread()?.value.message], ['error', '문의를 열지 못했어요. 연결을 확인해 주세요.'])
   assert.equal(typeof rig.thread()?.reopen, 'function', 'a try again is waiting (R10 clock)')
   assert.equal(reads, 1)
   rig.thread()!.reopen!(); account.abort()

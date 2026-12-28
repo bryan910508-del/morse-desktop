@@ -12,7 +12,7 @@ import { tr } from '../../shared/i18n'
 export interface PostRemovalSource { channel: FirestoreDocument; post: FirestoreDocument | null; admin?: FirestoreDocument }
 export class ChannelPostRemovalFailure extends Error {
   // code: the gRPC status the server answered with (0 when none), so a queue can tell a race from a refusal.
-  constructor(readonly uncertain: boolean, readonly code = 0) { super(uncertain ? tr('게시물 삭제 응답을 확인하지 못했습니다. 이미 반영되었을 수 있어 같은 요청을 반복하지 않습니다.') : tr('게시물·채널·고정 대상·토론방 조건이 변경되었거나 삭제 권한을 확인하지 못했습니다. 현재 정보를 다시 검토해 주세요.')) }
+  constructor(readonly uncertain: boolean, readonly code = 0) { super(uncertain ? tr('지워졌는지 확인하지 못했어요. 채널을 다시 열어 확인해 주세요.') : tr('지우지 못했어요. 그사이 바뀌었거나 권한이 없어졌을 수 있어요. 채널을 다시 열어 확인해 주세요.')) }
 }
 // Who deletes a post is A1 §3-5 (channel-delete-authority.ts): the owner or a canDeleteMessages admin any post, an author
 // their own; comments or media do not stop it. The server takes away the post's media, its discussion copy and the post

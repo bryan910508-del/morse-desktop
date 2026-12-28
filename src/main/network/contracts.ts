@@ -4,6 +4,8 @@ import { historyPosition, identifier, object } from '../../shared/validation'
 import { compareReadCursor, readCursor, type ReadAcknowledgement } from '../../shared/read-receipts'
 import { tr } from '../../shared/i18n'
 import { forwardInfoFrom } from '../../shared/forward'
+import { eventOfWire } from '../../shared/event-date'
+import { postCardFrom } from '../../shared/post-card'
 
 export const serverContract = Object.freeze({
   socketURL: 'https://talky-server-production.up.railway.app',
@@ -58,7 +60,7 @@ export function committedReadAck(raw: unknown, chatId: string, readerId: string,
       body.chatId !== chatId || body.readerId !== readerId || typeof body.alreadyExisted !== 'boolean' ||
       typeof body.lastReadAt !== 'number' || !Number.isFinite(body.lastReadAt) || body.lastReadAt <= 0 || body.lastReadAt > 253402300800000 ||
       typeof body.unreadCount !== 'number' || !Number.isSafeInteger(body.unreadCount) || body.unreadCount < 0 ||
-      typeof body.messageId !== 'string') throw new ProtocolFailure(tr('읽음 저장 응답을 확인할 수 없습니다.'))
+      typeof body.messageId !== 'string') throw new ProtocolFailure(tr('저장됐는지 확인하지 못했어요.'))
   // D1 (review 00:48): the server keeps and answers a read position in whole milliseconds (Timestamp.toMillis floors the
   // nanoseconds); a message written with microseconds is asked for at its own fractional time. The answer is checked in
   // the server's unit, and the position it gives is the one kept (tdesktop takes the server's read position as answered).
@@ -69,7 +71,7 @@ export function committedReadAck(raw: unknown, chatId: string, readerId: string,
   const exactStoredTarget = cursor.id === requested.id && Math.abs(cursor.at - requested.at) < 0.001
   if ((!legacyAhead && !exactStoredTarget && compareReadCursor(cursor, requested) < 0) ||
       (!body.alreadyExisted && (cursor.id !== requested.id || cursor.at !== requested.at))) {
-    throw new ProtocolFailure(tr('읽음 응답의 위치가 요청과 일치하지 않습니다.'))
+    throw new ProtocolFailure(tr('저장됐는지 확인하지 못했어요.'))
   }
   return { cursor, unreadCount: body.unreadCount, alreadyExisted: body.alreadyExisted }
 }
@@ -83,7 +85,7 @@ export function committedSendAck(raw: unknown, expected: SendWire): SendAcknowle
   if (body.ok !== true || body.persistedByServer !== true || body.serverOwnedMessage !== true ||
       body.id !== expected.id || body.chatId !== expected.chatId || body.senderId !== expected.senderId ||
       typeof body.createdAt !== 'number' || !Number.isFinite(body.createdAt) || body.createdAt <= 0 ||
-      typeof body.alreadyExisted !== 'boolean') throw new ProtocolFailure(tr('서버 저장 응답을 확인할 수 없습니다.'))
+      typeof body.alreadyExisted !== 'boolean') throw new ProtocolFailure(tr('저장됐는지 확인하지 못했어요.'))
   return { id: expected.id, chatId: expected.chatId, senderId: expected.senderId,
     createdAt: body.createdAt, alreadyExisted: body.alreadyExisted }
 }
@@ -110,8 +112,10 @@ export function incomingMessage(raw: unknown, exactPosition?: MessagePosition): 
     serverConfirmed: true, encrypted: body.isEncrypted === true, state: 'sent', readEligible: false,
     replyToId: typeof body.replyToId === 'string' ? identifier(body.replyToId) : undefined,
     edited: body.isEdited === true, version: '', system: body.isSystem === true, reactions: [],
-    ...(body.wasScheduled === true ? { wasScheduled: true } : {}),
+    ...(kind === 'text' && body.isEncrypted !== true && body.isSystem !== true ? eventOfWire(body) : {}),
     // B263 §4-5: newMessage carries the server's forwardInfo as written, its date in ms.
-    ...(body.isEncrypted !== true && body.isSystem !== true && forwardInfoFrom(body.forwardInfo) ? { forward: forwardInfoFrom(body.forwardInfo)! } : {})
+    ...(body.isEncrypted !== true && body.isSystem !== true && forwardInfoFrom(body.forwardInfo) ? { forward: forwardInfoFrom(body.forwardInfo)! } : {}),
+    // #993: a post shared from a channel comes with its card, as the server stores it.
+    ...(body.isEncrypted !== true && body.isSystem !== true && kind === 'text' && postCardFrom(body.postCard) ? { postCard: postCardFrom(body.postCard)! } : {})
   }
 }

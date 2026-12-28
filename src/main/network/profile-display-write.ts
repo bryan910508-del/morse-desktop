@@ -97,6 +97,6 @@ export async function writeProfileDisplay(client: DisplayClient, auth: Metadata,
     const code = error && typeof error === 'object' ? (error as { code?: number }).code : undefined
     const uncertain = committing && (code === undefined || !definite.has(code))
     throw new ProfileDisplayWriteFailure(uncertain, uncertain ? tr('결과를 확인하고 있습니다.')
-      : tr('프로필이나 관련 대화가 변경되었거나 저장 권한을 확인하지 못했습니다. 프로필 표시 정보는 변경하지 않았습니다. 최신 정보를 다시 불러와 주세요.'))
+      : tr('저장하지 못했어요. 그사이 바뀌었거나 권한이 없어졌을 수 있어요. 다시 열어 확인해 주세요.'))
   }
 }

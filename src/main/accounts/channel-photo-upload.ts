@@ -6,7 +6,7 @@ import { validateChannelPhotoRecord, type ChannelPhotoUploadCommand, type Channe
 import { uploadChannelPhoto } from '../network/channel-photo-upload-api'
 import { ChannelMetadataWriteFailure } from '../network/channel-metadata-write'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
-import { documents, documentVersion, stringField, type FirestoreDocument } from '../network/firestore-values'
+import { documentVersion, stringField, type FirestoreDocument } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 import { foreignError } from '../platform/foreign-error'
 import { lineCut, UploadLine } from '../network/upload-again'
@@ -69,7 +69,6 @@ export class ChannelPhotoUpload {
         signal.throwIfAborted(); this.validate()
         if (stringField(this.source(request.channelId, request.version).fields, 'name', 512) !== request.title) throw new Error(tr('채널 정보가 변경되었습니다.'))
       })
-      this.message = tr('사진을 이 기기에 보관했습니다. 업로드한 뒤 최신 채널 정보를 확인하고 채널 사진으로 적용해 주세요.')
     })
   }
   async action(action: ChannelPhotoUploadAction): Promise<void> {
@@ -86,16 +85,15 @@ export class ChannelPhotoUpload {
         if (action.action === 'upload' || action.action === 'apply') this.networkChannel = photo.channelId
         if (action.action === 'discard') {
           await this.change({ kind: 'channel-photo-upload-discard', id: photo.id, from: photo.stage }, validate)
-          this.message = tr('이 기기의 사진 기록과 사본을 닫았습니다. 서버 사진과 진행한 적용은 취소하지 않습니다.'); return
+          return
         }
-        if (action.action === 'check') { await this.check(photo, signal); return }
         if (action.action === 'upload') {
           this.progress = 0; uploadAllowed()
           const url = await this.line.run(signal, uploadAllowed, (part, allowed) => uploadChannelPhoto(this.auth, this.uid, photo, part, async session => {
             await this.change({ kind: 'channel-photo-upload-state', id: photo.id, from: 'upload', stage: 'upload', session }, allowed); photo.session = session
           }, value => { this.progress = value; this.publish() }, allowed))
           await this.change({ kind: 'channel-photo-upload-state', id: photo.id, from: 'upload', stage: 'ready', url }, uploadAllowed)
-          this.message = tr('업로드를 확인했습니다. 최신 채널 정보를 확인한 뒤 채널 사진 적용을 선택해 주세요.'); return
+          return
         }
         this.source(photo.channelId, action.version)
         const url = await this.line.run(signal, uploadAllowed, (part, allowed) => uploadChannelPhoto(this.auth, this.uid, photo, part, async () => { throw new Error(tr('업로드했던 사진이 없습니다.')) }, () => {}, allowed))
@@ -111,29 +109,14 @@ export class ChannelPhotoUpload {
         } catch (error) {
           if (this.failed || this.record?.stage !== 'committing') throw error
           if (error instanceof ChannelMetadataWriteFailure && !error.uncertain) outcome = 'rejected'
-          else this.message = tr('사진이 적용되었을 수 있습니다. 자동으로 다시 적용하지 않습니다. 현재 채널 사진을 확인해 주세요.')
         } finally { reader.close() }
         // An acknowledged remote write and its local receipt are separate.
         // If this write is uncertain, recovery retains committing, never ready.
         if (outcome) {
           await this.change({ kind: 'channel-photo-upload-state', id: photo.id, from: 'committing', stage: outcome }, validate)
-          this.message = outcome === 'confirmed' ? tr('채널 사진 적용 응답을 확인했습니다. 실제 표시는 최신 서버 정보를 따릅니다.') : tr('채널 사진 적용을 보내지 못했거나 서버가 거절했습니다. 최신 채널에서 새 사진 기록을 준비해 주세요.')
         }
       } finally { this.networkChannel = null; this.remote = false; photo.bytes.fill(0) }
     }, action.action === 'upload')
-  }
-  private async check(photo: ChannelPhotoUploadRecord, signal: AbortSignal): Promise<void> {
-    const reader = new FirestoreReader(this.auth)
-    try {
-      const doc = await reader.getDocument(`${documents}/channels/${photo.channelId}`, signal)
-      signal.throwIfAborted(); this.validate()
-      if (!doc) { this.message = tr('현재 채널을 찾지 못했습니다. 이전 사진 적용의 성공·취소를 판정하지 않습니다.'); return }
-      if (stringField(doc.fields, 'ownerId', 160) !== this.uid) throw new Error('Channel ownership changed')
-      const matches = Boolean(photo.url && stringField(doc.fields, photo.kind === 'cover' ? 'coverURL' : 'photoURL', 10000) === photo.url)
-      this.message = matches ? tr('현재 채널 사진이 준비한 사진을 가리킵니다. 관련 캐시와 이전 요청의 성공 응답을 증명하지 않으며 다시 적용하지 않습니다.') : tr('현재 채널 사진은 준비한 사진과 다릅니다. 이후 다른 변경이 있었을 수 있으므로 이전 요청의 성공·취소를 판정하지 않습니다.')
-
-    } catch { this.message = tr('현재 채널 사진을 조회하지 못했습니다. 권한·연결 문제일 수 있으며 이전 적용 결과와 구분합니다.') }
-    finally { reader.close() }
   }
   private publish(): void { if (!this.closed) this.changed() }
   // uploading: the work is the upload, and what it says when its time is over is the upload's (review 11-21 23:0x #3).

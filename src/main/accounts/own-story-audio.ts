@@ -88,7 +88,7 @@ export class OwnStoryAudio {
           media.watched = false
           if (state === 'error' || settled) finish(new Error('Story watch lost its current state'))
         }
-      }, 1, 1024 * 1024)
+      }, 1, 1024 * 1024, undefined, { shared: true })
       if (signal.aborted) cancel()
     })
   }

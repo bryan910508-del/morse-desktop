@@ -55,3 +55,24 @@ test('every translation keeps the values of its Korean text', () => {
     }
   }
 })
+
+// The review, 12-27: «1 unread messages», «Удалить 2 сообщений». A count with a noun in the plural beside it names its forms; a limit («up to {0}», «не более {0}») is one
+// number that never ends in 1, and takes the one form it has.
+const oneForm = (table: Record<string, unknown>, noun: RegExp, limit: RegExp, counted: (key: string, holder: string) => boolean): string[] => Object.entries(table).flatMap(([key, entry]) =>
+  typeof entry !== 'string' ? [] : [...entry.matchAll(noun)].filter(found => counted(key, found[1]!) && !limit.test(entry.slice(0, found.index))).map(() => `${key} → ${entry}`))
+const englishNoun = /(\{\d\})(?: (?!(?:from|in|of|on|to|at|and|is|was|will|set|now|for|with|joined|left|turned|needs|permanently)\b)[a-z]+)? (?!(?:is|was|has|needs)\b)(?:[a-z]+s|people)\b/g
+const russianNoun = /(\{\d\})[ \u00a0](?:[а-яё]+(?:ых|их|ие|ые|ое|ая) )?(?!фото(?![а-яё]))[а-яё]{3,}(?![а-яё.(])/g
+const counter = (key: string, holder: string): boolean => /^(?:개|명|장|건|대|자|초|분|시간|일|주|년|번|회|곳)/.test(key.slice(key.indexOf(holder) + holder.length))
+test('a count with a noun beside it has the forms of its language, in English and Russian', () => {
+  assert.deepEqual(oneForm(en, englishNoun, /(?:up to|at least|within|1–) ?$/i, () => true), [])
+  assert.deepEqual(oneForm(ru, russianNoun, /(?:до|не более|не больше|не менее|Уложитесь в|в течение) $/i, counter), [])
+  const short = (table: Record<string, unknown>, forms: string[]): string[] => Object.entries(table).filter(([, entry]) => typeof entry !== 'string' && forms.some(form => !(entry as Record<string, string>)[form])).map(([key]) => key)
+  assert.deepEqual([short(en, ['one', 'other']), short(ru, ['one', 'few', 'many', 'other'])], [[], []])
+  assert.equal(oneForm({ 'x {0}개': '{0} unread messages' }, englishNoun, /up to $/, () => true).length, 1, 'it finds one')
+  assert.equal(oneForm({ '{0}개 x': 'Удалить {0} сообщений' }, russianNoun, /до $/, counter).length, 1, 'and in Russian')
+})
+test('one unread message is a message, and two are deleted as two', () => {
+  setLanguage('en'); assert.deepEqual([tr('읽지 않은 메시지 {0}개', [1]), tr('읽지 않은 메시지 {0}개', [3]), tr('조회 {0}', ['1']), tr('조회 {0}', ['1,204']), tr('{0}주', [1])], ['1 unread message', '3 unread messages', '1 view', '1,204 views', '1 week'])
+  setLanguage('ru'); assert.deepEqual([2, 5, 21].map(count => tr('{0}개 메시지 삭제', [count])), ['Удалить 2 сообщения', 'Удалить 5 сообщений', 'Удалить 21 сообщение'])
+  setLanguage('ko')
+})

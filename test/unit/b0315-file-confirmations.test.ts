@@ -54,7 +54,7 @@ test('FC-4 the warning offers to remember, and a checked «열기» keeps it', (
   assert.match(main, /if \(result\.response === 0 && result\.checkboxChecked\) void changePreferences\(warning === 'address' \? \{ ipRevealWarning: false \}/)
 })
 
-test('FC-5 Settings › 개인정보 › 파일 열기 확인', () => {
+test('FC-5 Settings › 개인 계정 및 보안 › 파일 열기 확인', () => {
   assert.ok(existsSync('src/renderer/src/settings/file-confirmations-box.tsx'))
   const box = readFileSync('src/renderer/src/settings/file-confirmations-box.tsx', 'utf8')
   assert.match(box, /extensionList\(/)

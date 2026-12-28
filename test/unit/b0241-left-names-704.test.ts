@@ -9,7 +9,7 @@ import { RoomMedia } from '../../src/main/accounts/room-media'
 import { AccountSession } from '../../src/main/accounts/session'
 
 // #704 (contracts/704-left-member-names.md): the server keeps a group's name copies for its members alone, so every old message
-// of a person who left said «참여자». The name is now their own: saved here, else their public profile, read once and kept.
+// of a person who left said «멤버». The name is now their own: saved here, else their public profile, read once and kept.
 const names = () => import('../../src/main/accounts/left-names')
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const root = 'projects/talky-a38c3/databases/(default)/documents'
@@ -47,8 +47,8 @@ test('a person who left: the same name on the message, a quote, a search, the ro
 })
 test('the order: saved here, then the profile, then the first letters of the id', () => {
   assert.equal(decodeMessage(message('gone1'), applied(sessionWith({ gone1: '프로필' }, { gone1: '저장한 이름' }), room({ me: '나' })))!.senderName, '저장한 이름')
-  assert.equal(decodeMessage(message('gone1'), applied(sessionWith({}), room({ me: '나' })))!.senderName, '참여자(gone)')
-  assert.equal(decodeMessage(message('u2'), applied(sessionWith({}), room({ me: '나', u2: '' })))!.senderName, '참여자(u2)', 'a member the room has no name for')
+  assert.equal(decodeMessage(message('gone1'), applied(sessionWith({}), room({ me: '나' })))!.senderName, '멤버(gone)')
+  assert.equal(decodeMessage(message('u2'), applied(sessionWith({}), room({ me: '나', u2: '' })))!.senderName, '멤버(u2)', 'a member the room has no name for')
 })
 test('§5: the person behind a channel is never asked for, in its discussion room', () => {
   const discussion = { isChannelDiscussion: { booleanValue: true }, channelId: text('ch'), createdBy: text('op') }
@@ -58,7 +58,7 @@ test('§5: the person behind a channel is never asked for, in its discussion roo
   assert.deepEqual([...new Set(session.asked)], ['gone1'])
   // The room does not say who its channel is: nobody is asked for.
   const unknown = sessionWith({ op: '사람 이름' }), nameless = applied(unknown, room({ me: '나' }, {}, 'channel_discuss_ch'))
-  assert.equal(decodeMessage(message('op', {}, 'channel_discuss_ch'), nameless)!.senderName, '참여자(op)'); assert.deepEqual(unknown.asked, [])
+  assert.equal(decodeMessage(message('op', {}, 'channel_discuss_ch'), nameless)!.senderName, '멤버(op)'); assert.deepEqual(unknown.asked, [])
   // A post's own card has no writer's name at all.
   assert.equal(decodeMessage(message('op', { isSystem: { booleanValue: true }, type: text('channelPost') }, 'channel_discuss_ch'), dialog)!.senderName, undefined)
 })

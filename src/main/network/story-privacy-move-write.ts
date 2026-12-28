@@ -5,10 +5,9 @@ import { positionMilliseconds } from '../../shared/model'
 import { database, documents, documentVersion, timestamp, type FirestoreDocument, type WireObject } from './firestore-values'
 import { ownStoryCollections, ownStoryFromDocument } from './own-story-document'
 import { object } from '../../shared/validation'
-import { tr } from '../../shared/i18n'
 import { storyEnded } from './story-clock'
 export class StoryPrivacyMoveFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('스토리 공개 범위 변경 응답 미확인') : tr('공개 범위 변경을 시작하지 못했거나 서버가 거절했습니다.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? 'Story audience change unanswered' : 'Story audience change refused') }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeStoryPrivacyMove(client: CommitClient, auth: Metadata, uid: string, input: StoryPrivacyMoveRequest, source: FirestoreDocument, signal: AbortSignal): Promise<void> {

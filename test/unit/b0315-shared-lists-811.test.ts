@@ -86,7 +86,9 @@ test('a post\'s comments are asked on the stream its channel is shown by, and le
   comments.open({ selectionId: 's', requestId: 'r', channelId: 'mine', postId: 'p1', revision: channelPostRevision(post) }); await tick()
   assert.equal(streams.filter(each => each.written.some(item => item.addTarget && of('comments')(item.addTarget))).length, 1); assert.equal(streams.length, 1)
   stream.answer(of('comments'), [comment]); assert.deepEqual([comments.snapshot?.status, comments.snapshot?.items.length], ['ready', 1])
-  comments.dismiss('s'); assert.equal(stream.written.at(-1)?.removeTarget, stream.written.flatMap(item => item.addTarget ?? []).find(of('comments'))!.targetId); assert.equal(stream.cancelled, false)
+  // The names of who wrote them are asked there too, and go with them.
+  const asked = stream.written.flatMap(item => item.addTarget ?? []), from = asked.findIndex(of('comments')), before = stream.written.length
+  comments.dismiss('s'); assert.deepEqual(stream.written.slice(before).map(item => item.removeTarget), asked.slice(from).map(item => item.targetId)); assert.equal(stream.cancelled, false)
 })
 
 test('a public channel looked into: the channel, then its posts, on one stream', async () => {
@@ -126,7 +128,7 @@ test('the session asks for the inquiry rooms beside the chats, and the window is
   const session = readFileSync('src/main/accounts/session.ts', 'utf8'), main = readFileSync('src/main/index.ts', 'utf8')
   const refresh = session.slice(session.indexOf('  refresh(): void {'), session.indexOf('  private applyNames('))
   assert.ok(refresh.indexOf('this.inquiryRows.resume()') > 0 && refresh.indexOf('this.inquiryRows.resume()') < refresh.indexOf("observe('chats')"), 'before the chats are read')
-  assert.match(session, /new FirstList\(\(\) => this\.clearsKnown && this\.inquiryRows\.known, /)
+  assert.match(session, /new FirstList\(\(\) => this\.clearsKnown && this\.inquiryRows\.known && this\.held\.told, /)
   assert.match(session, /this\.status = 'ready'; this\.message = ''; this\.firstList\.listed\(\)/)
   assert.match(session, /private clearVisible\([^)]*\): void \{[\s\S]{0,900}?this\.firstList\.cleared\(\)\n\s*this\.status = status;/)
   assert.match(session, /this\.inquiryRows\.setMine\(mine\.inquiries\); this\.clearsKnown = true; this\.firstList\.answered\(\)/)

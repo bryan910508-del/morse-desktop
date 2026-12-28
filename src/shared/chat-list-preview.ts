@@ -3,6 +3,7 @@
 import { callLineText } from './call-line'
 import { messageKindLabel } from './message-kinds'
 import { tr } from './i18n'
+import { eventLine, eventRowLine } from './event-date'
 import type { ChatMessage, DialogSummary } from './model'
 import { memoNoteListLine } from './memo-note'
 
@@ -44,9 +45,10 @@ const legacyVideo = /^<\s*(비디오|Видео|[Vv]ideo)\s*>?/u
 // front of them to tell them from someone's own word, and a message that really began with 📷 was read
 // as a label. A room whose newest message is older than the field carries none and falls back below.
 // A text, a channel post and a poll are words of their own: the line is the text, or the question.
+// Decide-76 K4 (lng_in_dlg_contact): a contact card is «Contact» — its own word, not the contacts tab's.
 const kinds: Readonly<Record<string, () => string>> = {
   image: () => tr('사진'), video: () => tr('동영상'), voice: () => tr('음성 메시지'),
-  sticker: () => tr('스티커'), location: () => tr('위치'), contact: () => tr('연락처')
+  sticker: () => tr('스티커'), location: () => tr('위치'), contact: () => tr('연락처', [], 'kind')
 }
 export function chatListPreviewText(raw: string, kind = ''): string {
   // A note kept in the memo room's own messages is named by its title, as iOS names it.
@@ -61,6 +63,8 @@ export function chatListPreviewText(raw: string, kind = ''): string {
   // only the bare label left when it had none is named here.
   if (kind === 'file') return raw && !raw.startsWith('📎') ? raw : tr('파일')
   if (kind === 'event') return raw.startsWith('📅') ? raw : tr('일정')
+  // #963: an event is an ordinary text whose second line is the date in its sender's zone; the line says its title.
+  if (kind === 'text' || !kind) { const event = eventRowLine(raw); if (event !== raw) return event }
   if (kind === 'text' || kind === 'channelPost' || kind === 'poll') return raw
   for (const [mark, label] of labels) if (raw.startsWith(mark)) return label()
   return legacyVideo.test(raw) ? tr('동영상') : raw
@@ -74,10 +78,11 @@ export function chatListPreviewText(raw: string, kind = ''): string {
 export function rowSender(message: Pick<ChatMessage, 'kind' | 'encrypted' | 'system' | 'senderId'>): string | undefined {
   return message.system || message.encrypted || message.kind === 'channelPost' ? undefined : message.senderId || undefined
 }
-export function messageListPreview(message: Pick<ChatMessage, 'kind' | 'text' | 'encrypted' | 'system' | 'poll' | 'attachments' | 'circular' | 'call'>): string {
+export function messageListPreview(message: Pick<ChatMessage, 'kind' | 'text' | 'encrypted' | 'system' | 'poll' | 'attachments' | 'circular' | 'call'> & Partial<Pick<ChatMessage, 'event' | 'edited'>>): string {
   if (message.encrypted) return tr('비밀 메시지')
   if (message.kind === 'call') return callLineText(message.call)
-  if (message.system || message.kind === 'text' || message.kind === 'channelPost') return message.text
+  if (message.kind === 'text' && !message.system) return eventLine(message) ?? eventRowLine(message.text)
+  if (message.system || message.kind === 'channelPost') return message.text
   if (message.kind === 'poll') return message.poll?.question ?? message.text
   if (message.kind === 'file') return chatListPreviewText(message.attachments?.[0]?.name ?? '', 'file')
   if (message.kind === 'video' && message.circular) return messageKindLabel(message.kind, true)

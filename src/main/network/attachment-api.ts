@@ -39,7 +39,7 @@ function refusalText(raw: unknown): string {
     MESSAGE_DELETED: tr('삭제된 메시지입니다.'),
     MESSAGE_NOT_FOUND: tr('메시지를 찾을 수 없습니다.'),
     ROOM_NOT_FOUND: tr('대화를 찾을 수 없습니다.'),
-    NOT_MEMBER: tr('이 대화의 참여자가 아닙니다.'),
+    NOT_MEMBER: tr('이 대화의 멤버가 아닙니다.'),
     ACCOUNT_CHANGED: tr('계정이 변경되었습니다. 다시 시도해 주세요.')
   } as Record<string, string>)[typeof raw === 'string' ? raw : ''] ?? ''
 }
@@ -57,7 +57,7 @@ export async function setMessagePollVote(auth: ReadCredentials, uid: string, cha
     { refused: tr('투표할 수 없습니다. 대화 권한과 최신 메시지를 확인해 주세요.'), uncertain: tr('투표 결과를 확인하지 못했습니다.') })
   // 답이 이 요청의 것인지 본다. 반응 callable 과 같은 확인이다.
   if (result.chatId !== chatId || result.messageId !== messageId || result.actorUid !== uid) {
-    throw new MessageMutationFailure(tr('투표 응답이 요청과 일치하지 않습니다.'))
+    throw new MessageMutationFailure(tr('투표하지 못했어요. 다시 시도해 주세요.'))
   }
   const counts = Array.isArray(result.pollVoteCounts) ? result.pollVoteCounts.map(value => Math.max(0, Math.trunc(Number(value)) || 0)) : []
   const chosen = Array.isArray(result.optionIndexes) ? result.optionIndexes.map(value => Math.trunc(Number(value))).filter(Number.isInteger) : []

@@ -38,7 +38,7 @@ test('L-4 the profile offers to show my last seen, and the last seen box says wh
   assert.match(info, /const lastSeenByMe = useHiddenByMe\(uid\)/)
   assert.match(info, /\{lastSeenByMe && <button type="button" className="button flat info-last-seen" onClick=\{\(\) => showPrivacyRuleBox\(accountUid, 'lastSeen'\)\}>\{tr\('내 마지막 접속 보이기'\)\}<\/button>\}/)
   const boxes = readFileSync('src/renderer/src/settings/security-boxes.tsx', 'utf8')
-  assert.match(boxes, /lastSeen: \{ title: tr\('마지막 접속'\), header: tr\('내 마지막 접속 시간을 볼 수 있는 사람'\), saved: tr\('마지막 접속 공개 범위를 저장했습니다\.'\),\s*warning: tr\('마지막 접속을 숨기면 다른 사람의 마지막 접속도 볼 수 없어요\.'\)/)
+  assert.match(boxes, /lastSeen: \{ title: tr\('마지막 접속 시간'\), header: tr\('내 마지막 접속 시간을 볼 수 있는 사람'\), saved: tr\('마지막 접속 공개 범위를 저장했습니다\.'\),\s*warning: tr\('마지막 접속을 숨기면 다른 사람의 마지막 접속도 볼 수 없어요\.'\)/)
   for (const lang of ['en', 'ru']) {
     const words = JSON.parse(readFileSync(`src/shared/i18n/${lang}.json`, 'utf8')) as Record<string, string>
     for (const key of ['내 마지막 접속 보이기', '마지막 접속을 숨기면 다른 사람의 마지막 접속도 볼 수 없어요.']) assert.ok(words[key], `${lang}: ${key}`)

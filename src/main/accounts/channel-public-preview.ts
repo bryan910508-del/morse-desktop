@@ -13,7 +13,7 @@ import type { FirestoreDocument } from '../network/firestore-values'
 import type { PublicChannelPreviewRequest, PublicChannelPreviewSnapshot } from '../../shared/channel-public-preview'
 import { comparePosition } from '../../shared/model'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
-import { documents, documentVersion } from '../network/firestore-values'
+import { documents, documentVersion, ReadFailure } from '../network/firestore-values'
 import { linkedChannelMetadata, publicChannelMetadata, shareableChannelMetadata } from './channel-discovery-values'
 import { decodeChannelPost } from './channel-posts'
 import { tr } from '../../shared/i18n'
@@ -86,10 +86,6 @@ export class ChannelPublicPreview {
     decodeChannelPost(post, target.channelId, 'public', this.uid)
     return post
   }
-  commentObservationScope(target: { channelId: string; postId: string }): string {
-    this.creationSource(target)
-    return JSON.stringify(['public-preview', this.owner!.request.requestId, this.owner!.feedGeneration, target.channelId, target.postId])
-  }
   private commentSource(request: ChannelCommentsRequest, exact: boolean): CommentSource {
     const owner = this.owner, value = this.value
     if (!owner || !this.current(owner) || !value || value.status !== 'ready' || !value.metadata || value.postStatus !== 'ready' || value.requestId !== request.requestId || value.channelId !== request.channelId) throw new Error('Public comment scope changed')
@@ -131,7 +127,7 @@ export class ChannelPublicPreview {
     const lookup = { requestId: request.requestId, abort: new AbortController(), reader: new FirestoreReader(this.auth) }
     this.linkLookup = lookup
     const signal = AbortSignal.any([this.auth.signal, lookup.abort.signal, AbortSignal.timeout(40000)])
-    const validate = (): void => { signal.throwIfAborted(); if (this.closed || !this.allowed() || this.linkLookup !== lookup) throw new Error(tr('채널 링크 조회 범위가 변경되었습니다.')) }
+    const validate = (): void => { signal.throwIfAborted(); if (this.closed || !this.allowed() || this.linkLookup !== lookup) throw new Error(tr('채널을 다시 열어 주세요.')) }
     try {
       const answer = await this.ask(channelId, signal, request.inviteCode)
       validate()
@@ -181,13 +177,13 @@ export class ChannelPublicPreview {
           // Search finds public channels, and a search result stays one; a link may name any channel.
           const metadata = owner.request.searchRequestId === null ? linkedChannelMetadata(doc) : publicChannelMetadata(doc)
           this.value.metadata = metadata; owner.root = doc; this.value.status = 'ready'
-          this.value.message = metadata.access === 'public' ? tr('현재 공개 채널 정보입니다. 내 채널 목록이나 가입 상태를 변경하지 않습니다.') : ''
+          this.value.message = metadata.access === 'public' ? tr('현재 공개 채널 정보입니다. 내 채널 목록이나 구독 상태를 변경하지 않습니다.') : ''
           this.avatars.prune(); this.cover.prune()
           if (metadata.access !== 'public') {
             // A channel that closed while it was shown takes its posts away with it.
             if (this.value.postsRequested || owner.stopPosts) { this.value.postsRequested = false; this.value.linkedPostId = null; owner.request.linkedPostId = null; this.clearPosts(owner) }
           } else if (this.value.postsRequested && !owner.stopPosts) this.startPosts(owner)
-        } catch { owner.root = null; this.clearPhotos(); this.membership.clear(); this.value.metadata = null; this.value.status = 'blocked'; this.value.message = tr('선택한 채널의 현재 공개 상태·문서 형식을 확인할 수 없습니다. 이전 정보와 게시물을 숨깁니다.'); this.clearPosts(owner, 'blocked') }
+        } catch { owner.root = null; this.clearPhotos(); this.membership.clear(); this.value.metadata = null; this.value.status = 'blocked'; this.value.message = tr('지금은 이 채널을 볼 수 없어요. 없어졌거나 공개 범위가 바뀌었을 수 있어요.'); this.clearPosts(owner, 'blocked') }
         this.publish()
       },
       // The channel stays shown while its watch reconnects.
@@ -195,7 +191,7 @@ export class ChannelPublicPreview {
       state: (state, error) => {
         if (!this.current(owner) || !this.value || state === 'ready') return
         owner.root = null; this.clearPhotos(); this.membership.clear(); this.value.metadata = null; this.value.status = state; this.clearPosts(owner, 'blocked')
-        this.value.message = state === 'loading' ? tr('현재 채널 정보의 연결을 확인하고 있습니다.') : error?.code === 'permission' ? tr('현재 채널 정보 접근을 확인하지 못했습니다.') : tr('현재 채널 정보를 읽지 못했습니다. 검색 결과에서 다시 선택해 주세요.')
+        this.value.message = state === 'loading' ? tr('현재 채널 정보의 연결을 확인하고 있습니다.') : error?.code === 'permission' ? tr('지금은 이 채널을 볼 수 없어요. 없어졌거나 공개 범위가 바뀌었을 수 있어요.') : tr('채널을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.')
         this.publish()
       }
     }, 1, 2 * 1024 * 1024, undefined, { shared: true }) // Then its posts, their comments and the join state on the same stream, one after another.
@@ -228,7 +224,7 @@ export class ChannelPublicPreview {
         if (!current()) return
         try {
           if (linkedPath && (rows.size > 1 || [...rows].some(([name, doc]) => name !== linkedPath || doc.name !== linkedPath))) throw new Error('Linked post scope mismatch')
-          if (linkedPath && rows.size === 0) { this.rows.clear(); this.media.clear(); this.comments.clear(); value.postStatus = 'blocked'; value.posts = []; value.postMessage = tr('지정한 공개 게시물을 현재 조회에서 확인할 수 없습니다. 삭제 여부나 다른 접근 권한을 추정하지 않습니다.') }
+          if (linkedPath && rows.size === 0) { this.rows.clear(); this.media.clear(); this.comments.clear(); value.postStatus = 'blocked'; value.posts = []; value.postMessage = tr('게시물을 찾을 수 없습니다.') }
           else if (rows.size > 500) { this.rows.clear(); this.media.clear(); this.comments.clear(); value.postStatus = 'limit'; value.posts = []; value.postMessage = tr('공개 게시물 500개 한도를 넘었습니다. 일부 목록을 전체처럼 표시하지 않습니다.') }
           else {
             value.posts = [...rows.values()].map(doc => {
@@ -237,7 +233,7 @@ export class ChannelPublicPreview {
             }).sort((a, b) => comparePosition(b.position, a.position))
             this.rows = new Map(rows); value.postStatus = 'ready'; value.postMessage = ''; this.media.prune(); this.comments.prune();
           }
-        } catch { this.rows.clear(); this.media.clear(); this.comments.clear(); value.posts = []; value.postStatus = 'error'; value.postMessage = tr('공개 게시물의 형식이나 조회 범위를 확인할 수 없습니다.') }
+        } catch { this.rows.clear(); this.media.clear(); this.comments.clear(); value.posts = []; value.postStatus = 'error'; value.postMessage = tr('게시물을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') }
         this.publish()
       },
       // Its posts stay shown while their watch reconnects.
@@ -245,10 +241,19 @@ export class ChannelPublicPreview {
       state: (state, error) => {
         if (!current() || state === 'ready') return
         this.rows.clear(); this.media.clear(); this.comments.clear(); value.posts = []; value.postStatus = state
-        value.postMessage = state === 'loading' ? tr('공개 게시물의 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('공개 게시물 조회 인덱스를 확인해야 합니다.') : tr('공개 게시물을 읽지 못했습니다. 연결과 접근 범위를 확인해 주세요.')
+        value.postMessage = state === 'loading' ? tr('공개 게시물의 연결을 확인하고 있습니다.') : tr('게시물을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.')
         this.publish()
+        if (value.linkedPostId && state === 'error' && error?.code === 'permission' && error.reason !== 'UNAUTHENTICATED') void this.linkedPostRefused(owner, value, value.linkedPostId, current)
       }
     }, linkedPath ? 1 : 501, linkedPath ? 2 * 1024 * 1024 : 8 * 1024 * 1024, undefined, { shared: true })
+  }
+  // #880 (iOS MorseChannelPostMiss): the rules read the post itself, so a deleted one is refused to whoever does not subscribe, as one for subscribers is. The
+  // channel's record of deleted posts, which whoever sees the channel may read, tells the two apart; not read, the first word stays.
+  private async linkedPostRefused(owner: PreviewOwner, value: PublicChannelPreviewSnapshot, postId: string, current: () => boolean): Promise<void> {
+    let gone: boolean
+    try { gone = Boolean(await owner.reader.getDocument(`${documents}/channels/${value.channelId}/deletedPosts/${postId}`, owner.abort.signal, () => { if (!current()) throw new ReadFailure('cancelled') })) } catch { return }
+    if (!current() || value.postStatus !== 'error') return
+    value.postStatus = 'blocked'; value.postMessage = gone ? tr('게시물을 찾을 수 없습니다.') : tr('구독자만 볼 수 있는 게시물이에요'); this.publish()
   }
   async close(): Promise<void> { this.closed = true; this.pause(); this.avatars.close(); this.cover.close(); await this.comments.close() }
 }

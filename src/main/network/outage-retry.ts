@@ -35,6 +35,12 @@ export function unreached(error: unknown): boolean {
   if (typeof code !== 'number' || typeof details !== 'string') return false
   return grpcDelivery({ code, details }, []) === 'not-sent' || ((code === status.UNAVAILABLE || code === status.INTERNAL) && brokenLine.test(details))
 }
+// A listen that broke — the line under it, or the server ending the one stream — and was not turned away. One that had held is tried again at
+// once, one time (contracts/458, 12-24 02:3x; session_private.cpp:1079 _retryTimeout = 1), from its last snapshot; that failing, the rests above.
+export function broke(error: unknown): boolean {
+  const { code, details } = (error ?? {}) as { code?: unknown; details?: unknown }
+  return typeof details === 'string' && (code === status.INTERNAL || code === status.UNAVAILABLE)
+}
 export const connectTimedOut = 'connect-timeout'
 // The socket's own try: only an HTTP answer in place of the websocket says the server was there (ws «Unexpected server response: 502»).
 export function socketTurnedAway(error: unknown): boolean {

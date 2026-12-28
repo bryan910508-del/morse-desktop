@@ -11,7 +11,7 @@ export function editablePostText(post: FirestoreDocument): string | null {
 }
 export class ChannelPostTextFailure extends Error {
   // code: the gRPC status the server answered with (0 when none), so a queue can tell a race from a refusal.
-  constructor(readonly uncertain: boolean, readonly code = 0) { super(uncertain ? tr('게시물 본문 저장 응답을 확인하지 못했습니다. 자동으로 다시 저장하지 않습니다.') : tr('게시물이 변경되었거나 본인 작성·접근 조건을 확인하지 못했습니다. 최신 게시물에서 다시 편집해 주세요.')) }
+  constructor(readonly uncertain: boolean, readonly code = 0) { super(uncertain ? tr('저장됐는지 확인하지 못했어요. 다시 열어 확인해 주세요.') : tr('저장하지 못했어요. 그사이 바뀌었거나 권한이 없어졌을 수 있어요. 다시 열어 확인해 주세요.')) }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeChannelPostText(client: CommitClient, auth: Metadata, uid: string, input: ChannelPostTextEdit, post: FirestoreDocument, signal: AbortSignal): Promise<void> {

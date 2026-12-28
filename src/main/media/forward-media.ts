@@ -37,7 +37,7 @@ export async function prepareForwardMedia(credentials: ReadCredentials, resolve:
     signal.throwIfAborted()
     const current = resolve()
     if (current.message.version !== message.version || current.resources.length !== original.resources.length ||
-        current.resources.some((part, index) => !part.summary.available || !part.path || part.path !== original.resources[index]?.path)) throw new Error(tr('첨부 원본이 변경되었습니다.'))
+        current.resources.some((part, index) => !part.summary.available || !part.path || part.path !== original.resources[index]?.path)) throw new Error(tr('파일을 불러올 수 없어요.'))
   }
   let retained = false, bytes: Buffer | null = null, totalBytes = 0
   try {
@@ -52,7 +52,7 @@ export async function prepareForwardMedia(credentials: ReadCredentials, resolve:
       check()
       const limit = (kind === 'image' ? 10 : 50) * 1024 * 1024
       bytes = await downloadMedia(credentials, resource, signal, check, (loaded, total) => {
-        if ((reservedBytes + totalBytes + Math.max(loaded, total ?? 0)) * copies > 250 * 1024 * 1024) throw new Error((copies === 1 ? tr('전달할 원본 합계가 250 MB를 넘습니다. 더 적은 메시지를 전달해 주세요.') : tr('대상별 원본 합계가 250 MB를 넘습니다. 더 적은 메시지나 대화로 전달해 주세요.')))
+        if ((reservedBytes + totalBytes + Math.max(loaded, total ?? 0)) * copies > 250 * 1024 * 1024) throw new Error((tr('한 번에 250 MB까지 전달할 수 있어요. 메시지나 대화를 줄여 주세요.')))
         progress({ phase: 'preparing', current: index + 1, count: original.resources.length, loaded, total })
       }, limit)
       check()
@@ -63,11 +63,11 @@ export async function prepareForwardMedia(credentials: ReadCredentials, resolve:
         if (restored !== bytes) { bytes.fill(0); bytes = restored }
         check()
       }
-      const type = forwardMediaFormat(kind, bytes)
+      const type = forwardMediaFormat(kind, bytes, true)
       leaveOutToSend(bytes, kind) // #622: a file sent before then, uploaded again
-      if (bytes.length >= type.limit) throw new Error(tr('원본 크기가 첨부 전송 범위를 넘습니다. 이미지 스티커는 10 MB 미만이어야 합니다.'))
+      if (bytes.length >= type.limit) throw new Error(tr('파일이 너무 커서 전달할 수 없어요.'))
       totalBytes += bytes.length
-      if ((reservedBytes + totalBytes) * copies > 250 * 1024 * 1024) throw new Error((copies === 1 ? tr('전달할 원본 합계가 250 MB를 넘습니다. 더 적은 메시지를 전달해 주세요.') : tr('대상별 원본 합계가 250 MB를 넘습니다. 더 적은 메시지나 대화로 전달해 주세요.')))
+      if ((reservedBytes + totalBytes) * copies > 250 * 1024 * 1024) throw new Error((tr('한 번에 250 MB까지 전달할 수 있어요. 메시지나 대화를 줄여 주세요.')))
       parts.push({ name: safeFileName(resource.summary.name), contentType: type.contentType, extension: type.extension,
         sha256: createHash('sha256').update(bytes).digest('hex'), md5: createHash('md5').update(bytes).digest('base64'), bytes })
       bytes = null
@@ -91,10 +91,10 @@ export async function prepareForwardMedia(credentials: ReadCredentials, resolve:
   } catch (error) {
     // Review 11-21 21:4x #2: gone or refused is «no longer viewable»; a dropped line or an answer that was not the object is
     // «could not load» — not fetch's or the reader's English.
-    throw new Error(signal.aborted ? tr('첨부 준비가 취소되었습니다. 아직 저장되지 않은 원본은 정리했습니다.')
+    throw new Error(signal.aborted ? tr('전달을 취소했어요.')
       : error instanceof MediaGone || (error instanceof GrantedReadFailure && error.kind === 'denied') ? tr('이 첨부는 더 이상 볼 수 없습니다.')
       : foreignError(error) || error instanceof GrantedReadFailure ? tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.')
-      : ownText(error) ?? tr('첨부 원본을 준비하지 못했습니다.'))
+      : ownText(error) ?? tr('파일을 불러올 수 없어요.'))
   } finally {
     bytes?.fill(0)
     if (!retained) for (const part of parts) part.bytes.fill(0)

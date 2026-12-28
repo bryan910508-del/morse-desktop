@@ -72,8 +72,9 @@ export class DirectAvatar {
       if (photo.attach(raw)) this.started = true
     }
   }
-  // The cached picture this row draws now ('' for none, or one of the device's own).
-  get drawnRaw(): string { return !this.local && this.photo?.snapshot.status === 'ready' ? this.raw : '' }
+  // The cached picture this row draws now, by what it is kept under ('' for none, or one of the device's own) — B590 · #275:
+  // under the rule (#170 C) that is its path and version, not the document's address.
+  get drawnKey(): string { return !this.local && this.photo?.snapshot.status === 'ready' ? this.photo.drawnKey : '' }
   get snapshot(): GroupPhotoImage {
     try {
       const current = this.current()

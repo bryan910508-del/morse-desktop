@@ -31,8 +31,9 @@ export function muteMenu(accountUid: string, dialog: DialogSummary): MenuEntry[]
 export function chatFlagMenu(accountUid: string, dialog: DialogSummary, ready: boolean): { mute: MenuEntry; archive: MenuEntry; folder: MenuEntry } {
   return {
     // gaps-3 #10: muted, the item unmutes at once; unmuted, it opens the mute's choices where the menu was — tdesktop's
-    // FillMuteMenu (menu/menu_mute.cpp:305-374): the chat's sound off or on, the periods, and for ever.
-    mute: { label: dialog.muted ? tr('알림 켜기') : tr('알림 끄기'), icon: dialog.muted ? <Bell size={18} /> : <BellOff size={18} />, disabled: !ready,
+    // FillMuteMenu (menu/menu_mute.cpp:305-374): the chat's sound off or on, the periods, and for ever. P2 gaps-66 M1
+    // (window_peer_menu.cpp:272-274): a chat whose sound is off shows the silent icon.
+    mute: { label: dialog.muted ? tr('알림 켜기') : tr('알림 끄기'), icon: dialog.muted ? <Bell size={18} /> : dialog.soundOff ? <VolumeX size={18} /> : <BellOff size={18} />, disabled: !ready,
       onSelect: () => { if (dialog.muted) void setChatFlag(accountUid, dialog.id, { muted: false }); else popupMenu.openAgain(muteMenu(accountUid, dialog)) } },
     archive: dialog.service ? null : { label: dialog.archived ? tr('보관 해제') : tr('보관'), icon: dialog.archived ? <ArchiveRestore size={18} /> : <Archive size={18} />, disabled: !ready,
       onSelect: () => { void setChatFlag(accountUid, dialog.id, { archived: !dialog.archived }) } },

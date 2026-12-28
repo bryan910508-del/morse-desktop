@@ -11,7 +11,7 @@
 @keyframes dialogs-connection-in { from { transform: translateY(50px); opacity: 0 } }
 @keyframes dialogs-connection-out { to { transform: translateY(50px); opacity: 0 } }
 /* P2 gaps-20 #12: «지금 시도» is the one thing in it to press. */
-.dialogs-connection button { pointer-events: auto; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); cursor: pointer }
+.dialogs-connection button { pointer-events: auto; margin-inline-start: 6px; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); cursor: pointer }
 
 .dialogs-folders { flex: none; display: flex; gap: 2px; height: 40px; padding: 0 8px; overflow-x: auto; border-bottom: 1px solid var(--divider); scrollbar-width: none }
 .dialogs-folders::-webkit-scrollbar { display: none }
@@ -41,13 +41,19 @@
   padding: 0 var(--dialog-pad-x); text-align: left; color: var(--text)
 }
 .dialog-row:hover { background: var(--card-pressed) }
-.dialog-row.active { background: var(--accent); color: #fff }
+/* #1152 (the user, 12-28; contracts/1150 §3): what is pinned in the list shown lies on the text's own colour at 5 %, one rule for every theme and over
+   the window's glass too; under the pointer it is twice that, so it is still told from its neighbours there. */
+.dialog-row.pinned { background: color-mix(in srgb, var(--text) 5%, transparent) }
+.dialog-row.pinned:not(.active) { --text-weak: var(--text-weak-pinned) }
+.dialog-row.pinned:hover { background: color-mix(in srgb, var(--text) 10%, transparent) }
+.dialog-row.active, .dialog-row.active:hover { background: var(--accent); color: #fff }
 /* gaps-3 #6: the archive folded thin — tdesktop's collapsed row of dialogsImportantBarHeight (37px), name and counter only. */
 .dialog-row.archive-collapsed { height: 37px; gap: 10px; color: var(--text-medium); font-size: var(--t-caption) }
 .dialog-row .archive-collapsed-name { flex: 1 }
 .archive-collapsed-icon { flex: none; color: var(--icon-muted) }
 /* B502: while pinned rows are dragged they are opaque, so the dragged one passes over the others cleanly. */
 .dialogs-virtual.reordering .dialog-row { background: var(--card) }
+.dialogs-virtual.reordering .dialog-row.pinned { background: color-mix(in srgb, var(--text) 5%, var(--card)) }
 .dialogs-virtual.reordering .dialog-row.active { background: var(--accent) }
 .dialog-row-body { flex: 1; min-width: 0; display: grid; gap: 4px }
 .dialog-row-line { display: flex; align-items: center; gap: 5px; min-width: 0; height: 20px }
@@ -56,10 +62,15 @@
    one group at the far end (.dialog-row-end), the send state just left of the time (dialogs_layout.cpp:825-863). */
 .dialog-row-name { flex: 0 1 auto; min-width: 0; font-size: var(--t-body); font-weight: 600; color: var(--list-title) }
 .dialog-row-kind { flex: none; color: var(--icon-muted) }
+/* #1150: «나» beside this account's own name — on its row, over its room, among the contacts and where a message is forwarded to. */
+.self-badge { flex: none; padding: 1px 6px; border-radius: 5px; background: var(--accent-soft); color: var(--self-ink); font-size: var(--t-caption2); font-weight: 600; line-height: 1.3 }
+/* Its size and ink said again: over a room `.top-bar-title span` would make it a line of the grey status. */
+:is(.top-bar-name, .peer-row-name) > .self-badge { margin-left: 6px; font-size: var(--t-caption2); color: var(--self-ink) }
+.dialog-row.active .self-badge { background: rgb(255 255 255 / .22); color: #fff }
 .dialog-row-name.secret { color: var(--secret) }
 /* MorseChannelBadgeView, and the megaphone beside a channel somebody else runs. */
 .dialog-row-kind.channel { color: var(--accent) }
-.dialog-row-channel { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: var(--t-caption2); font-weight: 600; line-height: 1.3 }
+.dialog-row-channel { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); color: var(--self-ink); font-size: var(--t-caption2); font-weight: 600; line-height: 1.3 }
 .dialog-row-time { flex: none; margin-left: auto; font-size: 12px; color: var(--text-weak) }
 .dialog-row-end { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 5px }
 .dialog-row-time.sending { display: inline-flex; color: var(--text-weak) }
@@ -102,7 +113,7 @@
 .folder-row { display: flex; align-items: center; gap: 4px; min-height: 48px }
 .folder-row-main { flex: 1; min-width: 0; display: grid; gap: 2px; padding: 6px 4px; text-align: left; color: var(--text) }
 .folder-row-main small { font-size: var(--t-caption); color: var(--text-weak) }
-.folder-pick-row { width: 100% }
+.peer-row.folder-pick-row { width: calc(100% + 40px); margin-inline: -20px }
 .folder-pick-emoji { width: 42px; font-size: 22px; line-height: 42px; text-align: center }
 
 /* Online badge on a 1:1 row photo (iOS MorseListOnlineIndicator: primary fill, background ring). */

@@ -141,11 +141,11 @@ export function translationMenuEntry(accountUid: string, room: string, message: 
   return { label: shown ? tr('원문 보기') : tr('번역'), icon: createElement(Languages, { size: 18 }), onSelect: () => { void toggleTranslation(accountUid, room, message, auto) } }
 }
 export function translateButtonShown(): boolean { return desktop.value?.preferences?.translateButton !== false }
-// #119: on a translated message, «다른 말로 번역…» chooses the room's language (tdesktop's translate bar «Translate to …»,
+// #119: on a translated message, «다른 언어로 번역…» chooses the room's language (tdesktop's translate bar «Translate to …»,
 // history_view_translate_bar.cpp:441-456); every message translated by hand there goes into it again.
 export function translateOtherEntry(accountUid: string, room: string, message: ChatMessage, auto: boolean): MenuEntry {
   if (!translationShown(accountUid, room, message.id, translationText(message), auto)) return null
-  return { label: tr('다른 말로 번역…'), icon: createElement(Languages, { size: 18 }), onSelect: () => showTranslateTargetBox(accountUid, room) }
+  return { label: tr('다른 언어로 번역…'), icon: createElement(Languages, { size: 18 }), onSelect: () => showTranslateTargetBox(accountUid, room) }
 }
 const manualMessages = new Map<string, { accountUid: string; chatId: string; message: ChatMessage }>()
 onRoomTargetChange(() => {

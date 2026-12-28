@@ -116,6 +116,16 @@ test('one that cannot be read holds up none of the others; with none at all, «a
   const two: Held = { a: { times: run(100, 81) }, b: { times: run(60, 41) } }, u = tab(two); await u.open(); two.a!.fails = 'permission'; await u.down(); assert.deepEqual(u.times(), [...run(100, 91), ...run(60, 51)]); assert.deepEqual(await u.down(), [...run(100, 91), ...run(60, 41)]); u.home.closeAll()
 })
 
+// The iPhone's review of 12-24 (1.0.34), the same here: a page refused for a moment (the app's check not renewed yet) ended its channel until «새로 고침».
+test('refused once further down, a channel goes on when the tab reads it again', async () => {
+  const channels: Held = { a: { times: run(60, 1) } }, t = tab(channels); await t.open(); await t.down(); assert.deepEqual(t.times(), run(60, 41))
+  channels.a!.fails = 'permission'; assert.deepEqual(await t.down(), run(60, 41)); assert.equal(t.home.snapshot!.more, 'end'); channels.a!.fails = null; await t.again()
+  assert.deepEqual([t.times(), t.home.snapshot!.more], [run(60, 41), 'ready']); assert.deepEqual(await t.down(), run(60, 31))
+  // One read to its real end stays there.
+  for (let i = 0; i < 6 && t.home.snapshot!.more === 'ready'; i++) await t.down()
+  assert.deepEqual(t.times(), run(60, 1)); t.reads.length = 0; await t.again(); assert.equal(t.home.snapshot!.more, 'end'); assert.deepEqual(t.reads, ['a']); t.home.closeAll()
+})
+
 test('a post far down that was changed is the one read just now, found by its channel and id, and stays so after a refresh', async () => {
   const t = tab({ a: { times: run(40, 1) } }); await t.open(); await t.down(); await t.down(); assert.deepEqual(t.times(), run(40, 11))
   t.words.a15 = '방금 읽은 글'; t.home.refreshPost('a', 'a00015'); await settle()

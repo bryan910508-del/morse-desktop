@@ -58,12 +58,14 @@ test('#668 what did not reach the account goes when the line is back, once, with
   queue.send('a', ['archived']); await settle(); line.fails = false; queue.retryNow(); await settle(); queue.retryNow(); await settle()
   assert.deepEqual(wrote.slice(1), [{ chatId: 'a', changed: ['muted', 'archived'], muteUntil: start + hour }, { chatId: 'a', changed: ['muted', 'archived'], muteUntil: start + hour }])
 })
-test('#668 with no line at all it waits without a try; ended meanwhile, nothing is told; refused, it stops after a few', async () => {
+test('#668 with no line at all it waits without a try; ended meanwhile, nothing is told; refused, it rests after a few and is not given up (#1147)', async () => {
   const { line, wrote, said, now, queue, settle } = sending(); line.ready = false
   queue.send('a', ['muted'], { muteUntil: start + hour }); for (let i = 0; i < 9; i++) { queue.retryNow(); await settle() }; assert.equal(wrote.length, 0)
   now.value += 2 * hour * 1000; line.ready = true; queue.retryNow(); await settle(); assert.equal(wrote.length, 0); assert.equal(said.at(-1), 'failed', 'the document is followed again')
-  line.fails = true; queue.send('b', ['muted']); await settle(); for (let i = 0; i < 9; i++) { queue.retryNow(); await settle() }
-  assert.equal(wrote.length, sends.preferenceTries); assert.equal(said.at(-1), 'failed')
+  line.fails = true; queue.send('b', ['muted']); await settle(); for (let i = 0; i < 9; i++) { queue.again(); await settle() }
+  assert.equal(wrote.length, sends.preferenceTries); assert.equal(said.at(-1), 'unsent')
+  now.value += sends.preferenceRestMs; queue.again(); await settle(); assert.equal(wrote.length, sends.preferenceTries + 1); queue.again(); await settle(); assert.equal(wrote.length, sends.preferenceTries + 1)
+  line.fails = false; queue.retryNow(); await settle(); assert.equal(wrote.length, sends.preferenceTries + 2, 'the line is back'); queue.retryNow(); await settle(); assert.equal(wrote.length, sends.preferenceTries + 2)
 })
 
 test('#668 the session keeps the end, sends through the queue and closes both', () => {

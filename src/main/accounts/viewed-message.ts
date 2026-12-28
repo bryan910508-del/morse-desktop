@@ -1,6 +1,7 @@
 import type { MediaRequest } from '../../shared/media'
 import { mediaResources, type MediaResource } from '../media/media-document'
 import type { FirestoreReader } from '../network/firestore-rpc'
+import { readMessage, watchMessages } from './held-messages'
 import { decodeMessage, documents, historyReadable, roomMediaNames, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 
 // #508: the message a media viewer shows, held by the viewer itself. A picture or video opened from the shared media list was
@@ -19,16 +20,16 @@ export class ViewedMessage {
   async hold(chatId: string, messageId: string, known: FirestoreDocument | null): Promise<void> {
     if (this.holds(chatId, messageId) && this.watching) return
     this.clear()
-    const reader = this.reader()
-    if (!reader) return
+    const reader = this.reader(), dialog = this.dialog(chatId)
+    if (!reader || !dialog) return
     const abort = this.watching = new AbortController(), signal = AbortSignal.any([abort.signal, this.signal])
     const name = `${documents}/chats/${chatId}/messages/${messageId}`
     let doc = known
-    if (!doc) { try { doc = await reader.getDocument(name, signal) } catch { doc = null } }
+    if (!doc) { try { doc = await readMessage(reader, dialog, messageId, signal) } catch { doc = null } }
     if (this.watching !== abort) return
     if (!doc) { this.clear(); return }
     this.held = { chatId, messageId, doc }
-    reader.watch({ documents: { documents: [name] } }, signal, {
+    watchMessages(reader, dialog, [name], signal, {
       snapshot: rows => {
         if (this.watching !== abort || !this.held) return
         const next = rows.get(name)

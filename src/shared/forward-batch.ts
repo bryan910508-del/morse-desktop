@@ -1,4 +1,4 @@
-import { chatTarget, forwardDrop, forwardSource, maxForwardTargets, type ForwardDrop, type ForwardSource } from './forward'
+import { chatTarget, forwardComment, forwardDrop, forwardSource, maxForwardTargets, type ForwardDrop, type ForwardSource } from './forward'
 import { identifier, object } from './validation'
 import { tr } from './i18n'
 
@@ -12,6 +12,8 @@ export interface ForwardBatchRequest {
   drop?: ForwardDrop
   // Contract «다름 6»: the share box's «무음 전송» (tdesktop ShareBox submit with options.silent); carried only when set.
   silent?: true
+  // #355: the share box's comment, before the copies in every chat.
+  comment?: string
 }
 export function forwardBatchRequest(raw: unknown): ForwardBatchRequest {
   const value = object(raw)
@@ -29,7 +31,7 @@ export function forwardBatchRequest(raw: unknown): ForwardBatchRequest {
   // B282: the message's own room is a target too; a copy never takes an original's id.
   const originals = new Set(sources.map(source => source.messageId))
   if (new Set(targets.map(target => target.chatId)).size !== targets.length || new Set(targets.flatMap(target => target.messageIds)).size !== sources.length * targets.length ||
-      targets.some(target => target.messageIds.some(id => originals.has(id)))) throw new Error(tr('전달 식별자가 중복되었습니다.'))
+      targets.some(target => target.messageIds.some(id => originals.has(id)))) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
   const drop = forwardDrop(value.drop)
-  return { id: identifier(value.id), sources, targets, ...(drop ? { drop } : {}), ...(value.silent === true ? { silent: true as const } : {}) }
+  return { id: identifier(value.id), sources, targets, ...(drop ? { drop } : {}), ...(value.silent === true ? { silent: true as const } : {}), ...forwardComment(value.comment) }
 }

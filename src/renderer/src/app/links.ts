@@ -6,6 +6,7 @@ import { confirmBox, informBox } from '../ui/layers'
 import { showSettingsBox } from '../settings/settings-box'
 import { errorText } from './format'
 import { controller, ui } from './ui'
+import { desktop } from './store'
 import { showStickerPackSheetById } from '../history/sticker-pack-sheet'
 import type { StickerSheetTarget } from '../history/sticker-sheet-target'
 import { tr } from '../../../shared/i18n'
@@ -35,13 +36,17 @@ export async function openLink(accountUid: string, url: string, place: StickerSh
 // lookup at a time for the same ID, however often the link is pressed.
 let resolving: string | null = null
 async function openProfileLink(accountUid: string, morseId: string): Promise<void> {
+  // P2 gaps-80 I2 (tdesktop local_url_handlers.cpp:2143): one's own ID is oneself before any lookup — in «비공개 모드» the server
+  // answers it as nobody.
+  const own = desktop.value?.accounts.find(account => account.uid === accountUid)?.userId
+  if (own && own.toLowerCase() === morseId.toLowerCase()) { showSettingsBox(accountUid, 'profile'); return }
   if (resolving === morseId) return
   resolving = morseId
   try {
     const found = await window.morse.resolveProfileLink(accountUid, morseId)
     if (!found) informBox({ text: tr("'{0}' 사용자를 찾을 수 없어요", [morseId]) })
     else if (found.uid === accountUid) showSettingsBox(accountUid, 'profile')
-    else controller.openPersonInfo(found.uid, found.displayName)
+    else controller.openPersonInfo(found.uid, found.displayName, morseId)
   } catch (reason) { controller.toast(errorText(reason, tr('프로필을 열지 못했습니다.')), 'error') }
   finally { if (resolving === morseId) resolving = null }
 }

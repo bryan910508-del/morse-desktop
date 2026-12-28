@@ -17,6 +17,10 @@ const uid = 'me', channelId = 'ch1', postId = 'p1'
 const post = (count: number, seconds: string): FirestoreDocument => ({ name: `${documents}/channels/${channelId}/posts/${postId}`, updateTime: { seconds, nanos: 0 },
   createTime: { seconds: '1790121600', nanos: 0 }, fields: { commentCount: { integerValue: String(count) }, authorId: { stringValue: 'owner' } } }) as unknown as FirestoreDocument
 
+// What the device shows of the comment: on its way, just posted, or gone from here (null).
+const state = (creation: ChannelCommentCreation): string | null => creation.snapshot.items[0]?.state ?? null
+const until = async (done: () => boolean): Promise<void> => { for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 20)) }
+
 test('a comment whose outcome is unknown goes again under the same id, against the post as it is then', async () => {
   const db = new Database(':memory:')
   db.exec(`CREATE TABLE channel_comment_creations (id TEXT PRIMARY KEY, payload TEXT, state TEXT NOT NULL);
@@ -34,7 +38,7 @@ test('a comment whose outcome is unknown goes again under the same id, against t
   }
   const auth = { signal: new AbortController().signal, authorize: async () => ({ idToken: 'id', appCheckToken: 'check', expiresAt: Date.now() + 60000 }) }
   const creation = new ChannelCommentCreation(uid, auth, () => {}, () => current, () => ({ authorId: uid, authorName: '나', authorPhotoURL: null, profileVersion: '1:0' }),
-    () => '', () => 'scope', async (command, validate) => { validate(); return executeCommentCreation(db, command as never, uid) as never }, () => {}, () => reader as never)
+    () => '', async (command, validate) => { validate(); return executeCommentCreation(db, command as never, uid) as never }, () => {}, () => reader as never)
   const read = (): CommentDraftRecord => executeCommentDraft(db, { kind: 'comment-draft-read', target: { channelId, postId } }) as CommentDraftRecord
   const revision = randomUUID()
   executeCommentDraft(db, { kind: 'comment-draft-write', request: { channelId, postId, text: '좋은 글이네요', expected: null, revision } })
@@ -42,12 +46,11 @@ test('a comment whose outcome is unknown goes again under the same id, against t
   const id = randomUUID()
   await creation.prepare({ channelId, postId, id, draftRevision: revision, text: '좋은 글이네요' })
   assert.equal(read().text, '', 'the comment holds its own words; the draft is free')
-  await creation.action({ id, state: 'prepared', action: 'send' })
-  assert.equal(creation.snapshot.pending?.state, 'submitted')
+  await until(() => writes.length === 1 && state(creation) === 'submitted')
   await new Promise(resolve => setTimeout(resolve, 1300))
   assert.deepEqual(writes.map(request => request.id), [id, id], 'the same comment id went again')
   assert.ok(writes.every(request => !('count' in request)), 'and carries no count of the post (B373 S2)')
-  assert.equal(creation.snapshot.pending?.state, 'confirmed')
+  assert.equal(state(creation), 'confirmed')
   await creation.close()
 })
 
@@ -66,15 +69,15 @@ test('a comment the server says was deleted after it was posted ends without an 
   }
   const auth = { signal: new AbortController().signal, authorize: async () => ({ idToken: 'id', appCheckToken: 'check', expiresAt: Date.now() + 60000 }) }
   const creation = new ChannelCommentCreation(uid, auth, () => {}, () => post(3, '1790121600'), () => ({ authorId: uid, authorName: '나', authorPhotoURL: null, profileVersion: '1:0' }),
-    () => '', () => 'scope', async (command, validate) => { validate(); return executeCommentCreation(db, command as never, uid) as never }, () => {}, () => reader as never)
+    () => '', async (command, validate) => { validate(); return executeCommentCreation(db, command as never, uid) as never }, () => {}, () => reader as never)
   const revision = randomUUID()
   executeCommentDraft(db, { kind: 'comment-draft-write', request: { channelId, postId, text: '지워진 댓글', expected: null, revision } })
   await creation.refresh()
   const id = randomUUID()
   await creation.prepare({ channelId, postId, id, draftRevision: revision, text: '지워진 댓글' })
-  await creation.action({ id, state: 'prepared', action: 'send' })
+  await until(() => writes.length === 1 && state(creation) === null)
   assert.equal(writes.length, 1)
-  assert.equal(creation.snapshot.pending?.state, 'confirmed', 'over, not refused')
+  assert.equal(state(creation), null, 'over, not refused')
   const draft = executeCommentDraft(db, { kind: 'comment-draft-read', target: { channelId, postId } }) as CommentDraftRecord
   assert.equal(draft.text, '', 'its words do not come back to the composer')
   await creation.close()
@@ -99,19 +102,17 @@ test('a comment looked for after a lost answer ends when its post was deleted, a
     }
     const auth = { signal: new AbortController().signal, authorize: async () => ({ idToken: 'id', appCheckToken: 'check', expiresAt: Date.now() + 60000 }) }
     const creation = new ChannelCommentCreation(uid, auth, () => {}, () => post(3, '1790121600'), () => ({ authorId: uid, authorName: '나', authorPhotoURL: null, profileVersion: '1:0' }),
-      () => '', () => 'scope', async (command, validate) => { validate(); return executeCommentCreation(db, command as never, uid) as never }, () => {}, () => reader as never)
+      () => '', async (command, validate) => { validate(); return executeCommentCreation(db, command as never, uid) as never }, () => {}, () => reader as never)
     const revision = randomUUID()
     executeCommentDraft(db, { kind: 'comment-draft-write', request: { channelId, postId, text: '늦은 댓글', expected: null, revision } })
     await creation.refresh()
     const id = randomUUID()
     await creation.prepare({ channelId, postId, id, draftRevision: revision, text: '늦은 댓글' })
-    await creation.action({ id, state: 'prepared', action: 'send' })
-    await new Promise(resolve => setTimeout(resolve, 1300))
+    await new Promise(resolve => setTimeout(resolve, 1400))
     assert.equal(writes.length, 1, `${record}: not sent again`)
     if (record === 'post-deleted') {
-      assert.equal(creation.snapshot.pending?.state, 'confirmed', 'over, not failed')
-      assert.equal(creation.snapshot.message, '이미 삭제된 댓글이라 다시 올리지 않았습니다.', 'said once, briefly')
-    } else assert.equal(creation.snapshot.pending?.state, 'submitted', 'still waiting to be looked at')
+      assert.equal(state(creation), null, 'over, not failed')
+    } else assert.equal(state(creation), 'submitted', 'still waiting to be looked at')
     await creation.close()
   }
 })

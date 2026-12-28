@@ -33,8 +33,10 @@ export type DialogPreferenceChange = 'archived' | 'muted' | 'sound'
 export interface DialogPreferenceWrite { chatId: string; muted: boolean; archived: boolean; operationId?: string; changed: readonly DialogPreferenceChange[]; muteUntil?: number; silent?: boolean }
 // What a chat's settings are, for the whole document made where there is none yet: the mute's end with it whatever was changed (review 12-24: an archive
 // made there wrote an hour's mute as one for ever).
-export const preferenceState = (flags: { muted: boolean; archived: boolean; mutedUntil?: number }): Pick<DialogPreferenceWrite, 'muted' | 'archived' | 'muteUntil'> =>
-  ({ muted: flags.muted, archived: flags.archived, ...(flags.muted && flags.mutedUntil ? { muteUntil: flags.mutedUntil } : {}) })
+export const preferenceState = (flags: { muted: boolean; archived: boolean; mutedUntil?: number; silent?: boolean }): Pick<DialogPreferenceWrite, 'muted' | 'archived' | 'muteUntil' | 'silent'> =>
+  ({ muted: flags.muted, archived: flags.archived, ...(flags.muted && flags.mutedUntil ? { muteUntil: flags.mutedUntil } : {}),
+    // #1147: a sound chosen in an earlier run is told as it is now; written only when the sound is what changed.
+    ...(flags.silent === undefined ? {} : { silent: flags.silent }) })
 const stamp = [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
 
 // The masked write of what changed, and the whole document made when there is none.

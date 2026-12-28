@@ -117,7 +117,9 @@ test('§3-3: the over-1,000 words are the same in all three tables; a read failu
   const source = readFileSync('src/main/accounts/story-view-records.ts', 'utf8')
   assert.match(source, /message: list === 'unavailable' \? unreadable : list === 'over' \? over : ''/)
   const viewer = readFileSync('src/renderer/src/stories/own-story-viewer.tsx', 'utf8')
-  assert.match(viewer, /result\.list === 'unavailable' \|\| result\.list === 'over' \? <div className="empty-state">/)
+  // #1093: what could not be read is asked for again there; the over-1,000 one is not a failure.
+  assert.match(viewer, /result\.outcome === 'ready' && result\.list === 'unavailable' \? <ReadFailed text=\{result\.message/)
+  assert.match(viewer, /result\.outcome !== 'ready' \|\| result\.list === 'over' \? <div className="empty-state">\{result\.message/)
 })
 
 test('B550 log: each listen\'s start and end go to story-check.log by kind and number only, so a paired check sees the list stop', async () => {

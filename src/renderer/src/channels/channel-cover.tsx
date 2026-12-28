@@ -1,4 +1,5 @@
 import { useState, type CSSProperties } from 'react'
+import { initials } from '../app/format'
 import { decodingOf } from './kept-channels'
 
 // #637 (the user, 12-24, of the looks shown): a cover is a 4:5 picture (iOS, Android and, since #560, here) in a place that is wider than it is
@@ -12,6 +13,6 @@ export function ChannelCover({ url, place, name = '' }: { url: string | null; pl
       <img className="behind" src={url} alt="" aria-hidden="true" draggable={false} decoding={decodingOf(url)} />
       <img src={url} alt="" draggable={false} decoding={decodingOf(url)}
         onLoad={event => { const { naturalWidth, naturalHeight } = event.currentTarget; if (naturalWidth && naturalHeight) setShape({ url, ratio: naturalWidth / naturalHeight }) }} />
-    </> : <span aria-hidden="true">{name.slice(0, 1)}</span>}
+    </> : <span aria-hidden="true">{name && initials(name)}</span>}
   </div>
 }

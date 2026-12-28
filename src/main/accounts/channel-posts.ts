@@ -65,7 +65,7 @@ export function decodeChannelPost(doc: FirestoreDocument, channelId: string, sco
   // Forward out of an item that cannot go (history_view_context_menu.cpp:598, :612).
   const text = stringField(f, 'text', 100000)
   const forwardsAsCopy = channelPostCopyable(doc, channelId, text) || channelPostWords(doc, text) !== null
-  return { pinFlag: channelPostPinFlag(doc), own: stringField(f, 'authorId', 160) === uid, editableText: editablePostText(doc), edited: f.editedAt?.timestampValue !== undefined && f.editedAt.timestampValue !== null, likes, visibility: visibility as 'public' | 'subscribers', id, revision: channelPostRevision(doc), mediaCount: media.count, media: media.items.map(({ path: _path, videoPath: _videoPath, ...item }) => item), position: timestamp(f.createdAt.timestampValue, id), text, forwardsAsCopy, hasMedia,
+  return { pinFlag: channelPostPinFlag(doc), own: stringField(f, 'authorId', 160) === uid, editableText: editablePostText(doc), edited: f.editedAt?.timestampValue !== undefined && f.editedAt.timestampValue !== null, likes, visibility: visibility as 'public' | 'subscribers', openToAll: f.openToAll?.booleanValue === true, ...(typeof f.openToAll?.booleanValue === 'boolean' ? { asked: true as const } : {}), id, revision: channelPostRevision(doc), mediaCount: media.count, media: media.items.map(({ path: _path, videoPath: _videoPath, ...item }) => item), position: timestamp(f.createdAt.timestampValue, id), text, forwardsAsCopy, hasMedia,
     pinned: f.isPinned?.booleanValue === true, likeCount: likes.storedCount, commentCount: counter('commentCount') }
 }
 
@@ -123,7 +123,7 @@ export class ChannelPosts {
       // is not beside (`startPolicy`): it waits, as it does for any other read.
       const waiting = error instanceof ChannelListUnavailable
       return { ...value, authoring: null, pins: null, status: waiting ? 'loading' : 'blocked', scope: null, comments: null, posts: [], media: null,
-        message: waiting ? tr('내 채널 목록을 확인하고 있습니다.') : tr('현재 게시물 접근 범위를 확인할 수 없습니다. 채널을 다시 열어 주세요.') }
+        message: waiting ? tr('내 채널 목록을 확인하고 있습니다.') : tr('지금은 이 채널의 게시물을 볼 수 없어요. 채널을 다시 열어 주세요.') }
     }
   }
   private base(id: string): { doc: FirestoreDocument; reader: FirestoreReader } {
@@ -192,10 +192,6 @@ export class ChannelPosts {
     if (!path) throw new Error('Post media unavailable')
     return path
   }
-  commentObservationScope(target: { channelId: string; postId: string }): string {
-    this.creationSource(target)
-    return JSON.stringify([this.generation, this.feedGeneration, this.value!.requestId, this.value!.scope, target.channelId, target.postId])
-  }
   reviewSource(request: PostRemovalTarget): { channel: FirestoreDocument; post: FirestoreDocument } {
     if (this.value?.requestId !== request.requestId || this.value.channelId !== request.channelId || this.value.status !== 'ready') throw new Error(tr('현재 게시물 검토를 다시 열어 주세요.'))
     const channel = this.base(request.channelId).doc, post = this.creationSource(request)
@@ -233,6 +229,10 @@ export class ChannelPosts {
     const post = decodeChannelPost(doc, request.channelId, 'member', this.uid)
     if (channelPostRevision(doc) !== request.post.revision) throw new Error(tr('현재 게시물이 변경되었습니다. 전달할 게시물을 다시 확인해 주세요.'))
     return { doc, post }
+  }
+  // #993: the post as the channel on screen has it, whatever list of it the share was opened from; null for another channel's.
+  listed(channelId: string, postId: string): FirestoreDocument | null {
+    try { return this.creationSource({ channelId, postId }) } catch { return null }
   }
   creationSource(target: { channelId: string; postId: string }): FirestoreDocument {
     const value = this.value
@@ -345,8 +345,10 @@ export class ChannelPosts {
     if (!request) return
     const source = this.base(request.channelId), scope = this.scope(request.channelId)
     if (scope && this.stop && request.scope === scope) { this.media.prune(); this.pinEditor.prune(); this.extraPinEditor.prune(); this.pinResolutionEditor.prune(); this.visibilityEditor.prune(); this.comments.prune(); return }
+    // #996: put out of a public channel, only its public posts are left: what a subscriber saw goes now, not once the public ones have come.
+    if (scope === 'public' && this.kept.get(request.channelId)?.scope === 'member') this.kept.delete(request.channelId)
     if (!this.fromKept || !scope || request.scope !== scope) this.clearFeed()
-    if (!scope) { this.kept.delete(request.channelId); request.status = 'blocked'; request.message = tr('현재 역할이나 채널 공개 범위로는 게시물을 표시할 수 없습니다.'); return }
+    if (!scope) { this.kept.delete(request.channelId); request.status = 'blocked'; request.message = tr('지금은 이 채널의 게시물을 볼 수 없어요. 채널을 다시 열어 주세요.'); return }
     if (!this.fromKept) { request.scope = scope; request.status = 'loading'; request.message = tr('확인된 접근 범위의 게시물을 불러오고 있습니다.') }
     const generation = this.generation, feedGeneration = this.feedGeneration
     const current = () => generation === this.generation && feedGeneration === this.feedGeneration && this.value === request
@@ -363,9 +365,9 @@ export class ChannelPosts {
         this.fromKept = false
         try {
           this.validate(request.channelId)
-          if (rows.size > 500) { this.rows.clear(); this.media.clear(); this.pinEditor.pause(); this.extraPinEditor.pause(); this.pinResolutionEditor.pause(); this.visibilityEditor.pause(); this.comments.clear(); request.status = 'limit'; request.posts = []; request.message = tr('조회 가능한 게시물이 500개를 넘습니다. 일부 결과를 최신 목록으로 표시하지 않습니다.') }
+          if (rows.size > 500) { this.rows.clear(); this.media.clear(); this.pinEditor.pause(); this.extraPinEditor.pause(); this.pinResolutionEditor.pause(); this.visibilityEditor.pause(); this.comments.clear(); request.status = 'limit'; request.posts = []; request.message = tr('게시물이 많아 다 불러오지 못했어요.') }
           else { request.posts = this.decoded(rows, request.channelId, scope); this.rows = new Map(rows); request.status = 'ready'; request.message = ''; this.wantPictures(); this.media.prune(); this.pinEditor.prune(); this.extraPinEditor.prune(); this.pinResolutionEditor.prune(); this.visibilityEditor.prune(); this.comments.prune() }
-        } catch { this.rows.clear(); this.media.clear(); this.pinEditor.pause(); this.extraPinEditor.pause(); this.pinResolutionEditor.pause(); this.visibilityEditor.pause(); this.comments.clear(); request.posts = []; request.status = 'error'; request.message = tr('게시물의 접근 범위 또는 데이터를 확인하지 못했습니다. 다시 불러와 주세요.') }
+        } catch { this.rows.clear(); this.media.clear(); this.pinEditor.pause(); this.extraPinEditor.pause(); this.pinResolutionEditor.pause(); this.visibilityEditor.pause(); this.comments.clear(); request.posts = []; request.status = 'error'; request.message = tr('게시물을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') }
         this.changed()
       },
       // Telegram keeps a channel's posts on screen while the connection comes back; the next consistent snapshot
@@ -374,7 +376,7 @@ export class ChannelPosts {
       state: (state, error) => {
         if (!current() || state === 'ready' || (state === 'loading' && this.fromKept)) return
         this.fromKept = false; this.rows.clear(); this.media.clear(); this.pinEditor.pause(); this.extraPinEditor.pause(); this.pinResolutionEditor.pause(); this.visibilityEditor.pause(); this.comments.clear(); request.posts = []; request.status = state
-        request.message = state === 'loading' ? tr('게시물 연결을 확인하고 있습니다.') : error?.code === 'index' ? tr('게시물 조회에 필요한 서버 인덱스를 확인해야 합니다.') : tr('게시물을 읽지 못했습니다. 연결·권한을 확인한 뒤 다시 불러와 주세요.')
+        request.message = state === 'loading' ? tr('게시물 연결을 확인하고 있습니다.') : tr('게시물을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.')
         this.changed()
       }
     }, 501, 8 * 1024 * 1024, this.fromKept && this.token ? { token: this.token, documents: new Map(this.rows) } : undefined, { shared: true })
@@ -398,7 +400,7 @@ export class ChannelPosts {
       this.clearFeed(); this.policy = null
       const waiting = error instanceof ChannelListUnavailable
       request.status = waiting ? 'loading' : 'blocked'
-      request.message = waiting ? tr('내 채널 목록을 확인하고 있습니다.') : tr('현재 내 채널 목록에서 채널을 확인해 주세요.')
+      request.message = waiting ? tr('내 채널 목록을 확인하고 있습니다.') : tr('지금은 이 채널의 게시물을 볼 수 없어요. 채널을 다시 열어 주세요.')
       return
     }
     request.status = 'loading'; request.message = tr('게시물 접근 범위를 확인하고 있습니다.')
@@ -416,7 +418,7 @@ export class ChannelPosts {
           if (!channel || (subscriber?.fields.uid !== undefined && stringField(subscriber.fields, 'uid', 160) !== this.uid)) throw new Error('Post policy identity conflict')
           this.policy = { channel, admin: rows.get(admin), ownerId: identifier(stringField(channel.fields, 'ownerId', 160)), subscriber: rows.has(sub), administrator: rows.has(admin), publicChannel: publicChannelPosts(channel) }
           this.startFeed()
-        } catch { this.policy = null; this.clearFeed(); this.value.status = 'error'; this.value.message = tr('현재 채널과 본인의 게시물 접근 범위를 확인하지 못했습니다.') }
+        } catch { this.policy = null; this.clearFeed(); this.value.status = 'error'; this.value.message = tr('게시물을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.') }
         this.changed()
       },
       // What this account may see in the channel does not change because the watch reconnects: keep it and the feed.
@@ -425,7 +427,7 @@ export class ChannelPosts {
         // With a policy, «loading» is only this watch beginning: what was kept is on screen (a watch that was current says `reconnecting`).
         if (!current() || !this.value || state === 'ready' || (state === 'loading' && this.policy)) return
         this.policy = null; this.clearFeed(); this.value.status = state
-        this.value.message = state === 'loading' ? tr('게시물 접근 범위를 다시 확인하고 있습니다.') : tr('게시물 접근 범위를 읽지 못했습니다. 연결과 권한을 확인해 주세요.')
+        this.value.message = state === 'loading' ? tr('게시물 접근 범위를 다시 확인하고 있습니다.') : tr('게시물을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.')
         this.changed()
       }
     }, 3, 1024 * 1024, undefined, { shared: true })
@@ -443,7 +445,7 @@ export class ChannelPosts {
       // The list is only being read again: hold the request, and name the channel once more when it arrives.
       if (error instanceof ChannelListUnavailable) { this.hold(); return }
       const request = this.value; this.clear(); this.kept.delete(request.channelId)
-      this.value = { requestId: request.requestId, channelId: request.channelId, authoring: null, pins: null, comments: null, scope: null, status: 'blocked', posts: [], media: null, message: tr('채널 접근 정보가 변경되었습니다. 게시물을 다시 열어 주세요.') }
+      this.value = { requestId: request.requestId, channelId: request.channelId, authoring: null, pins: null, comments: null, scope: null, status: 'blocked', posts: [], media: null, message: tr('지금은 이 채널의 게시물을 볼 수 없어요. 채널을 다시 열어 주세요.') }
     }
   }
   // The channel list is read again from the start (a refresh, a list that failed, a lock): the open screen's request is
@@ -454,6 +456,8 @@ export class ChannelPosts {
     this.keep(); this.clearFeed(); this.stopPolicy?.(); this.stopPolicy = null; this.policy = null; this.reader = null
     this.value.status = 'loading'; this.value.message = tr('내 채널 목록을 확인하고 있습니다.')
   }
+  // Decide-86b N4: the channel whose screen is open (its posts handle), or none.
+  get openChannelId(): string | null { return this.value?.channelId ?? null }
   dismiss(requestId: string): void { if (this.value?.requestId === requestId) { this.keep(); this.clear(); this.changed() } }
   // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
   leaveWindow(): void { this.comments.leaveWindow(); this.media.leaveWindow(); if (this.value) this.dismiss(this.value.requestId) }

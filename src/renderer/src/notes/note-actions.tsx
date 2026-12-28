@@ -46,7 +46,8 @@ async function remove(accountUid: string, requestId: string, row: SpaceNoteRow):
   busy.add(row.id)
   try {
     // The note's device draft goes first, as the editor's own delete discards it (a draft left would count against the
-    // drafts' bound and come back if the note did).
+    // drafts' bound and come back if the note did), and with it a save of it still waiting (#360).
+    await window.morse.stopSpaceNoteText(accountUid, row.id)
     const record = await window.morse.readNoteEditDraft(accountUid, { noteId: row.id })
     if (record.revision) await window.morse.saveNoteEditDraft(accountUid, { noteId: row.id, expected: record.revision, revision: crypto.randomUUID(), draft: null })
     const result = await runJournal({

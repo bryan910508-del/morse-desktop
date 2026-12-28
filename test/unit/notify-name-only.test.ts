@@ -36,8 +36,8 @@ const doc = { name: 'x', fields: {} } as unknown as FirestoreDocument
 
 test('a message and a reaction: the name only shows the chat’s name, never the words or who wrote them', () => {
   assert.deepEqual(noticeText(message, doc, '친구들', 'preview'), { title: '친구들', body: '민수: 비밀 내용' })
-  assert.deepEqual(noticeText(message, doc, '친구들', 'name'), { title: '친구들', body: '새 메시지가 도착했습니다.' })
-  assert.deepEqual(noticeText(message, doc, '친구들', 'nothing'), { title: 'Morse', body: '새 메시지가 도착했습니다.' })
+  assert.deepEqual(noticeText(message, doc, '친구들', 'name'), { title: '친구들', body: '새 메시지가 도착했어요.' })
+  assert.deepEqual(noticeText(message, doc, '친구들', 'nothing'), { title: 'Morse', body: '새 메시지가 도착했어요.' })
   assert.equal(reactionNoticeText('친구들', '민수', '👍', '비밀 내용', 'preview').title, '친구들')
   assert.match(reactionNoticeText('친구들', '민수', '👍', '비밀 내용', 'preview').body, /비밀 내용/)
   assert.deepEqual(reactionNoticeText('친구들', '민수', '👍', '비밀 내용', 'name'), { title: '친구들', body: '새 반응' })
@@ -52,7 +52,7 @@ test('inquiry rooms, approved joins and event reminders go by the same choice', 
   const joins = readFileSync('src/main/accounts/channel-join-approvals.ts', 'utf8')
   assert.match(joins, /const view = notifyView\(this\.host\.preferences\(\), this\.host\.hidden\?\.\(\) === true\)/)
   assert.match(joins, /title: view === 'nothing' \? 'Morse' : name \|\| tr\('채널'\)/)
-  assert.match(joins, /body: view !== 'preview' \|\| !name \? tr\('가입 요청이 승인되었어요\.'\)/)
+  assert.match(joins, /body: view !== 'preview' \|\| !name \? tr\('구독 요청이 승인되었어요\.'\)/)
   const reminders = readFileSync('src/main/accounts/event-reminders.ts', 'utf8')
   assert.match(reminders, /const view = this\.host\.view \? this\.host\.view\(\) : hidden \? 'nothing' : 'preview'/)
   assert.match(reminders, /title: view === 'preview' \? tr\('일정 알림'\) : view === 'name' \? this\.host\.chatTitle\?\.\(reminder\.chatId\) \|\| tr\('일정 알림'\) : 'Morse'/)

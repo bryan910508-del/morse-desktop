@@ -31,7 +31,11 @@ export class ReadSync {
 
   constructor(private readonly uid: string, private readonly auth: AccountAuthorization,
     private readonly storage: ReadReceiptStore, private readonly context: () => Context,
-    private readonly changed: () => void) {}
+    private readonly changed: () => void,
+    // Decide-86c U1: a read saved for sending is shown at once (accounts/local-reads.ts).
+    private readonly recorded: (chatId: string, target: MessagePosition) => void = () => {},
+    // One the server refused for good is not shown as read any more.
+    private readonly refused: (chatId: string, through: MessagePosition) => void = () => {}) {}
 
   state(chatId: string): ReadSyncState {
     return this.failed ? { state: 'error', message: tr('읽음 위치를 저장하지 못했습니다. 앱을 다시 열어 주세요.') } : this.states.get(chatId) ?? idleReadSync
@@ -74,6 +78,7 @@ export class ReadSync {
   async observePressed(chatId: string, target: MessagePosition): Promise<boolean> {
     if (!this.active(this.generation.signal) || !this.eligible(chatId, target)) return false
     await this.store({ kind: 'read-enqueue', chatId, target, recount: (this.context().dialogs.get(chatId)?.summary.unreadCount ?? 0) > 0 })
+    this.recorded(chatId, target)
     if (this.closed) return false
     this.kick()
     return true
@@ -89,6 +94,7 @@ export class ReadSync {
     // chat with nothing unread, never read on this device, sent one before. It counts as saved: the position is there.
     if (!recount && readCovers(dialog?.summary.readPositions[this.uid], readCursor(target))) return true
     await this.store({ kind: 'read-enqueue', chatId, target, recount })
+    this.recorded(chatId, target)
     if (this.closed) return false
     this.kick()
     return true
@@ -110,6 +116,8 @@ export class ReadSync {
   }
   pause(): void { this.generation.abort(); this.generation = new AbortController(); clearTimeout(this.wake) }
   resume(): void { this.syncNeeded = true; this.kick() }
+  // The network is back (reachability.ts): a read waiting out a failed try goes now, and its waits start over, as OutboxPump.retryNow.
+  retryNow(): void { this.retry.clear(); this.kick() }
   private kick(): void {
     if (!this.active(this.generation.signal)) return
     if (this.task) { this.rerun = true; return }
@@ -160,7 +168,7 @@ export class ReadSync {
         if (!this.active(signal)) return
         if (error instanceof ServerRejection && terminal.has(error.reason)) {
           await this.store({ kind: 'read-reject', chatId: row.chatId, through: row.observed, reason: error.reason })
-          this.retry.delete(row.chatId)
+          this.retry.delete(row.chatId); this.refused(row.chatId, row.observed)
         } else {
           const attempts = Math.min(6, (this.retry.get(row.chatId)?.attempts ?? 0) + 1)
           this.retry.set(row.chatId, { at: Date.now() + Math.min(60000, 1000 * 2 ** attempts), attempts })

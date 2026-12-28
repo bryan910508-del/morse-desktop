@@ -54,7 +54,7 @@ export class ChannelPostPictures {
   // B364 §4-5 6: a server copy that answered «none», by its object name, until when — memory only.
   private readonly missing = new Map<string, number>()
   constructor(private readonly auth: ReadCredentials, private readonly source: (key: string) => PictureSource,
-    private readonly changed: () => void, private readonly route: '__channel-home-image' | '__channel-post-picture' = '__channel-home-image',
+    private readonly changed: () => void, private readonly route: '__channel-home-image' | '__channel-post-picture' | '__post-card-picture' = '__channel-home-image',
     private readonly since: (() => Promise<number | null>) | null = null) {}
   snapshot(key: string): ChannelHomeImage | null {
     try {

@@ -46,7 +46,7 @@ export class ChannelCreation {
     this.clearObservation()
     const abort = new AbortController(); this.abort = abort; this.message = ''
     const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => {
-      this.status = 'error'; this.message = tr('채널 생성 기록을 다시 불러와 주세요. 저장 결과가 불확실한 동안 새 요청을 준비하지 않습니다.'); throw error
+      this.status = 'error'; this.message = tr('앞에서 한 일을 아직 확인하고 있어요. 잠시 후 다시 시도해 주세요.'); throw error
     }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.publish() })
     this.job = task; this.publish(); return task
   }
@@ -64,7 +64,7 @@ export class ChannelCreation {
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.source(request) }
       this.pending = await this.store<PendingChannelCreation>({ kind: 'channel-creation-prepare', request }, validate)
-      this.status = 'ready'; this.message = tr('이 기기에 생성 내용을 저장했습니다. 이름·소개·기본 설정과 소유자 표시를 확인한 뒤 채널을 만드세요.')
+      this.status = 'ready'
     })
   }
   action(action: ChannelCreationAction): Promise<void> {
@@ -81,15 +81,15 @@ export class ChannelCreation {
           const doc = await reader.getDocument(`${documents}/channels/${pending.id}`, signal, access)
           access(); this.observation = observeChannelCreation(request, doc)
         } catch {
-          try { access(); this.observation = { outcome: 'unavailable', discussion: 'unobserved', observedAt: Date.now(), message: tr('현재 채널 문서를 확인하지 못했습니다. 부재·삭제·거절로 판정하지 않고 제출 기록을 유지합니다.') } }
-          catch { this.message = tr('계정·잠금·연결 상태가 변경되어 이전 조회 결과를 표시하지 않습니다. 제출 기록은 유지합니다.') }
+          try { access(); this.observation = { outcome: 'unavailable', discussion: 'unobserved', observedAt: Date.now() } }
+          catch { /* The account, the place or the record changed meanwhile: nothing is told. */ }
         } finally { reader.close() }
         if (this.observation) this.observationTimer = setTimeout(() => { this.clearObservation(); this.publish() }, 30000)
         return
       }
       if (action.action === 'dismiss') {
         this.pending = await this.store<null>({ kind: 'channel-creation-state', id: pending.id, expected: pending.state, state: 'dismissed' }, validate)
-        this.message = tr('이 기기의 생성 기록만 닫았습니다. 서버 채널과 토론방은 삭제하거나 취소하지 않습니다.'); return
+        return
       }
       this.source(request)
       this.pending = await this.store<PendingChannelCreation>({ kind: 'channel-creation-state', id: pending.id, expected: 'prepared', state: 'submitted' }, validate)
@@ -100,11 +100,9 @@ export class ChannelCreation {
         outcome = 'confirmed'
       } catch (error) {
         if (error instanceof ChannelCreationFailure && !error.uncertain) outcome = 'rejected'
-        else this.message = tr('채널 생성 결과 미확인 상태입니다. 요청 ID와 내용을 보존하며 자동으로 다시 보내지 않습니다. 현재 채널 목록만으로 과거 응답을 판정하지 않습니다.')
       } finally { reader?.close() }
       if (outcome) {
         this.pending = await this.store<PendingChannelCreation>({ kind: 'channel-creation-state', id: pending.id, expected: 'submitted', state: outcome }, validate)
-        this.message = outcome === 'confirmed' ? tr('채널 문서 생성 응답을 확인했습니다. 토론방 생성은 별도 서버 작업이며 준비 완료를 확인한 것은 아닙니다. 최신 내 채널 목록에서 채널을 열 수 있습니다.') : tr('채널 생성을 시작하지 못했거나 서버가 거절했습니다. 기록을 닫고 최신 소유자 정보에서 다시 준비해 주세요.')
       }
     })
   }

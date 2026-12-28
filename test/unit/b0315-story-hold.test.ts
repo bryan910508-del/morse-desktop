@@ -34,6 +34,6 @@ test('SH-2 the three story viewers hold with the same zones, and a hold stops th
   assert.match(peer, /const stopped = paused \|\| held \|\| hidden/)
   assert.match(own, /const stopped = paused \|\| held \|\| hidden/)
   assert.match(channel, /const stopped = paused \|\| held \|\| hidden \|\| busy\n/)
-  assert.match(channel, /useStoryProgress\(story\?\.id \?\? null, duration, stopped, !video, next\)/)
+  assert.match(channel, /useStoryProgress\(story \? `\$\{story\.id\}:\$\{replay\}` : null, duration, stopped, !video, next\)/)
   assert.match(channel, /paused=\{stopped\}/)
 })

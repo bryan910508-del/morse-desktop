@@ -4,7 +4,7 @@ import { Fragment } from 'react'
 import { Check, Plus } from 'lucide-react'
 import type { AccountAuthState } from '../../../shared/auth'
 import { useDesktop } from '../app/store'
-import { controller } from '../app/ui'
+import { controller, preventOrInvoke } from '../app/ui'
 import { errorText } from '../app/format'
 import { Avatar } from '../ui/avatar'
 import { Box } from '../ui/layers'
@@ -37,12 +37,13 @@ export function AccountsList({ variant, onDone }: { variant: 'menu' | 'settings'
   }
   function choose(state: AccountAuthState): void {
     if (state.active) { onDone?.(); return }
-    if (!state.connected) void run(() => window.morse.authentication.restoreSignIn(state.uid), tr('계정을 다시 연결하지 못했습니다.'))
-    else void run(() => window.morse.authentication.switchAccount(state.uid), tr('계정을 전환하지 못했습니다.'))
+    // P2 gaps-62 1-1 (main_domain.cpp:557-565 maybeActivate → preventOrInvoke): a held voice message asks first, as a chat move does.
+    if (!state.connected) void preventOrInvoke(() => { void run(() => window.morse.authentication.restoreSignIn(state.uid), tr('계정을 다시 연결하지 못했습니다.')) })
+    else void preventOrInvoke(() => { void run(() => window.morse.authentication.switchAccount(state.uid), tr('계정을 전환하지 못했습니다.')) })
   }
   function add(): void {
     if (states.length >= max) { onDone?.(); showAccountsLimit(max); return }
-    void run(() => window.morse.authentication.addAccount(), tr('계정 추가를 시작하지 못했습니다.'))
+    void preventOrInvoke(() => { void run(() => window.morse.authentication.addAccount(), tr('계정 추가를 시작하지 못했습니다.')) })
   }
   return <div className={`accounts-list ${variant}`}>
     {states.map(state => <Fragment key={state.uid}><button type="button" className={`accounts-row${state.active ? ' active' : ''}`} onClick={() => choose(state)}>

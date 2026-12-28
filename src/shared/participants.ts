@@ -40,6 +40,6 @@ export function participantAddRequest(raw: unknown): ParticipantAddRequest {
 }
 export function participantContactRequest(raw: unknown): ParticipantContactRequest {
   const value = object(raw)
-  if (typeof value.version !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(value.version)) throw new Error(tr('최신 참여자 정보를 다시 선택해 주세요.'))
+  if (typeof value.version !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(value.version)) throw new Error(tr('최신 멤버 정보를 다시 선택해 주세요.'))
   return { requestId: identifier(value.requestId), chatId: identifier(value.chatId), uid: identifier(value.uid), version: value.version }
 }

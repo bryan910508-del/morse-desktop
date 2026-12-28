@@ -6,6 +6,7 @@ import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
 import { Spinner, TextField } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
+import { discardWritten, showWordsBox, type BoxWords } from '../ui/words-box'
 import { PeerPicker, useContactList } from './peer-picker'
 import { AvatarScope } from '../ui/avatar'
 import { ContactAvatar } from '../ui/user-avatar'
@@ -45,11 +46,12 @@ export function useGroupMembersMax(accountUid: string): number {
 }
 
 // Telegram "New Group": choose members, then name the group.
-function CreateGroupBox({ accountUid, close }: { accountUid: string; close(): void }) {
+function CreateGroupBox({ accountUid, words, close }: { accountUid: string; words: BoxWords; close(): void }) {
   const [step, setStep] = useState<'members' | 'name'>('members')
   const [selected, setSelected] = useState<string[]>([])
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  words.state = busy ? 'busy' : name.trim() ? 'changed' : 'same'
   // gaps-4 #13: tdesktop's GroupInfoBox — a photo (uploaded once the group is made, add_contact_box.cpp:100-104) and an
   // auto-delete period (sent with the create, :740-744; the account's default until one is chosen, :716-720).
   const [chatId] = useState(() => crypto.randomUUID())
@@ -102,7 +104,7 @@ function CreateGroupBox({ accountUid, close }: { accountUid: string; close(): vo
   </>}>
     <PeerPicker accountUid={accountUid} selected={selected} exclude={self} max={max} onToggle={uid => setSelected(list => toggle(list, uid))} />
   </Box>
-  return <Box title={<span className="box-title-back"><button className="icon-button small" aria-label={tr('참여자 선택으로')} disabled={busy} onClick={() => setStep('members')}><ArrowLeft size={18} /></button>{tr('새 그룹')}</span>} width={400} buttons={<>
+  return <Box title={<span className="box-title-back"><button className="icon-button small" aria-label={tr('멤버 선택으로')} disabled={busy} onClick={() => setStep('members')}><ArrowLeft size={18} /></button>{tr('새 그룹')}</span>} width={400} buttons={<>
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
     <button className="button flat" disabled={busy || !name.trim()} onClick={() => { void create() }}>{busy && <Spinner size={14} />}{tr('만들기')}</button>
   </>}>
@@ -113,13 +115,13 @@ function CreateGroupBox({ accountUid, close }: { accountUid: string; close(): vo
       <button type="button" className="button flat" disabled={busy} onClick={event => openAutoDelete(pointFor(event, event.currentTarget))}>
         <Timer size={16} />{autoDelete === undefined ? tr('자동 삭제: 계정 기본값') : tr('자동 삭제: {0}', [autoDeleteOptions.find(option => option.seconds === autoDelete)?.label ?? ''])}</button>
     </div>
-    <p className="box-note">{tr('참여자 {0}명과 함께 그룹을 만듭니다.', [selected.length])}</p>
+    <p className="box-note">{tr('멤버 {0}명과 함께 그룹을 만듭니다.', [selected.length])}</p>
     {error && <p className="box-error" role="alert">{error}</p>}
   </Box>
 }
 
 export function showCreateGroupBox(accountUid: string): void {
-  controller.showLayer(close => <CreateGroupBox accountUid={accountUid} close={close} />)
+  showWordsBox((close, words) => <CreateGroupBox accountUid={accountUid} words={words} close={close} />, discardWritten)
 }
 
 function addMembersQuestion(names: string[], group: string): string {
@@ -138,16 +140,16 @@ function AddMembersBox({ accountUid, dialog, close }: { accountUid: string; dial
     if (busy || !selected.length) return
     // P2 gaps-10 #12 (add_participants_box.cpp:978-1014): asked first, naming the person or how many, and the group.
     const names = selected.map(uid => contactList.items.find(item => item.uid === uid)?.displayName ?? '')
-    if (!await confirmBox({ title: tr('참여자 추가'), text: addMembersQuestion(names, dialog.title), confirm: tr('추가') })) return
+    if (!await confirmBox({ title: tr('멤버 추가'), text: addMembersQuestion(names, dialog.title), confirm: tr('추가') })) return
     setBusy(true); setError('')
     try {
       const { result, missing, privacy } = await trackWrite(window.morse.addGroupMembers(accountUid, { id: crypto.randomUUID(), chatId: dialog.id, version: dialog.version, title: dialog.title, addUids: selected }))
       close()
-      if (result !== 'done' || missing.length < selected.length) controller.toast(result === 'done' ? tr('{0}명을 그룹에 추가했습니다.', [selected.length - missing.length]) : tr('참여자 추가 결과를 아직 확인하지 못했습니다. 잠시 후 참여자 목록을 확인해 주세요.'))
+      if (result !== 'done' || missing.length < selected.length) controller.toast(result === 'done' ? tr('{0}명을 그룹에 추가했습니다.', [selected.length - missing.length]) : tr('멤버 추가 결과를 아직 확인하지 못했습니다. 잠시 후 멤버 목록을 확인해 주세요.'))
       await tellLeftOut(accountUid, dialog.id, linkOwner, missing, privacy)
-    } catch (reason) { setError(errorText(reason, tr('참여자를 추가하지 못했습니다.'))); setBusy(false) }
+    } catch (reason) { setError(errorText(reason, tr('멤버를 추가하지 못했습니다.'))); setBusy(false) }
   }
-  return <Box title={<>{tr('참여자 추가')}{' '}<small className="box-title-count">{selected.length} / {max}</small></>} width={400} buttons={<>
+  return <Box title={<>{tr('멤버 추가')}{' '}<small className="box-title-count">{selected.length} / {max}</small></>} width={400} buttons={<>
     <button className="button flat" disabled={busy} onClick={close}>{tr('취소')}</button>
     <button className="button flat" disabled={busy || !selected.length} onClick={() => { void submit() }}>{busy && <Spinner size={14} />}{tr('추가')}</button>
   </>}>
@@ -166,7 +168,7 @@ export function showAddMembersBox(accountUid: string, dialog: DialogSummary): vo
 // #171 (contracts/group-add-privacy.md §4): tdesktop's ChatInviteForbidden box (boxes/peers/add_participants_box.cpp:1121-,
 // its send :692-735) — the people a create or an add left out by their own rule, named, and «초대 링크 보내기» sending each
 // the group's link in a 1:1 (main: the owner's link that neither ends nor runs out, else a new one). Not the owner: no
-// button, «링크로 초대할 수 없어요» (lng_via_link_cant, :461-470). The blocked are not here (a toast counts them).
+// button, «초대 링크는 방장만 보낼 수 있어요.» (lng_via_link_cant, :461-470). The blocked are not here (a toast counts them).
 function GroupInviteLinkBox({ accountUid, chatId, owner, people, close }: { accountUid: string; chatId: string; owner: boolean; people: string[]; close(): void }) {
   const contacts = useContactList()
   const byId = useMemo(() => new Map(contacts.items.map(item => [item.uid, item])), [contacts.items])
@@ -196,7 +198,7 @@ function GroupInviteLinkBox({ accountUid, chatId, owner, people, close }: { acco
         </div>
       })}</div>
     </AvatarScope>
-    {!owner && <p className="box-note">{tr('링크로 초대할 수 없어요')}</p>}
+    {!owner && <p className="box-note">{tr('초대 링크는 방장만 보낼 수 있어요.')}</p>}
     {error && <p className="box-error" role="alert">{error}</p>}
   </Box>
 }

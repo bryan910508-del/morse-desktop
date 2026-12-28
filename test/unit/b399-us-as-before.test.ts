@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
+import './no-line'
 import { mediaResources } from '../../src/main/media/media-document'
 import { channelPostCardPath, channelPostMedia } from '../../src/main/media/channel-post-media-document'
 import { ownStoryMediaPath } from '../../src/main/media/own-story-photo-document'

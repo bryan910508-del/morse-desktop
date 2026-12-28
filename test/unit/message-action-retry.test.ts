@@ -4,7 +4,9 @@ import Database from 'better-sqlite3-multiple-ciphers'
 import { MessageActions, reactionRetryDelay } from '../../src/main/messaging/message-actions'
 import { executeMessageAction } from '../../src/main/storage/message-action-table'
 import type { MessageActionCommand, StoredMessageAction } from '../../src/main/storage/message-action-protocol'
-import { documents } from '../../src/main/network/firestore-values'
+import { documents, ReadFailure } from '../../src/main/network/firestore-values'
+import { DeliveryCommandFailure } from '../../src/main/storage/delivery-client'
+import { MessageMutationFailure, NotEmitted } from '../../src/main/network/contracts'
 
 const chatId = 'c1', messageId = 'm1', uid = 'u1'
 const stamp = { seconds: '1790121600', nanos: 0 }
@@ -185,4 +187,85 @@ test('when the network is back a reaction waiting out its wait goes at once', as
   assert.equal(h.sent(), 2, 'it went again at once, well inside the wait')
   assert.deepEqual(h.rows(), [], 'and the server has it')
   await h.close()
+})
+
+// #1126: without the app's proof, or with the line gone while the message was read, nothing of a delete or an edit has left. That is no answer of the
+// server's: it waits as a reaction does, and is read anew before it goes. (commitMessage: a proof that cannot be had is NotEmitted.)
+function writes(steps: { read?: (unknown | null)[]; write?: (unknown | null)[] }) {
+  const db = new Database(':memory:')
+  db.exec(`CREATE TABLE message_actions (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+    chat_id TEXT NOT NULL, message_id TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '');
+    CREATE UNIQUE INDEX action_pending ON message_actions(chat_id,message_id) WHERE state IN ('queued','uncertain');`)
+  // A refused command comes back as the store's client gives it.
+  const store = async <T>(command: MessageActionCommand): Promise<T> => {
+    try { return executeMessageAction(db, command) as T }
+    catch (error) { const code = (error as { deliveryCode?: string }).deliveryCode; throw code ? new DeliveryCommandFailure(code as never) : error }
+  }
+  const auth = { signal: new AbortController().signal, authorize: async () => { throw new Error('offline') }, sender: { ready: true } }
+  const dialog = { accountUid: uid, participantNames: {}, summary: { id: chatId, kind: 'direct' } }, done: string[] = []
+  let text = 'hello'
+  const commit = async (what: string): Promise<void> => { const error = steps.write?.shift(); if (error) throw error; done.push(what) }
+  const reader = {
+    query: async (_parent: string, query: { from: { collectionId: string }[] }) => {
+      if (query.from[0]!.collectionId !== 'messages') return []
+      const error = steps.read?.shift(); if (error) throw error
+      return done.includes('delete') ? [] : [{ ...document, updateTime: { seconds: String(1790121600 + (text === 'hello' ? 0 : 5)), nanos: 0 }, fields: { ...document.fields, type: { stringValue: 'text' }, senderId: { stringValue: uid }, text: { stringValue: text } } }]
+    },
+    getDocument: async () => null,
+    deleteMessage: async () => commit('delete'), editText: async (_doc: unknown, words: string) => commit(`edit ${words}`),
+  }
+  const open = () => new MessageActions(uid, auth as never, store as never, (() => ({ ready: true, reader, dialogs: new Map([[chatId, dialog]]) })) as never, () => {})
+  const actions = open()
+  const rows = (): StoredMessageAction[] => executeMessageAction(db, { kind: 'action-list' }) as StoredMessageAction[]
+  const seen = { version, serverConfirmed: true, text: 'hello', kind: 'text', senderId: uid, encrypted: false, system: false, reactions: [] }
+  const ask = (request: object) => actions.enqueue(chatId, { id: 'a1', messageId, version, ...request } as never, seen as never)
+  return { actions, open, rows, done, ask, change: (words: string) => { text = words }, close: () => actions.close() }
+}
+const lost = () => new ReadFailure('network', 'auth')
+
+for (const [name, steps] of [['no proof for the write', () => ({ write: [new NotEmitted('x')] })], ['no proof or no line for the read', () => ({ read: [lost()] })]] as const) {
+  for (const [what, request, went] of [['delete', { kind: 'delete' }, 'delete'], ['edit', { kind: 'edit', text: 'better' }, 'edit better']] as const) {
+    test(`#1126: a ${what} with ${name} waits, says nothing, and goes when it can`, async () => {
+      const h = writes(steps())
+      await h.ask(request); await settle()
+      assert.deepEqual(h.done, [])
+      assert.deepEqual(h.rows().map(row => [row.state, row.reason]), [['queued', '']], 'not failed: nobody refused it')
+      h.actions.retryNow(); await settle()
+      assert.deepEqual(h.done, [went], 'once'); assert.deepEqual(h.rows(), [])
+      await h.close()
+    })
+  }
+}
+
+test('#1126: what waited is decided anew: a message that says something else by then is not deleted', async () => {
+  const h = writes({ write: [new NotEmitted('x')] })
+  await h.ask({ kind: 'delete' }); await settle(); h.change('other words')
+  h.actions.retryNow(); await settle()
+  assert.deepEqual(h.done, []); assert.equal(h.rows()[0]?.state, 'failed'); await h.close()
+})
+
+test('#1126: an answer still ends it, and a delete that may have arrived is not sent again by itself', async () => {
+  const refused = writes({ write: [new MessageMutationFailure('no', true)] })
+  await refused.ask({ kind: 'delete' }); await settle(); assert.equal(refused.rows()[0]?.state, 'failed'); await refused.close()
+  const denied = writes({ read: [new ReadFailure('permission', 'PERMISSION_DENIED')] })
+  await denied.ask({ kind: 'delete' }); await settle(); assert.equal(denied.rows()[0]?.state, 'failed'); await denied.close()
+  const unsure = writes({ write: [new MessageMutationFailure('?')] })
+  await unsure.ask({ kind: 'delete' }); await settle(); unsure.actions.retryNow(); await settle()
+  assert.equal(unsure.rows()[0]?.state, 'uncertain'); assert.deepEqual(unsure.done, []); await unsure.close()
+})
+
+test('#1126: a delete that waits is still there after the app was closed and opened again, and goes then', async () => {
+  const h = writes({ write: [new NotEmitted('x')] })
+  await h.ask({ kind: 'delete' }); await settle(); await h.actions.close()
+  assert.deepEqual(h.rows().map(row => [row.kind, row.state]), [['delete', 'queued']])
+  const next = h.open(); next.resume(); await settle()
+  assert.deepEqual(h.done, ['delete'], 'once'); assert.deepEqual(h.rows(), []); await next.close()
+})
+
+test('#1126: while a delete waits nothing else is taken for that message, and it still goes', async () => {
+  const h = writes({ write: [new NotEmitted('x')] })
+  await h.ask({ kind: 'delete' }); await settle()
+  await assert.rejects(h.ask({ id: 'a2', kind: 'edit', text: 'better' }))
+  h.actions.retryNow(); await settle()
+  assert.deepEqual(h.done, ['delete']); assert.deepEqual(h.rows(), []); await h.close()
 })

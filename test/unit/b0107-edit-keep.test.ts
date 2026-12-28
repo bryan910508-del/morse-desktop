@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 
 test('EK-1 an edit refused at once opens again with the edited words', () => {
   const compose = readFileSync('src/renderer/src/history/compose.tsx', 'utf8')
-  assert.match(compose, /void editMessage\(accountUid, target, next\)\.then\(saved => \{ if \(!saved && !editingRef\.current\) \{ restoredEdits\.set\(target\.id, next\); onEditAgain\(target\) \} \}\)/)
+  assert.match(compose, /void editMessage\(accountUid, target, next\)\.then\(saved => \{ if \(saved \|\| editingRef\.current\?\.id === target\.id\) return; restoredEdits\.set\(target\.id, next\); if \(!editingRef\.current\) onEditAgain\(target\) \}\)/)
   // 0.241.60: the edit under way now, not the one the save was started from.
   assert.equal(compose.match(/const editingRef = useRef\(editing\)\n\s*editingRef\.current = editing\n/g)?.length, 1)
   assert.match(compose, /const words = restoredEdits\.get\(editing\.id\) \?\? editing\.text\n\s*setEditText\(words\); restoredEdits\.delete\(editing\.id\)/)

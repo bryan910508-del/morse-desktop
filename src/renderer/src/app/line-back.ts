@@ -16,3 +16,13 @@ export function useLineBack(waiting: boolean, again: () => void): boolean {
   }, [ready, waiting])
   return ready
 }
+
+// What a row of the settings shows of the account: read when it opens, and again when the line is back while it is still not known — it stayed greyed, or
+// without its value, until the page was opened anew. `live` is false once the row is gone or shows another account.
+export function useRead(accountUid: string, unknown: boolean, read: (live: () => boolean) => void): void {
+  const last = useRef(read), alive = useRef<string | null>(null)
+  last.current = read
+  const ask = (): void => { last.current(() => alive.current === accountUid) }
+  useEffect(() => { alive.current = accountUid; ask(); return () => { alive.current = null } }, [accountUid])
+  useLineBack(unknown, ask)
+}

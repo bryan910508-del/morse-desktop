@@ -55,7 +55,7 @@ test('main: the draft is set from the open chat, and sent by reading its message
   assert.match(send, /await this\.readForwardDraft\(held, signal\)/)
   // The reading itself, shared with the options box's preview (F-forward «검토 정함 4»).
   const read = session.slice(session.indexOf('  private async readForwardDraft('), session.indexOf('  async forwardDraftPreview('))
-  assert.match(read, /reader\.getDocument\(`\$\{documents\}\/chats\/\$\{held\.sourceChatId\}\/messages\/\$\{messageId\}`/)
+  assert.match(read, /dialog = this\.index\.get\(held\.sourceChatId\)[\s\S]*await readMessage\(reader, dialog, messageId, signal\)/)
   assert.match(read, /readDraftSources\(/)
   assert.match(send, /this\.delivery\.enqueueForwardBatch\(request,/, 'the queue every forward into a chat takes')
   assert.match(send, /this\.forwardDrafts\.clear\(chatId, held\.revision\)/, 'the field empties once the copies are queued')

@@ -6,13 +6,15 @@
 // (accountNameSeparator, :1274-1276) to every native notification's title (:1580) once another account has a session.
 // tdesktop names the account by its username first; a Morse ID is most often the 8 letters given at sign-up, so the
 // account's own name goes first and the ID only when it has none (iOS MorseNotificationRecipientAccount since 6f9e0d20).
+import { cutWhole } from './cut-whole'
+
 const separator = ' ➜ '
 const oneLine = (value: string): string => value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim()
 
 export function noticeAccountName(account: { userId: string; displayName: string }): string {
   const id = oneLine(account.userId).replace(/^@+/, ''), name = oneLine(account.displayName)
   const bare = name.replace(/^@+/, '')
-  return (bare && bare.toLowerCase() !== id.toLowerCase() ? name : id).slice(0, 50)
+  return cutWhole(bare && bare.toLowerCase() !== id.toLowerCase() ? name : id, 50)
 }
 export function withTargetAccount(title: string, account: { userId: string; displayName: string } | null, others: boolean): string {
   if (!others || !account) return title

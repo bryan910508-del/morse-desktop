@@ -16,7 +16,7 @@ test('G16C-1 the text: the count, «..NN» past 999, nothing at 0', () => {
 
 test('G16C-2 one column: the back button carries the badge without this chat, grey when all muted', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /const backBadge = useDesktop\(snapshot => oneColumn && snapshot \? accountBadgeState\(accountUid, snapshot\.dialogs\.filter\(item => item\.id !== chatId\),/)
+  assert.match(widget, /const backBadge = useDesktop\(snapshot => oneColumn && snapshot \? accountBadgeState\(accountUid, countedDialogs\(snapshot\.dialogs, accountUid, id => inquiryRowState\(accountUid, id\)\.archived\)\.filter\(item => item\.id !== chatId\),/)
   assert.match(widget, /\{backBadge && backBadge\.count > 0 && <span className=\{`back-badge\$\{backBadge\.muted \? ' muted' : ''\}`\} aria-label=\{tr\('읽지 않은 메시지 \{0\}개', \[backBadge\.count\]\)\}>\{backBadgeText\(backBadge\.count\)\}<\/span>\}/)
   assert.match(readFileSync('src/renderer/src/styles/window.css', 'utf8'), /\.back-badge \{/)
 })

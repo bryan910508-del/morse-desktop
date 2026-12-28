@@ -54,8 +54,9 @@ test('the window opens under the divider only for that mark; another focus centr
 
 test('#3: the 15 s hold goes with the room', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  const start = widget.indexOf("alive = false; void window.morse.closeHistory(accountUid, chatId")
+  // P2 gaps-63 3-2: the close is handed to historyClosing (the list's «읽지 않음으로 표시» waits for it).
+  const start = Math.max(widget.indexOf("alive = false; void window.morse.closeHistory(accountUid, chatId"), widget.indexOf("alive = false; historyClosing(accountUid, chatId, window.morse.closeHistory(accountUid, chatId"))
   assert.ok(start > 0)
-  const cleanup = widget.slice(start - 200, start + 400)
+  const cleanup = widget.slice(start - 200, start + 520)
   assert.match(cleanup, /if \(unreadHold\.current\) \{ clearTimeout\(unreadHold\.current\.timer\); unreadHold\.current = null \}/)
 })

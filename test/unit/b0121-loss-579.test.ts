@@ -78,7 +78,7 @@ test('desktop0: the box opens again after a lock, another account or a start; on
 })
 
 test('desktop4: every sign-out says what opens the account again, and the lock screen says it is every account', () => {
-  assert.match(read('renderer/src/auth/intro.tsx'), /삭제하지 않습니다[\s\S]{0,260}signInAgainNote\(\)/)
+  assert.match(read('renderer/src/auth/intro.tsx'), /서버에 있는 대화는 남아요[\s\S]{0,260}signInAgainNote\(\)/)
   for (const file of ['renderer/src/settings/settings-box.tsx', 'renderer/src/window/lock-screen.tsx']) assert.match(read(file), /\\n\\n다시 로그인하려면/, file)
   assert.match(read('renderer/src/settings/settings-box.tsx'), /other: \{ label: tr\('복구 코드 바꾸기'\), run: \(\) => \{ void changeBackupCode\(accountUid\) \} \}/)
   assert.match(read('renderer/src/window/lock-screen.tsx'), /tr\('이 컴퓨터에 저장된 모든 계정에서 로그아웃하고/)

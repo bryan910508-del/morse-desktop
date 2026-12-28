@@ -68,10 +68,10 @@ export class AuthenticationDomain {
         if (uid === null) this.preferred = profile.uid
         this.hooks.activated(profile, credentials, profile.uid === this.preferred)
       },
+      opening: account => this.hooks.opening?.(account),
       connection: (account, state) => this.hooks.connection(account, state),
       closed: (account, purge) => this.hooks.closed(account, purge),
       notificationHint: (account, hint) => this.hooks.notificationHint(account, hint),
-      peerMessage: (account, senderId, at) => this.hooks.peerMessage?.(account, senderId, at),
       reactionUpdated: (account, body) => this.hooks.reactionUpdated(account, body),
       endSession: entry => this.enders.add(entry),
       endSessionsNow: () => this.enders.runNow(),

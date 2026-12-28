@@ -2,12 +2,14 @@
 html, body, #root { margin: 0; width: 100%; height: 100%; overflow: hidden }
 body {
   font-family: var(--font); font-size: 14px; line-height: 1.35; color: var(--text); background: var(--window-bg);
-  -webkit-font-smoothing: antialiased; font-synthesis: none; user-select: none; cursor: default
+  -webkit-font-smoothing: antialiased; font-synthesis: none; user-select: none; cursor: default;
+  overflow-wrap: break-word /* #1096: a name of one long word went out of its box */
 }
 button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit }
 button { border: 0; background: none; padding: 0; margin: 0; cursor: pointer }
 button:disabled { cursor: default; opacity: .45 }
 input, textarea { user-select: text; cursor: text }
+input:placeholder-shown { text-overflow: ellipsis }
 :focus { outline: none }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
 /* Every text field of this app shows its own focus — the field's border (.field, .intro-code, .intro-name, .compose-field,
@@ -27,6 +29,12 @@ a { color: var(--accent); text-decoration: none }
 
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0 }
 .ellipsis { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+/* #1096: a name written from right to left keeps its beginning and gives up its end, in the place names stand in; a line of ours with a name in it stays as it is. */
+.ellipsis:is(strong, strong > *, .dialog-row-name, .bubble-name, .bubble-forward-from > *, .story-peer-name, .channel-home-mine-name, .channel-home-post-name, .channel-home-strip-item > *, .playback-bar-title) { unicode-bidi: plaintext; text-align: -webkit-match-parent }
+/* P2 gaps-84 F4: a file name gives way in its middle (ui/file-name.tsx); pre keeps a space that falls at the cut. */
+.file-name { display: flex; min-width: 0; white-space: pre }
+.file-name-head { overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+.file-name-tail { flex: none }
 
 @keyframes morse-spin { to { transform: rotate(360deg) } }
 @keyframes morse-fade-in { from { opacity: 0 } to { opacity: 1 } }
@@ -78,13 +86,13 @@ a { color: var(--accent); text-decoration: none }
 
 .field { display: grid; gap: 6px }
 .field > span { font-size: var(--t-caption); color: var(--text-weak); font-weight: 500 }
-.field input, .field textarea, .field select {
+.field input, .field textarea, .field select, .text-input, .group-invite-form input, .group-invite-form select {
   width: 100%; min-height: 44px; padding: 11px 14px; border-radius: var(--r-control); border: 1px solid var(--composer-border);
   background: var(--composer-fill); color: var(--composer-text); font-size: var(--t-body); line-height: 1.4; resize: none
 }
 .field textarea { min-height: 88px }
-.field input::placeholder, .field textarea::placeholder { color: var(--composer-placeholder) }
-.field input:focus, .field textarea:focus, .field select:focus { border-color: var(--accent) }
+.field input::placeholder, .field textarea::placeholder, .group-invite-form input::placeholder { color: var(--composer-placeholder) }
+.field input:focus, .field textarea:focus, .field select:focus, .text-input:focus, .group-invite-form input:focus, .group-invite-form select:focus { border-color: var(--accent) }
 .field .counter { justify-self: end; font-size: var(--t-caption2); color: var(--text-weak) }
 .field.invalid input, .field.invalid textarea { border-color: var(--danger) }
 
@@ -92,7 +100,7 @@ a { color: var(--accent); text-decoration: none }
   display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 12px; border-radius: 18px;
   background: var(--card-pressed); color: var(--icon-muted)
 }
-.search-field input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font-size: var(--t-body) }
+.search-field input { flex: 1; min-width: 0; text-overflow: ellipsis; border: 0; background: none; color: var(--text); font-size: var(--t-body) }
 .search-field input::placeholder { color: var(--search-placeholder) }
 .search-field:focus-within { background: var(--card); box-shadow: inset 0 0 0 1.5px var(--accent) }
 /* gaps-4 #10: the contacts search with the order button beside it (tdesktop contactsSortButton). */

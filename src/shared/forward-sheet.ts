@@ -1,4 +1,4 @@
-import { chatTarget, forwardSource, maxDeferredForwardTargets, type ForwardSource } from './forward'
+import { chatTarget, forwardComment, forwardSource, maxDeferredForwardTargets, type ForwardSource } from './forward'
 import { maxForwardMessages } from './forward-batch'
 import { deferredWhen, type DeferredKind } from './deferred-send'
 import { sendWhenOnlineOffered, type PeerPresence } from './presence'
@@ -77,7 +77,7 @@ export function blockedChoice(chats: { chatId: string; kind: 'direct' | 'group';
 
 // What the box queues: the messages it was opened with (one chat's), or a field's draft («받는 이 바꾸기»).
 export type ForwardSheetItems = { sources: ForwardSource[] } | { draftChatId: string }
-export interface ForwardSheetScheduleRequest { id: string; kind: DeferredKind; scheduledAt: number | null; silent: boolean; targets: string[]; items: ForwardSheetItems }
+export interface ForwardSheetScheduleRequest { id: string; kind: DeferredKind; scheduledAt: number | null; silent: boolean; targets: string[]; items: ForwardSheetItems; comment?: string }
 export function forwardSheetScheduleRequest(raw: unknown): ForwardSheetScheduleRequest {
   const value = object(raw), when = deferredWhen(value)
   if (!Array.isArray(value.targets) || !value.targets.length || value.targets.length > maxDeferredForwardTargets) throw new Error(tr('전달할 대화를 {0}개 이내로 선택해 주세요.', [maxDeferredForwardTargets]))
@@ -92,5 +92,5 @@ export function forwardSheetScheduleRequest(raw: unknown): ForwardSheetScheduleR
     if (new Set(sources.map(source => source.messageId)).size !== sources.length || sources.some(source => source.chatId !== sources[0]!.chatId) || !chatTarget(sources[0]!.chatId)) throw new Error(tr('같은 대화의 서로 다른 메시지를 선택해 주세요.'))
     parsed = { sources }
   }
-  return { id: identifier(value.id), ...when, targets, items: parsed }
+  return { id: identifier(value.id), ...when, targets, items: parsed, ...forwardComment(value.comment) }
 }

@@ -188,8 +188,9 @@ test('SR18 F4 an album forward that fails part way still lets the open room\'s h
   await r.open()
   assert.equal(r.value().entryHeld, 'network')
   const media = { kind: 'image', metadata: {}, caption: '', isSilent: false, blind: false,
-    parts: [{ bytes: new Uint8Array([1, 2, 3]), extension: 'jpg', name: 'a.jpg' }, { bytes: new Uint8Array(0), extension: 'jpg', name: 'b.jpg' }] }
-  await assert.rejects(r.inquiries.deliverForward(inquiryId, { kind: 'media', media } as never, () => {}, {} as never))
+    parts: [{ bytes: new Uint8Array([1, 2, 3]), extension: 'jpg', name: 'a.jpg' }, { bytes: new Uint8Array([4]), extension: 'jpg', name: 'b.jpg' }] }
+  // The original is let go of after the first part.
+  await assert.rejects(r.inquiries.deliverForward(inquiryId, { kind: 'media', media } as never, () => { if (r.sent.length) throw new Error('gone') }, {} as never))
   assert.equal(r.sent.length, 1, 'the first part was put in')
   assert.equal(r.value().entryHeld, undefined)
 })

@@ -1,6 +1,7 @@
 import { backgroundPhotoId } from './chat-background'
-import { positionAt, type ChatMessage } from './model'
-import { forwardSource, maxInquiryForwardTargets } from './forward'
+import { positionAt, positionMilliseconds, type ChatMessage } from './model'
+import { readCovers, readCursor, type ReadCursor } from './read-receipts'
+import { forwardComment, forwardSource, maxInquiryForwardTargets } from './forward'
 import { identifier, object } from './validation'
 import { autoDeleteSecondsValue } from './chat-auto-delete'
 import { chatListPreviewText } from './chat-list-preview'
@@ -22,6 +23,8 @@ export interface InquiryMessageItem { id: string; own: boolean; senderType: Inqu
   replyToId?: string; reply?: import('./model').ReplyPreview
   // The room's auto-delete notice, written by the server as a system message.
   system?: true
+  // #626: kept for this account alone (held-messages.ts), as a chat's ChatMessage.held; nothing says so.
+  held?: true
   // A photo is opened the way a chat attachment is: the version pins the document the bytes belong to.
   version: string; attachments?: import('./media').AttachmentSummary[]
   // A video's size, length and placeholder, a voice message's length and waveform - read as a chat message's.
@@ -29,7 +32,9 @@ export interface InquiryMessageItem { id: string; own: boolean; senderType: Inqu
   // The room's reactions, kept on the message as a chat's are (setMorseMessageReaction with the inquiry).
   reactions?: import('./model').ChatMessage['reactions']
   // B263: «Forwarded from», as the server wrote it on the room's message (sendMorseInquiryMessage).
-  forward?: import('./model').ForwardInfo }
+  forward?: import('./model').ForwardInfo
+  // #963: an event's title and time — a room's own event, or one forwarded into it, whose words are its text.
+  event?: import('./event-date').EventFields }
 export interface InquiryListSnapshot { requestId: string; channelId: string; status: 'loading' | 'ready' | 'error'; items: InquirySummary[]; message: string }
 export interface InquiryThreadSnapshot {
   requestId: string; inquiryId: string; channelId: string; role: InquiryRole; title: string; channelName: string
@@ -51,6 +56,8 @@ export interface InquiryThreadSnapshot {
   unread: number
   // Review 16:1x: this account's own read position in the room (lastReadAt · lastReadMessageId), for where the room opens.
   readTill: import('./read-receipts').ReadCursor | null
+  // #626: whether the channel takes no more messages from this person. Only in its owner's room, while the switch is on and once the server has said.
+  banned?: boolean
   // B493: the room was there and is gone (deleted by either side, here or elsewhere).
   gone?: true
   // Plan 2026-11-15-inquiry-older-pages: the room's window (inquiry-history.ts) — there may be older messages than it
@@ -83,7 +90,8 @@ export interface InquiryListRequest { requestId: string; channelId: string }
 export interface InquiryThreadRequest { requestId: string; inquiryId: string }
 // silent: «무음 전송» (review 12:3x; iOS ChannelInquiryChatView onSilent), present only when set — on the sends that carry it.
 export interface InquiryTargetRequest extends InquiryThreadRequest { messageId: string; silent?: true }
-export interface InquiryTextRequest extends InquiryTargetRequest { text: string }
+// `base`: an edit's, the words the person saw when they began (contracts/414-edit-command.md §0-1).
+export interface InquiryTextRequest extends InquiryTargetRequest { text: string; base?: string }
 // Server canonicalMessage and the messages update rule: text up to 30,000 characters.
 export const maxInquiryText = 30000
 
@@ -140,8 +148,9 @@ export function inquiryAutoDeleteRequest(raw: unknown): InquiryAutoDeleteRequest
   return { ...inquiryThreadRequest({ requestId: value.requestId, inquiryId: value.inquiryId }), seconds: value.seconds }
 }
 export function inquiryEditRequest(raw: unknown): InquiryTextRequest {
-  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'text'])
-  return { ...inquiryTargetRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId }), text: inquiryText(value.text) }
+  const value = object(raw); keys(value, ['requestId', 'inquiryId', 'messageId', 'text', 'base'])
+  if (value.base !== undefined && (typeof value.base !== 'string' || value.base.length > 100000)) throw new Error(tr('메시지 내용을 확인해 주세요.'))
+  return { ...inquiryTargetRequest({ requestId: value.requestId, inquiryId: value.inquiryId, messageId: value.messageId }), text: inquiryText(value.text), ...(value.base === undefined ? {} : { base: value.base }) }
 }
 // The message a send answers: one of the same room, named as the client names every message.
 export function inquiryReplyTo(raw: unknown): { replyToId?: string } {
@@ -152,15 +161,15 @@ export function inquiryReplyTo(raw: unknown): { replyToId?: string } {
 export interface InquiryForwardRoom { inquiryId: string; channelId: string; title: string; role: InquiryRole }
 // #837: the rooms a forward did not reach, and why the first of them was not.
 export interface InquiryForwardOutcome { failed: string[]; message: string }
-export interface InquiryForwardRequest { id: string; source: import('./forward').ForwardSource; inquiryIds: string[] }
+export interface InquiryForwardRequest { id: string; source: import('./forward').ForwardSource; inquiryIds: string[]; comment?: string }
 export function inquiryForwardRequest(raw: unknown): InquiryForwardRequest {
-  const value = object(raw); keys(value, ['id', 'source', 'inquiryIds'])
+  const value = object(raw); keys(value, ['id', 'source', 'inquiryIds', 'comment'])
   if (!Array.isArray(value.inquiryIds) || !value.inquiryIds.length || value.inquiryIds.length > maxInquiryForwardTargets) throw new Error(tr('전달할 대화를 {0}개 이내로 선택해 주세요.', [maxInquiryForwardTargets]))
   const inquiryIds = value.inquiryIds.map(inquiryIdentifier)
   if (new Set(inquiryIds).size !== inquiryIds.length) throw new Error(tr('전달할 다른 대화를 확인해 주세요.'))
   const source = forwardSource(value.source)
   if (inquiryIds.includes(inquiryOfQueueChatId(source.chatId))) throw new Error(tr('전달할 다른 대화를 확인해 주세요.'))
-  return { id: identifier(value.id), source, inquiryIds }
+  return { id: identifier(value.id), source, inquiryIds, ...forwardComment(value.comment) }
 }
 
 // A room's message in the shape every message view — and the forward machinery — already speaks. A room is read by
@@ -171,8 +180,13 @@ export function inquiryChatMessage(item: InquiryMessageItem, inquiryId: string):
   return { id: item.id, chatId: inquiryId, senderId: item.own ? 'me' : 'peer', kind: plain ? 'text' : item.kind,
     text: item.kind === 'text' ? item.text : plain ? [item.label, item.text].filter(Boolean).join('\n') : '', caption: media ? item.text : '',
     attachments: item.attachments, mediaMetadata: item.mediaMetadata ?? null, circular: item.circular ?? false, position: positionAt(item.createdAt ?? 0, item.id), version: item.version,
-    ...(item.replyToId ? { replyToId: item.replyToId } : {}), ...(item.reply ? { reply: item.reply } : {}), ...(item.forward ? { forward: item.forward } : {}),
-    serverConfirmed: true, encrypted: false, silent: false, state: 'sent', readEligible: true, edited: item.edited, system: item.system === true, reactions: item.reactions ?? [] } as ChatMessage
+    ...(item.replyToId ? { replyToId: item.replyToId } : {}), ...(item.reply ? { reply: item.reply } : {}), ...(item.forward ? { forward: item.forward } : {}), ...(item.event ? { event: item.event } : {}),
+    serverConfirmed: true, encrypted: false, silent: false, state: 'sent', readEligible: true, edited: item.edited, system: item.system === true, reactions: item.reactions ?? [], ...(item.held ? { held: true } : {}) } as ChatMessage
+}
+// The tick of one of this account's own. A room is read up to a place, so one kept for this account alone, which the other side does not have, is left out
+// of it (#626 §11 ㉢): it has one check, whatever the other side reads after it.
+export function inquiryReadMark(item: InquiryMessageItem, outboxRead: ReadCursor | null): 'read' | 'sent' {
+  return item.own && !item.system && !item.held && readCovers(outboxRead, readCursor(positionAt(item.createdAt ?? 0, item.id))) ? 'read' : 'sent'
 }
 
 // #444: to the person who asked, whoever reacts on the channel's side is the channel — its name and picture, never the
@@ -270,6 +284,14 @@ export interface InquiryRow {
 }
 export const subscriberRowId = (inquiryId: string): string => `sub_inq_${inquiryId}`
 export const ownerRowId = (channelId: string): string => `own_inq_${channelId}`
+// Decide-73 Q7: the muted rows the window hands to main — row ids only, bounded.
+export function inquiryMuteIds(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length > 2000) throw new Error('Invalid inquiry mute rows')
+  return raw.map(id => {
+    if (typeof id !== 'string' || !/^(?:sub|own)_inq_[A-Za-z0-9_-]{1,400}$/.test(id)) throw new Error('Invalid inquiry mute rows')
+    return id
+  })
+}
 
 // The discussion group the server makes for every channel (onChannelCreatedEnsureDiscussion), named after it.
 export const discussionChatPrefix = 'channel_discuss_'
@@ -284,8 +306,20 @@ export function ownedChannelDiscussion(dialog: Pick<import('./model').DialogSumm
   return dialog.channelId || named
 }
 
+// The chats whose unread messages the app's number counts: a chat put away counts nothing there (app-badge.ts), and nor does the discussion room of
+// this account's own channel once the channel's row, which stands for it, is put away.
+export function countedDialogs<Dialog extends Pick<import('./model').DialogSummary, 'id' | 'kind' | 'discussion' | 'channelId' | 'createdBy'>>(dialogs: Dialog[], uid: string, putAway: (rowId: string) => boolean): Dialog[] {
+  return dialogs.filter(dialog => { const channelId = ownedChannelDiscussion(dialog, uid); return !channelId || !putAway(ownerRowId(channelId)) })
+}
+
 // What a channel's own discussion room adds to its row.
 export interface DiscussionFold { channelId: string; title: string; preview: string; at: number | null; cleared?: true; unread: number }
+export function ownDiscussions(dialogs: readonly import('./model').DialogSummary[], uid: string, unreadOf: (dialog: import('./model').DialogSummary) => number): DiscussionFold[] {
+  return dialogs.flatMap(dialog => {
+    const channelId = dialog.archived ? '' : ownedChannelDiscussion(dialog, uid)
+    return channelId ? [{ channelId, title: dialog.title, preview: dialog.preview, at: dialog.top ? positionMilliseconds(dialog.top) : null, ...(dialog.topCleared ? { cleared: true as const } : {}), unread: unreadOf(dialog) }] : []
+  })
+}
 // iOS MorseChatListDialogProvider.buildOwnerChat: the channel's row counts the discussion room's unread messages
 // as well as its inquiries', and shows the discussion's newest message when that is the newer of the two. A
 // channel whose rooms have no inquiries at all still has its row (ownerInquirySummariesMerged).
@@ -337,7 +371,7 @@ export function inquiryVoiceRequest(raw: unknown): InquiryVoiceRequest {
   if (typeof value.duration !== 'number' || !Number.isFinite(value.duration) || value.duration < .5 || value.duration > 61) throw new Error(tr('0.5초에서 60초 사이의 음성만 보낼 수 있습니다.'))
   if (!Array.isArray(value.waveform) || !value.waveform.length || value.waveform.length > 64 ||
       value.waveform.some(level => typeof level !== 'number' || !Number.isFinite(level) || level < 0 || level > 1)) throw new Error(tr('음성 파형을 확인할 수 없습니다.'))
-  if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) throw new Error(tr('녹음 원본을 다시 확인해 주세요.'))
+  if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) throw new Error(tr('녹음을 보내지 못했어요. 다시 녹음해 주세요.'))
   return { ...target, duration: value.duration, waveform: [...value.waveform as number[]], captureId: backgroundPhotoId(value.captureId), sha256: value.sha256, ...inquiryReplyTo(value.replyToId), ...inquirySilent(value.silent) }
 }
 

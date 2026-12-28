@@ -52,9 +52,11 @@ const message = (sender: string, seconds: number, extra: Record<string, unknown>
   fields: { createdAt: { timestampValue: { seconds: String(seconds), nanos: 0 } }, senderId: { stringValue: sender }, type: { stringValue: 'text' }, text: { stringValue: '안녕' },
     status: { stringValue: 'sent' }, ...extra } } as unknown as FirestoreDocument)
 
-async function shown(doc: FirestoreDocument, host: Partial<NotificationHost>, muted = false): Promise<NotificationContent[]> {
+// What the server answered to a message that waited (users/{me}/deferredOutcomes), and what was asked for.
+const answered = (state: string, reason: string, kind = 'scheduled'): Record<string, Record<string, unknown>> => ({ [`${documents}/users/me/deferredOutcomes/${kind}_m1`]: { state: { stringValue: state }, reason: { stringValue: reason } } })
+async function shown(doc: FirestoreDocument, host: Partial<NotificationHost>, muted = false, answers: Record<string, Record<string, unknown>> = {}, asked: string[] = []): Promise<NotificationContent[]> {
   const result: NotificationContent[] = []
-  const reader = { query: async () => [doc], watch: () => () => {} } as unknown as FirestoreReader
+  const reader = { query: async () => [doc], watch: () => () => {}, getDocument: async (name: string) => { asked.push(name); return answers[name] ? { name, fields: answers[name] } : null } } as unknown as FirestoreReader
   const notifications = new AccountNotifications('me', new AbortController().signal, () => ({ ready: true, reader, dialogs: new Map([['c1', summary(muted)]]) }), {
     preferences: () => defaultPreferences, locked: () => false, foreground: () => false, appActive: () => false,
     show: content => { result.push(content); return () => {} }, open: () => {}, report: () => {}, ...host
@@ -69,18 +71,29 @@ test('a locked screen or a person away no longer drops it; the app\'s lock hides
   const peer = message('peer', 1750000200)
   assert.equal((await shown(peer, { locked: () => true, dropped: () => false })).length, 1, 'screen locked or away')
   const hidden = await shown(peer, { locked: () => true, dropped: () => false, hidden: () => true })
-  assert.deepEqual([hidden[0]?.title, hidden[0]?.body], ['Morse', '새 메시지가 도착했습니다.'])
+  assert.deepEqual([hidden[0]?.title, hidden[0]?.body], ['Morse', '새 메시지가 도착했어요.'])
   assert.equal((await shown(peer, { locked: () => false, dropped: () => true })).length, 0, 'closing, asleep')
   assert.equal((await shown(peer, { locked: () => true })).length, 0, 'a host without the split drops as before')
 })
 
 test('this account\'s own message sent at its set time is announced, even muted and read; its other messages are not', async () => {
-  const scheduled = message('me', 1750000050, { wasScheduled: { booleanValue: true } })
-  assert.equal((await shown(scheduled, {})).length, 1)
-  assert.equal((await shown(scheduled, {}, true)).length, 1, 'muted')
+  const mine = message('me', 1750000050), sent = answered('sent', 'accepted')
+  assert.equal((await shown(mine, {}, false, sent)).length, 1)
+  assert.equal((await shown(mine, {}, true, sent)).length, 1, 'muted')
+  assert.equal((await shown(mine, {}, false, answered('sent', 'accepted', 'online'))).length, 1, 'sent when they came online')
   assert.equal((await shown(message('me', 1750000200), {})).length, 0, 'one it sent itself')
   assert.equal((await shown(message('peer', 1750000050), {})).length, 0, 'someone else\'s, already read')
   assert.equal((await shown(message('peer', 1750000200), {}, true)).length, 0, 'someone else\'s, muted')
+})
+// #962: known from this account's own answer, not from the message, which everyone in the room reads.
+test('that it was sent later is not taken from the message; nor is one sent before its time, or refused, announced', async () => {
+  assert.equal((await shown(message('me', 1750000050, { wasScheduled: { booleanValue: true } }), {})).length, 0)
+  assert.equal((await shown(message('me', 1750000050), {}, false, answered('sent', 'messageExists'))).length, 0, 'sent at once, before its time')
+  assert.equal((await shown(message('me', 1750000050), {}, false, answered('rejected', 'notParticipant'))).length, 0)
+  const asked: string[] = []
+  await shown(message('peer', 1750000200), {}, false, {}, asked); assert.deepEqual(asked, [], 'someone else\'s is not asked about')
+  await shown(message('me', 1750000050), { preferences: () => ({ ...defaultPreferences, notifyPersonal: false }) }, false, {}, asked); assert.deepEqual(asked, [], 'nor one that would not be shown')
+  await shown(message('me', 1750000050), {}, false, {}, asked); assert.deepEqual(asked.map(name => name.slice(name.lastIndexOf('/') + 1)), ['scheduled_m1', 'online_m1'])
 })
 
 test('the session hands the list\'s tops to the same notifications, and the window\'s host splits dropping from hiding', () => {

@@ -6,7 +6,7 @@ export interface NoteCreationPrepare extends NoteDraftContent { id: string; draf
 export interface NoteCreationRequest extends NoteCreationPrepare { ownerId: string }
 export type NoteCreationState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingNoteCreation extends NoteCreationRequest { state: NoteCreationState }
-export interface NoteCreationObservation { outcome: 'matching' | 'different' | 'absent' | 'unavailable'; observedAt: number; message: string }
+export interface NoteCreationObservation { outcome: 'matching' | 'different' | 'absent' | 'unavailable'; observedAt: number }
 export interface NoteCreationSnapshot { observation: NoteCreationObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingNoteCreation | null; message: string }
 export interface NoteCreationAction { id: string; state: NoteCreationState; action: 'send' | 'check' | 'dismiss' }
 export interface NoteCreatedNavigation { requestId: string; noteId: string; version: string; state: 'submitted' | 'confirmed' | 'rejected' }
@@ -15,7 +15,7 @@ export function noteCreationPrepare(raw: unknown): NoteCreationPrepare {
   const v = object(raw), content = noteDraftContent({ title: v.title, body: v.body, pinned: v.pinned })
   if (Object.keys(v).some(k => !prepareKeys.includes(k))) throw new Error(tr('저장할 새 노트 초안을 다시 확인해 주세요.'))
   const id = backgroundPhotoId(v.id), draftId = backgroundPhotoId(v.draftId)
-  if (id === draftId) throw new Error(tr('새 노트 요청 식별자가 필요합니다.'))
+  if (id === draftId) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
   return { id, draftId, draftRevision: backgroundPhotoId(v.draftRevision), ...content }
 }
 export function noteCreationRequest(raw: unknown): NoteCreationRequest {

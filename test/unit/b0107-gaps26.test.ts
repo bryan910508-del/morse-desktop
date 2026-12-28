@@ -31,5 +31,5 @@ test('GA-2 the sessions box reads again every 60 s while open, skipped while one
 
 test('GA-3 the unread bar is a separator with its words as its name', () => {
   assert.match(readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8'),
-    /<div className="history-unread-bar" role="separator" aria-label=\{tr\('읽지 않은 메시지'\)\}>\{tr\('읽지 않은 메시지'\)\}<\/div>/)
+    /<div className="history-unread-bar" role="separator" aria-label=\{tr\('새 메시지', \[\], 'divider'\)\}>\{tr\('새 메시지', \[\], 'divider'\)\}<\/div>/)
 })

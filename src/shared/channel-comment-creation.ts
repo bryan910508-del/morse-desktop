@@ -6,9 +6,13 @@ export interface CommentCreationPrepare extends CommentDraftTarget { surface?: '
 export interface CommentCreationRequest extends CommentCreationPrepare { parentAuthorName?: string; postRevision: string; authorId: string; authorName: string; authorPhotoURL: string | null; profileVersion: string }
 export type CommentCreationState = 'prepared' | 'submitted' | 'confirmed' | 'rejected'
 export interface PendingCommentCreation extends CommentCreationRequest { state: CommentCreationState }
-export interface CommentCreationObservation { outcome: 'matching' | 'different' | 'absent' | 'unavailable'; observedAt: number; message: string }
-export interface CommentCreationSnapshot { observation: CommentCreationObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingCommentCreation | null; message: string }
-export interface CommentCreationAction { id: string; state: CommentCreationState; action: 'send' | 'check' | 'dismiss' }
+// #363: this account's comments the server does not have yet, in the order they were written: on their way (prepared, submitted), just posted (confirmed —
+// until its post's list has it), or refused (rejected), whose words stay here until they are taken back, sent again or deleted.
+export interface WaitingComment { id: string; channelId: string; postId: string; text: string; parent?: CommentReplyTarget; state: CommentCreationState }
+export interface CommentCreationSnapshot { items: WaitingComment[] }
+export interface CommentCreationAction { id: string; action: 'retry' | 'dismiss' }
+// How many may wait at once.
+export const waitingCommentLimit = 100
 const prepareKeys = ['surface', 'channelId', 'postId', 'id', 'draftRevision', 'text', 'parent']
 export function commentCreationPrepare(raw: unknown): CommentCreationPrepare {
   const v = object(raw), target = commentDraftTarget({ channelId: v.channelId, postId: v.postId }), text = commentDraftText(v.text)
@@ -28,6 +32,6 @@ export function commentCreationRequest(raw: unknown): CommentCreationRequest {
 }
 export function commentCreationAction(raw: unknown): CommentCreationAction {
   const v = object(raw)
-  if (Object.keys(v).some(k => !['id', 'state', 'action'].includes(k)) || !['prepared', 'submitted', 'confirmed', 'rejected'].includes(String(v.state)) || !['send', 'check', 'dismiss'].includes(String(v.action))) throw new Error(tr('댓글 등록 기록을 다시 확인해 주세요.'))
-  return { id: backgroundPhotoId(v.id), state: v.state as CommentCreationState, action: v.action as CommentCreationAction['action'] }
+  if (Object.keys(v).some(k => !['id', 'action'].includes(k)) || !['retry', 'dismiss'].includes(String(v.action))) throw new Error(tr('댓글 등록 기록을 다시 확인해 주세요.'))
+  return { id: backgroundPhotoId(v.id), action: v.action as CommentCreationAction['action'] }
 }

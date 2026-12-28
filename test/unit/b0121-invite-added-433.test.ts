@@ -17,8 +17,8 @@ async function add(before: string[], outcome: 'added' | 'exists'): Promise<{ out
 }
 
 test('#433 a person added by a link for the first time is told so, though the server had made the contact', async () => {
-  assert.match((await add([], 'exists')).message, /내 연락처에 추가했습니다\./)
+  assert.match((await add([], 'exists')).message, /내 연락처에 추가했어요\./)
 })
 test('#433 one already a contact is told that, and an older server\'s first add stays as it was', async () => {
-  assert.match((await add(['maker'], 'exists')).message, /이미 저장된 연락처입니다/); assert.match((await add([], 'added')).message, /내 연락처에 추가했습니다\./)
+  assert.match((await add(['maker'], 'exists')).message, /이미 저장된 연락처예요/); assert.match((await add([], 'added')).message, /내 연락처에 추가했어요\./)
 })

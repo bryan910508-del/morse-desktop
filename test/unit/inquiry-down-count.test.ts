@@ -11,15 +11,15 @@ test('the open room carries its unread count from the room document, as it chang
   const main = readFileSync('src/main/accounts/channel-inquiries.ts', 'utf8')
   assert.match(main, /outboxRead: null, unread: 0[ ,]/, 'a room not read yet counts nothing')
   // Self-review 20 #1: an entry kept by a late (list-copy) start keeps the count it knew; any other read takes the room's.
-  assert.match(main, /pinnedIds: pinnedMessageIds\(doc\.fields\), outboxRead: inquiry\.outboxRead,\n[^\n]*\n[^\n]*\n\s+\.\.\.\(late && !decideLate \? \{\} : \{ unread: inquiry\.unread[ ,]/, 'the first read of the room document')
+  assert.match(main, /pinnedIds: this\.pinnedOf\(state, pinnedMessageIds\(doc\.fields\)\), outboxRead: inquiry\.outboxRead,\n[^\n]*\n[^\n]*\n\s+\.\.\.\(late && !decideLate \? \{\} : \{ unread: inquiry\.unread[ ,]/, 'the first read of the room document')
   assert.match(main, /outboxRead: current\.outboxRead, unread: current\.unread[ ,]/, 'every change of the room document')
   const shared = readFileSync('src/shared/channel-inquiries.ts', 'utf8')
   assert.match(shared, /  unread: number\n/)
 })
 
-test('the room\'s ↓ button shows it as a chat\'s does: up to 99, shown only away from the end', () => {
+test('the room\'s ↓ button shows it as a chat\'s does: in full (#927 C11), shown only away from the end', () => {
   const panel = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')
-  assert.match(panel, /\{away && <button className="history-down" aria-label=\{tr\('최근 메시지로 이동'\)\}[^\n]*><ArrowDown size=\{22\} \/>\{\(thread\?\.unread \?\? 0\) > 0 && <span>\{thread!\.unread > 99 \? '99\+' : thread!\.unread\}<\/span>\}<\/button>\}/)
+  assert.match(panel, /\{away && <button className="history-down" aria-label=\{withUnread\(tr\('최근 메시지로 이동'\), thread\?\.unread \?\? 0\)\}[^\n]*><ArrowDown size=\{22\} \/>\{\(thread\?\.unread \?\? 0\) > 0 && <span>\{unreadCounterText\(thread!\.unread\)\}<\/span>\}<\/button>\}/)
   const chat = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(chat, /<ArrowDown size=\{22\} \/>\{\(dialog\?\.unreadCount \?\? 0\) > 0 && <span>\{dialog!\.unreadCount > 99 \? '99\+' : dialog!\.unreadCount\}<\/span>\}/, 'the same form as the chat')
+  assert.match(chat, /<ArrowDown size=\{22\} \/>\{\(dialog\?\.unreadCount \?\? 0\) > 0 && <span>\{unreadCounterText\(dialog!\.unreadCount\)\}<\/span>\}/, 'the same form as the chat')
 })

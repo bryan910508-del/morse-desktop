@@ -107,7 +107,7 @@ test('the server refusing a clear ends it as failed', async () => {
   const db = database(), s = server(), q = queue(db, s)
   await q.clears.load()
   s.next.push(() => { throw new MorseCallableFailure('answered', 'PERMISSION_DENIED') })
-  await assert.rejects(q.clears.enqueue(clear()), /삭제하지 못했습니다/)
+  await assert.rejects(q.clears.enqueue(clear()), /삭제하지 못했어요/)
   assert.equal(rows(db), 0)
 })
 

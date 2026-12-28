@@ -43,8 +43,8 @@ test('S-3 sign-out and forgetting a deleted account say «closed, purge» with n
   assert.equal(controller.match(/if \(!owner && this\.boundUid\) \{ this\.accounts\.closed\(this\.boundUid, true\); this\.accounts\.forgetStored\?\.\(this\.boundUid\) \}/g)?.length, 2)
   const index = readFileSync('src/main/index.ts', 'utf8')
   assert.match(index, /forgetStored: uid => (?:\{ savedAccountPhotos\.drop\(uid\); )?accounts\.purgeStored\(uid, join\(app\.getPath\('userData'\), 'accounts'\)\)(?: \})?,/)
-  // A restore that failed or was cancelled before the account opened closes with purge as well (controller.ts operationScope
-  // detach()); the folder is not touched there — the two sign-out paths ask for it, and (#842) a sign-in the server said is
+  // A restore that failed or was cancelled before the account opened closes without purge (controller.ts operationScope, the
+  // hunt of 12-27); the folder is not touched there — the two sign-out paths ask for it, and (#842) a sign-in the server said is
   // gone, once its credential is off this device: the next one would only clear what is in it (store-owner.ts keepsStore).
   assert.match(index, /closed: \(uid, purge\) => \{ accounts\.close\(uid, purge\); if \(purge\) forgetAccountWindowValues\(uid\); updatePresence\(\) \},/)
   assert.equal(controller.match(/forgetStored\?\.\(/g)?.length, 3)

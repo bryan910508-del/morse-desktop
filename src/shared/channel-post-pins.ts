@@ -9,5 +9,4 @@ export interface ChannelPostPinInfo {
   missingCount: number
   unknownCount: number
   comparison: 'compatible' | 'inconsistent' | 'unresolved' | 'unknown'
-  message: string
 }

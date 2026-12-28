@@ -27,7 +27,7 @@ export function StickerPackItemView({ pack, item }: { pack: StickerPack; item: S
   const [layers] = useState(() => stickerCellLayers(item, shownStickers.has(item.id)))
   const [drawn, setDrawn] = useState(false), [thumbShown, setThumbShown] = useState(false)
   const ready = (): void => { shownStickers.add(item.id); setDrawn(true); offerStickerStill(pack, item) }
-  const sticker = item.kind === 'mp4' ? <StickerVideo src={url} onReady={ready} /> : <img src={url} alt={item.emoji || tr('스티커')} draggable={false} loading="lazy" onLoad={ready} />
+  const sticker = item.kind === 'mp4' ? <StickerVideo src={url} lazy onReady={ready} /> : <img src={url} alt={item.emoji || tr('스티커')} draggable={false} loading="lazy" onLoad={ready} />
   if (layers.length === 1) return sticker
   return <span className="sticker-cell">
     {!drawn && !thumbShown && layers.includes('outline') && <svg className="sticker-outline" viewBox="0 0 512 512" aria-hidden="true"><path d={item.outline} /></svg>}
@@ -94,8 +94,8 @@ function StickerPackSheet({ accountUid, target, close }: { accountUid: string; t
       : state.status !== 'ready' || !pack ? <p className="sticker-pack-empty">{state.message || tr('스티커팩을 찾을 수 없습니다.')}</p>
       : <>
         <p className="sticker-pack-sub">{subtitle}{owner ? ` · ${tr('내 스티커팩')}` : ''}</p>
-        <div className="sticker-pack-grid" role="list">
-          {pack.items.map(item => <button key={item.id} type="button" role="listitem" className={`sticker-pack-item${item.id === state.highlighted ? ' highlighted' : ''}`}
+        <div className="sticker-pack-grid" role="group">
+          {pack.items.map(item => <button key={item.id} type="button" className={`sticker-pack-item${item.id === state.highlighted ? ' highlighted' : ''}`}
             disabled={busy || !sendable} title={sendable ? tr('이 대화에 보내기') : undefined} onClick={() => send(item)}
             onContextMenu={event => { event.preventDefault(); popupMenu.open(pointFor(event, event.currentTarget), packStickerMenu(accountUid, pack, item, sendable ? () => send(item) : null, false, target && (target.kind === 'inquiry' || canSendSilently(accountUid, target.chatId)) ? () => send(item, true) : undefined)) }}>
             <StickerPackItemView pack={pack} item={item} />

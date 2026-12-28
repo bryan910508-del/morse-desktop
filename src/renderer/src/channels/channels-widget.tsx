@@ -3,6 +3,7 @@ import { ArrowLeft, Search, X } from 'lucide-react'
 import { controller, ui, useUi } from '../app/ui'
 import { desktop } from '../app/store'
 import { SwipeBack, useSwipeBack } from '../history/use-swipe'
+import { ColumnConnection } from '../dialogs/connection-bar'
 import { ChannelHome } from './channel-home'
 import { tr } from '../../../shared/i18n'
 
@@ -36,5 +37,6 @@ export function ChannelsWidget({ accountUid }: { accountUid: string }) {
       </label>
     </div>
     <ChannelHome accountUid={accountUid} query={query} />
+    <ColumnConnection accountUid={accountUid} />
   </div>
 }

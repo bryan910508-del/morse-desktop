@@ -48,7 +48,7 @@ test('R-3 the switch: one read for many asks, a failure is unknown and kept a fe
 test('R-4 a hidden answer takes the person\'s kept picture away — memory, cache file, last confirmed', async () => {
   const auth = { signal: new AbortController().signal, authorize: async () => ({ idToken: 't', appCheckToken: 'a' }) } as never
   const forgot: string[] = [], confirmed: [string, string | null][] = []
-  registerUserpicCache(auth, { read: async () => null, write: () => {}, forget: (raw: string) => forgot.push(raw), confirm: (owner: string, raw: string | null) => confirmed.push([owner, raw]), known: () => '' } as unknown as UserpicCache)
+  registerUserpicCache(auth, { read: async () => null, write: () => {}, forget: (raw: string) => forgot.push(raw), confirm: (owner: string, raw: string | null) => confirmed.push([owner, raw]), known: () => '', load: async () => {}, keptRule: () => null } as unknown as UserpicCache)
   registerPhotoAddresses(auth, { get: async () => ({ kind: 'hidden' }), peek: () => 'unknown', forget: () => {} } as unknown as PhotoAddresses)
   const raw = `gs://${storageBucket}/profile_photos/peer1/old.jpg`
   rememberImage(raw, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]), 'image/jpeg')

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { cancelPlan, revokeCancelledSend, type CancelledSendReader } from '../../src/main/messaging/outbox'
 import type { FirestoreDocument } from '../../src/main/network/firestore-rpc'
 
-// #551 (the user 12-22 «권장대로해라», review 21:3x «✕ 와 메뉴 «보내기 취소» 둘 다»; TI ChatMessageInteractiveFileNode.swift:378-379,
+// #551 (the user 12-22 «권장대로해라», review 21:3x «✕ 와 메뉴 «전송 취소» 둘 다»; TI ChatMessageInteractiveFileNode.swift:378-379,
 // iOS f2af11251): cancelling a message on its way stops its upload and takes it away from everyone. One whose send has
 // gone out (claimed: 'uncertain') may be on the server, so it is revoked there — the revokedForAll marker, which makes
 // the socket server refuse a late send (talky-server acceptMessage → MESSAGE_REVOKED), and the message deleted if the
@@ -23,6 +23,7 @@ function reader(script: { marker?: boolean; reads: (FirestoreDocument | null)[] 
     },
     async revokeSend(chatId, messageId, uid, message) { calls.push(`revoke ${chatId}/${messageId} by ${uid}${message ? ' + delete' : ''}`) },
     async deleteMessages(chatId, docs, uid, tombstone) { calls.push(`delete ${docs.length} tombstone=${tombstone}`) },
+    query: (async () => []) as never, async deleteHeld() { calls.push('delete held') },
   }
   return { fake, calls }
 }
@@ -83,9 +84,9 @@ test('#551 the server write: the marker made only if absent, with the delete whe
 
 test('#551 the ✕ asks in words that say what happens', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /void confirmBox\(\{ text: tr\('보내기를 취소하고 모두에게서 지울까요\?'\), confirm: tr\('보내기 취소'\), cancel: tr\('계속 올리기'\) \}\)/)
+  assert.match(widget, /void confirmBox\(\{ text: tr\('전송을 취소하고 모두에게서 지울까요\?'\), confirm: tr\('전송 취소'\), cancel: tr\('계속 올리기'\) \}\)/)
   for (const file of ['src/shared/i18n/en.json', 'src/shared/i18n/ru.json']) {
     const words = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
-    for (const key of ['보내기를 취소하고 모두에게서 지울까요?', '보내기 취소', '계속 올리기']) assert.ok(words[key], `${file}: ${key}`)
+    for (const key of ['전송을 취소하고 모두에게서 지울까요?', '전송 취소', '계속 올리기']) assert.ok(words[key], `${file}: ${key}`)
   }
 })

@@ -18,7 +18,7 @@ export function visibleReadEnabled(gate: VisibleReadGate): boolean {
   return gate.historyReady && gate.connection === 'ready' && gate.layers === 0 && !gate.selecting && !gate.secret && !gate.unreadTailHeld
 }
 
-interface Display { accountUid: string; chatId: string; history: HistorySnapshot; enabled: boolean; serverUnread: number; reaction?: string }
+interface Display { accountUid: string; chatId: string; history: HistorySnapshot; enabled: boolean; serverUnread: number; hiddenUnread?: boolean; reaction?: string }
 
 // A message is read only when its bubble bottom is actually visible in the
 // focused window. The newest such message is sent once; main merges cursors.
@@ -86,7 +86,9 @@ export function useVisibleRead(scroll: RefObject<HTMLDivElement | null>, display
     // Once per newest message and history revision: a new message or a new page may ask again, nothing else does.
     const readBottom = (view: Display): void => {
       const newest = view.history.messages.at(-1)?.id, key = `${newest}:${view.history.revision}`
-      if (view.serverUnread <= 0 || view.history.newerAvailable || !newest || bottomAsked === key) return
+      // With a topic chosen, what is new in the others is not shown here, and is left unread: only what is shown is read (Android MessagingController
+      // markVisible reads to a message on screen, never past it).
+      if (view.hiddenUnread || view.serverUnread <= 0 || view.history.newerAvailable || !newest || bottomAsked === key) return
       // Review 19:5x (O2): at the end only — tdesktop reads a new message at the bottom only when nothing is left below
       // (history_widget.cpp:4659-4671, keep-bottom.ts atEnd); further up, what is shown is read (markVisibleRead).
       if (!atEnd(element.scrollHeight - element.scrollTop - element.clientHeight)) return

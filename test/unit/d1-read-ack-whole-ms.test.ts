@@ -21,9 +21,9 @@ test('a message with microseconds is read: the server answers its whole millisec
 })
 
 test('an answer that is not the message asked for, or is behind it, is still refused', () => {
-  assert.throws(() => committedReadAck(ack({ messageId: 'm2' }), chatId, readerId, target), /일치하지 않습니다/)
-  assert.throws(() => committedReadAck(ack({ lastReadAt: 1_750_000_000_122 }), chatId, readerId, target), /일치하지 않습니다/, 'a millisecond early')
-  assert.throws(() => committedReadAck(ack({ alreadyExisted: true, lastReadAt: 1_750_000_000_122, messageId: 'm0' }), chatId, readerId, target), /일치하지 않습니다/, 'stored behind')
+  assert.throws(() => committedReadAck(ack({ messageId: 'm2' }), chatId, readerId, target), /저장됐는지 확인하지 못했어요/)
+  assert.throws(() => committedReadAck(ack({ lastReadAt: 1_750_000_000_122 }), chatId, readerId, target), /저장됐는지 확인하지 못했어요/, 'a millisecond early')
+  assert.throws(() => committedReadAck(ack({ alreadyExisted: true, lastReadAt: 1_750_000_000_122, messageId: 'm0' }), chatId, readerId, target), /저장됐는지 확인하지 못했어요/, 'stored behind')
   // A whole-millisecond message stays as it was.
   const whole = { seconds: 1_750_000_000, nanoseconds: 123_000_000, id: 'm1' }
   assert.deepEqual(committedReadAck(ack({}), chatId, readerId, whole).cursor, { at: 1_750_000_000_123, id: 'm1' })

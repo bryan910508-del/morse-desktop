@@ -24,7 +24,7 @@ export class MorseCallableFailure extends Error {
   // limit: the cap a «full» refusal names (details.limit — B581 members-full · discussion-full), 0 when it names none.
   constructor(readonly delivery: CallableDelivery, readonly status: string, readonly reason = '', readonly transport = '', readonly retryAfterSec = 0,
     readonly limit = 0) {
-    super(delivery === 'answered' ? tr('요청이 거절되었습니다.') : delivery === 'not-sent' ? tr('요청을 보내지 못했습니다. 연결을 확인해 주세요.') : tr('요청 결과를 확인하지 못했습니다.'))
+    super(delivery === 'answered' ? tr('하지 못했어요. 다시 시도해 주세요.') : delivery === 'not-sent' ? tr('요청을 보내지 못했습니다. 연결을 확인해 주세요.') : tr('됐는지 확인하지 못했어요. 다시 확인해 주세요.'))
   }
   // Whether the request may have been carried out: only 'unknown' leaves that open.
   get uncertain(): boolean { return this.delivery === 'unknown' }

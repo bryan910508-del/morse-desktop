@@ -114,7 +114,7 @@ test('#163-7: a large video is never put together in memory: it stays in its sli
   assert.equal(net.asked.length, sent, 'it is here: nothing is asked')
   const video = new RangedVideo({}, 'big', net.at('big').range, cache, () => {})
   assert.equal(await video.start(), 'stream'); assert.ok((await video.finish()).equals(bytes))
-  assert.equal(net.asked.length, sent + 1, 'opening asks its first part only'); video.close(); ahead.close()
+  assert.equal(net.asked.length, sent, '#1211: opening and saving ask for nothing'); video.close(); ahead.close()
 })
 
 test('#163-8: the cache keeps its own limit however many videos are fetched ahead, the oldest going first', async () => {
@@ -154,6 +154,6 @@ test('#163-10: a one-time view, a round video and the shared media grid are left
   const session = readFileSync('src/main/accounts/session.ts', 'utf8'), message = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
   assert.match(session, /resource\.streamable && resource\.summary\.available && !resource\.summary\.blind/)
   assert.match(message, /useVideoShown\(tile, part\.kind === 'video' && part\.available && !part\.blind && !grid/)
-  assert.match(session, /if \(locked\) \{[^}]*this\.videosAhead\.clear\(\)/); assert.match(session, /this\.videosAhead\.close\(\)\n\s+await this\.media\.close\(\)/)
+  assert.match(session, /this\.videosAhead\.lock\(locked\)/); assert.match(session, /this\.videosAhead\.close\(\)\n\s+await this\.media\.close\(\)/)
   assert.match(readFileSync('src/main/index.ts', 'utf8'), /videoShown\(identifier\(chatId\), mediaRequest\(request\), shown === true && !screenLocked\)/)
 })

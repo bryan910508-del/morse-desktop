@@ -23,8 +23,8 @@ export interface MessageActionRequest {
 export interface MessageActionItem {
   id: string; messageId: string; kind: MessageActionKind; preview: string
   state: 'queued' | 'uncertain' | 'failed'; reason: string; busy: boolean
-  // Refused because the message is no longer what the person saw: an edit opens again on what is there now.
-  changed?: true
+  // The words of an edit that did not go: they open again on the message as it is now.
+  words?: string
 }
 export interface MessageActionsSnapshot { revision: number; ready: boolean; message: string; items: MessageActionItem[] }
 export function reactionSelection(raw: unknown): string[] {

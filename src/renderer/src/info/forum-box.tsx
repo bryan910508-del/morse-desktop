@@ -20,7 +20,7 @@ function ForumBox({ accountUid, chatId, owner, close }: { accountUid: string; ch
     setBusy(true)
     try { await action() } catch (reason) { controller.toast(errorText(reason, failure), 'error') } finally { setBusy(false) }
   }
-  return <Box title={tr('카테고리')} width={380} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
+  return <Box title={tr('카테고리')} width={380} className="plain-headings" onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
     <div className="section-label">{tr('주제')}</div>
     <label className="settings-toggle">
       <span className="settings-toggle-text"><span>{tr('카테고리 사용')}</span><small>{tr('그룹 대화를 주제별로 나눕니다.')}</small></span>

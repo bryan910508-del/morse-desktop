@@ -49,7 +49,7 @@ test('B113: a notice is a bubble from the service account, read like any message
   assert.equal(message.kind, 'text')
   assert.equal(message.readEligible, true, 'reading it marks the chat read (the server takes it, SYSTEM_UID)')
   assert.equal(message.notice?.kind, 'newLogin')
-  assert.equal(message.text, '새 로그인이 있었습니다: MacBook · KR · IP 1.2.3.4. 본인이 아니면 설정 › 개인정보 › 활성 세션에서 그 세션을 종료하세요.')
+  assert.equal(message.text, '새 로그인이 있었어요: MacBook · KR · IP 1.2.3.4. 본인이 아니면 설정 › 개인 계정 및 보안 › 활성 세션에서 그 세션을 종료하세요.')
   const unknown = decodeMessage(notice('n2', { kind: s('somethingNew') }, 'morse-system', '서버 대체 문구'), dialog)!
   assert.equal(unknown.text, '서버 대체 문구', 'a kind this build does not know shows the server\'s fallback')
 })
@@ -62,7 +62,7 @@ test('B113: only the service account\'s message carries a notice; elsewhere a sy
 
 test('B113: notices read in English and Russian, the device falling back to the platform', () => {
   setLanguage('en')
-  assert.equal(systemNoticeText({ kind: 'newLogin', platform: 'Windows', ip: '5.6.7.8' }, ''), 'New login: Windows · IP 5.6.7.8. If this wasn\'t you, end that session in Settings › Privacy › Active sessions.')
+  assert.equal(systemNoticeText({ kind: 'newLogin', platform: 'Windows', ip: '5.6.7.8' }, ''), 'New login: Windows · IP 5.6.7.8. If this wasn\'t you, end that session in Settings › Account & Security › Active sessions.')
   assert.equal(systemNoticeText({ kind: 'passwordEnabled' }, ''), 'Two-step verification is on.')
   assert.equal(systemNoticeText({ kind: 'mystery' }, ''), 'Morse notice')
   setLanguage('ru')
@@ -74,19 +74,19 @@ test('B113: notices read in English and Russian, the device falling back to the 
 test('A3 §9: a recovery code made by Apple or Google is worded by its kind (A13-5 §5), as Android draws it', () => {
   setLanguage('ko')
   assert.equal(systemNoticeText({ kind: 'backupCodeReset', deviceLabel: 'iPhone 15', country: 'KR' }, 'server words'),
-    '복구 코드를 새로 만들었습니다. 만든 기기: iPhone 15 · KR. 본인이 아니면 설정 › 개인정보 › 활성 세션에서 로그인된 기기를 확인하세요.')
+    '복구 코드를 새로 만들었어요. 만든 기기: iPhone 15 · KR. 본인이 아니면 설정 › 개인 계정 및 보안 › 활성 세션에서 로그인된 기기를 확인하세요.')
   setLanguage('en')
-  assert.equal(systemNoticeText({ kind: 'backupCodeReset', platform: 'macOS' }, ''), 'A new recovery code was made. Device: macOS. If this wasn\'t you, check your sessions in Settings › Privacy › Active sessions.')
+  assert.equal(systemNoticeText({ kind: 'backupCodeReset', platform: 'macOS' }, ''), 'A new recovery code was made. Device: macOS. If this wasn\'t you, check your sessions in Settings › Account & Security › Active sessions.')
   setLanguage('ru')
-  assert.equal(systemNoticeText({ kind: 'backupCodeReset', platform: 'Android' }, ''), 'Создан новый код восстановления. Устройство: Android. Если это были не вы, проверьте сеансы: Настройки › Конфиденциальность › Активные сеансы.')
+  assert.equal(systemNoticeText({ kind: 'backupCodeReset', platform: 'Android' }, ''), 'Создан новый код восстановления. Устройство: Android. Если это были не вы, проверьте сеансы: Настройки › Аккаунт и безопасность › Активные сеансы.')
   setLanguage('ko')
   // It led nowhere, as Android's (SystemNotices.opensSessions); the marketing table asks every app for the way (#817).
   assert.equal(systemNoticeShortcut({ kind: 'backupCodeReset' }), 'sessions', '#817: it leads to where the sessions are')
 })
 
-test('B113 / A13-2 ③: a sign-in notice leads to the sessions, a two-step reset to the two-step screen', () => {
+test('B113 / A13-2 ③: a sign-in notice leads to the sessions, one stopped at the password to the recovery code, a two-step reset to the two-step screen', () => {
   assert.equal(systemNoticeShortcut({ kind: 'newLogin' }), 'sessions')
-  assert.equal(systemNoticeShortcut({ kind: 'passwordStage' }), 'sessions')
+  assert.equal(systemNoticeShortcut({ kind: 'passwordStage' }), 'recovery-code', 'S3 (12-25): it made no session')
   assert.equal(systemNoticeShortcut({ kind: 'passwordResetRequested' }), 'two-step', 'A13-2 ③: a reset leads to the two-step screen')
   assert.equal(systemNoticeShortcut({ kind: 'passwordResetCancelled' }), 'two-step')
   assert.equal(systemNoticeShortcut({ kind: 'passwordResetDone' }), 'two-step')

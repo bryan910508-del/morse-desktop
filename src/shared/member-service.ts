@@ -33,6 +33,6 @@ export function memberServiceText(event: MemberServiceEvent, current: (uid: stri
     // lng_action_user_left (:6290-6296).
     case 'memberLeft': return tr('{0}님이 나갔어요', [name(event.actorUid)])
     // Telegram's basic groups have no owner to hand over; Morse's own line.
-    case 'groupOwnerChanged': return tr('{0}님이 이제 그룹 주인이에요', [targets])
+    case 'groupOwnerChanged': return tr('{0}님이 이제 방장이에요', [targets])
   }
 }

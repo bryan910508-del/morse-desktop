@@ -49,6 +49,8 @@ export interface SocketPath {
   quiet?(signal: AbortSignal): Promise<void>
   // That is so now.
   silent?(): boolean
+  // #488: true once it can send after all — on the next connection, while it can now — and false when the signal ends first.
+  again?(signal: AbortSignal): Promise<boolean>
   // The connection, while the server keeps the order of messages naming the one before (`after`); null when it does not.
   inOrder?(): object | null
   send(wire: SendWire, signal: AbortSignal, after?: string): Promise<SendAcknowledgement>
@@ -60,7 +62,8 @@ export type CallablePath = (name: 'sendMorseMessage' | 'markMorseRead' | 'markMo
 // Which way a send or a read went when it did not go over the socket, and why — for connection-check.log, which keeps
 // each line once per run: so a run says whether the callable carried anything at all (Railway shows only the socket's).
 // Never an id or a word of the message.
-export type PathNote = (detail: 'send socket-not-ready' | 'send socket-failed' | 'send socket-quiet' | 'read socket-not-ready' | 'read socket-failed' | 'read socket-quiet' | 'content-read socket-not-ready' | 'content-read socket-failed' | 'content-read socket-quiet') => void
+export type PathNote = (detail: 'send socket-not-ready' | 'send socket-failed' | 'send socket-quiet' | 'send socket-again' | 'read socket-not-ready' | 'read socket-failed' | 'read socket-quiet' | 'read socket-again' |
+  'content-read socket-not-ready' | 'content-read socket-failed' | 'content-read socket-quiet' | 'content-read socket-again') => void
 
 // The callable answers with the socket's own acknowledgement (§3.3), read by the same committedSendAck/ReadAck: a refusal
 // is the socket's refusal (B88's DIRECT_CHAT_EXISTS with its room included). A request that never left goes again as one
@@ -115,12 +118,24 @@ async function socketFirst<T>(socket: SocketPath, signal: AbortSignal, bySocket:
     catch (error) { if (error instanceof ServerRejection || error instanceof FloodWaited || signal.aborted) throw error; reason = fallbackReason(error); note?.(`${what} socket-failed`) }
   }
   signal.throwIfAborted()
-  const carried = carry(byCallable, reason)
-  if (!waiting) return carried
-  // Both are out under one id: the first to take it answers, and one that fails leaves the other its time. Neither: what the callable said,
+  const carried = carry(byCallable, reason), bySockets: Promise<T>[] = waiting ? [waiting] : []
+  // #488: the callable's one request can hang for thirty seconds on a network that has just changed. The socket back meanwhile, it goes on that too,
+  // as tdesktop sends all that has no answer again on the next connection (session_private.cpp authKeyChecked → resendAll, be80088b6:2845-2858).
+  // The callable ending first ends the wait for a socket, not what is on it already.
+  if (socket.again) {
+    const over = new AbortController(), stop = (): void => over.abort()
+    bySockets.push(socket.again(AbortSignal.any([signal, over.signal])).then(back => {
+      if (!back) throw new NotEmitted(tr('연결을 기다리고 있습니다.'))
+      note?.(`${what} socket-again`)
+      return bySocket()
+    }))
+    void carried.then(stop, stop); void waiting?.then(stop, () => {})
+  }
+  if (!bySockets.length) return carried
+  // Out both ways under one id: the first to take it answers, and one that fails leaves the other its time. Neither: what the callable said,
   // unless the socket brought the server's own refusal.
-  try { return await Promise.any([waiting, carried]) }
-  catch { await waiting.catch((error: unknown) => { if (error instanceof ServerRejection) throw error }); return carried }
+  try { return await Promise.any([...bySockets, carried]) }
+  catch { for (const asked of bySockets) await asked.catch((error: unknown) => { if (error instanceof ServerRejection) throw error }); return carried }
 }
 async function carry<T>(byCallable: (reason: FallbackReason) => Promise<T>, reason: FallbackReason): Promise<T> {
   try { return await byCallable(reason) }
@@ -139,8 +154,9 @@ async function carry<T>(byCallable: (reason: FallbackReason) => Promise<T>, reas
 export function sendWithFallback(wire: SendWire, signal: AbortSignal, socket: SocketPath, callable: CallablePath, note?: PathNote,
   network?: NetworkPath): Promise<SendAcknowledgement> {
   const turn = socket.turns?.enter(wire.chatId, wire.id), notYet = (): NotEmitted => new NotEmitted(tr('연결을 기다리고 있습니다.'))
-  let emitted = false, settled = false
+  let emitted = false, settled = false, bySocket = 0
   const sent = socketFirst(socket, signal, async () => {
+    bySocket++
     // #427: right behind the one before it on the same connection, naming it — tdesktop's invokeAfterMsg (data_histories.cpp:1177-1193,
     // session_private.cpp:111-129). Where the order is not kept for us, or that one went another way, its end is waited for.
     const line = socket.inOrder?.() ?? null, earlier = turn?.earlier
@@ -153,10 +169,11 @@ export function sendWithFallback(wire: SendWire, signal: AbortSignal, socket: So
   },
     async reason => {
       if (turn?.earlier) {
-        const through = await turn.earlier.ended
+        const before = bySocket, through = await turn.earlier.ended
         signal.throwIfAborted()
-        // Answered by the socket meanwhile: nothing is asked twice. An earlier one that did not go through is sent again before this one.
-        if (settled || !through) throw emitted ? new ProtocolFailure(tr('전송 결과를 확인해야 합니다.')) : notYet()
+        // Answered by the socket meanwhile, or taken by the one that came back (#488): nothing is asked twice. An earlier one that did not go
+        // through is sent again before this one.
+        if (settled || !through || bySocket !== before) throw emitted || bySocket !== before ? new ProtocolFailure(tr('전송 결과를 확인해야 합니다.')) : notYet()
       }
       const sentAt = Date.now(), ack = committedSendAck(await callable('sendMorseMessage', { ...wire, fallbackReason: reason }, signal), wire)
       // B409-2: the server's date for the message it took, as on the socket (server-clock.ts).

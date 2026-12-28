@@ -81,7 +81,7 @@ test('no menu waits for an answer, and both notifications go one way', () => {
   const widget = read('history/history-widget.tsx'), inquiry = read('channels/channel-inquiry-panel.tsx'), translations = read('app/translations.ts'), main = read('main.tsx')
   assert.doesNotMatch(translations, /Promise\.race|setTimeout\(\(\) => resolve\(false\)/)
   assert.doesNotMatch(widget, /stickerMessageFavourite|setTimeout\(\(\) => resolve\(null\), 600\)/)
-  // #119: «다른 말로 번역…» rides beside it (translateOtherEntry).
+  // #119: «다른 언어로 번역…» rides beside it (translateOtherEntry).
   assert.match(widget, /open\(translationMenuEntry\(accountUid, chatId, message, owner\?\.kind, desktop\.value\?\.translationRoute, autoTranslateRef\.current\), translateOtherEntry\(accountUid, chatId, message, autoTranslateRef\.current\)\)/)
   assert.match(widget, /learnTranslationGates\(accountUid, chatId, menuTextOnScreen/)
   assert.match(inquiry, /showMenu\(item, point, translationMenuEntry\(/)

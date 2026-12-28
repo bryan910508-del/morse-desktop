@@ -13,13 +13,16 @@ import { compareReadCursor, readCovers, readCursor, type ReadCursor } from '../.
 import { DeferredMessages, deferredCollections, deferredFields, type DeferredWireValue } from './deferred-messages'
 import { ExpiredMessages, nextExpiry } from './expired-messages'
 import type { MediaRequest } from '../../shared/media'
-import { comparePosition, positionAt, positionMilliseconds, wholeMilliseconds, type ReplyPreview } from '../../shared/model'
+import { comparePosition, positionAt, positionMilliseconds, wholeMilliseconds, type MessagePosition, type ReplyPreview } from '../../shared/model'
 import { mediaResources, type MediaResource } from '../media/media-document'
 import { messageMediaMetadata } from '../media/message-media-metadata'
 import { DocumentWriteFailure, FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
-import { autoDeleteLineText, autoDeleteNoticeFields, boolField, documents, documentVersion, mapField, messageForward, messageReactions, numberField, pageQuery, pageSize, pinnedMessageIds, positionValue, ReadFailure, stringField, timestamp, type FirestoreDocument, type ReadDialog, type WireObject } from '../network/firestore-values'
+import { autoDeleteLineText, autoDeleteNoticeFields, boolField, documents, documentVersion, inquiryBanPath, mapField, messageEvent, messageForward, messageReactions, numberField, pageQuery, pageSize, pinnedMessageIds, positionValue, ReadFailure, stringField, timestamp, type FirestoreDocument, type HeldRoom, type ReadDialog, type WireObject } from '../network/firestore-values'
 import { serverNow } from '../network/server-clock'
+import { eventShown, eventWire, shownWords, type EventFields } from '../../shared/event-date'
 import { autoDeleteNoticeText, autoDeleteWirePrefix } from '../../shared/auto-delete-notice'
+import { FloodWaited, MessageMutationFailure } from '../network/contracts'
+import { editMessageText } from '../network/message-edit-api'
 import { setMessageReaction } from '../network/message-reaction-api'
 import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
 import { freePinLimit } from '../../shared/pinned-messages'
@@ -49,7 +52,7 @@ import { recordHistoryStep } from '../platform/history-diagnostics'
 interface Inquiry extends InquirySummary { role: InquiryRole; cutoff: number | null; autoDeleteSeconds: number; autoDeleteMyOnly: boolean; outboxRead: ReadCursor | null; readTill: ReadCursor | null }
 interface ListState { request: InquiryListRequest; stop: (() => void) | null; value: InquiryListSnapshot }
 // The listened documents stay so an explicit photo selection can be resolved against the same row.
-interface ThreadState { request: InquiryThreadRequest; stop: (() => void) | null; roomStop: (() => void) | null; inquiry: Inquiry | null
+interface ThreadState { request: InquiryThreadRequest; stop: (() => void) | null; roomStop: (() => void) | null; banStop?: () => void; inquiry: Inquiry | null
   // #479: the room document as last known (its read, then its watch), kept with the live page as the room closes.
   roomDoc?: FirestoreDocument
   // Self-review 18 F2 (review 21:2x): the read the server took from here, and the one on its way, by place (createdAt, id) —
@@ -63,6 +66,9 @@ interface ThreadState { request: InquiryThreadRequest; stop: (() => void) | null
   // What the room keeps about the person on the other side: their photo address (ChannelPeoplePhotos
   // resolves it) and whether the account is gone.
   peer: { photo: string; deleted: boolean }
+  // The room's own messages. #626: `heldRows` are those kept for this account alone, drawn among them; no read goes by one. `here`: pinned for everyone on
+  // this device alone, `roomPins` what the room document has.
+  heldRows?: Map<string, FirestoreDocument>; here?: string[]; roomPins?: string[]
   rows: Map<string, FirestoreDocument>; value: InquiryThreadSnapshot; expiryTimer?: ReturnType<typeof setTimeout>; expired?: ExpiredMessages
   reactionUpdates: ReactionUpdates
   // Plan 2026-11-15-inquiry-older-pages: the room's messages as a window over it (inquiry-history.ts).
@@ -200,13 +206,15 @@ export function decodeInquiryMessage(doc: FirestoreDocument, inquiry: Pick<Inqui
   const raw = stringField(f, 'type', 32) || 'text', kind = (kinds.includes(raw) ? raw : 'text') as InquiryMessageKind
   const caption = kind === 'image' || kind === 'video' ? inquiryMediaCaption(f, kind, inquiry.id) : stringField(f, 'imageCaption', 100000) || stringField(f, 'videoCaption', 100000)
   const label = kind === 'text' ? '' : kind === 'file' ? stringField(f, 'fileName', 512) || tr('파일') : kind === 'location' ? stringField(f, 'locationName', 512) || tr('위치')
-    : kind === 'event' ? stringField(f, 'eventTitle', 512) || tr('일정') : messageKindLabel(kind, boolField(f, 'isCircleVideo'))
+    // P2 gaps-77 E2 (iOS MorseInquiryMessageMapper.swift:34-36): an event shows its date, as a chat's event message does.
+    : kind === 'event' ? ((title: string, start: number | null) => title && start !== null ? eventShown({ title, at: start }) : title || tr('일정'))(stringField(f, 'eventTitle', 512), time(f, 'eventDate')) : messageKindLabel(kind, boolField(f, 'isCircleVideo'))
   const attachments = mediaResources(doc, inquiry.id, kind, false, 'inquiry').map(resource => resource.summary)
   const circular = boolField(f, 'isCircleVideo'), metadata = attachments.length ? messageMediaMetadata(doc, kind, attachments.length, circular) : null
   const replyToId = stringField(f, 'replyToId', 160).trim()
   const reactions = messageReactions(doc, uid)
   return { id, own: stringField(f, 'senderId', 160) === uid, senderType: stringField(f, 'senderType', 32) === 'owner' ? 'owner' : 'subscriber', kind,
     ...(replyToId && replyToId !== id ? { replyToId } : {}),
+    ...(kind === 'text' || kind === 'event' ? messageEvent(f) : {}), // #963
     text: kind === 'text' ? stringField(f, 'text', 30000) : caption, label, createdAt, edited: boolField(f, 'isEdited'),
     version: documentVersion(doc), ...(attachments.length ? { attachments } : {}),
     ...(metadata && Object.keys(metadata).length ? { mediaMetadata: metadata } : {}), ...(circular && kind === 'video' ? { circular: true as const } : {}),
@@ -222,7 +230,7 @@ export function attachInquiryReplies(items: InquiryMessageItem[], peerName: stri
     if (!item.replyToId) return item
     const original = byId.get(item.replyToId)
     const reply: ReplyPreview = !original || original.system ? { state: 'unavailable' }
-      : { state: 'ready', senderName: original.own ? tr('나') : peerName || tr('상대방'), kind: original.kind, text: original.text || original.label }
+      : { state: 'ready', senderName: original.own ? tr('나') : peerName || tr('상대방'), kind: original.kind, text: shownWords(original) || original.label }
     return { ...item, reply }
   })
 }
@@ -319,6 +327,12 @@ function heldFor(how: 'network' | 'failed' | 'read' | 'none' | 'left' | 'found')
 // Review 12:3x: a send's «무음 전송» goes to the room's own send as isSilent (sendMorseInquiryMessage takes it, as iOS
 // ChannelInquiryChatView sends onSilent); the receiving side rings without sound (D2).
 const silentField = (request: { silent?: true }): { isSilent?: true } => request.silent ? { isSilent: true } : {}
+const forwardNoun = (media: PreparedForwardMedia): string => media.kind === 'video' ? tr('동영상') : media.kind === 'voice' ? tr('음성 메시지') : media.kind === 'file' ? tr('파일') : tr('사진')
+// What an inquiry room never takes, known before anything goes there: the words written with a forward do not go when the forward cannot (#355).
+export function refuseInquiryForward(media: PreparedForwardMedia): void {
+  if (media.kind === 'sticker') throw new Error(tr('스티커는 문의방으로 전달할 수 없습니다.'))
+  if (media.parts.some(part => !part.bytes.byteLength || part.bytes.byteLength >= maxInquiryAttachmentBytes)) throw new Error(tr('50 MB 미만의 {0}만 보낼 수 있습니다.', [forwardNoun(media)]))
+}
 export class ChannelInquiries {
   // The video or file picked for the open room, held here until it is sent or put down.
   private readonly attachments = new AttachmentStaging('__inquiry-draft')
@@ -343,14 +357,53 @@ export class ChannelInquiries {
     // The device's queue a message is handed to (inquiry-sends.ts), and what a deleted room leaves in it.
     private readonly enqueue: (request: InquirySendRequest) => Promise<void>, private readonly forgetRoom: (inquiryId: string) => Promise<void>,
     // «나에게만 삭제»: a message this device hides, kept on the server for the other side.
-    private readonly hidden: (inquiryId: string, messageId: string) => boolean = () => false,
+    private readonly hiddenHere: (inquiryId: string, messageId: string) => boolean = () => false,
     // «대화 기록 모두 삭제»: the device queue that sends it with its fixed boundary until answered (history-clears.ts, A4).
     private readonly clearHistory: (request: HistoryClearRequest) => Promise<'done' | 'unconfirmed'> = async () => 'unconfirmed',
     // Self-review 4 S3: the window really left, not a menu over it (index.ts windowInFront); unknown, not one to read in.
     private readonly windowAway: () => boolean = () => !foreground(),
     // Review 18:1x ③: the list's copy of a room (inquiry-rows.ts), when the room's own read meets no network.
-    private readonly listedRoom: (inquiryId: string) => FirestoreDocument | null = () => null) {
+    private readonly listedRoom: (inquiryId: string) => FirestoreDocument | null = () => null,
+    // #414: whether this account's edits go as one command.
+    private readonly editCommand: () => Promise<boolean | null> = async () => false) {
     this.scheduled = new DeferredMessages(uid, auth.signal, () => this.changed())
+  }
+
+  // #626: what the server keeps of an inquiry for this account alone (held-messages.ts), and the pins for everyone kept on this device.
+  held: ((inquiryId: string) => Pick<HeldRoom, 'list' | 'get'>) | null = null
+  pinsHere: { read: (inquiryId: string) => Promise<string[]>; set: (inquiryId: string, messageId: string, on: boolean) => Promise<void> } | null = null
+  heldChanged(inquiryId: string): void {
+    const state = this.thread
+    if (!state || state.request.inquiryId !== inquiryId) return
+    state.value = { ...state.value, pinnedIds: this.pinnedOf(state) }
+    state.history?.changedNow(); state.search?.heldChanged()
+  }
+  private pinnedOf(state: ThreadState, roomPins = state.roomPins ?? []): string[] {
+    state.roomPins = roomPins
+    const held = this.held?.(state.request.inquiryId)
+    return [...roomPins, ...(state.here ?? []).filter(id => !roomPins.includes(id) && held?.get(id))]
+  }
+  // Those within the window: no older than its oldest while there are older ones, no newer than its newest while it does not reach the end. One the room
+  // has meanwhile under the same id is the room's (§11 ㉤②).
+  private heldWithin(state: ThreadState, history: InquiryHistory): Map<string, FirestoreDocument> {
+    const { hasMore, newerAvailable, before, after } = history.window
+    return new Map((this.held?.(state.request.inquiryId).list() ?? []).filter(doc => {
+      if (history.rows.has(doc.name)) return false
+      const at = inquiryRowPosition(doc)
+      return !(hasMore && before && comparePosition(at, before) < 0) && !(newerAvailable && after && comparePosition(at, after) > 0)
+    }).map(doc => [doc.name, doc]))
+  }
+  private docOf(state: ThreadState, messageId: string): FirestoreDocument | undefined {
+    const name = `${documents}/channelInquiries/${state.request.inquiryId}/messages/${messageId}`
+    return state.rows.get(name) ?? state.heldRows?.get(name)
+  }
+  // The room is read to a message the server has: what the window shows last being one of these, to the room's own before it.
+  private ownView(state: ThreadState, view: InquiryReadView | null): InquiryReadView | null {
+    const seen = view?.seenId && !view.atBottom ? state.heldRows?.get(`${documents}/channelInquiries/${state.request.inquiryId}/messages/${view.seenId}`) : undefined
+    if (!view || !seen) return view
+    const at = inquiryRowPosition(seen); let last: MessagePosition | null = null
+    for (const doc of state.rows.values()) { const own = inquiryRowPosition(doc); if (comparePosition(own, at) < 0 && (!last || comparePosition(own, last) > 0)) last = own }
+    return { ...view, seenId: last?.id ?? null }
   }
 
   // B343b: a message of the inquiry room that is open, for the menu's «번역» (none from a room not open).
@@ -487,6 +540,10 @@ export class ChannelInquiries {
       value: { ...request, channelId: '', role: 'subscriber', title: '', channelName: '', peerUid: '', status: 'loading', items: [], message: '', pinnedIds: [], autoDeleteSeconds: 0, autoDeleteMyOnly: false, scheduled: [], outboxRead: null, unread: 0, readTill: null, hasMore: false, newerAvailable: false } }
     this.thread = state
     this.changed()
+    void this.pinsHere?.read(request.inquiryId).then(here => {
+      if (this.thread !== state || !here.length) return
+      state.here = here; state.value = { ...state.value, pinnedIds: this.pinnedOf(state) }; this.changed()
+    }).catch(() => { /* Those of the room document are shown. */ })
     void this.startThread(state)
   }
   private async startThread(state: ThreadState): Promise<void> {
@@ -507,7 +564,7 @@ export class ChannelInquiries {
       const kept = this.takeKept(state.request.inquiryId)
       readSignal = this.signal()
       // What an earlier start left listening goes before this one listens (self-review 16 F6).
-      state.stop?.(); state.stop = null; state.roomStop?.(); state.roomStop = null; state.expired?.close()
+      state.stop?.(); state.stop = null; state.roomStop?.(); state.roomStop = null; state.banStop?.(); state.banStop = undefined; state.expired?.close()
       const history = this.roomHistory(state, reader)
       state.history = history; state.stop = () => history.close()
       if (kept) { doc = kept.room; late = true; fromCopy = true; recordHistoryStep('inquiry-unread', 'kept room') }
@@ -542,7 +599,7 @@ export class ChannelInquiries {
       const decideLate = late && (!state.entryChecked || state.value.entryHeld === 'waiting' || state.value.entryHeld === 'network')
       state.lateRoom = decideLate || state.lateRoom ? true : undefined
       if (late) { state.entryChecked = true; recordHistoryStep('inquiry-unread', decideLate ? 'late room' : 'late room, entry kept') }
-      state.value = { ...state.value, channelId: inquiry.channelId, role: inquiry.role, title: inquiry.peerName, channelName: inquiry.channelName, peerUid: inquiry.peerUid, pinnedIds: pinnedMessageIds(doc.fields), outboxRead: inquiry.outboxRead,
+      state.value = { ...state.value, channelId: inquiry.channelId, role: inquiry.role, title: inquiry.peerName, channelName: inquiry.channelName, peerUid: inquiry.peerUid, pinnedIds: this.pinnedOf(state, pinnedMessageIds(doc.fields)), outboxRead: inquiry.outboxRead,
         // Self-review 20 #1: an entry kept keeps the read position and count it knew — the copy's nulls would let a view further
         // up than the server's read position be read (inquiryReadTarget's readCovers) until the room's own answer comes.
         ...(late && !decideLate ? {} : { unread: inquiry.unread, readTill: inquiry.readTill }),
@@ -569,7 +626,7 @@ export class ChannelInquiries {
             const current = decodeInquiry(room, this.uid, this.mine.get(state.request.inquiryId)?.cutoff ?? null)
             state.inquiry = { ...current, cutoff: current.cutoff }; state.roomDoc = room
             state.peer = inquiryPeerRecord(room, this.uid)
-            state.value = { ...state.value, title: current.peerName, channelName: current.channelName, peerUid: current.peerUid, pinnedIds: pinnedMessageIds(room.fields),
+            state.value = { ...state.value, title: current.peerName, channelName: current.channelName, peerUid: current.peerUid, pinnedIds: this.pinnedOf(state, pinnedMessageIds(room.fields)),
               autoDeleteSeconds: current.autoDeleteSeconds, autoDeleteMyOnly: current.autoDeleteMyOnly, outboxRead: current.outboxRead, unread: current.unread, readTill: current.readTill,
               // Self-review 18 F3: nothing unread any more (read on another device) — no unread to say could not be loaded.
               ...(state.value.entryHeld === 'failed' && current.unread <= 0 ? { entryHeld: 'other' as const } : {}) }
@@ -580,7 +637,8 @@ export class ChannelInquiries {
         // A stream renewal reads the same document again; what is known stays until then.
         reconnecting: () => {},
         state: () => {}
-      }, 1, 2 * 1024 * 1024)
+      }, 1, 2 * 1024 * 1024, undefined, { shared: true })
+      this.watchBan(state, reader)
       // The messages listen started with the room's read (above); a kept room's starts now on its kept page.
       if (kept) history.start(kept)
       else history.changedNow()
@@ -594,6 +652,26 @@ export class ChannelInquiries {
       if (inquiryReadAgain(error)) this.reopenWhenLive(state, retryDelay)
     }
   }
+  // #626: whether the channel's owner may block from here (inquiry_block_hide), and whether this person is blocked now, wherever it was done.
+  mayBlock: (() => Promise<boolean>) | null = null
+  private watchBan(state: ThreadState, reader: FirestoreReader): void {
+    const { role, channelId, peerUid } = state.value, start = state.starts
+    if (role !== 'owner' || !channelId || !peerUid || !this.mayBlock) return
+    void this.mayBlock().then(on => {
+      if (!on || this.thread !== state || state.starts !== start || this.locked || this.closed) return
+      const name = inquiryBanPath(channelId, peerUid)
+      state.banStop?.()
+      state.banStop = reader.watch({ documents: { documents: [name] } }, this.auth.signal, {
+        snapshot: rows => { if (this.thread === state) this.banTold(channelId, peerUid, rows.has(name)) }, reconnecting: () => {}, state: () => {}
+      }, 1, 64 * 1024, undefined, { shared: true })
+    }).catch(() => { /* Not offered. */ })
+  }
+  // The server has it: the open room says so at once.
+  banTold(channelId: string, uid: string, on: boolean): void {
+    const state = this.thread
+    if (!state || state.value.role !== 'owner' || state.value.channelId !== channelId || state.value.peerUid !== uid || state.value.banned === on) return
+    state.value = { ...state.value, banned: on }; this.changed()
+  }
   // ChannelInquiryService.listenToMessages (see the start above): the room's messages as a window; nothing is drawn until the
   // room document is known (state.inquiry), and the rows that came first are drawn then (changedNow).
   private roomHistory(state: ThreadState, reader: FirestoreReader): InquiryHistory {
@@ -604,8 +682,9 @@ export class ChannelInquiries {
         if (this.thread !== state || !state.inquiry) return
         const current = state.inquiry
         state.rows = new Map(history.rows)
-        const items = [...state.rows.values()].flatMap(row => { try {
-          const item = decodeInquiryMessage(row, current, this.uid)
+        const held = state.heldRows = this.heldWithin(state, history)
+        const items = [...state.rows.values(), ...held.values()].flatMap(row => { try {
+          const own = decodeInquiryMessage(row, current, this.uid), item = own && held.has(row.name) ? { ...own, held: true as const } : own
           const updated = item && !item.system ? state.reactionUpdates.reactions(item.id, row, this.uid) : null
           return item && !this.hidden(current.id, item.id) ? [updated ? { ...item, reactions: updated } : item] : []
         } catch { return [] } })
@@ -637,7 +716,7 @@ export class ChannelInquiries {
     clearTimeout(this.thread.expiryTimer); clearTimeout(this.thread.entryTimer); this.thread.reopen?.(); this.thread.expired?.close(); this.thread.search?.close()
     // Review 21:4x: an unread entry's retry goes with the room, and with it its word from the network (liveOrBack).
     this.thread.entryRetry?.abort(); this.thread.entryRetry = undefined
-    this.thread.stop?.(); this.thread.roomStop?.(); this.thread = null; this.attachments.clear(); this.scheduled.clear()
+    this.thread.stop?.(); this.thread.roomStop?.(); this.thread.banStop?.(); this.thread = null; this.attachments.clear(); this.scheduled.clear()
     this.changed()
   }
   // B618: the open room's window says what it shows; the room is read by it now and on each snapshot and focus after.
@@ -907,7 +986,7 @@ export class ChannelInquiries {
   // ComposeSearch activation → showPeerHistory at the message).
   private searchSpace(state: ThreadState): SearchSpace {
     const parent = `${documents}/channelInquiries/${state.request.inquiryId}`
-    return { parent, position: inquiryRowPosition,
+    return { parent, position: inquiryRowPosition, held: () => this.held?.(state.request.inquiryId).list() ?? [],
       page: cursor => { const cutoff = state.inquiry?.cutoff ?? null; return pageQuery(parent, cursor, 'older', cutoff === null ? null : positionAt(cutoff, ''), pageSize + 1) },
       message: doc => {
         const inquiry = state.inquiry, item = inquiry ? decodeInquiryMessage(doc, inquiry, this.uid) : null
@@ -947,7 +1026,7 @@ export class ChannelInquiries {
     if (!target) throw new Error(tr('검색 결과가 변경되었거나 만료되었습니다. 다시 검색해 주세요.'))
     // Self-review 8 F1: while ↓ waits for the live page the rows are the window it let go — a result among them is read
     // around too, not stood at in rows that are about to go.
-    if (!state.history?.isReady || !state.rows.has(`${documents}/channelInquiries/${request.inquiryId}/messages/${messageId}`)) {
+    if (!state.history?.isReady || !this.docOf(state, messageId)) {
       let moved: boolean | undefined
       try { moved = await state.history?.around(target) } catch { throw new Error(tr('메시지로 이동하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.')) }
       // Self-review 7 R5: let go by something newer (↓, another result, the room closing) — the window did not move there.
@@ -989,10 +1068,10 @@ export class ChannelInquiries {
     clearTimeout(state.expiryTimer); state.expiryTimer = undefined
     if (this.thread !== state || !state.inquiry || state.value.status !== 'ready') return
     const now = serverNow(), current = state.inquiry
-    const items = state.value.items.filter(item => { const doc = state.rows.get(`${documents}/channelInquiries/${current.id}/messages/${item.id}`); return !doc || (time(doc.fields, 'deleteAt') ?? Number.MAX_SAFE_INTEGER) > now })
+    const items = state.value.items.filter(item => { const doc = this.docOf(state, item.id); return !doc || (time(doc.fields, 'deleteAt') ?? Number.MAX_SAFE_INTEGER) > now })
     if (items.length !== state.value.items.length) state.value = { ...state.value, items }
     state.expired?.sweep(state.rows.values())
-    const next = nextExpiry(state.rows.values(), now)
+    const next = nextExpiry([...state.rows.values(), ...(state.heldRows?.values() ?? [])], now)
     if (next !== null) state.expiryTimer = setTimeout(() => { if (this.thread === state) { this.expireMessages(state); this.changed() } }, Math.min(2147483647, Math.max(1, next - now + 1)))
   }
 
@@ -1041,7 +1120,7 @@ export class ChannelInquiries {
   mediaResource(inquiryId: string, request: MediaRequest): MediaResource | null {
     const state = this.thread
     if (this.closed || this.locked || !state?.inquiry || state.request.inquiryId !== inquiryId || state.value.status !== 'ready') return null
-    const doc = state.rows.get(`${documents}/channelInquiries/${inquiryId}/messages/${request.messageId}`)
+    const doc = this.docOf(state, request.messageId)
     const item = state.value.items.find(entry => entry.id === request.messageId)
     if (!doc || !item?.attachments?.length || documentVersion(doc) !== request.version || item.version !== request.version) return null
     return mediaResources(doc, inquiryId, item.kind, false, 'inquiry')[request.index] ?? null
@@ -1057,12 +1136,12 @@ export class ChannelInquiries {
     const state = this.thread
     if (this.closed || this.locked || !state?.inquiry || state.request.inquiryId !== inquiryId || state.value.status !== 'ready') throw new Error(tr('문의를 다시 열어 주세요.'))
     const item = state.value.items.find(entry => entry.id === messageId)
-    const doc = state.rows.get(`${documents}/channelInquiries/${inquiryId}/messages/${messageId}`)
-    if (!item || !doc || item.system || item.version !== version || documentVersion(doc) !== version) throw new Error(tr('원본이 변경되었거나 만료되었습니다. 최신 메시지를 다시 선택해 주세요.'))
+    const doc = this.docOf(state, messageId)
+    if (!item || !doc || item.system || item.version !== version || documentVersion(doc) !== version) throw new Error(tr('전달하지 못했어요. 메시지를 다시 골라 주세요.'))
     const parts = item.attachments?.length ? mediaResources(doc, inquiryId, item.kind, false, 'inquiry') : []
     const resources = (item.attachments ?? []).map(part => {
       const resource = parts[part.index]
-      if (!resource?.path || !resource.summary.available) throw new Error(tr('첨부 원본을 확인하지 못했습니다.'))
+      if (!resource?.path || !resource.summary.available) throw new Error(tr('파일을 불러올 수 없어요.'))
       return resource
     })
     return { message: inquiryChatMessage(item, inquiryId), resources }
@@ -1198,7 +1277,7 @@ export class ChannelInquiries {
     // Review 08:1x: nor while it holds its reading, opened at its end with its first unread not read.
     if (state.value?.entryHeld) return
     const view = state.view && state.value?.newerAvailable ? { ...state.view, atBottom: false } : state.view
-    const latest = inquiryReadTarget(state.rows.values(), this.uid, view, state.marked, state.value?.readTill ?? null)
+    const latest = inquiryReadTarget(state.rows.values(), this.uid, this.ownView(state, view), state.marked, state.value?.readTill ?? null)
     if (!latest || this.locked || this.closed || !this.foreground()) return
     // Review 10:5x D-1 (contract inquiry-read-entry-1217 R13): the window in front decides a read; one decided while the read
     // before it is on its way is sent once that one ends, wherever the window is then — as a chat's ReadSync sends a read
@@ -1269,9 +1348,10 @@ export class ChannelInquiries {
   // under an id of its own, which it keeps however many times it has to go.
   // B263 §2-1: a forward into a room says so and names its original, as a chat's does (sendMorseInquiryMessage builds
   // the room message's forwardInfo from it).
-  async deliverForward(inquiryId: string, content: { kind: 'text'; text: string } | { kind: 'media'; media: PreparedForwardMedia }, validate: () => void,
-    original: import('../../shared/model').ForwardWireSource, copyId: (part: number) => string = () => randomUUID().toUpperCase()): Promise<void> {
-    const forwarded = { isForwarded: true as const, forwardSource: original }
+  async deliverForward(inquiryId: string, content: { kind: 'text'; text: string; event?: EventFields } | { kind: 'media'; media: PreparedForwardMedia }, validate: () => void,
+    original: import('../../shared/model').ForwardWireSource | null, copyId: (part: number) => string = () => randomUUID().toUpperCase()): Promise<void> {
+    // #355: none — the comment of a forward, the person's own words.
+    const forwarded = original ? { isForwarded: true as const, forwardSource: original } : {}
     this.allowed(); validate()
     const doc = await this.source.getDocument(`${documents}/channelInquiries/${inquiryId}`, this.signal())
     if (!doc) throw new Error(tr('문의를 찾을 수 없습니다.'))
@@ -1281,17 +1361,16 @@ export class ChannelInquiries {
     // from it does (sendHere).
     const sentHere = (): void => { const state = this.thread; if (state && state.request.inquiryId === inquiryId) { this.sentWaiting(state); this.releaseHeld(state) } }
     if (content.kind === 'text') {
-      await this.enqueue({ id: copyId(0), inquiryId, message: { senderType: inquiry.role, type: 'text', text: content.text, ...forwarded }, preview: { kind: 'text', text: content.text } })
+      await this.enqueue({ id: copyId(0), inquiryId, message: { senderType: inquiry.role, type: 'text', text: content.text, ...eventWire(content.text, content.event), ...forwarded }, preview: { kind: 'text', text: shownWords({ kind: 'text', text: content.text, event: content.event }) } })
       sentHere()
       return
     }
     const media = content.media
-    if (media.kind === 'sticker') throw new Error(tr('스티커는 문의방으로 전달할 수 없습니다.'))
-    const noun = media.kind === 'video' ? tr('동영상') : media.kind === 'voice' ? tr('음성 메시지') : media.kind === 'file' ? tr('파일') : tr('사진')
+    refuseInquiryForward(media)
+    const noun = forwardNoun(media)
     for (const [index, part] of media.parts.entries()) {
       validate()
       const messageId = copyId(index), extension = inquiryAttachmentExtension(part.extension)
-      if (!part.bytes.byteLength || part.bytes.byteLength >= maxInquiryAttachmentBytes) throw new Error(tr('50 MB 미만의 {0}만 보낼 수 있습니다.', [noun]))
       // Only the first message of an album carries the caption, as one message carried it before.
       const caption = index === 0 ? media.caption : ''
       const voice = media.kind === 'voice' ? (({ mediaUrl: _url, ...fields }) => fields)(inquiryVoiceFields('', media.metadata.voiceDuration ?? 1, media.metadata.voiceWaveform ?? [])) : null
@@ -1311,6 +1390,13 @@ export class ChannelInquiries {
     const state = this.requireThread(request)
     if (!state.value.items.some(item => item.id === request.messageId && !item.system)) throw new Error(tr('고정할 메시지를 다시 선택해 주세요.'))
     if (request.pinned && state.value.pinnedIds.length >= freePinLimit) throw new Error(tr('고정은 {0}개까지 할 수 있습니다. 먼저 하나를 해제해 주세요.', [freePinLimit]))
+    // #626 §11 ㉤③ (as a chat's, session.ts pinMessage): the room document is read by both.
+    if (this.pinsHere && (request.pinned ? this.held?.(request.inquiryId).get(request.messageId) : state.here?.includes(request.messageId))) {
+      await this.pinsHere.set(request.inquiryId, request.messageId, request.pinned)
+      state.here = [...(state.here ?? []).filter(id => id !== request.messageId), ...(request.pinned ? [request.messageId] : [])]
+      state.value = { ...state.value, pinnedIds: this.pinnedOf(state) }; this.changed()
+      if (request.pinned || !state.roomPins?.includes(request.messageId)) return
+    }
     this.allowed()
     try { await this.source.setInquiryPinnedForAll(request.inquiryId, request.messageId, request.pinned, this.signal()) }
     catch (error) { throw new Error(error instanceof DocumentWriteFailure && error.uncertain ? tr('고정 결과를 확인하지 못했습니다. 잠시 후 대화를 확인해 주세요.') : tr('메시지를 고정하지 못했습니다.')) }
@@ -1341,12 +1427,38 @@ export class ChannelInquiries {
     try { await this.source.deleteDeferredMessage(deferredCollections.scheduled, request.messageId, this.signal()) }
     catch { throw new Error(tr('예약을 취소하지 못했어요')) }
   }
+  // Words of an edit whose answer was lost: the message having them by now is this edit, not another device's.
+  private readonly unsureEdits = new Map<string, string[]>()
   async edit(request: InquiryTextRequest): Promise<void> {
     const state = this.requireThread(request), item = state.value.items.find(entry => entry.id === request.messageId)
-    if (!item || !item.own || item.kind !== 'text' || forwardedCopy(item)) throw new Error(tr('내가 보낸 텍스트 메시지만 수정할 수 있습니다.'))
+    if (!item || !item.own || item.kind !== 'text' || forwardedCopy(item)) throw new Error(tr('내가 보낸 텍스트 메시지만 편집할 수 있습니다.'))
     this.allowed()
-    try { await this.source.editInquiryMessage(request.inquiryId, request.messageId, request.text, this.signal()) }
-    catch (error) { throw new Error(error instanceof DocumentWriteFailure && error.uncertain ? tr('수정 결과를 확인하지 못했습니다. 잠시 후 대화를 확인해 주세요.') : tr('메시지를 수정하지 못했습니다.')) }
+    const key = `${request.inquiryId}/${request.messageId}`, unsure = this.unsureEdits.get(key) ?? []
+    // Given other words since the person began: theirs do not go over them (message-actions.ts unchanged; contracts/414-edit-command.md §0-1).
+    if (request.base !== undefined && item.text !== request.base) {
+      if (item.text === request.text) { this.unsureEdits.delete(key); return }
+      if (!unsure.includes(item.text)) throw new Error(tr('메시지가 변경되었습니다. 최신 메시지에서 다시 선택해 주세요.'))
+    }
+    const held = Boolean(this.held?.(request.inquiryId).get(request.messageId)) // #626 §4-10: where it is kept, at once
+    try { if (held || await this.editCommand() === false || !await this.commandEdit(request, item.text)) await this.source.editInquiryMessage(request.inquiryId, request.messageId, request.text, this.signal(), held); this.unsureEdits.delete(key) }
+    catch (error) {
+      if (error instanceof MessageMutationFailure && error.stale) throw new Error(tr('메시지가 변경되었습니다. 최신 메시지에서 다시 선택해 주세요.'))
+      const lost = (error instanceof DocumentWriteFailure && error.uncertain) || (error instanceof MessageMutationFailure && !error.definitive)
+      if (lost) this.unsureEdits.set(key, [...unsure, request.text])
+      throw new Error(lost ? tr('편집 결과를 확인하지 못했습니다. 잠시 후 대화를 확인해 주세요.') : tr('메시지를 편집하지 못했습니다.'))
+    }
+  }
+  // Under one id, so one whose answer was lost, or that was told to wait, is asked for again: twice more, then it is said.
+  private async commandEdit(request: InquiryTextRequest, base: string): Promise<boolean> {
+    const id = randomUUID()
+    for (let left = 2; ; left--) {
+      try { return await editMessageText(this.auth, this.uid, { id, inquiryId: request.inquiryId, messageId: request.messageId, text: request.text }, base, this.signal()) }
+      catch (error) {
+        const wait = error instanceof FloodWaited ? error.waitMs : error instanceof MessageMutationFailure && !error.definitive ? 1000 : 0
+        if (!left || !wait || wait > 10_000) throw error
+        await new Promise(resolve => setTimeout(resolve, wait)); this.allowed()
+      }
+    }
   }
   // ChannelInquiryService.toggleReaction → setMorseMessageReaction with the inquiry: the whole selection of this
   // account goes, and the message's watch brings the result back.
@@ -1361,19 +1473,30 @@ export class ChannelInquiries {
   reactionUpdated(inquiryId: string, messageId: string, map: Record<string, unknown>, version: number): void {
     const state = this.thread
     if (!state || this.closed || state.request.inquiryId !== inquiryId) return
-    const doc = state.rows.get(`${documents}/channelInquiries/${inquiryId}/messages/${messageId}`)
+    const doc = this.docOf(state, messageId)
     if (!doc || !state.reactionUpdates.remember(messageId, map, version, doc)) return
     const reactions = state.reactionUpdates.reactions(messageId, doc, this.uid)
     if (!reactions) return
     state.value = { ...state.value, items: state.value.items.map(item => item.id === messageId ? { ...item, reactions } : item) }
     this.changed()
   }
+  // #866 (as #848 for a chat's, message-overlay.ts; the iPhone MorseMessageMutationJournal enqueueDeletion): one deleted for both sides leaves the open
+  // room when it is pressed, whatever page comes meanwhile, and comes back when the server refuses it or did not answer.
+  private readonly leaving = new Set<string>()
+  private removals: Promise<void> = Promise.resolve()
+  private hidden(inquiryId: string, messageId: string): boolean { return this.hiddenHere(inquiryId, messageId) || this.leaving.has(`${inquiryId}/${messageId}`) }
   async remove(request: InquiryTargetRequest): Promise<void> {
     const state = this.requireThread(request), item = state.value.items.find(entry => entry.id === request.messageId)
     if (!item || !item.own) throw new Error(tr('내가 보낸 메시지만 삭제할 수 있습니다.'))
     this.allowed()
-    try { await this.source.deleteInquiryMessage(request.inquiryId, request.messageId, this.signal()) }
-    catch (error) { throw new Error(error instanceof DocumentWriteFailure && error.uncertain ? tr('삭제 결과를 확인하지 못했습니다. 잠시 후 대화를 확인해 주세요.') : tr('메시지를 삭제하지 못했습니다.')) }
+    const key = `${request.inquiryId}/${request.messageId}`
+    this.leaving.add(key); this.refreshHidden()
+    // One after another, in the order they were chosen.
+    const answer = this.removals.then(() => this.held?.(request.inquiryId).get(request.messageId) // #626 §4-10
+      ? this.source.deleteHeld(inquiryQueueChatId(request.inquiryId), request.messageId, this.signal()) : this.source.deleteInquiryMessage(request.inquiryId, request.messageId, this.signal()))
+    this.removals = answer.catch(() => {})
+    try { await answer }
+    catch (error) { this.leaving.delete(key); this.thread?.history?.changedNow(); throw new Error(error instanceof DocumentWriteFailure && error.uncertain ? tr('삭제 결과를 확인하지 못했습니다. 잠시 후 대화를 확인해 주세요.') : tr('메시지를 삭제하지 못했습니다.')) }
   }
   // A4: the boundary is the newest message this device has from the server when the person presses (not one still on
   // its way), and the room here drops everything up to it at once, as Telegram does up to max_id. What stays after that
@@ -1423,7 +1546,7 @@ export class ChannelInquiries {
         const thread = this.thread
         // Self-review 16 F1 (F7): the room's own watch goes with its messages' — kept, it answered a room started again after
         // the unlock on the history the lock closed. The start after the unlock listens to it again.
-        thread.stop?.(); thread.stop = null; thread.roomStop?.(); thread.roomStop = null
+        thread.stop?.(); thread.stop = null; thread.roomStop?.(); thread.roomStop = null; thread.banStop?.(); thread.banStop = undefined
         clearTimeout(thread.expiryTimer); thread.expiryTimer = undefined
         this.lockEntry(thread)
       }
@@ -1436,7 +1559,7 @@ export class ChannelInquiries {
     if (this.closed) return
     this.closed = true
     clearTimeout(this.thread?.expiryTimer); this.thread?.expired?.close(); this.thread?.reopen?.()
-    this.list?.stop?.(); this.thread?.stop?.(); this.thread?.roomStop?.(); this.list = null; this.thread = null
+    this.list?.stop?.(); this.thread?.stop?.(); this.thread?.roomStop?.(); this.thread?.banStop?.(); this.list = null; this.thread = null
     this.attachments.clear(); this.scheduled.clear(); this.forgetKept()
     this.reader?.close(); this.reader = null
   }

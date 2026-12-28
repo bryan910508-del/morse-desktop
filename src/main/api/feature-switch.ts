@@ -39,9 +39,24 @@ export const featureSwitches = { qr_login: 'qrLogin', two_step: 'twoStep', syste
   // group_invite_links (#118 · #903, contracts/group-invite-link.md §9-2): a group's invite links — its owner sees the places to make and send them
   // only while it is on; until the phones open such a link it is off.
   group_invite_links: 'groupInviteLinks',
+  // group_new_member_history (#477, contracts/group-invite-link.md §10): a group's owner chooses whether new members see the messages from before they
+  // came — the row shows only while it is on (off, the server refuses «joined»); a group already «joined» stays so whatever it says.
+  group_new_member_history: 'groupNewMemberHistory',
   // channel_new_post_push (#818, contracts/818-channel-new-post-push.md): a channel's new post told to subscribers outside its discussion
   // room — the phones by push, this window by its own listen (accounts/channel-new-posts.ts), all from the day it is on.
-  channel_new_post_push: 'channelNewPostPush' } as const
+  channel_new_post_push: 'channelNewPostPush',
+  // channel_post_share (#993, contracts/993-share-channel-post.md): a channel's post shared with a friend, as itself or as a blurred card with a way to
+  // subscribe; while it is on, a private channel's post is for subscribers until «전체 공개» is chosen (shared/post-audience.ts).
+  channel_post_share: 'channelPostShare',
+  // message_edit_command (#414, contracts/414-edit-command.md): an edit goes to the server as one command (network/message-edit-api.ts); off, it is written
+  // as before.
+  message_edit_command: 'messageEditCommand',
+  // wider_block (#1003, contracts/1003-block-other-accounts.md): a block may take in the person's other accounts — the boxes that block offer it
+  // only while it is on.
+  wider_block: 'widerBlock',
+  // inquiry_block_hide (#626, contracts/626-inquiry-block.md): a channel's owner blocks a person who writes to the channel, from the channel alone —
+  // the button, the bar and the list show only while it is on.
+  inquiry_block_hide: 'inquiryBlockHide' } as const
 export type FeatureSwitchName = keyof typeof featureSwitches
 export const featureAccessPath = (uid: string): string => `users/${uid}/featureAccess/state`
 

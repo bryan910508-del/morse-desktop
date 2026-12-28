@@ -3,6 +3,7 @@ import { notificationActions, type NotificationActions, type NotificationContent
 import { tr } from '../../shared/i18n'
 import { notifyView } from '../../shared/notify-view'
 import { alerting, notificationAlerts } from '../../shared/notification-alerts'
+import { cutWhole } from '../../shared/cut-whole'
 
 // A room's new message reaches the other side as a push on iOS (MorsePushNotificationService). This window follows
 // every room of the account itself (ChannelInquiryService listenToSubscriberInquiries / listenToAllOwnerInquiries),
@@ -23,6 +24,8 @@ export interface InquiryNotificationHost {
   appActive(): boolean
   // The room whose messages are being read right now shows no banner, as an open chat shows none.
   foreground(inquiryId: string): boolean
+  // Decide-73 Q7: a room, or an owner's channel folder, muted in the window's list announces nothing (as a muted chat).
+  muted?(inquiryId: string, channelId: string): boolean
   show(content: NotificationContent, click: () => void, dismiss: () => void, actions?: NotificationActions): (() => void) | null
   // B378 ②: as a chat's message flashes the taskbar button or bounces the Dock icon (notifications.ts).
   alert?(): void
@@ -31,7 +34,7 @@ export interface InquiryNotificationHost {
   reply?(inquiryId: string, text: string): Promise<unknown>
   read?(inquiryId: string): Promise<unknown>
 }
-const clean = (value: string, max: number): string => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, max)
+const clean = (value: string, max: number): string => cutWhole(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '), max)
 const maxShown = 8
 
 export class InquiryNotifications {
@@ -88,6 +91,7 @@ export class InquiryNotifications {
     if (this.dropped() || !alerting(preferences) || !preferences.notifyPersonal) return
     if (!preferences.inAppNotifications && this.host.appActive()) return
     if (this.host.foreground(room.inquiryId)) return
+    if (this.host.muted?.(room.inquiryId, room.channelId)) return
     const alerts = notificationAlerts(preferences)
     // Review 11:1x D2: a silent message alerts with neither flash nor sound, its banner still shows — as a chat's (D1,
     // notifications.ts; tdesktop notifications_manager.cpp:458-461).

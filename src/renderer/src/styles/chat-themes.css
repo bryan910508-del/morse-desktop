@@ -21,12 +21,27 @@
 /* One's own bubble: the theme's sent colour with the theme's text, where the classic look is white on blue. */
 .history-widget[data-chat-picture] .history-message.own .bubble { background: var(--theme-out); color: var(--theme-text) }
 .history-widget[data-chat-picture] .history-message.own .bubble.round { background: transparent }
+/* Emoji alone has no bubble in a theme either; what it answers lies on the received bubble's fill, not on the picture. */
+.history-widget[data-chat-picture] .history-message.own .bubble.emoji-only { background: transparent }
 .history-widget[data-chat-picture] .bubble-beside .bubble-quote, .history-widget[data-chat-picture] .history-message.own .bubble-beside .bubble-quote { border-left-color: #fff; background: var(--theme-chip) }
 .history-widget[data-chat-picture] .history-message.own .bubble.round .bubble-text { background: var(--theme-out); color: var(--theme-text) }
-/* #512: not over a picture or a round video, whose time is white on its own dark pill. */
-.history-widget[data-chat-picture] .history-message.own .bubble:not(.info-over, .round) .bubble-meta { color: var(--theme-weak) }
+/* #512: not over a picture, a round video or emoji alone, whose time is white on its own dark pill. */
+.history-widget[data-chat-picture] .history-message.own .bubble:not(.info-over, .round, .emoji-only) .bubble-meta { --read-check: var(--theme-read); color: var(--theme-weak) }
 .history-widget[data-chat-picture] .history-message.own .bubble-quote { border-left-color: var(--theme-accent-text); background: rgb(0 0 0 / .05) }
+.history-widget[data-chat-picture] .bubble.emoji-only .bubble-quote, .history-widget[data-chat-picture] .history-message.own .bubble.emoji-only .bubble-quote { background: var(--bubble-in) }
+.history-widget[data-chat-picture] .history-message.own .bubble.emoji-only .bubble-quote strong { color: var(--theme-accent-text) }
 .history-widget[data-chat-picture] .history-message.own .bubble-link { color: var(--theme-accent-text) }
+.history-widget[data-chat-picture] .history-message .found-words { --found: var(--theme-accent-text) }
+/* A sent link's card, the words that stand for a place or a kind not known, and a call's telephone: white on the classic blue, the theme's own ink here. */
+.history-widget[data-chat-picture] .history-message.own .bubble-text em { color: var(--theme-weak) }
+.history-widget[data-chat-picture] .history-message.own .bubble-link-card { background: rgb(0 0 0 / .05); color: var(--theme-text) }
+.history-widget[data-chat-picture] .history-message.own .bubble-link-card:hover:not(:disabled) { background: rgb(0 0 0 / .1) }
+.history-widget[data-chat-picture] .history-message.own .bubble-link-card-icon { color: var(--theme-accent-text) }
+.history-widget[data-chat-picture] .history-message.own .bubble-link-card-text small { color: var(--theme-weak) }
+.history-widget[data-chat-picture] .history-message.own :is(.post-card-head small, .post-card-note) { color: var(--theme-weak) }
+.history-widget[data-chat-picture] .history-message.own .call-line-icon { background: var(--accent-soft); color: var(--theme-accent-text) }
+/* The right answer of a quiz: its green drawn towards the theme's ink, darker on a light fill and lighter on a dark one. */
+.history-widget[data-chat-picture] .attachment-card { --good: color-mix(in srgb, #2e9e5b 60%, var(--theme-text)) }
 .history-widget[data-chat-picture] .history-message.own :is(.voice-message-play, .file-message-icon) { background: var(--theme-accent); color: var(--theme-on-accent) }
 .history-widget[data-chat-picture] .history-message.own .bubble-reactions button { background: var(--accent-soft); color: var(--theme-accent-text) }
 .history-widget[data-chat-picture] .history-message.own .bubble-reactions button.selected { background: var(--theme-accent); color: var(--theme-on-accent) }
@@ -34,6 +49,7 @@
 
 /* Words in the accent are the accent's text colour (4.5 on both bubbles — contract #240 accent.text). */
 .history-widget[data-chat-picture] :is(.bubble-link, .bubble-forward, .bubble-quote strong) { color: var(--theme-accent-text) }
+.history-widget[data-chat-picture] :is(.post-card-head strong, .post-card-join-button:not(:disabled)) { color: var(--theme-accent-text) }
 
 /* A fill in the accent carries the theme's icon colour on it (onAccent: dark on the bright accents). */
 .history-widget[data-chat-picture] :is(.voice-message-play, .file-message-icon, .bubble-reactions button.selected) { color: var(--theme-on-accent) }

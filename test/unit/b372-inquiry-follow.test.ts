@@ -85,6 +85,6 @@ test('the room uses the one follower, watches its newest message rather than the
   // Self-review 6 F2: the handler now also keeps the place and skips the list while it has no rows (inquiry-place.ts).
   assert.match(source, /onScroll=\{onListScroll\}/)
   assert.match(source, /const distance = follower\.scrolled\(element\)\n    setAway\(distance > 480\)/)
-  assert.match(source, /className="history-down" aria-label=\{tr\('최근 메시지로 이동'\)\}/)
+  assert.match(source, /className="history-down" aria-label=\{withUnread\(tr\('최근 메시지로 이동'\), thread\?\.unread \?\? 0\)\}/)
   assert.match(source, /observer\.observe\(inner\)/)
 })

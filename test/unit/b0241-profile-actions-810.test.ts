@@ -104,7 +104,7 @@ test('#810 a group: notifications, search, invite while there is room, and more 
   const group = (extra: object = {}) => dialog({ id: 'g', kind: 'group', title: '모임', participantUids: [me, ann, 'bob'], createdBy: ann, autoDeleteSeconds: 86400, ...extra })
   await world({ dialogs: [group()], participants: room() }); const member = panel('g')
   assert.deepEqual(names(member), ['알림', '검색', '초대', '더보기'])
-  assert.deepEqual(more(member), ['자동 삭제 · 1일 (흐림)', '그룹 신고', '그룹 나가기'], 'who may not change the period reads it'); assert.ok(rows(member).includes('참여자 추가'), 'the row by the members stays')
+  assert.deepEqual(more(member), ['자동 삭제 · 1일 (흐림)', '그룹 신고', '그룹 나가기'], 'who may not change the period reads it'); assert.ok(rows(member).includes('멤버 추가'), 'the row by the members stays')
   await world({ dialogs: [group({ createdBy: me })], participants: room({}, true) })
   assert.deepEqual(more(panel('g')), ['그룹 이름 변경', '그룹 소개 편집', '그룹 사진 변경', '카테고리', '자동 삭제 · 1일', '그룹 나가기'], 'the owner does not report the group')
   // #100: where only some may, who may not change the name is not offered it.
@@ -151,4 +151,21 @@ test('#822 a dark menu has a faint edge that takes no room, and a light one stay
   const edge = [...css.matchAll(/^([^\n{]*\.popup-menu) \{([^}]*)\}/gm)].map(match => [match[1]!, match[2]!.trim()] as const), dark = edge.filter(([selector]) => selector.includes('data-theme'))
   assert.deepEqual(dark, [[':root:is([data-theme=dark], [data-theme=black]) .popup-menu', 'outline: 1px solid var(--glass-border); outline-offset: -1px']])
   for (const [selector, rule] of edge) if (!selector.includes('data-theme')) assert.doesNotMatch(rule, /(^|[;\s])(border|outline)\s*:/, selector)
+})
+
+// #361: a person who left Morse has the screen the phones draw — the grey picture and «탈퇴한 계정» where the name is — and what is the chat's own, not one sentence
+// in the middle of the panel. Nothing about the person: no presence, ID, note or groups in common (Android ContactProfileView.kt:365-431).
+test('#361 one who left: the grey picture and «탈퇴한 계정», with what is the chat\'s own', async () => {
+  const gone = profile({ status: 'unavailable', gone: true, displayName: '', originalName: '', visibility: 'unknown', photoShown: false, userId: '', bio: '', local: { status: 'loading', name: '', note: '' }, message: '탈퇴했거나 현재 프로필을 확인할 수 없는 사용자입니다.' })
+  await world({ dialogs: [dialog({})], profile: gone })
+  for (const drawn of [panel(), draw(PersonPanel as never, { accountUid: me, person: { uid: ann, hint: '', back: null } })]) {
+    const cover = drawn.all.find(each => each.props.className === 'info-cover'); assert.ok(cover, drawn.text)
+    assert.equal(wrote(drawn.all.find(each => each.type === 'h2')), '탈퇴한 계정'); assert.equal(flat(cover.props.children).find(each => typeof each.type === 'function' && each.type.name === 'Avatar')!.props.kind, 'deleted')
+    assert.ok(!drawn.text.includes('탈퇴했거나')); assert.deepEqual(names(drawn), ['알림', '검색', '더보기']); assert.ok(!rows(drawn).some(row => row.startsWith('Morse ID') || row === '메모' || row === '연락처에 추가')); drawn.end()
+  }
+  await world({ profile: gone }); const alone = draw(PersonPanel as never, { accountUid: me, person: { uid: ann, hint: '', back: null } })
+  assert.equal(wrote(alone.all.find(each => each.type === 'h2')), '탈퇴한 계정'); assert.deepEqual(names(alone), []); alone.end()
+  // One that cannot be read says so, as before.
+  await world({ dialogs: [dialog({})], profile: profile({ status: 'unavailable', message: '이 사용자를 확인할 수 없습니다.' }) }); const unread = panel(); assert.ok(unread.text.includes('이 사용자를 확인할 수 없습니다.'), unread.text)
+  assert.match(readFileSync('src/main/accounts/contacts.ts', 'utf8'), /if \(doc && boolField\(doc\.fields, 'accountDeleted'\)\) \{[\s\S]{0,700}contact, gone: true \}/)
 })

@@ -35,7 +35,7 @@ test('#597 signing out says what goes, what stays and what opens the account aga
   }
   assert.match(read('renderer/src/window/lock-screen.tsx'), /tr\('이 컴퓨터에 저장된 모든 계정에서 로그아웃하고/)
   for (const [language, table] of Object.entries(tables)) {
-    const long = Object.keys(table).filter(key => key.includes('서버에 있는 대화는 남아요'))
+    const long = Object.keys(table).filter(key => key.includes('서버에 있는 대화는 남아요') && key.includes(again))
     assert.equal(long.length, 2, language)
     for (const key of long) { assert.equal(table[key]!.split('\n\n').length, 2, language); assert.equal(table[key]!.includes('{0}'), key.includes('{0}'), language) }
     assert.ok(!Object.keys(table).some(key => key.includes('데스크탑') || /Morse [를로에](?:\s|서)/.test(key) && key.includes('엽니다')), language)

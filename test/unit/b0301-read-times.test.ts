@@ -78,7 +78,7 @@ test('R-4 main lists the room\'s read times once and gives each reader theirs; h
 
 test('R-5 the list shows the time, the last seen box has the setting, both in en and ru', () => {
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(history, /\{typeof reader\.readAt === 'number' && <small>\{tr\('\{0\}에 읽음', \[dialogTime\(reader\.readAt\)\]\)\}<\/small>\}/)
+  assert.match(history, /\{typeof reader\.readAt === 'number' && <small>\{tr\('\{0\}에 읽음', \[(?:dialogTime|savedFromTime)\(reader\.readAt\)\]\)\}<\/small>\}/)
   const boxes = readFileSync('src/renderer/src/settings/security-boxes.tsx', 'utf8')
   assert.match(boxes, /\{serverDoes\.readTimes && privacyKey === 'lastSeen' && <HideReadTime accountUid=\{accountUid\} \/>\}/)
   assert.match(boxes, /window\.morse\.setHideReadTime\(accountUid, next\)/)

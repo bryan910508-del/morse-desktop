@@ -6,13 +6,17 @@ import { normalizeBackupCode } from '../../shared/auth'
 import type { AccountAuthorization } from '../messaging/outbox'
 import type { ProviderKind, ProviderProof } from '../auth/backup-code-rotation'
 import { autoDeleteSecondsValue } from '../../shared/chat-auto-delete'
-import { maxFolderChats, maxFolders, type ChatFolder, secretChatIdPattern } from '../../shared/chat-folders'
+import { maxFolderChats, maxFolders, type ChatFolder, type FolderChange, secretChatIdPattern } from '../../shared/chat-folders'
 import { DocumentWriteFailure, FirestoreReader, newReportId } from '../network/firestore-rpc'
+import { allDocuments } from '../network/all-documents'
 import { inviteFailureText } from './invite-failure'
 import { boolField, childId, documents, numberField, ownMemoRoom, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
 import { callMorseFunction, MorseCallableFailure, noSuchFunction } from '../network/morse-callable'
 import { tr } from '../../shared/i18n'
-import { decodePeerProfile, publicProfilePath } from '../accounts/peer-profiles'
+import { newMemberHistoryRefused, type NewMemberHistoryEdit, type NewMemberHistoryResult } from '../../shared/group-history'
+import { discussionBanRows, discussionBansPage, restoreFailed, type DiscussionBan, type DiscussionBansPage, type DiscussionRestore } from '../../shared/discussion-bans'
+import { inquiryBanFailed, type InquiryBan, type InquiryBanEdit } from '../../shared/inquiry-bans'
+import { publicProfilePath } from '../accounts/peer-profiles'
 import { groupInviteRefusalText, readGroupInviteJoin, readGroupInviteLink, readGroupInviteLinks, readGroupInvitePreview, type GroupInviteJoin, type GroupInviteLink, type GroupInvitePreview, type GroupInviteRequest } from '../../shared/group-invite'
 import { deleteOwnAccount, type PasswordAnswer } from './account-deletion'
 import type { DeleteAccountOutcome } from '../../shared/two-step'
@@ -46,6 +50,24 @@ export function decodeChatFolder(doc: FirestoreDocument, uid: string): ChatFolde
     excludeMuted: boolField(f, 'excludeMuted'), excludeRead: boolField(f, 'excludeRead'), excludeArchived: f.excludeArchived === undefined ? true : boolField(f, 'excludeArchived'),
     includeContacts: boolField(f, 'includeContacts'), includeNonContacts: boolField(f, 'includeNonContacts'), includeGroups: boolField(f, 'includeGroups'),
     includeChannels: boolField(f, 'includeChannels'), order: numberField(f, 'order') }
+}
+
+// AppState.createFolder writes the whole folder; updateFolder merges the edited fields into an existing one.
+export async function writeFolderChange(reader: Pick<FirestoreReader, 'saveChatFolder' | 'deleteChatFolder' | 'reorderChatFolders'>, uid: string, change: FolderChange, signal: AbortSignal): Promise<void> {
+  if (change.kind === 'delete') return reader.deleteChatFolder(uid, change.folderId, signal)
+  if (change.kind === 'order') return reader.reorderChatFolders(uid, change.folderIds, signal)
+  const { folder } = change, list = (ids: string[]): WireObject => ({ arrayValue: { values: ids.map(id => ({ stringValue: id })) } })
+  const fields: Record<string, WireObject> = {
+    id: { stringValue: folder.id }, name: { stringValue: folder.name },
+    chatIds: list(folder.chatIds), excludeChatIds: list(folder.excludeChatIds), pinnedChatIds: list(folder.pinnedChatIds),
+    excludeMuted: { booleanValue: folder.excludeMuted }, excludeRead: { booleanValue: folder.excludeRead }, excludeArchived: { booleanValue: folder.excludeArchived },
+    includeContacts: { booleanValue: folder.includeContacts }, includeNonContacts: { booleanValue: folder.includeNonContacts },
+    includeGroups: { booleanValue: folder.includeGroups }, includeChannels: { booleanValue: folder.includeChannels }, order: { integerValue: String(folder.order) }
+  }
+  if (folder.emoji) fields.emoji = { stringValue: folder.emoji }
+  const mask = [...Object.keys(fields).filter(key => key !== 'emoji'), 'emoji']
+  if (change.create) { const now = Date.now(); fields.createdAt = { timestampValue: { seconds: String(Math.floor(now / 1000)), nanos: (now % 1000) * 1000000 } } }
+  return reader.saveChatFolder(uid, folder.id, fields, change.create ? null : mask, signal)
 }
 
 const platforms: SessionPlatform[] = ['iOS', 'Android', 'macOS', 'Windows']
@@ -133,17 +155,10 @@ export class AccountToolsApi {
     return chatId
   }
   blockedUsers(): Promise<BlockedUser[]> {
-    return this.read(async (reader, signal) => (await reader.query(`${documents}/users/${this.uid}`, { from: [{ collectionId: 'blocked' }] }, signal)).map(doc => {
+    return this.read(async (reader, signal) => (await allDocuments(reader, `${documents}/users/${this.uid}`, 'blocked', signal)).map(doc => {
       const f = fieldsOf(doc), userId = text(f.userId, 160)
       return { uid: lastSegment(doc.name), userId, displayName: text(f.displayName) || tr('알 수 없는 사용자'), blockedAt: time(f.blockedAt) }
     }).sort((a, b) => (b.blockedAt ?? 0) - (a.blockedAt ?? 0)))
-  }
-  // backlog #192 (tdesktop addBlockUser, window_peer_menu.cpp:1924-1928): the chat list's row blocks a person it knows only by
-  // uid — their Morse ID and name for the block record come from their public profile, read now (the chat's title if none).
-  async blockPeer(uid: string, blocked: boolean, fallbackName: string): Promise<void> {
-    if (!blocked) return this.setBlocked({ uid, userId: '', displayName: fallbackName }, false)
-    const profile = await this.read((reader, signal) => reader.getDocument(publicProfilePath(uid), signal)).then(doc => decodePeerProfile(doc ?? undefined, false)).catch(() => null)
-    return this.setBlocked(peerBlockTarget(uid, profile, fallbackName), true)
   }
   async setBlocked(target: BlockTarget, blocked: boolean): Promise<void> {
     if (target.uid === this.uid) throw new Error(tr('자기 자신은 차단할 수 없습니다.'))
@@ -155,7 +170,7 @@ export class AccountToolsApi {
   signInSessions(): Promise<SignInSessions> {
     return this.read(async (reader, signal) => {
       const [docs, settings] = await Promise.all([
-        reader.query(`${documents}/users/${this.uid}`, { from: [{ collectionId: 'signInSessions' }] }, signal),
+        allDocuments(reader, `${documents}/users/${this.uid}`, 'signInSessions', signal),
         reader.getDocument(`${documents}/users/${this.uid}/signInSettings/main`, signal)
       ])
       const sessions = docs.flatMap(doc => { const row = decodeSignInSession(doc, this.sessionId); return row ? [row] : [] })
@@ -220,20 +235,20 @@ export class AccountToolsApi {
   }
   // AppState folder listener: users/{uid}/folders sorted by order. Unreadable documents are skipped.
   chatFolders(): Promise<ChatFolder[]> {
-    return this.read(async (reader, signal) => (await reader.query(`${documents}/users/${this.uid}`, { from: [{ collectionId: 'folders' }] }, signal)).flatMap(doc => {
+    return this.read(async (reader, signal) => (await allDocuments(reader, `${documents}/users/${this.uid}`, 'folders', signal)).flatMap(doc => {
       try { return [decodeChatFolder(doc, this.uid)] } catch { return [] }
     }).sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)).slice(0, maxFolders))
   }
   // The account's default for new chats. An account that has never stored one adopts this device's old value once,
   // so moving the setting off the device does not quietly turn it off.
   // D12 (contracts/quick-reaction.md): the account's quick reaction, read where its devices keep their chat settings.
-  quickReaction(): Promise<string> {
+  quickReaction(): Promise<string | null> {
     return this.read(async (reader, signal) => {
       const doc = await reader.getDocument(`${documents}/users/${this.uid}/private/chatSettings`, signal)
       return quickReactionValue(doc?.fields?.quickReaction?.stringValue)
     })
   }
-  async setQuickReaction(emoji: string): Promise<void> {
+  async setQuickReaction(emoji: string | null): Promise<void> {
     await this.documentWrite((reader, signal) => reader.setAccountQuickReaction(this.uid, emoji, signal), tr('빠른 반응을 저장하지 못했습니다.'))
   }
   async accountAutoDeleteDefault(deviceSeconds: number): Promise<number> {
@@ -263,27 +278,6 @@ export class AccountToolsApi {
       throw new Error(error instanceof DocumentWriteFailure && error.code ? refused : failure)
     }
   }
-  // AppState.createFolder writes the whole folder; updateFolder merges the edited fields into an existing one.
-  saveChatFolder(folder: ChatFolder, create: boolean): Promise<'done' | 'unconfirmed'> {
-    const list = (ids: string[]): WireObject => ({ arrayValue: { values: ids.map(id => ({ stringValue: id })) } })
-    const fields: Record<string, WireObject> = {
-      id: { stringValue: folder.id }, name: { stringValue: folder.name },
-      chatIds: list(folder.chatIds), excludeChatIds: list(folder.excludeChatIds), pinnedChatIds: list(folder.pinnedChatIds),
-      excludeMuted: { booleanValue: folder.excludeMuted }, excludeRead: { booleanValue: folder.excludeRead }, excludeArchived: { booleanValue: folder.excludeArchived },
-      includeContacts: { booleanValue: folder.includeContacts }, includeNonContacts: { booleanValue: folder.includeNonContacts },
-      includeGroups: { booleanValue: folder.includeGroups }, includeChannels: { booleanValue: folder.includeChannels }, order: { integerValue: String(folder.order) }
-    }
-    if (folder.emoji) fields.emoji = { stringValue: folder.emoji }
-    const mask = [...Object.keys(fields).filter(key => key !== 'emoji'), 'emoji']
-    if (create) { const now = Date.now(); fields.createdAt = { timestampValue: { seconds: String(Math.floor(now / 1000)), nanos: (now % 1000) * 1000000 } } }
-    return this.documentWrite((reader, signal) => reader.saveChatFolder(this.uid, folder.id, fields, create ? null : mask, signal), tr('폴더를 저장하지 못했습니다.'))
-  }
-  deleteChatFolder(folderId: string): Promise<'done' | 'unconfirmed'> {
-    return this.documentWrite((reader, signal) => reader.deleteChatFolder(this.uid, folderId, signal), tr('폴더를 삭제하지 못했습니다.'))
-  }
-  reorderChatFolders(folderIds: string[]): Promise<'done' | 'unconfirmed'> {
-    return this.documentWrite((reader, signal) => reader.reorderChatFolders(this.uid, folderIds, signal), tr('폴더 순서를 저장하지 못했습니다.'))
-  }
   // The server policy trigger posts the notice to the other participants.
   setChatAutoDelete(chatId: string, seconds: number): Promise<'done' | 'unconfirmed'> {
     // #838: refused, it is not the connection — the right to change it went meanwhile.
@@ -302,7 +296,7 @@ export class AccountToolsApi {
   private async groupInvite<T>(name: string, data: Record<string, unknown>, read: (value: Record<string, unknown>) => T): Promise<T> {
     let result: Record<string, unknown>
     try { result = await this.call(name, data) }
-    catch (error) { throw new Error(groupInviteRefusalText(error instanceof MorseCallableFailure && error.delivery === 'answered' ? error.reason : '')) }
+    catch (error) { throw new Error(groupInviteRefusalText(error instanceof MorseCallableFailure ? error.reason : '')) }
     return read(result)
   }
   createGroupInvite(request: GroupInviteRequest): Promise<Pick<GroupInviteLink, 'token' | 'url' | 'expiresAt' | 'usageLimit'>> {
@@ -312,6 +306,54 @@ export class AccountToolsApi {
   async revokeGroupInvite(token: string): Promise<void> { await this.groupInvite('revokeMorseGroupInvite', { token }, () => null) }
   checkGroupInvite(token: string): Promise<GroupInvitePreview> { return this.groupInvite('checkMorseGroupInvite', { token }, readGroupInvitePreview) }
   joinGroupInvite(token: string): Promise<GroupInviteJoin> { return this.groupInvite('joinMorseGroupInvite', { token }, readGroupInviteJoin) }
+  // #477: what the group shows new members of the past. Asked again with the same value the server writes nothing and says yes.
+  async setNewMemberHistory(edit: NewMemberHistoryEdit): Promise<NewMemberHistoryResult> {
+    try { await this.call('setMorseGroupNewMemberHistory', { chatId: edit.chatId, value: edit.value, expectedUid: this.uid }); return { outcome: 'saved', message: '' } }
+    catch (error) { return newMemberHistoryRefused(error instanceof MorseCallableFailure ? error.reason : '') }
+  }
+  // #761: every page of the people taken out of a channel's discussion (the server gives a hundred at a time, by id); a page that points back to itself ends it.
+  async discussionBans(channelId: string): Promise<DiscussionBan[]> {
+    const rows = new Map<string, DiscussionBansPage['rows'][number]>()
+    try {
+      for (let after: string | null = null;;) {
+        const page: DiscussionBansPage = discussionBansPage(await this.call('listChannelDiscussionBans', after === null ? { channelId } : { channelId, after }))
+        for (const row of page.rows) rows.set(row.uid, row)
+        if (page.next === null || (after !== null && page.next <= after)) return discussionBanRows([...rows.values()])
+        after = page.next
+      }
+    } catch { throw new Error(tr('목록을 불러오지 못했습니다.')) }
+  }
+  // #626: who a channel takes no more inquiries from, the last one first, under their public names (an account that is gone is left out).
+  async inquiryBans(channelId: string): Promise<InquiryBan[]> {
+    try {
+      return await this.read(async (reader, signal) => {
+        const rows = (await allDocuments(reader, `${documents}/channels/${channelId}`, 'inquiryBans', signal))
+          .map(doc => ({ uid: lastSegment(doc.name), at: time(fieldsOf(doc).at) ?? 0 })).sort((one, other) => other.at - one.at)
+        const people: InquiryBan[] = []
+        for (let from = 0; from < rows.length; from += 10) {
+          const profiles = await Promise.all(rows.slice(from, from + 10).map(async row => ({ uid: row.uid, doc: await reader.getDocument(publicProfilePath(row.uid), signal) })))
+          for (const { uid, doc } of profiles) if (!doc || !boolField(doc.fields, 'accountDeleted')) people.push({ uid, name: doc ? stringField(doc.fields, 'displayName', 512).trim() : '' })
+        }
+        return people
+      })
+    } catch { throw new Error(tr('목록을 불러오지 못했습니다.')) }
+  }
+  async setInquiryBan(edit: InquiryBanEdit): Promise<void> {
+    if (edit.uid === this.uid) throw new Error(tr('자기 자신은 차단할 수 없습니다.'))
+    try { await this.read((reader, signal) => reader.setInquiryBan(edit.channelId, edit.uid, edit.on, signal)) } catch { throw new Error(inquiryBanFailed(edit.on)) }
+  }
+  // Out of a channel's discussion room: the subscription stays. An answer that did not come is neither «done» nor a refusal; the room's own document says.
+  async takeOutOfDiscussion(edit: DiscussionRestore): Promise<'done' | 'unconfirmed'> {
+    try { return (await this.call('removeChannelDiscussionMember', { channelId: edit.channelId, memberUid: edit.uid })).ok === true ? 'done' : 'unconfirmed' }
+    catch (error) { if (error instanceof MorseCallableFailure && error.uncertain) return 'unconfirmed'; throw new Error(tr('멤버를 내보내지 못했습니다.')) }
+  }
+  // Asked again, one let back already is answered `restored: false`: it is what was asked for.
+  async restoreDiscussionMember(edit: DiscussionRestore): Promise<void> {
+    let ok = false
+    try { ok = (await this.call('restoreChannelDiscussionMember', { channelId: edit.channelId, memberUid: edit.uid })).ok === true }
+    catch (error) { if (error instanceof MorseCallableFailure && error.delivery === 'answered' && error.status === 'PERMISSION_DENIED') throw new Error(tr('이 작업을 할 수 없어요. 대화나 게시물이 삭제됐거나 권한이 바뀌었을 수 있어요.')) }
+    if (!ok) throw new Error(restoreFailed())
+  }
   // Review 11-30 14:0x (contracts/invite-check.md §3 · its 1-19 addendum): opening a link only looks at it — checkInviteLink
   // writes nothing, so a one-time link stays for whoever adds its maker — and «연락처에 추가» uses it, `add: true` asking the
   // 1-19 server for the contacts and the maker's notice (invite-mutual-contact.md), before the contact is written here.
@@ -436,7 +478,7 @@ export class AccountToolsApi {
     const url = typeof result.downloadURL === 'string' ? result.downloadURL : '', expiresAt = Number(result.expiresAt), size = Number(result.fileSizeBytes)
     let parsed: URL | null = null
     try { parsed = new URL(url) } catch { parsed = null }
-    if (!parsed || parsed.protocol !== 'https:' || !Number.isFinite(expiresAt) || !Number.isSafeInteger(size) || size < 0) throw new Error(tr('응답 형식이 올바르지 않아요'))
+    if (!parsed || parsed.protocol !== 'https:' || !Number.isFinite(expiresAt) || !Number.isSafeInteger(size) || size < 0) throw new Error(tr('하지 못했어요. 다시 시도해 주세요.'))
     return { downloadURL: parsed.href, expiresAt, fileSizeBytes: size }
   }
   // deleteCurrentMorseAccount purges the account and its owned channels on the server — with the two-step password's
@@ -445,9 +487,4 @@ export class AccountToolsApi {
     // #829: the server works on it for up to 120 seconds; given up on before that, a deletion that goes through was called failed.
     return deleteOwnAccount(this.uid, password, prove, data => this.call('deleteCurrentMorseAccount', data, 130000))
   }
-}
-
-// backlog #192: the block record's Morse ID and name from the person's public profile, else the chat's title.
-export function peerBlockTarget(uid: string, profile: { name: string; userId: string } | null, fallbackName: string): BlockTarget {
-  return { uid, userId: profile?.userId ?? '', displayName: profile?.name || fallbackName }
 }

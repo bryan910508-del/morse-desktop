@@ -50,7 +50,7 @@ export class ParticipantContactAdd {
     } catch (error) {
       if (error instanceof ParticipantContactWriteFailure) return { outcome: error.uncertain ? 'uncertain' : 'rejected', message: error.message }
       recordContactStep('start-failed', error instanceof Error ? error.message : '')
-      return { outcome: 'rejected', message: tr('연락처 추가를 시작하지 못했습니다. 연결과 최신 참여자 정보를 확인해 주세요.') }
+      return { outcome: 'rejected', message: tr('연락처 추가를 시작하지 못했습니다. 연결과 최신 멤버 정보를 확인해 주세요.') }
     } finally { reader?.close() }
   }
   async close(): Promise<void> {

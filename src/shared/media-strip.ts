@@ -1,6 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { comparePosition, type ChatMessage, type MessagePosition } from './model'
+import { localMediaVersion } from './media'
 
 // backlog #59 (가): the photo viewer pages through the chat's photos and videos, not only one message's album, as
 // tdesktop's does (media/view/media_view_overlay_widget.cpp:3820-3858 sharedMediaKey → SharedMediaType PhotoVideo,
@@ -27,11 +28,14 @@ export function stripSlots(entries: readonly StripEntry[], shown: StripEntry): S
 // (PhotoViewer.java:4541-4593 @f2908b14) takes it out of the list and shows what is now at its place: the next, or the last
 // when it was the last; an empty list closes the viewer. The window holds an unbroken span of the history (or of the shared
 // media panel's list), so a message gone from inside that span is deleted; one outside it is only out of the window, which
-// moved, and stays on screen (stripSlots keeps it). Nothing held tells nothing.
-export function stripAfterDelete(entries: readonly StripEntry[], shown: StripEntry): { kind: 'keep' } | { kind: 'show'; slot: StripSlot } | { kind: 'close' } {
-  if (!entries.length || entries.some(item => item.message.id === shown.message.id)) return { kind: 'keep' }
+// moved, and stays on screen (stripSlots keeps it). Nothing held tells nothing. #417: `reaches`: the list goes to the room's own
+// end on that side, where nothing can stand past it: the room's newest or first photo gone from it is deleted too.
+// One this device is still sending (localChatMessage) has not come into the list yet, which is not having left it; `came`: it had.
+export function stripAfterDelete(entries: readonly StripEntry[], shown: StripEntry, reaches: Readonly<Record<StripSide, boolean>> = { older: false, newer: false }, came = false): { kind: 'keep' } | { kind: 'show'; slot: StripSlot } | { kind: 'close' } {
+  if (!entries.length || entries.some(item => item.message.id === shown.message.id) || (shown.message.version === localMediaVersion && !came)) return { kind: 'keep' }
   const at = shown.message.position
-  const inside = entries.some(item => comparePosition(item.message.position, at) < 0) && entries.some(item => comparePosition(item.message.position, at) > 0)
+  const ends = shown.message.state === 'sent' ? reaches : { older: false, newer: false }
+  const inside = (ends.older || entries.some(item => comparePosition(item.message.position, at) < 0)) && (ends.newer || entries.some(item => comparePosition(item.message.position, at) > 0))
   if (!inside) return { kind: 'keep' }
   const rest = stripSlots(entries, shown).filter(slot => slot.entry.message.id !== shown.message.id)
   const slot = rest.find(item => comparePosition(item.entry.message.position, at) > 0) ?? rest[rest.length - 1]
@@ -77,6 +81,8 @@ export class MediaStripFeed {
   ends: RoomMediaEnds = { older: null, newer: null }
   // #990: it stops short of them and nothing reads on from there (a channel's inquiry room): how many there are is not known.
   partial = false
+  // #417: the list goes to the room's own end on that side, by a page that is current.
+  reaches: Readonly<Record<StripSide, boolean>> = { older: false, newer: false }
   private entries: readonly StripEntry[] = []
   private readonly listeners = new Set<() => void>()
   get = (): readonly StripEntry[] => this.entries

@@ -1,4 +1,5 @@
 import type { ForwardProgress } from '../../shared/forward'
+import { forwardedText } from '../../shared/event-date'
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { clearForwardBatch, type PreparedForwardItem } from '../storage/forward-batch-protocol'
 import { prepareForwardMedia, shareableMedia, type ForwardMediaSource } from './forward-media'
@@ -17,7 +18,7 @@ export async function prepareForwardBatch(credentials: ReadCredentials, resolve:
   try {
     for (const [index, source] of original.entries()) {
       signal.throwIfAborted(); resolve()
-      if (source.message.kind === 'text') content.push({ kind: 'text', text: source.message.text, isSilent: silent })
+      if (source.message.kind === 'text') content.push({ kind: 'text', ...forwardedText(source.message), isSilent: silent, ...(source.message.postCard ? { postCard: source.message.postCard } : {}) })
       else {
         const media = await prepareForwardMedia(credentials, () => resolve()[index]!, targetCount, signal,
           value => progress({ ...value, current: completed + value.current, count }), bytes, stickerReference, step, silent, 1)

@@ -3,7 +3,7 @@ import { tr } from '../../shared/i18n'
 // Limited container-header inspection, not decoding or a publishability proof.
 // Field layouts: Apple QuickTime File Format atoms/mvhd/tkhd/mdhd/hdlr.
 interface Box { type: string; start: number; end: number }
-const invalid = (): never => { throw new Error(tr('현재 입력 검토가 지원하는 0.5~60초의 기본 MP4 파일을 선택해 주세요. 컨테이너 구조를 확인하지 못했습니다.')) }
+const invalid = (): never => { throw new Error(tr('이 영상은 쓸 수 없어요. 60초까지의 MP4 영상을 골라 주세요.')) }
 export function storyVideoHeaders(bytes: Buffer): StoryVideoHeaderInfo {
   if (bytes.length < 32 || bytes.length >= maxStoryVideoInputBytes) return invalid()
   let count = 0

@@ -22,7 +22,8 @@
 .channel-profile-text { flex: 1; min-width: 0; display: grid; gap: 6px; padding-top: 42px }
 .channel-profile-text h1 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 20px; font-weight: 600; color: var(--text); word-break: break-word }
 .channel-profile-text h1 svg { flex: none; color: var(--text-weak) }
-.channel-profile-counts { display: flex; gap: 20px; margin: 0; font-size: var(--t-caption); color: var(--text-weak) }
+.channel-profile-counts { display: flex; flex-wrap: wrap; gap: 2px 20px; margin: 0; font-size: var(--t-caption); color: var(--text-weak) }
+.channel-profile-counts span { white-space: nowrap }
 .channel-profile-counts strong { color: var(--text); font-weight: 600 }
 .channel-profile-about { margin: 2px 0 0; font-size: var(--t-body); line-height: 1.45; color: var(--text-medium); white-space: pre-wrap; word-break: break-word }
 /* #685: three lines, and «더 보기» at the end of the third: two floats at the right, the first as tall as the two lines above it.
@@ -54,8 +55,9 @@
 
 .channel-feed-state { display: grid; place-items: center; align-content: center; gap: 12px; padding: 48px 24px; text-align: center; color: var(--text-weak); font-size: var(--t-caption) }
 .channel-feed-more { display: flex; justify-content: center; padding: 10px 0 4px }
-.channel-cards { display: grid; justify-items: center; gap: 14px; padding: 14px 0 }
-.channel-pinned-post { display: grid; justify-items: center; gap: 6px; padding: 14px 0 2px }
+/* #1096: the column is the screen's, not as wide as the longest name on a card (the page was pushed sideways). */
+.channel-cards { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; padding: 14px 0 }
+.channel-pinned-post { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 6px; padding: 14px 0 2px }
 .channel-pinned-label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-caption); font-weight: 600; color: var(--accent) }
 
 /* One post, the way a feed shows it: who wrote it, the picture at the card's full width, the actions
@@ -78,13 +80,16 @@
 .channel-media-chip:hover:not(:disabled) { background: var(--card-pressed) }
 .channel-media-chip:disabled { color: var(--text-weak) }
 .channel-media-more { padding: 0 14px; font-size: var(--t-caption); color: var(--text-weak) }
-.channel-post-footer { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 10px 0 }
+.channel-post-footer { position: relative; display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 10px 0 }
 .channel-like { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 8px; border-radius: 16px; color: var(--text-medium) }
 .channel-like:hover:not(:disabled) { background: var(--card-pressed) }
 .channel-like.active { color: #e0245e }
 .channel-like:disabled { opacity: .6 }
 .channel-post-comment-action { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 8px; border-radius: 16px; color: var(--text-medium); font-size: 13px; font-weight: 500 }
 .channel-post-comment-action:hover { background: var(--card-pressed) }
+/* #898: the menu of a post and of a comment, for the keyboard: drawn only while the keyboard is on it, taking no room and no press of the mouse. */
+.channel-more { position: absolute; right: 10px; bottom: 4px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 16px; background: var(--card-pressed); color: var(--text); opacity: 0; pointer-events: none }
+.channel-more:focus-visible { opacity: 1; pointer-events: auto }
 .channel-post-meta { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; color: var(--text-weak) }
 .channel-post-edited { white-space: nowrap }
 .channel-post-comments { display: flex; align-items: center; gap: 8px; margin-top: 2px; padding: 10px 14px; border-top: 1px solid var(--divider); color: var(--text-weak); font-size: var(--t-caption); font-weight: 500; text-align: left }
@@ -112,7 +117,7 @@
 .channel-comments-post { flex: none; display: -webkit-box; margin: 0; padding: 10px 16px; overflow: hidden; border-bottom: 1px solid var(--divider); font-size: var(--t-caption); line-height: 1.45; color: var(--text-medium); white-space: pre-wrap; -webkit-line-clamp: 3; -webkit-box-orient: vertical }
 .channel-comments-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 }
 .channel-comments-waiting { margin: 0; padding: 4px 16px 8px; color: var(--text-weak); font-size: var(--t-caption); text-align: center }
-.channel-comment { display: flex; align-items: flex-start; gap: 10px; padding: 6px 16px }
+.channel-comment { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 6px 16px }
 .channel-comment.reply { padding-left: 60px }
 .channel-comment:hover { background: var(--card-pressed) }
 .channel-comment-body { flex: 1; min-width: 0; display: grid; gap: 2px }
@@ -123,6 +128,8 @@
 .channel-comment-author:hover { text-decoration: underline }
 .channel-comment-author-photo { flex: none; align-self: flex-start; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer }
 .channel-comment-head time { flex: none; margin-left: auto; font-size: 12px; color: var(--text-weak) }
+.channel-comment-clock, .channel-comment-failed { flex: none; align-self: center; margin-left: auto; color: var(--text-weak) }
+.channel-comment-failed { color: var(--danger) }
 .channel-comment-own { flex: none; font-size: 11px; font-weight: 600; color: var(--accent) }
 .channel-comment-parent { font-size: 12px; color: var(--text-weak) }
 .channel-comment-text { margin: 0; font-size: var(--t-body); line-height: 1.4; white-space: pre-wrap; word-break: break-word }
@@ -160,7 +167,7 @@
 .box-buttons-gap { flex: 1 }
 
 /* Pin flag resolution bar. */
-/* B515: «가입 요청이 승인되었어요», drawn once as a service line under the channel's profile. */
+/* B515: «구독 요청이 승인되었어요», drawn once as a service line under the channel's profile. */
 .channel-service-line { display: flex; justify-content: center; padding: 8px 16px }
 .channel-pin-status { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--divider); background: var(--card); font-size: var(--t-caption); color: var(--text-medium) }
 .channel-pin-status span { flex: 1; min-width: 0 }
@@ -201,7 +208,7 @@
 }
 .post-box-field::placeholder { color: var(--text-weak) }
 .post-box-field:focus { border-color: var(--accent-border) }
-.post-box-audience { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--t-caption); color: var(--text-weak) }
+.post-box-audience { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--t-caption); color: var(--text-weak); word-break: keep-all }
 .post-box-who { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 0; border-radius: 8px; background: var(--sheet); color: var(--text); font: inherit; cursor: pointer }
 :root:not([data-theme=light]) .post-box-who { background: var(--card-pressed) }
 .post-box-who:hover:not(:disabled) { background: var(--divider-strong) }
@@ -268,12 +275,12 @@
 .channel-like-count { padding: 2px 6px; border-radius: 8px; font-size: 13px; color: var(--text-medium) } .channel-like-count:hover:not(:disabled) { background: var(--card-pressed) }
 
 /* iOS ChannelFeedView (the channel tab) in the chat list column. */
-.channel-home { padding-bottom: 24px }
+.channel-home { padding-bottom: 58px }
 .channel-home-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 4px 16px }
 .channel-home-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 15px; background: var(--sheet); color: var(--text-medium); font-size: var(--t-caption); font-weight: 600 }
 .channel-home-chip:hover { background: var(--card-pressed) }
 .channel-home-chevron { flex: none; color: var(--text-disabled) }
-.channel-home-badge { flex: none; padding: 2px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: var(--t-caption2); font-weight: 600; line-height: 1.2 }
+.channel-home-badge { flex: none; padding: 2px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--self-ink); font-size: var(--t-caption2); font-weight: 600; line-height: 1.2 }
 /* myChannelCompactRow: card 12pt radius, avatar 36, name, MY, subscribers, chevron */
 .channel-home-mine { display: flex; align-items: center; gap: 10px; width: calc(100% - 32px); margin: 4px 16px 6px; padding: 6px 12px 6px 8px; border: .5px solid var(--divider); border-radius: 12px; background: var(--sheet); text-align: left; color: var(--text) }
 .channel-home-mine-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 0; color: inherit; text-align: left }
@@ -286,10 +293,10 @@
 .channel-home-strip-row { display: flex; gap: 14px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none }
 .channel-home-strip-row::-webkit-scrollbar { display: none }
 .channel-home-strip-item { flex: none; display: grid; justify-items: center; gap: 6px; width: 56px; color: var(--text-weak); font-size: var(--t-caption2) }
-.channel-home-strip-item > button:last-child { width: 56px; text-align: center; color: inherit; font-size: inherit }
+.channel-home-strip-item > button:last-child { margin-top: -6px; padding: 6px 0 3px; width: 56px; text-align: center; color: inherit; font-size: inherit }
 .channel-home-strip-item:hover .avatar { filter: brightness(.94) }
 /* ChannelFeedTimelinePostCard + ChannelPostEngagementBar */
-.channel-home-more { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 16px; color: var(--text-weak); font: var(--t-caption) }
+.channel-home-more { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 16px; color: var(--text-weak); font-size: var(--t-caption) }
 .channel-home-post { display: grid; border-top: .5px solid var(--divider) }
 .channel-home-post-top { display: flex; align-items: center; min-width: 0; padding-right: 8px }
 .channel-home-post-header { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 12px 16px 10px; text-align: left; color: var(--text) }
@@ -308,7 +315,14 @@
 /* immediateThumbnailData: the tiny thumb the post carries, drawn blurred and scaled up until the picture is ready. */
 .channel-home-post-image img.blurred, .channel-post-picture img.blurred { filter: blur(12px); transform: scale(1.08) }
 .channel-home-post-video { position: absolute; left: 50%; top: 50%; display: grid; place-items: center; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; background: rgb(0 0 0 / .45); color: #fff }
-.channel-home-post-count { position: absolute; top: 10px; right: 10px; padding: 2px 8px; border-radius: 10px; background: rgb(0 0 0 / .5); color: #fff; font-size: var(--t-caption2); font-weight: 600 }
+.channel-home-post-count { position: absolute; top: 12px; right: 12px; padding: 2px 8px; border-radius: 10px; background: rgb(0 0 0 / .55); color: #fff; font-size: var(--t-caption2); font-weight: 600 }
+/* #453: a list's film plays over its own picture; the press is the picture's, but at its sound. 36 to see, 44 to press. */
+.film-place { position: relative; display: grid; min-width: 0 }
+.feed-film { position: absolute; inset: 0; overflow: hidden; pointer-events: none }
+.feed-film video { display: block; width: 100%; height: 100%; object-fit: cover }
+.feed-film video.whole { object-fit: contain }
+.feed-film-sound { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 44px; height: 44px; pointer-events: auto }
+.feed-film-sound span { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: rgb(0 0 0 / .55); color: #fff }
 /* #557: a post's pictures turned in its card — the frame is the first one's, a picture of another shape whole on black. */
 .channel-home-pages { display: grid; min-width: 0 }
 .channel-home-page { position: absolute; inset: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; color: var(--text-weak) }
@@ -342,7 +356,7 @@
 .channel-home-rail-header .channel-home-section-title { padding-top: 0 }
 .channel-home-segments { display: inline-flex; gap: 2px; padding: 3px; border-radius: 16px; background: var(--sheet) }
 .channel-home-segments button { padding: 6px 10px; border-radius: 13px; color: var(--text-weak); font-size: 12px }
-.channel-home-segments button[aria-selected=true] { background: rgb(0 122 255 / .5); color: #fff; font-weight: 600 }
+.channel-home-segments button[aria-selected=true] { background: rgb(0 122 255); color: #fff; font-weight: 600 }
 .channel-home-rail { display: flex; gap: 12px; padding: 0 16px; overflow-x: auto; scrollbar-width: none }
 .channel-home-rail::-webkit-scrollbar { display: none }
 .channel-home-card { flex: none; display: grid; gap: 8px; width: 140px; text-align: left; color: var(--text); font-size: var(--t-caption) }
@@ -363,7 +377,7 @@
 .channel-story-ring { display: grid; place-items: center; padding: 2px; border-radius: 50%; background: var(--divider) }
 .channel-story-avatar.unread .channel-story-ring { padding: 2.5px; background: linear-gradient(135deg, var(--accent), #6985C1) }
 .channel-story-ring > .avatar { box-shadow: 0 0 0 2px var(--card) }
-.channel-story-owner { align-items: center; gap: 6px; font-size: 13px; color: rgb(255 255 255 / .85) }
+.channel-story-owner { align-items: center; gap: 6px; font-size: 13px; color: #fff }
 .channel-story-preview { display: grid; place-items: center; aspect-ratio: 9 / 16; max-height: 360px; margin: 0 auto 8px; overflow: hidden; border-radius: 12px; background: var(--sheet) }
 .channel-story-preview img, .channel-story-preview video { width: 100%; height: 100%; object-fit: cover }
 .channel-story-pick { display: grid; justify-items: center; gap: 10px; padding: 24px; color: var(--accent); font-size: var(--t-caption) }
@@ -396,3 +410,10 @@
 /* P2 gaps-9 ★1: the day over the first post of each day (HistoryView date bar). */
 .channel-date-band { display: flex; justify-content: center; padding: 10px 0 2px }
 .channel-date-band span { padding: 3px 10px; border-radius: 12px; background: var(--card-pressed); color: var(--text-medium); font-size: var(--t-caption); font-weight: 600 }
+/* P2 gaps-68 C1: the posts take the focus for the keys; no ring around the whole page. */
+.channel-page:focus { outline: none }
+/* #1014: words that are pressed, 15 to 22 px high — the press reaches 24 and past what is seen; the look and every place stay. */
+.channel-comment-author { margin: -4px; padding: 4px } /* its ellipsis cuts off what is drawn past it */
+.channel-comment-reply, .channel-home-back, .channel-like-count, .cut > .channel-about-more { position: relative }
+.channel-comment-reply::after, .channel-home-back::after, .cut > .channel-about-more::after { content: ''; position: absolute; inset: -4px }
+.channel-like-count::after { content: ''; position: absolute; inset: -1px -2px }

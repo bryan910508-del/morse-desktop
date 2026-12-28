@@ -94,7 +94,7 @@ test('when every part is here the file is kept whole under its own key and the s
   video.close()
 })
 
-test('closed half-way, the next opening fetches only what is missing (and the first part again)', async () => {
+test('closed half-way, the next opening fetches only what is missing', async () => {
   const bytes = object(), store = memory(), first = server(bytes)
   const video = new RangedVideo({}, path, first.fetch, store, () => {})
   await video.start()
@@ -111,7 +111,7 @@ test('closed half-way, the next opening fetches only what is missing (and the fi
   const again = server(bytes), next = new RangedVideo({}, path, again.fetch, store, () => {})
   await next.start()
   assert.ok((await next.finish()).equals(bytes))
-  const refetched = again.asked.map(([start]) => start / partBytes).filter(index => index !== 0)
+  const refetched = again.asked.map(([start]) => start / partBytes)
   assert.deepEqual(refetched.filter(index => kept.has(index)), [], 'nothing kept is asked for again')
   next.close()
 })
@@ -124,9 +124,14 @@ test('another object under the same name throws the kept slices away', async () 
   old.close()
   assert.ok([...store.kept.keys()].some(key => key.includes('/v1/')))
   const changed = new RangedVideo({}, path, server(object(), { version: () => 'v2' }).fetch, store, () => {})
-  await changed.start()
+  // #1211: what is kept plays at once; the first range the server gives says it is another object.
+  assert.equal(await changed.start(), 'stream')
+  await assert.rejects(changed.part(15), RangedVideoFailure)
   assert.ok(![...store.kept.keys()].some(key => key.includes('/v1/')), 'the v1 slices are gone')
   changed.close()
+  assert.deepEqual([...store.kept.keys()], [], 'nor is anything of it kept again at the close')
+  const next = new RangedVideo({}, path, server(object(), { version: () => 'v2' }).fetch, store, () => {})
+  await next.start(); assert.ok((await next.finish()).equals(object())); next.close()
 })
 
 test('an object that changes while it plays is refused, not mixed', async () => {

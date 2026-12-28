@@ -170,6 +170,6 @@ test('sticker_reference_send: off sends the bytes, on sends the reference of a r
 test('a reference the server refuses — no copy, or the switch off — is a definite refusal the account sends again by bytes', () => {
   for (const reason of ['STICKER_NOT_FOUND', 'STICKER_REFERENCE_OFF']) {
     assert.ok(definiteRejections.has(reason) && stickerReferenceRefusals.has(reason), reason)
-    assert.equal(deliveryReason(reason), '서버에 없는 스티커라 보내지 못했습니다.')
+    assert.equal(deliveryReason(reason), '서버에 없는 스티커라 보내지 못했어요.')
   }
 })

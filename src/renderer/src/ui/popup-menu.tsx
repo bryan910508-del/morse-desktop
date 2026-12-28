@@ -96,7 +96,8 @@ export function MenuHost() {
       window.removeEventListener('resize', dismiss)
       if (current) return
       keyboard.current = null
-      if (previous?.isConnected) previous.focus?.({ preventScroll: true })
+      // Decide-86b A2: only when nothing took the focus meanwhile (a box an item opened holds it).
+      if (previous?.isConnected && (!document.activeElement || document.activeElement === document.body)) previous.focus?.({ preventScroll: true })
     }
   }, [request])
   // The menu takes the keyboard once it is in its place: hidden while measured, it could not (the effect above runs before that).
@@ -104,7 +105,7 @@ export function MenuHost() {
   if (!request) return null
   const entries = request.entries.filter((entry): entry is MenuAction | 'separator' => Boolean(entry))
   const move = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !element.current) return
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !element.current || (event.target as Element).tagName === 'INPUT') return
     event.preventDefault()
     const items = [...element.current.querySelectorAll<HTMLButtonElement>('button[role=menuitem]:not(:disabled)')]
     if (!items.length) return
@@ -118,6 +119,6 @@ export function MenuHost() {
     {request.header && <div className="popup-menu-header">{request.header}</div>}
     {entries.map((entry, index) => entry === 'separator' ? <hr key={`separator-${index}`} /> :
       <button key={`${entry.label}-${index}`} type="button" role="menuitem" className={entry.danger ? 'danger' : undefined} disabled={entry.disabled}
-        onClick={() => { popupMenu.close(); entry.onSelect() }}>{entry.icon}<span>{entry.label}</span>{entry.detail && <span className="menu-detail">{entry.detail}</span>}</button>)}
+        onClick={() => { const back = keyboard.current; if (back?.isConnected) back.focus?.({ preventScroll: true }); popupMenu.close(); entry.onSelect() }}>{entry.icon}<span>{entry.label}</span>{entry.detail && <span className="menu-detail">{entry.detail}</span>}</button>)}
   </div>, surface)
 }

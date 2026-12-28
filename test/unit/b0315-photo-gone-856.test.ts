@@ -83,7 +83,7 @@ test('my old photos: the ones without a file leave the list when it is opened', 
 
 test('one pressed before that: gone, it is not prepared and says so; there, or not known, it goes on as before', async () => {
   const own = await mine(1, 2, 3); storage([id(2)], [id(3)])
-  await assert.rejects(own.upload.historyAction({ id: id(2), action: 'restore', version: '1:1' }), /이 사진은 더 이상 볼 수 없습니다/); assert.deepEqual(own.rows(), [1, 3]); assert.equal(own.upload.snapshot.status, 'none')
+  await assert.rejects(own.upload.historyAction({ id: id(2), action: 'restore', version: '1:1' }), /이 사진은 더 이상 볼 수 없어요/); assert.deepEqual(own.rows(), [1, 3]); assert.equal(own.upload.snapshot.status, 'none')
   await own.upload.historyAction({ id: id(3), action: 'restore', version: '1:1' }); assert.deepEqual([own.upload.snapshot.status, own.upload.snapshot.id], ['ready', id(3)])
   // A photo under way is not disturbed by the look.
   storage([id(1)]); await own.upload.checkHistory(); assert.equal(own.kept(), 2)

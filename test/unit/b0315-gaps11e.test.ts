@@ -22,7 +22,7 @@ test('G11E-2 the menu copies the chosen part, never under protection or a secret
   assert.match(widget, /const copyChosen: MenuEntry \| null = chosen && !copyProtected \? \{ label: tr\('선택한 부분 복사'\)/)
   assert.match(widget, /const copyLink: MenuEntry \| null = link && !chosen \?/)
   assert.match(widget, /const copyMessage: MenuEntry \| null = text && !chosen && !message\.encrypted && !copyProtected \?/)
-  assert.match(widget, /copyChosen,\n\s*copyMessage,/)
+  assert.match(widget, /copyChosen,\n\s*copy: copyMessage,/)
   for (const file of ['en', 'ru', 'ja']) {
     const table = JSON.parse(readFileSync(`src/shared/i18n/${file}.json`, 'utf8')) as Record<string, string>
     assert.ok(table['선택한 부분 복사'], `${file}: «선택한 부분 복사»`)

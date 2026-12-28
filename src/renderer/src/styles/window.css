@@ -33,11 +33,14 @@
 :root[data-glass="true"] .column-main { background: var(--window-bg) }
 /* P2 gaps-14 #7: its left line is the resizer's (main-window.tsx ColumnResizer). */
 .column-third { flex: none; min-width: 0; height: 100%; display: flex; flex-direction: column; background: var(--card) }
+/* #1195: the panel's one place holds the column as it is, or lies over the room. */
+.third-place { display: contents }
 .third-layer { position: fixed; inset: 0; z-index: 60; background: var(--layer-bg); animation: morse-fade-in .15s ease-out }
 .third-layer-panel {
   position: absolute; top: 0; right: 0; bottom: 0; width: min(392px, 100vw); display: flex; flex-direction: column;
   background: var(--card); box-shadow: var(--shadow-floating); animation: morse-slide-right .18s ease-out
 }
+.third-layer[data-moved], .third-layer[data-moved] > .third-layer-panel { animation: none }
 .empty-main { flex: 1; display: grid; place-items: center; background: var(--window-bg) }
 
 .top-bar {
@@ -66,7 +69,8 @@
 /* #983: the menu's head lies at the window's top left at every width: the person's own picture stands below the window's buttons. */
 :root[data-platform="macOS"]:not([data-full-screen="true"]) .main-menu-cover { height: calc(var(--main-menu-cover) + 12px) }
 .main-menu-cover .avatar { box-shadow: 0 0 0 2px rgb(255 255 255 / .35) }
-.main-menu-account { display: grid; gap: 2px; min-width: 0; padding-right: 72px }
+.main-menu-account { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; padding-right: 72px }
+.main-menu-account > .ellipsis { max-width: 100% } /* #1096: a long name ran past the menu, over the list */
 .main-menu-account strong { font-size: var(--t-body); font-weight: 600 }
 .main-menu-account span { font-size: var(--t-caption); opacity: .8 }
 .main-menu-items { flex: 1; overflow: auto; padding: 8px 0 }
@@ -131,5 +135,6 @@
 .installing-update h1 { font-size: 20px; font-weight: 700 }
 .installing-update p { max-width: 360px; color: var(--text-medium); line-height: 1.5 }
 /* P2 gaps-8 #16: the version line is a link to the app's information. */
-.main-menu-version { color: inherit; font: inherit; padding: 0; background: none; border: 0; cursor: pointer }
+.main-menu-version { margin: -6px 0; padding: 6px 0; color: inherit; font: inherit; background: none; border: 0; cursor: pointer }
 .main-menu-version:hover { text-decoration: underline }
+button.main-menu-account { border: 0; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; justify-items: start; width: 100%; padding-left: 0; padding-top: 0; padding-bottom: 0 }

@@ -63,5 +63,5 @@ test('the window draws nothing while it waits (15 s at most), the person\'s inpu
   assert.match(jump, /if \(next === 'wait'\) \{[\s\S]*waitEntry\(\{ accountUid, chatId, kind: 'unread' \}\)\n\s+const timer = setTimeout\(\(\) => \{ unreadHold\.current = null; settle\(\) \}, unreadHoldMs\)\n\s+unreadHold\.current = \{ settle, timer \}\n\s+return\n/)
   assert.match(widget, /const hold = unreadHold\.current\n\s+if \(hold\) \{ clearTimeout\(hold\.timer\); unreadHold\.current = null; hold\.settle\(\) \}/, 'input: the tail now')
   // Review 19:3x ② (self-review 15 F1): or the read position's page (entry 'read'), stood at with no divider.
-  assert.match(widget, /\} else if \(\(next\.entry === 'unread' \|\| next\.entry === 'read'\) && next\.focusMessageId && next\.focusMessageId !== previous\.focusMessageId && entryWaiting\.current\?\.kind === 'unread'\) \{\n[\s\S]*?openAt\(next\.focusMessageId\)/, 'after the tail: once, under the divider (B610 덧 3: main\'s focus)')
+  assert.match(widget, /\} else if \(\(next\.entry === 'unread' \|\| next\.entry === 'read'\) && next\.focusMessageId && next\.focusMessageId !== previous\.focusMessageId && entryWaiting\.current\?\.kind === 'unread'\) \{\n[\s\S]*?openAt\(next\.focusMessageId, next\.messages\)/, 'after the tail: once, under the divider (B610 덧 3: main\'s focus)')
 })

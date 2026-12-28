@@ -71,8 +71,8 @@ test('at most 20 rooms are kept, the oldest let go; the lock and an account chan
   kept.forgetKeptViews!()
   assert.equal(kept.takeKeptView!('a', 'c19', { unreadCount: 0, ...top(3) }, false), null)
   const window = readFileSync('src/renderer/src/window/main-window.tsx', 'utf8')
-  assert.match(window, /useEffect\(\(\) => \{ if \(locked\) \{ forgetKeptViews\(\); forgetKeptChannels\(\) \} \}, \[locked\]\)/)
-  assert.match(window, /useEffect\(\(\) => \(\) => \{ forgetKeptViews\(\); forgetKeptChannels\(\) \}, \[accountUid\]\)/)
+  assert.match(window, /useEffect\(\(\) => \{ if \(locked\) \{ forgetKeptViews\(\); forgetKeptChannels\(\); forgetKeptPanels\(\); forgetDrawnPictures\(\) \} \}, \[locked\]\)/)
+  assert.match(window, /useEffect\(\(\) => \(\) => \{ forgetKeptViews\(\); forgetKeptChannels\(\); forgetKeptPanels\(\); forgetDrawnPictures\(\) \}, \[accountUid\]\)/)
 })
 
 test('the window draws a kept room settled, at its kept scroll and heights, and keeps a room it leaves at its bottom', () => {
@@ -96,7 +96,8 @@ test('the room\'s newest line against a message: by the message\'s id where the 
 
 test('a kept page whose newest message is the room\'s is current, whatever the chat\'s and the message\'s ids', () => {
   const reader = readFileSync('src/main/accounts/history-reader.ts', 'utf8'), views = readFileSync('src/renderer/src/history/kept-views.ts', 'utf8')
-  assert.match(reader, /compareTop\(this\.dialog\.summary, rawPosition\(newest, this\.dialog\.summary\.id\)\) > 0/)
+  assert.match(reader, /room = this\.dialog\.roomTop \?\? summary\n/)
+  assert.match(reader, /compareTop\(room, rawPosition\(newest, this\.dialog\.summary\.id\)\) > 0/)
   // #479: a page behind the room's newest is drawn marked keptStale; one ahead of it is not drawn.
   assert.match(views, /compareTop\(room, newest\) < 0\) return null/)
   assert.match(views, /compareTop\(room, newest\) > 0/)

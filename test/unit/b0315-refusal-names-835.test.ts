@@ -17,8 +17,11 @@ import type { UploadDescriptor } from '../../src/main/storage/upload-protocol'
 // own words; an answer without one — the server before that — says only that it was not sent, as a block does (#906), and the log keeps the answer.
 const auth = { signal: new AbortController().signal, storageScope: 's:1', authorize: async () => ({ idToken: 'i', appCheckToken: 'a', expiresAt: Date.now() + 3600000 }) }
 const refusal = (reason: string, status = 'PERMISSION_DENIED') => ({ error: { status, message: 'x', ...(reason ? { details: { reason } } : {}) } })
+// Storage says no more than an answer to come: what is asked here is the server's own functions.
 async function answering<T>(answer: () => Response, work: () => Promise<T>): Promise<T> {
-  const real = globalThis.fetch; globalThis.fetch = (async () => answer()) as typeof fetch
+  const real = globalThis.fetch
+  globalThis.fetch = (async (url: string, init?: { signal?: AbortSignal }) => String(url).startsWith('https://firebasestorage.')
+    ? new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true })) : answer()) as typeof fetch
   try { return await work() } finally { globalThis.fetch = real }
 }
 const said = (work: Promise<unknown>): Promise<string> => work.then(() => 'done', (error: Error) => error.message)
@@ -86,7 +89,7 @@ test('a photo refused for the account\'s suspension waits for its end and goes b
     q.inner.suspension = { refresh: async () => { read++; q.inner.kick(); await new Promise(resolve => setTimeout(resolve, 150)) }, resumeDelay: () => 400 }
     const began = Date.now(); q.inner.kick(); await until(() => q.rows[0]!.state === 'upload-failed', 'refused')
     assert.equal(read, 1, 'the end is read'); assert.ok(kicks < 10, `written to meanwhile, the queue rests until it is read: ${kicks}`); const shown = q.shown()
-    assert.deepEqual([shown.state, shown.reason, shown.retryable], ['uploading', '현재 계정의 전송이 제한되어 있습니다.', false], 'the clock, and why')
+    assert.deepEqual([shown.state, shown.reason, shown.retryable], ['uploading', '현재 계정의 전송이 제한되어 있어요.', false], 'the clock, and why')
     suspended = false; await until(() => asked === 2, 'goes again'); assert.ok(Date.now() - began >= 400, 'not before the end')
     await until(() => q.rows[0]!.state === 'upload-failed' && q.rows[0]!.reason === 'BLOCKED', 'the next answer is told as itself')
   })
@@ -98,9 +101,9 @@ test('c: a channel invitation that is over or not there says so; without a name,
     return said(new ChannelMembershipApi('me', auth as never, () => {}, () => ({ getDocument: async () => doc, close: () => {} }) as never).join('ch1', code))
   })
   for (const reason of ['INVITE_EXPIRED', 'INVITE_INVALID']) assert.equal(await joined(reason, 'code1'), '이 초대 링크는 더 이상 쓸 수 없어요. 채널 소유자에게 새 링크를 받아 주세요.')
-  assert.equal(await joined('', 'code1'), '채널에 가입할 수 없습니다. 채널이 없어졌거나 참여가 제한되었습니다.')
-  assert.equal(await joined('', 'code1', false), '초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.')
-  assert.equal(await joined('', undefined), '채널에 가입할 수 없습니다. 채널이 없어졌거나 참여가 제한되었습니다.')
+  assert.equal(await joined('', 'code1'), '채널을 구독할 수 없어요. 채널이 없어졌거나 구독이 제한됐어요.')
+  assert.equal(await joined('', 'code1', false), '초대 링크를 열지 못했어요. 링크를 다시 확인해 주세요.')
+  assert.equal(await joined('', undefined), '채널을 구독할 수 없어요. 채널이 없어졌거나 구독이 제한됐어요.')
 })
 
 test('d: a device with all its accounts made, and one with too many today, are two answers; without a name, the two there were', () => {

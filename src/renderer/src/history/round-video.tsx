@@ -7,7 +7,8 @@ import type { ChatMessage } from '../../../shared/model'
 import { tr } from '../../../shared/i18n'
 import { duration as formatDuration } from '../app/format'
 import { Spinner } from '../ui/controls'
-import { endPlayback, isCurrentPlayback, startPlayback, useRoundPlayback } from './playback-bar'
+import { endPlayback, isCurrentPlayback, roomName, startPlayback, useRoundPlayback } from './playback-bar'
+import { playbackFrom } from './voice-queue'
 import { useRoundLoop } from './round-loop'
 import { MediaUnreadDot, useMediaUnread } from './media-unread'
 import { thumbFallsShort, useVideoFrame } from './video-frame'
@@ -49,7 +50,7 @@ export function RoundVideo({ accountUid, chatId, message, still = false }: { acc
   function sound(element: HTMLVideoElement, from: number | null): void {
     element.loop = false; element.muted = false
     if (from !== null) element.currentTime = from
-    played.current = element; startPlayback({ accountUid, chatId, messageId: message.id, kind: 'round', element })
+    played.current = element; startPlayback({ accountUid, chatId, messageId: message.id, kind: 'round', element, from: playbackFrom(message, accountUid, roomName(chatId)) })
     // A picture already going makes no «play» of its own.
     void element.play().then(() => { if (isCurrentPlayback(element) && !element.paused) setState('playing') }).catch(error => { if ((error as Error).name !== 'AbortError' && !element.error) setState('error') })
   }

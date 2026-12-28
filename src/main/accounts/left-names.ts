@@ -29,7 +29,8 @@ export class LeftNames {
   private telling?: ReturnType<typeof setTimeout>
   private again?: ReturnType<typeof setTimeout>
   private closed = false
-  constructor(private readonly port: LeftNamesPort) {}
+  private resting = false
+  constructor(private readonly port: LeftNamesPort, private readonly together = atOnce) {}
   // The names this device read before, for a room drawn before (or without) an answer.
   load(): void {
     this.loaded ??= this.port.store<LeftName[]>({ kind: 'left-names-read' }).then(rows => {
@@ -41,6 +42,7 @@ export class LeftNames {
   known(uid: string): string { const name = this.names.get(uid); return name === '' ? tr('탈퇴한 계정') : name ?? '' }
   // The name as known now; one not read in this run is asked for.
   name(uid: string): string {
+    this.resting = false
     if (!this.closed && !this.answered.has(uid) && !this.reading.has(uid) && !this.failed.has(uid)) { this.waiting.add(uid); this.next() }
     return this.known(uid)
   }
@@ -50,9 +52,11 @@ export class LeftNames {
     for (const uid of this.failed) this.waiting.add(uid)
     this.failed.clear(); this.next()
   }
+  // The list that asked was closed: nobody more is asked for, and the next time it opens each is read again (a person may have a new name).
+  rest(): void { this.resting = true; this.tries = 0; clearTimeout(this.again); this.again = undefined; this.waiting.clear(); this.failed.clear(); this.answered.clear() }
   private next(): void {
     for (const uid of this.waiting) {
-      if (this.closed || this.reading.size >= atOnce) return
+      if (this.closed || this.reading.size >= this.together) return
       this.waiting.delete(uid); this.reading.add(uid)
       void this.read(uid)
     }
@@ -68,7 +72,7 @@ export class LeftNames {
         void this.port.store({ kind: 'left-name-save', row: { uid, name } }).catch(() => {})
       }
     } catch {
-      if (this.closed) return
+      if (this.closed || this.resting) return
       this.failed.add(uid)
       this.again ??= setTimeout(() => this.retryNow(), Math.min(longestRetryMs, retryMs * 2 ** this.tries++))
     } finally { this.reading.delete(uid); this.next() }

@@ -8,6 +8,6 @@ import { test } from 'node:test'
 // (ChatMessageAnimatedStickerItemNode.swift:1112-1123). iOS · Android follow in backlog #217.
 test('G16F-1 the edited mark shows on an emoji-only message too', () => {
   const message = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
-  assert.match(message, /\{message\.edited && <span>\{tr\('수정됨'\)\}<\/span>\}/)
+  assert.match(message, /\{message\.edited && <span>\{tr\('편집됨'\)\}<\/span>\}/)
   assert.doesNotMatch(message, /message\.edited && !emojiOnly/)
 })

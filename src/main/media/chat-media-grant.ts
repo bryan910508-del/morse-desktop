@@ -1,5 +1,6 @@
 import type { ReadCredentials } from '../network/firestore-rpc'
 import { callMorseFunction, MorseCallableFailure } from '../network/morse-callable'
+import { lineSoon } from '../network/storage-line'
 import { placeAddress, splitPlace } from './storage-place'
 
 // B585 (A), receiving (contract B585-forward-media-copy.md «검토 정함 5», iOS server report 2026-11-18-b585-server.md §1):
@@ -32,6 +33,7 @@ export class ChatMediaGrants {
     if (known && !fresh && known.until - this.now() > 60_000) return known.url
     held.delete(key)
     const resourceURL = placeAddress(path)
+    lineSoon('storage.googleapis.com')
     const answer = await this.call(auth, 'authorizeMorseMediaRead', { resourceURL, chatId: grant.chatId, messageId: grant.messageId }, signal, { limit: 64 * 1024 })
       .catch(error => { throw grantFailure(error) })
     const url = typeof answer.downloadURL === 'string' ? answer.downloadURL : '', until = Number(answer.expiresAtMs)

@@ -32,7 +32,7 @@ export class GroupNameEditor {
     try {
       reader = new FirestoreReader(this.auth)
       await reader.setGroupName(request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('그룹 이름 저장 응답을 확인했습니다. 최신 서버 목록에 반영됩니다.') }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof GroupNameWriteFailure && error.uncertain ? 'uncertain' : 'rejected',
         message: error instanceof GroupNameWriteFailure ? error.message : tr('그룹 이름 저장을 시작하지 못했습니다. 연결과 최신 그룹 정보를 확인해 주세요.') }

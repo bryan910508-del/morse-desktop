@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { List, Users, X } from 'lucide-react'
-import { shownPins, type PinnedMessagesSnapshot } from '../../../shared/pinned-messages'
+import { readyPins, type PinnedMessagesSnapshot } from '../../../shared/pinned-messages'
 import { dialogById, useDesktop } from '../app/store'
 import { canPinForAll } from '../../../shared/pin-permission'
 import { controller } from '../app/ui'
@@ -9,28 +9,53 @@ import { trackWrite } from '../app/drafts'
 import { Box, confirmBox } from '../ui/layers'
 import { tr } from '../../../shared/i18n'
 import { hidePinHere, pinsHiddenHere } from './pins-hidden-here'
+import { inCategory } from '../../../shared/forum'
+import { comparePosition } from '../../../shared/model'
+import { trackedPinIndex } from '../../../shared/pinned-tracking'
+import type { PinFollow } from './pin-follow'
 
 // iOS BookmarkBar / Telegram HistoryView pinned bar: the current pinned message with its kind
-// ("고정" or "모두에게 고정") and position; a click jumps to it and moves on to the next pin. B543: once there, the history
+// ("고정" or "모두에게 고정") and position; a click jumps to it. backlog #234: the pins in message order, the bar showing the
+// nearest at or above the visible bottom, and after a press the one before it (shared/pinned-tracking.ts). B543: once there, the history
 // shows it again however often it is clicked (`onJumped`, tdesktop pinned bar → showPeerHistory, history_widget.cpp:9735-9748).
 // #100: pins hidden on this device only (pins-hidden-here.ts).
 
 // 다-16: a pin that is everyone's, taken away by someone who may, goes for everyone — said where it is asked.
 const unpinQuestion = (everyone: boolean): string => tr('이 메시지의 고정을 해제할까요?') + (everyone ? ' ' + tr('모두에게 고정한 메시지입니다. 해제하면 모두에게서 고정이 풀립니다.') : '')
-export function PinnedBar({ accountUid, chatId, onJumped }: { accountUid: string; chatId: string; onJumped?(messageId: string): void }) {
+export function PinnedBar({ accountUid, chatId, follow, onJumped }: { accountUid: string; chatId: string; follow: PinFollow; onJumped?(messageId: string): void }) {
   const pinned = useDesktop(snapshot => snapshot?.pinnedMessages?.chatId === chatId ? snapshot.pinnedMessages : null)
   const room = useDesktop(snapshot => dialogById(snapshot, chatId))
   const canPinAll = canPinForAll(room, accountUid)
   const [hiddenVersion, setHiddenVersion] = useState(0)
   const hidden = useMemo(() => pinsHiddenHere(accountUid, chatId), [accountUid, chatId, hiddenVersion])
-  const items = useMemo(() => shownPins(pinned, chatId).filter(item => !hidden.has(item.id)), [pinned, chatId, hidden])
-  const [index, setIndex] = useState(0)
-  useEffect(() => { if (index >= items.length) setIndex(Math.max(0, items.length - 1)) }, [index, items.length])
+  // Decide-86b F2 (iOS MorseChatPinnedMessagesModel.swift:23,61-64): in a forum group, the chosen topic's pins. The list of all pins, with its «모두 해제», stays the whole room's.
+  const forum = room?.forum ?? null, selected = room?.forumSelected ?? null
+  const items = useMemo(() => readyPins(pinned, chatId).filter(item => !hidden.has(item.id) && (!forum || inCategory(item, forum, selected))), [pinned, chatId, hidden, forum, selected])
+  // backlog #234: the pin pressed last (tdesktop _pinnedClickedId, history_widget.cpp:9732-9748). It holds until the person
+  // scrolls down (:9571-9587) or, once the history has come to it, the view goes above it (:9550-9554).
+  const [clicked, setClicked] = useState<{ id: string; arrived: boolean } | null>(null)
+  useEffect(() => follow.onScrolledDown(() => setClicked(null)), [follow])
+  useEffect(() => { setClicked(null) }, [chatId])
+  const pressed = clicked ? items.find(item => item.id === clicked.id && item.position) ?? null : null
+  // #1035: what the bar shows of the scroll, not the scroll itself: followed message by message, the bar was drawn at once at each one,
+  // and the whole room with it (140 drawings for 100 in three seconds of rolling), though the pin shown stayed the same.
+  const reached = useSyncExternalStore(follow.subscribe, () => { const bottom = follow.bottom(); return bottom && pressed ? comparePosition(bottom, pressed.position!) >= 0 : null })
+  const position = useSyncExternalStore(follow.subscribe, () => trackedPinIndex(items, follow.bottom(), pressed?.position ?? null))
+  useEffect(() => {
+    if (!clicked) return
+    if (!pressed) { setClicked(null); return }
+    if (reached === null) return
+    if (!clicked.arrived && reached) setClicked({ id: clicked.id, arrived: true })
+    else if (clicked.arrived && !reached) setClicked(null)
+  }, [clicked, pressed, reached])
   if (!items.length) return null
-  const position = index % items.length, current = items[position]!
+  const current = items[Math.min(position, items.length - 1)]!
   const open = (): void => {
-    if (current.status === 'ready') void window.morse.jumpPinned(accountUid, chatId, current.id).then(() => onJumped?.(current.id), reason => controller.toast(errorText(reason, tr('고정된 메시지로 이동하지 못했습니다.')), 'error'))
-    setIndex((position + 1) % items.length)
+    if (current.status !== 'ready') return
+    setClicked({ id: current.id, arrived: false })
+    void window.morse.jumpPinned(accountUid, chatId, current.id).then(() => onJumped?.(current.id), reason => {
+      setClicked(null); controller.toast(errorText(reason, tr('고정된 메시지로 이동하지 못했습니다.')), 'error')
+    })
   }
   // P2 gaps-4 #1: with one pin, tdesktop's ✕ at the bar's right end unpins it, asking first (history_widget.cpp:9906-9922 ·
   // :10656-10672; window_peer_menu.cpp:4106-4124) — the message menu's own unpin (togglePin). Several pins: none here.
@@ -46,11 +71,11 @@ export function PinnedBar({ accountUid, chatId, onJumped }: { accountUid: string
     controller.toast(tr('고정 메시지를 이 기기에서 숨겼어요. 새로 고정되면 다시 보여요.'))
   }
   return <div className="pinned-bar-row">
-  <button type="button" className="pinned-bar" onClick={open} aria-label={tr('고정된 메시지로 이동')}>
+  <button type="button" className="pinned-bar" onClick={open} title={tr('고정된 메시지로 이동')}>
     <span className="pinned-bar-line" aria-hidden="true" />
     <span className="pinned-bar-text">
-      <span className="pinned-bar-label">{current.forAll ? <><Users size={12} />{tr('모두에게 고정')}</> : tr('고정', [], 'label')}{items.length > 1 && <small>{position + 1}/{items.length}</small>}</span>
-      <span className="pinned-bar-preview ellipsis">{current.status === 'loading' ? '\u00a0' : current.preview || tr('메시지')}</span>
+      <span className="pinned-bar-label">{current.forAll ? <><Users size={12} />{tr('모두에게 고정', [], 'label')}</> : tr('고정', [], 'label')}{items.length > 1 && <small>{position + 1}/{items.length}</small>}</span>
+      <span className="pinned-bar-preview ellipsis">{current.preview || tr('메시지')}</span>
     </span>
   </button>
   {items.length === 1 && <button type="button" className="icon-button small pinned-bar-close" aria-label={hideHere ? tr('고정 메시지 숨기기') : tr('고정 해제')} title={hideHere ? tr('고정 메시지 숨기기') : tr('고정 해제')} onClick={() => { if (hideHere) hide(); else void unpin() }}><X size={18} /></button>}
@@ -66,7 +91,7 @@ function PinnedListBox({ accountUid, chatId, onJumped, close }: { accountUid: st
   const pinned = useDesktop(snapshot => snapshot?.pinnedMessages?.chatId === chatId ? snapshot.pinnedMessages : null)
   const room = useDesktop(snapshot => dialogById(snapshot, chatId))
   const canPinAll = canPinForAll(room, accountUid)
-  const items = useMemo(() => shownPins(pinned, chatId), [pinned, chatId])
+  const items = useMemo(() => readyPins(pinned, chatId), [pinned, chatId])
   useEffect(() => { if (!items.length) close() }, [items.length])
   const go = (item: typeof items[number]): void => {
     if (item.status !== 'ready') return
@@ -89,8 +114,8 @@ function PinnedListBox({ accountUid, chatId, onJumped, close }: { accountUid: st
     <button className="button flat" onClick={close}>{tr('닫기')}</button></>}>
     <div className="peer-list">{items.map(item => <div key={item.id} className="pinned-list-row">
       <button type="button" className="pinned-list-open" disabled={item.status !== 'ready'} onClick={() => go(item)}>
-        <span className="pinned-bar-label">{item.forAll ? <><Users size={12} />{tr('모두에게 고정')}</> : tr('고정', [], 'label')}</span>
-        <span className="pinned-bar-preview ellipsis">{item.status === 'loading' ? '\u00a0' : item.preview || tr('메시지')}</span>
+        <span className="pinned-bar-label">{item.forAll ? <><Users size={12} />{tr('모두에게 고정', [], 'label')}</> : tr('고정', [], 'label')}</span>
+        <span className="pinned-bar-preview ellipsis">{item.preview || tr('메시지')}</span>
       </button>
       {(item.forMe || canPinAll) && <button type="button" className="icon-button small" aria-label={tr('고정 해제')} title={tr('고정 해제')} onClick={() => { void unpin(item) }}><X size={16} /></button>}
     </div>)}</div>

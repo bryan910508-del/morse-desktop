@@ -3,6 +3,7 @@
 import { defaultChatTheme, type ChatThemeId } from './chat-themes'
 import type { MotionStrength } from './chat-motion'
 import type { StoryReplyWireFields } from './story-reply-send'
+import type { EventWire } from './event-date'
 import type { DiscussionJoinRequest, DiscussionJoinAction, DiscussionJoinSnapshot } from './channel-discussion-join'
 import type { MemberLimits } from './member-limits'
 import type { ChannelJoinDecisionRequest, ChannelJoinDecisionAction, ChannelJoinDecisionSnapshot } from './channel-join-decisions'
@@ -243,7 +244,7 @@ export interface DialogSummary {
   // gaps-3 #10: the chat's own sound is off («소리 끄기», the dialog preference's sound "none").
   soundOff?: true
   archived: boolean
-  // #172: archived (and muted) by the server as a new chat from a stranger — its bar offers «보관 풀기» (shared/peer-bar.ts).
+  // #172: archived (and muted) by the server as a new chat from a stranger — its bar offers «보관 해제» (shared/peer-bar.ts).
   autoArchived?: true
   discussion?: boolean
   // A channel discussion room (A1 §3-6): whether this account — the channel's owner or a canDeleteMessages admin —
@@ -262,9 +263,13 @@ export interface DialogSummary {
   pinnedForAll?: string[]
   // #100: a discussion this account pins in (owner or canPinMessages admin) · a public group (chats.isPublic).
   pins?: boolean
+  // #761: a discussion this account takes people out of and lets back into (the channel's owner or a canManageSubscribers admin).
+  managesPeople?: boolean
   publicGroup?: boolean
   // #100 ③: chats.memberRights of a plain private group, when the room has the field (none = open).
   memberRights?: import('./group-member-rights').MemberRights
+  // #477: the group shows new members nothing from before they came (chats.newMemberHistory); not there, it shows all of it.
+  newMemberHistory?: 'joined'
   // chats.unseenReactionByUid[me]: someone else's newest reaction to my message, until this account sees it.
   // B545: actorUid — who reacted, for the reaction notification (contracts/B545-reaction-push.md §9).
   unseenReaction?: { messageId: string; emoji: string; reactionVersion: number; actorUid?: string }
@@ -313,7 +318,8 @@ export interface MessagePoll {
   closed: boolean
   mine: number[] | null
 }
-export type ReplyPreview = { state: 'loading' | 'unavailable' | 'error' } |
+// unasked: its original is past the bound of those asked for, and is asked for when this answer is on screen (replyShown).
+export type ReplyPreview = { state: 'loading' | 'unavailable' | 'error'; unasked?: true } |
   { state: 'ready'; senderName: string; kind: MessageKind; text: string }
 export interface ChatMessage {
   id: string
@@ -327,6 +333,12 @@ export interface ChatMessage {
   // #420: the line a voice call left (kind 'call'), worded by call-line.ts.
   call?: import('./call-line').CallLine
   position: MessagePosition
+  // #906: kept for this account alone (held-messages.ts). It is drawn as any sent message and nothing says so; it is never read, and what is done to it is done there.
+  held?: true
+  // #906: this account's own reactions to it are kept apart from the message, whose version does not move with them: their own.
+  ownReactions?: string
+  // The same of its words, given after the other side blocked this account.
+  ownWords?: string
   serverConfirmed: boolean
   encrypted: boolean
   silent?: boolean
@@ -336,6 +348,8 @@ export interface ChatMessage {
   sticker?: { id: string; kind: 'png' | 'gif' | 'mp4'; setId?: string }
   // B263: the «Forwarded from» header the server wrote from the original (forwardInfo) — tdesktop HistoryMessageForwarded.
   forward?: ForwardInfo
+  // #993: a channel's post for subscribers only, shared here; drawn in place of the text (shared/post-card.ts).
+  postCard?: import('./post-card').PostCard
   mediaMetadata?: MediaMetadata | null
   readEligible: boolean
   state: 'pending' | 'sent' | 'failed'
@@ -348,9 +362,8 @@ export interface ChatMessage {
   contentReadAt?: number
   version: string
   system: boolean
-  // B467: sent by the server at a time set before (a scheduled or «when online» message, server wasScheduled) — not its
-  // sender's activity at that time.
-  wasScheduled?: boolean
+  // #477: this account came in with this line and the group shows it nothing from before — the messages begin here.
+  startsHere?: true
   // B440a: a group's member service line (memberAdded, memberRemoved, memberLeft, groupOwnerChanged).
   memberService?: string
   // A channel post mirrored into the channel's discussion room (server onChannelPostCreated).
@@ -363,9 +376,12 @@ export interface ChatMessage {
   // P2 gaps-23 ★10: a location message's place, as its sender named it (locationName).
   place?: string
   poll?: MessagePoll
+  // #963: an event's title and time, beside the words its sender wrote; event-date.ts says when they are what is shown.
+  event?: import('./event-date').EventFields
 }
 
-export interface TextSendWire extends StoryReplyWireFields {
+// #963: an event's title and time go beside its words (event-date.ts), never outside a secret message's seal.
+export interface TextSendWire extends StoryReplyWireFields, EventWire {
   id: string
   chatId: string
   senderId: string
@@ -380,6 +396,8 @@ export interface TextSendWire extends StoryReplyWireFields {
   // B263 (contracts/B263-forwarded-from.md §2-1): the forward's original, read by the server to write forwardInfo (the
   // «Forwarded from» header) — in the digest, never stored, sent only with isForwarded.
   forwardSource?: ForwardWireSource
+  // #993: the card the server will write for this send, kept here only to be drawn meanwhile; never sent (outbox.ts).
+  postCard?: import('./post-card').PostCard
   replyToId?: string
   // iOS stampOutgoingCategoryIfNeeded: a message sent into a group with topics carries one.
   categoryId?: string
@@ -529,6 +547,8 @@ export interface DesktopSnapshot {
   channels: import('./channels').ChannelsSnapshot | null
   // The channels linked to the profiles on screen and the chooser's list of this account's channels.
   personalChannels: import('./personal-channel').PersonalChannelsSnapshot | null
+  // #993: how this account stands with the channels of the shared posts on screen (post-card.ts).
+  postCards: import('./post-card').PostCardView[] | null
   participants: ParticipantsSnapshot | null
   contactSearch: ContactSearchSnapshot | null
   pendingDirects: PendingDirect[]
@@ -560,7 +580,6 @@ export interface DesktopSnapshot {
   storyRemoval: import('./story-removal').StoryRemovalSnapshot | null
   noteRemoval: import('./space-note-removal').NoteRemovalSnapshot | null
   storyCaptionSave: import('./story-caption-save').StoryCaptionSaveSnapshot | null
-  noteTextSave: import('./space-note-text-save').NoteTextSaveSnapshot | null
   noteCreation: import('./space-note-creation').NoteCreationSnapshot | null
   channelCreation: import('./channel-creation').ChannelCreationSnapshot | null
   postCreation: import('./channel-post-creation').PostCreationSnapshot | null
@@ -583,7 +602,6 @@ export type DesktopEvent =
   | {type:'voice-capture-revoked';id:string}
   // #854: a lock came upon a recording, and it is over: what waits in its bar may wait this long again.
   | {type:'voice-capture-locked';id:string}
-  | {type:'voice-capture-back';id:string;expiresAt:number}
   | { type: 'background-photo-availability'; available: boolean }
   // #293: a two-finger scroll began, was let go or started to coast (main/platform/scroll-phases.ts); at: Date.now() milliseconds.
   | { type: 'scroll-phase'; phase: 'began' | 'ended' | 'momentum'; at: number }
@@ -595,6 +613,9 @@ export type DesktopEvent =
   | { type: 'forward-progress'; accountUid: string; progress: ForwardProgress }
   // Review 11:3x Q6: a scheduled attachment went up past its time and was queued to go at once (said once).
   | { type: 'queued-late'; accountUid: string; chatId: string }
+  // #1003: no more accounts can be widened today, said by the server after the box had gone (said once).
+  | { type: 'wider-block-limited'; accountUid: string }
+  | { type: 'folder-change-refused'; accountUid: string; change: import('./chat-folders').FolderChange['kind'] }
   // F-forward: a chat's forward draft was set, changed or taken away (read it again with forwardDraft).
   | { type: 'forward-draft-changed'; accountUid: string; chatId: string }
   // B277 ②: the stories row as main listens to it.
@@ -606,7 +627,8 @@ export type DesktopEvent =
   | { type: 'queued-voice-revoked'; requestId:string }
   | { type: 'outgoing-changed'; accountUid: string; chatId: string; outgoing: OutgoingSnapshot }
   | { type: 'reply-draft-changed'; accountUid: string; chatId: string; reply: ReplyDraftSnapshot }
-  | { type: 'cloud-draft-changed'; accountUid: string; chatId: string; text: string; previous: string | null }
+  // offer: another reply comes with these words (#315) — taken by takeCloudDraft, not saved as words typed here.
+  | { type: 'cloud-draft-changed'; accountUid: string; chatId: string; text: string; previous: string | null; offer?: boolean }
   | { type: 'actions-changed'; accountUid: string; chatId: string; actions: MessageActionsSnapshot }
   | { type: 'media-progress'; accountUid: string; requestId: string; loaded: number; total: number | null }
   | { type: 'file-state'; accountUid: string; chatId: string; messageId: string; index: number; state: import('./media').FileState }
@@ -701,9 +723,10 @@ export interface DesktopBridge {
   restoreChat(accountUid: string, chatId: string): Promise<'done'>
   prepareMemoChat(accountUid: string): Promise<string>
   blockedUsers(accountUid: string): Promise<import('./account-tools').BlockedUser[]>
-  setBlockedUser(accountUid: string, target: import('./account-tools').BlockTarget, blocked: boolean): Promise<void>
+  // wider (#1003): the person's other accounts too; `limited` when no more can be widened today.
+  setBlockedUser(accountUid: string, target: import('./account-tools').BlockTarget, blocked: boolean, wider?: boolean): Promise<{ limited: boolean }>
   // backlog #192: the person of a 1:1, from the chat list's row (their Morse ID read by main).
-  blockChatPeer(accountUid: string, chatId: string, blocked: boolean): Promise<void>
+  blockChatPeer(accountUid: string, chatId: string, blocked: boolean, wider?: boolean): Promise<{ limited: boolean }>
   closePoll(accountUid: string, chatId: string, messageId: string, version: string): Promise<void>
   signInSessions(accountUid: string): Promise<import('./account-tools').SignInSessions>
   showPeople(accountUid: string, surface: PeopleSurface, uids: string[]): Promise<void>
@@ -742,9 +765,10 @@ export interface DesktopBridge {
   messagePrivacy(accountUid: string): Promise<import('./account-tools').MessagePrivacy>
   setMessagePrivacy(accountUid: string, value: import('./account-tools').MessagePrivacy): Promise<void>
   messagePrivacyOn(accountUid: string): Promise<boolean>
-  // D12: the account's quick reaction.
-  quickReaction(accountUid: string): Promise<string>
-  setQuickReaction(accountUid: string, emoji: string): Promise<void>
+  widerBlockOn(accountUid: string): Promise<boolean>
+  // D12: the account's quick reaction; null = none chosen (#925: the one left last goes).
+  quickReaction(accountUid: string): Promise<string | null>
+  setQuickReaction(accountUid: string, emoji: string | null): Promise<void>
   // #173 preview lock: may this account start the 1:1 not made yet in this room.
   directStart(accountUid: string, chatId: string): Promise<import('./account-tools').DirectStart>
   requestDataExport(accountUid: string): Promise<import('./account-tools').DataExport>
@@ -760,15 +784,27 @@ export interface DesktopBridge {
   groupAddPrivacyOn(accountUid: string): Promise<boolean>
   // #903: whether a group's owner may make and send its invite links (group_invite_links).
   groupInviteLinksOn(accountUid: string): Promise<boolean>
+  // #477: whether a group's owner may choose what new members see of the past (group_new_member_history), and the choice.
+  newMemberHistoryOn(accountUid: string): Promise<boolean>
+  setNewMemberHistory(accountUid: string, edit: import('./group-history').NewMemberHistoryEdit): Promise<import('./group-history').NewMemberHistoryResult>
+  // #761: who was taken out of a channel's discussion room, and letting one of them back.
+  discussionBans(accountUid: string, channelId: string): Promise<import('./discussion-bans').DiscussionBan[]>
+  // #626: whether a channel's owner may block from the channel (inquiry_block_hide), who is blocked there, and one more or one less.
+  inquiryBlockOn(accountUid: string): Promise<boolean>
+  inquiryBans(accountUid: string, channelId: string): Promise<import('./inquiry-bans').InquiryBan[]>
+  setInquiryBan(accountUid: string, edit: import('./inquiry-bans').InquiryBanEdit): Promise<void>
+  takeOutOfDiscussion(accountUid: string, edit: import('./discussion-bans').DiscussionRestore): Promise<'done' | 'unconfirmed'>
+  restoreDiscussionMember(accountUid: string, edit: import('./discussion-bans').DiscussionRestore): Promise<void>
   createGroupInvite(accountUid: string, request: import('./group-invite').GroupInviteRequest): Promise<Pick<import('./group-invite').GroupInviteLink, 'token' | 'url' | 'expiresAt' | 'usageLimit'>>
   listGroupInvites(accountUid: string, chatId: string): Promise<import('./group-invite').GroupInviteLink[]>
   revokeGroupInvite(accountUid: string, token: string): Promise<void>
   checkGroupInvite(accountUid: string, token: string): Promise<import('./group-invite').GroupInvitePreview>
   joinGroupInvite(accountUid: string, token: string): Promise<import('./group-invite').GroupInviteJoin>
   chatFolders(accountUid: string): Promise<import('./chat-folders').ChatFolder[]>
-  saveChatFolder(accountUid: string, folder: import('./chat-folders').ChatFolder, create: boolean): Promise<'done' | 'unconfirmed'>
-  deleteChatFolder(accountUid: string, folderId: string): Promise<'done' | 'unconfirmed'>
-  reorderChatFolders(accountUid: string, folderIds: string[]): Promise<'done' | 'unconfirmed'>
+  // Kept on this device and sent as soon as there is a line; a refusal comes as «folder-change-refused».
+  saveChatFolder(accountUid: string, folder: import('./chat-folders').ChatFolder, create: boolean): Promise<void>
+  deleteChatFolder(accountUid: string, folderId: string): Promise<void>
+  reorderChatFolders(accountUid: string, folderIds: string[]): Promise<void>
   setChatAutoDelete(accountUid: string, chatId: string, seconds: number): Promise<'done' | 'unconfirmed'>
   accountAutoDeleteDefault(accountUid: string): Promise<number>
   setAccountAutoDeleteDefault(accountUid: string, seconds: number): Promise<number | 'unconfirmed'>
@@ -867,6 +903,8 @@ export interface DesktopBridge {
   contactJoinedMuted(accountUid: string): Promise<boolean>
   setContactJoinedMuted(accountUid: string, muted: boolean): Promise<boolean>
   goneInquiries(accountUid: string, inquiryIds: string[]): Promise<{ answered: boolean; gone: string[]; waiting?: string[]; stayed?: string[] }>
+  // B327: the account's personal · group · channel switch (contracts/B327-notify-settings-sync.md).
+  setNotifyKind(accountUid: string, kind: import('./notify-kinds').NotifyKind, on: boolean): Promise<void>
   saveGroupName(accountUid: string, request: GroupNameEdit): Promise<GroupNameResult>
   refreshChannelJoinDecisions(accountUid: string): Promise<void>
   prepareChannelJoinDecision(accountUid: string, request: ChannelJoinDecisionRequest): Promise<void>
@@ -918,11 +956,12 @@ export interface DesktopBridge {
   storyRemovalAction(accountUid: string, action: import('./story-removal').StoryRemovalAction): Promise<void>
   noteRemovalAction(accountUid: string, action: import('./space-note-removal').NoteRemovalAction): Promise<void>
   refreshStoryCaptionSave(accountUid: string): Promise<void>
-  refreshNoteTextSave(accountUid: string): Promise<void>
   prepareStoryCaptionSave(accountUid: string, request: import('./story-caption-save').StoryCaptionSavePrepare): Promise<void>
-  prepareNoteTextSave(accountUid: string, request: import('./space-note-text-save').NoteTextSavePrepare): Promise<void>
   storyCaptionSaveAction(accountUid: string, action: import('./story-caption-save').StoryCaptionSaveAction): Promise<void>
-  noteTextSaveAction(accountUid: string, action: import('./space-note-text-save').NoteTextSaveAction): Promise<void>
+  // The note's device draft goes to the server (contracts/360-note-autosave.md); tells how that ended.
+  saveSpaceNoteText(accountUid: string, noteId: string): Promise<import('./space-note-text-save').NoteSaveResult>
+  // The words are let go, or the note is deleted: no save of it goes from here on.
+  stopSpaceNoteText(accountUid: string, noteId: string): Promise<void>
   refreshNoteCreation(accountUid: string): Promise<void>
   prepareNoteCreation(accountUid: string, request: import('./space-note-creation').NoteCreationPrepare): Promise<void>
   noteCreationAction(accountUid: string, action: import('./space-note-creation').NoteCreationAction): Promise<void>
@@ -1035,6 +1074,12 @@ export interface DesktopBridge {
   openChannelAdmins(accountUid: string, request: import('./channel-admins').ChannelAdminsSelection): Promise<void>
   closeChannelAdmins(accountUid: string, requestId: string): Promise<void>
   openChannelSubscribers(accountUid: string, request: import('./channel-subscribers').ChannelSubscribersSelection): Promise<void>
+  // Decide-73 A1: the next page after the subscribers read so far.
+  moreChannelSubscribers(accountUid: string, requestId: string): Promise<void>
+  // Decide-73 Q7: the inquiry row ids (sub_inq_… · own_inq_…) this account muted in the window.
+  setInquiryMutes(accountUid: string, ids: string[]): Promise<void>
+  // … and the ones it put away: the app's number leaves out what stands behind them.
+  setInquiryArchiveState(accountUid: string, ids: string[]): Promise<void>
   closeChannelSubscribers(accountUid: string, requestId: string): Promise<void>
   openChannelJoinRequests(accountUid: string, request: import('./channel-join-requests').ChannelJoinRequestsSelection): Promise<void>
   closeChannelJoinRequests(accountUid: string, requestId: string): Promise<void>
@@ -1060,6 +1105,8 @@ export interface DesktopBridge {
   setPostVisibility(accountUid: string, request: import('./channel-post-visibility').PostVisibilityRequest): Promise<import('./channel-post-visibility').PostVisibilityResult>
   openPublicPreviewComments(accountUid: string, request: import('./channel-comments').ChannelCommentsRequest): Promise<void>
   closePublicPreviewComments(accountUid: string, selectionId: string): Promise<void>
+  // Decide-76 C5: the next page of the post's comments.
+  morePublicPreviewComments(accountUid: string, selectionId: string): Promise<void>
   openPublicPreviewMedia(accountUid: string, request: import('./channel-post-media').ChannelPostMediaRequest): Promise<void>
   prefetchPublicPreviewMedia(accountUid: string, request: import('./channel-post-media').ChannelPostMediaRequest): Promise<void>
   closePublicPreviewMedia(accountUid: string, selectionId: string): Promise<void>
@@ -1114,8 +1161,9 @@ export interface DesktopBridge {
   // #612: the picked file as it goes up unchanged but for its place, moment and device; null when it has to be made anew.
   originalChannelPostVideo(accountUid: string, id: string): Promise<import('./channel-post-photo').OriginalPostVideo | null>
   releaseChannelPostVideo(accountUid: string, id: string): Promise<void>
+  // #1085: the photos and videos of the post still here.
+  postCreationMedia(accountUid: string, id: string): Promise<import('./channel-post-photo').PostMediaInput[]>
   postCreationAction(accountUid: string, action: import('./channel-post-creation').PostCreationAction): Promise<void>
-  refreshCommentCreation(accountUid: string): Promise<void>
   prepareCommentCreation(accountUid: string, request: import('./channel-comment-creation').CommentCreationPrepare): Promise<void>
   commentCreationAction(accountUid: string, action: import('./channel-comment-creation').CommentCreationAction): Promise<void>
   readPostDraft(accountUid: string, target: import('./channel-post-drafts').PostDraftTarget): Promise<import('./channel-post-drafts').PostDraftRecord>
@@ -1125,6 +1173,7 @@ export interface DesktopBridge {
   saveCommentDraft(accountUid: string, request: import('./channel-comment-drafts').CommentDraftWrite): Promise<import('./channel-comment-drafts').CommentDraftRecord>
   openChannelComments(accountUid: string, request: import('./channel-comments').ChannelCommentsRequest): Promise<void>
   closeChannelComments(accountUid: string, selectionId: string): Promise<void>
+  moreChannelComments(accountUid: string, selectionId: string): Promise<void>
   openChannelPosts(accountUid: string, request: import('./channel-posts').ChannelPostsRequest): Promise<void>
   openChannelHomeMedia(accountUid: string, request: import('./channel-post-media').ChannelPostMediaRequest): Promise<void>
   prefetchChannelHomeMedia(accountUid: string, request: import('./channel-post-media').ChannelPostMediaRequest): Promise<void>
@@ -1136,7 +1185,7 @@ export interface DesktopBridge {
   // #619 S12: the posts of the open channel now on screen; `all` for one drawn with every picture it has.
   showChannelPostPictures(accountUid: string, requestId: string, posts: { id: string; all: boolean }[]): Promise<void>
   // #616: the arrow of a picture automatic download held back, pressed: in the open channel (postId and its index), or in the channel tab.
-  fetchChannelPicture(accountUid: string, place: 'channel' | 'home', picture: { channelId: string; postId: string; index: number }): Promise<void>
+  fetchChannelPicture(accountUid: string, place: 'channel' | 'home' | 'card', picture: { channelId: string; postId: string; index: number }): Promise<void>
   clearGroupPhoto(accountUid: string, request: GroupPhotoClear): Promise<GroupPhotoResult>
   saveGroupAnnouncement(accountUid: string, request: GroupAnnouncementEdit): Promise<GroupAnnouncementResult>
   // #100 ③: the creator's «멤버 권한» (shown only while group_member_rights is on).
@@ -1145,9 +1194,12 @@ export interface DesktopBridge {
   forwardTargets(accountUid: string, source: ForwardSource): Promise<ForwardTarget[]>
   cancelChannelForward(accountUid: string, operationId: string): Promise<boolean>
   channelForwardTargets(accountUid: string, share: import('./channel-share').ChannelShareRequest): Promise<ForwardTarget[]>
+  // #993: whether a post is shared with friends as contracts/993 says (channel_post_share, with the two switches of a post's copies).
+  channelPostShareOn(accountUid: string): Promise<boolean>
+  showPostCards(accountUid: string, cards: import('./post-card').ShownPostCard[]): Promise<void>
   // Backlog #37 ①-가: whether a subscribers-only post may be forwarded (channel_forward_media).
   channelForwardMediaOn(accountUid: string): Promise<boolean>
-  forwardChannelPostLink(accountUid: string, request: import('./channel-share').ChannelPostForwardRequest): Promise<{ sent: number; unsent: number }>
+  forwardChannelPostLink(accountUid: string, request: import('./channel-share').ChannelPostForwardRequest): Promise<import('./channel-share').ChannelPostForwarded>
   forwardText(accountUid: string, request: ForwardRequest): Promise<void>
   forwardBatch(accountUid: string, request: ForwardBatchRequest): Promise<void>
   forwardMedia(accountUid: string, request: ForwardRequest): Promise<void>
@@ -1161,12 +1213,13 @@ export interface DesktopBridge {
   forwardDraftTargets(accountUid: string, chatId: string): Promise<ForwardTarget[]>
   forwardDraftPreview(accountUid: string, chatId: string): Promise<ChatMessage[]>
   closeForwardDraftPreview(accountUid: string, chatId: string): Promise<void>
-  sendForwardDraft(accountUid: string, chatId: string, operationId: string, targets?: string[], silent?: boolean): Promise<void>
+  sendForwardDraft(accountUid: string, chatId: string, operationId: string, targets?: string[], silent?: boolean, comment?: string): Promise<void>
   authentication: AuthenticationBridge
   appLock: import('./app-lock').AppLockBridge
   snapshot(): Promise<DesktopSnapshot>
   updatePreferences(patch: Partial<Preferences>): Promise<DesktopSnapshot>
   refreshProfile(accountUid: string): Promise<void>
+  refreshContacts(accountUid: string): Promise<void>
   saveBio(accountUid: string, edit: BioEdit): Promise<BioSaveResult>
   saveProfileName(accountUid: string, edit: ProfileNameEdit): Promise<ProfileNameSaveResult>
   clearProfilePhoto(accountUid: string, edit: ProfilePhotoClear): Promise<ProfilePhotoClearResult>
@@ -1218,6 +1271,8 @@ export interface DesktopBridge {
   closeRoomMedia(accountUid: string, chatId: string): Promise<void>
   jumpSearch(accountUid: string, chatId: string, searchId: string, messageId: string): Promise<HistorySnapshot>
   jumpReply(accountUid: string, chatId: string, messageId: string, version: string): Promise<HistorySnapshot>
+  // An answer on screen whose quote was not asked for (ReplyPreview.unasked).
+  replyShown(accountUid: string, chatId: string, messageId: string): Promise<void>
   jumpDate(accountUid: string, chatId: string, at: number): Promise<HistorySnapshot>
   jumpUnread(accountUid: string, chatId: string): Promise<HistorySnapshot | null | 'wait' | 'failed'>
   // Review 23:1x (contract R15): 'missing' — the server has no such message; the window says so and enters as it would
@@ -1248,10 +1303,15 @@ export interface DesktopBridge {
   // one does not. `whole`: not before all of it is here (the window could not play it as it came).
   openRoundLoop(accountUid: string, chatId: string, request: import('./media').MediaRequest, whole: boolean): Promise<string | null>
   closeRoundLoop(accountUid: string, requestId: string): Promise<void>
+  // #453: a channel post's film, played silent in its card: the address's last part, or null (it does not play by itself).
+  openChannelFilm(accountUid: string, surface: 'home' | 'channel', request: import('./channel-post-media').ChannelPostMediaRequest): Promise<string | null>
+  closeChannelFilm(accountUid: string, selectionId: string): Promise<void>
   // B558: stop a photo loading in its bubble.
   cancelPhotoPreview(accountUid: string, chatId: string, request: import('./media').MediaRequest): Promise<void>
   // P2 gaps-21 ★13: a one-time token for the file saved (showSavedFile shows it in its folder), or false.
   saveMedia(accountUid: string, requestId: string): Promise<string | false>
+  // #365: a profile photo as it stands on screen; answered as saveMedia is.
+  savePicture(bytes: Uint8Array): Promise<string | false>
   showSavedFile(token: string): Promise<boolean>
   // B323-a·b: a picture or a video the window chose, held by main and shown from the address it answers.
   holdLocalPreview(bytes: Uint8Array): Promise<string>
@@ -1302,6 +1362,7 @@ export interface DesktopBridge {
   clearAllDrafts(accountUid: string): Promise<{ cleared: number; left: number }>
   giveBackComposerWords(accountUid: string, chatId: string, text: string): Promise<boolean>
   pushDraft(accountUid: string, chatId: string): Promise<void>
+  takeCloudDraft(accountUid: string, chatId: string, text: string): Promise<boolean>
   replyDraft(accountUid: string, chatId: string): Promise<ReplyDraftSnapshot>
   selectReply(accountUid: string, chatId: string, messageId: string, version: string): Promise<void>
   cancelReply(accountUid: string, chatId: string, selectionId: string): Promise<void>
@@ -1355,7 +1416,7 @@ export interface DesktopBridge {
   sendPackSticker(accountUid: string, chatId: string, id: string, setId: string, itemId: string, reply: import('./reply-draft').ReplyBinding | null, silent?: boolean): Promise<void>
   closePostLikers(accountUid: string, requestId: string): Promise<void>
   reportTyping(uid: string, chatId: string, typing: boolean): Promise<void>
-  sendText(accountUid: string, chatId: string, text: string, operationId: string, reply?: ReplyBinding | null, silent?: boolean): Promise<void>
+  sendText(accountUid: string, chatId: string, text: string, operationId: string, reply?: ReplyBinding | null, silent?: boolean, event?: import('./event-date').EventFields): Promise<void>
   sendDeferred(accountUid: string, request: import('./deferred-send').DeferredSendRequest): Promise<'done'>
   scheduleForwardDraft(accountUid: string, request: import('./deferred-send').ForwardScheduleRequest): Promise<import('./deferred-send').ForwardScheduleResult>
   forwardScheduleAvailable(accountUid: string): Promise<boolean>

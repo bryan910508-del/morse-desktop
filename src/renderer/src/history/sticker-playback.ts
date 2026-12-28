@@ -13,8 +13,10 @@ let observer: IntersectionObserver | null = null
 let listening = false
 
 function pageHidden(): boolean { return typeof document !== 'undefined' && document.hidden }
+// The sticker panel stays in the page once opened, hidden while closed (gaps-47 E2): where it lies still counts as seen, so its stickers are told apart.
+const inClosedPanel = (video: HTMLVideoElement): boolean => typeof video.closest === 'function' && video.closest('.entity-panel.closed') !== null
 function apply(entry: Watched): void {
-  if (stickerShouldPlay({ moves: entry.moves, onScreen: entry.onScreen, hidden: pageHidden(), still: entry.still })) void entry.video.play().catch(() => {})
+  if (stickerShouldPlay({ moves: entry.moves, onScreen: entry.onScreen, hidden: pageHidden() || inClosedPanel(entry.video), still: entry.still })) void entry.video.play().catch(() => {})
   else entry.video.pause()
 }
 function shared(): IntersectionObserver | null {
@@ -32,6 +34,9 @@ function shared(): IntersectionObserver | null {
   }
   return observer
 }
+
+// The panel opened or closed.
+export function stickerPanelTurned(): void { for (const entry of watched.values()) apply(entry) }
 
 export interface StickerWatch { setMoves(moves: boolean): void; setStill(still: boolean): void; stop(): void }
 export function watchSticker(video: HTMLVideoElement): StickerWatch {

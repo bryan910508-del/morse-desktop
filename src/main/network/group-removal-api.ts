@@ -5,7 +5,7 @@ import { callMorseFunction, MorseCallableFailure } from './morse-callable'
 // B581: the room shape Desktop reads, not the cap — leaving or removing works in a group above a changed cap.
 import { groupAnswerMembersMax } from './group-members-api'
 import { tr } from '../../shared/i18n'
-export class GroupRemovalFailure extends Error { constructor(readonly uncertain: boolean) { super(uncertain ? tr('참여자 제거 결과를 확인해야 합니다.') : tr('참여자 제거 요청이 거절되었습니다.')) } }
+export class GroupRemovalFailure extends Error { constructor(readonly uncertain: boolean) { super(uncertain ? tr('멤버 제거 결과를 확인해야 합니다.') : tr('멤버를 내보내지 못했습니다.')) } }
 export async function removeGroupMember(auth: ReadCredentials, uid: string, request: GroupRemovalRequest, signal: AbortSignal, validate: () => void): Promise<void> {
   let result: Record<string, unknown>
   // Only an outcome the request may have caused is uncertain: one that never left, or that the server refused, is not.

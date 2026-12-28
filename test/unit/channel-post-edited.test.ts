@@ -23,7 +23,7 @@ test('a post with an edit date reads as edited, one without as not', () => {
 
 test('the channel screen writes «수정됨» before the post\'s time, as Telegram writes «edited»', () => {
   const section = readFileSync('src/renderer/src/channels/channel-section.tsx', 'utf8')
-  assert.match(section, /\{post\.edited && <span className="channel-post-edited">\{tr\('수정됨'\)\}<\/span>\}\s*\{time !== null && <time/)
+  assert.match(section, /\{post\.edited && <span className="channel-post-edited">\{tr\('편집됨'\)\}<\/span>\}\s*\{time !== null && <time/)
   const css = readFileSync('src/renderer/src/styles/channels.css', 'utf8')
   assert.match(css, /\.channel-post-edited \{/)
 })

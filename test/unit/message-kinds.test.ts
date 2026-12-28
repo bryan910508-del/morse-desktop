@@ -18,7 +18,7 @@ test('every kind but a text has a name for the one line it gets', () => {
 // same words (chat.unsupportedMessage / chat.unsupportedMessageShort).
 test('a message this version cannot read is named in one line and explained in the bubble', () => {
   assert.equal(messageKindLabel('unsupported'), '지원하지 않는 메시지')
-  assert.equal(unsupportedMessageNotice(), '이 메시지는 현재 버전의 Morse에서 지원하지 않습니다. 최신 버전으로 업데이트해 주세요.')
+  assert.equal(unsupportedMessageNotice(), '이 메시지는 현재 버전의 Morse에서 지원하지 않아요. 최신 버전으로 업데이트해 주세요.')
   assert.notEqual(unsupportedMessageNotice(), messageKindLabel('unsupported'), 'the bubble says more than the one line does')
 })
 

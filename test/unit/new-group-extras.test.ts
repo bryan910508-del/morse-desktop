@@ -19,7 +19,7 @@ import type { DesktopSnapshot } from '../../src/shared/model'
 const base = { chatId: '0f4c1f7e-3c2b-4e6a-9c1d-2b7a4f8e9d10', name: '친구들', participantUids: ['b', 'a'] }
 
 test('the request takes a chosen period of the four; one without it is the request it always was', () => {
-  assert.deepEqual([...newGroupAutoDeleteChoices], [0, 86400, 604800, 2592000])
+  assert.deepEqual([...newGroupAutoDeleteChoices], [0, 86400, 604800, 2592000, 31536000])
   const old = groupCreateRequest(base)
   assert.equal('autoDeleteSeconds' in old, false)
   assert.equal(groupCreateRequest({ ...base, autoDeleteSeconds: 604800 }).autoDeleteSeconds, 604800)
@@ -62,7 +62,7 @@ test('#669 a new group that changed meanwhile is asked again as it is then, and 
   Object.assign(globalThis, { window: Object.assign(before ?? {}, { morse: { releaseBackgroundPhoto: async () => {}, queueNewGroupPhoto: async (_uid: string, request: { version: string }) => {
     asked.push(request.version); show(`${asked.length + 1}:0`); throw new Error("Error invoking remote method 'queue-new-group-photo': Error: Changed") } } }) })
   show('1:0'); await photos.uploadNewGroupPhoto('me', 'g', { id: 'p', bytes: new Uint8Array(3) }, 50)
-  assert.deepEqual(asked, ['1:0', '2:0', '3:0']); assert.deepEqual(ui().toasts.map(item => item.text).slice(-1), ['그룹 사진을 올리지 못했습니다.'])
+  assert.deepEqual(asked, ['1:0', '2:0', '3:0']); assert.deepEqual(ui().toasts.map(item => item.text).slice(-1), ['그룹 사진을 올리지 못했어요.'])
 })
 test('#669 the line gone meanwhile, it is asked when the line is back; refused for another reason, it is not asked over and over', async () => {
   const asked: string[] = []; let up = false; show('2:0')

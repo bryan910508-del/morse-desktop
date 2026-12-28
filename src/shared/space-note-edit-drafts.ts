@@ -8,7 +8,7 @@ export interface NoteEditDraft { baseVersion: string; baseTitle: string; baseBod
 export interface NoteEditDraftRecord extends NoteEditDraftTarget { revision: string | null; draft: NoteEditDraft | null }
 export interface NoteEditDraftRow extends NoteEditDraftTarget { title: string; preview: string; revision: string }
 export interface NoteEditDraftWrite extends NoteEditDraftTarget { expected: string; revision: string; draft: NoteEditDraft | null }
-const version = (raw: unknown): string => { if (typeof raw !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(raw)) throw new Error(tr('노트 원본의 버전을 확인해 주세요.')); return raw }
+const version = (raw: unknown): string => { if (typeof raw !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(raw)) throw new Error(tr('노트를 다시 열어 주세요.')); return raw }
 export function noteEditDraftTarget(raw: unknown): NoteEditDraftTarget {
   const v = object(raw)
   if (Object.keys(v).some(k => k !== 'noteId')) throw new Error(tr('편집 초안을 다시 선택해 주세요.'))
@@ -22,7 +22,7 @@ export function noteEditDraftStart(raw: unknown): NoteEditDraftStart {
 }
 export function noteEditDraft(raw: unknown): NoteEditDraft {
   const v = object(raw)
-  if (Object.keys(v).some(k => !['baseVersion', 'baseTitle', 'baseBody', 'title', 'body'].includes(k)) || [v.baseTitle, v.title].some(value => typeof value !== 'string' || value.length > 200) || [v.baseBody, v.body].some(value => typeof value !== 'string' || value.length > 120000)) throw new Error(tr('제목200자·본문120,000자와 편집 원본을 확인해 주세요.'))
+  if (Object.keys(v).some(k => !['baseVersion', 'baseTitle', 'baseBody', 'title', 'body'].includes(k)) || [v.baseTitle, v.title].some(value => typeof value !== 'string' || value.length > 200) || [v.baseBody, v.body].some(value => typeof value !== 'string' || value.length > 120000)) throw new Error(tr('노트를 저장하지 못했어요. 제목은 200자, 내용은 12만 자까지예요.'))
   return { baseVersion: version(v.baseVersion), baseTitle: v.baseTitle as string, baseBody: v.baseBody as string, title: v.title as string, body: v.body as string }
 }
 export function noteEditDraftWrite(raw: unknown): NoteEditDraftWrite {

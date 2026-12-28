@@ -37,7 +37,6 @@ test('S-1 each row of the next bundle sits on its own page, once', () => {
     ['자동으로 받기', 'AutoDownloadPage'],
     ['저장 위치', 'DownloadPathRows'], ['파일마다 저장 위치 묻기', 'DownloadPathRows'],
     ['프로필 사진', 'PrivacyRows'], ['그룹 초대', 'PrivacyRows'], ['메시지', 'PrivacyRows'],
-    ['연락처가 아닌 사람의 새 대화 보관 · 알림 끄기', 'AccountPrivacySection'],
     ['창 제목에 안 읽은 수 표시', 'SettingsBox:notifications'],
     ['이모지 제안', 'SettingsBox:chat'], ['스티커 반복 재생', 'SettingsBox:chat'],
     ['빠른 반응', 'QuickReactionEntry']
@@ -49,7 +48,6 @@ test('S-2 the parts that hold rows are drawn on their pages', () => {
   const { tags } = places()
   assert.deepEqual(tags.get('DownloadPathRows'), ['DataPage'])
   assert.deepEqual(tags.get('PrivacyRows'), ['SettingsBox:privacy'])
-  assert.deepEqual(tags.get('AccountPrivacySection'), ['SettingsBox:privacy'])
   assert.deepEqual(tags.get('QuickReactionEntry'), ['SettingsBox:chat'])
   assert.deepEqual(tags.get('DataPage'), ['SettingsBox:data'])
   assert.deepEqual(tags.get('AutoDownloadPage'), ['SettingsBox:auto-photo'])

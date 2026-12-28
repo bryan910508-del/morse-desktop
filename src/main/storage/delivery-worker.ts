@@ -26,7 +26,7 @@ import { executePostCreation, executePostPhotos } from './channel-post-creation-
 import { cancelIntent } from './intent-cancel'
 import { executePostDraft } from './channel-post-drafts'
 import { executeCommentCreation } from './channel-comment-creation-table'
-import { executeCommentDraft } from './channel-comment-drafts'
+import { blankCommentDrafts, executeCommentDraft } from './channel-comment-drafts'
 import { executeDiscussionJoin, guardDiscussionJoin } from './channel-discussion-join-table'
 import { executeDiscussionLeaveWork } from './discussion-leave-work'
 import { executeChannelJoinDecision } from './channel-join-decision-table'
@@ -51,7 +51,7 @@ import { executeReadReceipt } from './read-receipt-table'
 import { executeMessageAction } from './message-action-table'
 import { executeUpload, listUploadParts } from './upload-table'
 import { executePendingDirect } from './pending-direct-table'
-import { executeReplyDraft, requireReply, storedReply } from './reply-draft-table'
+import { adoptDraft, draftSync, draftSynced, executeReplyDraft, requireReply, storedReply } from './reply-draft-table'
 import { executeMessageBookmark } from './message-bookmark-table'
 import { executeHiddenChat } from './hidden-chat-table'
 import { executeHiddenMessage } from './hidden-message-table'
@@ -65,13 +65,17 @@ import { executeEventReminder } from './event-reminder-table'
 import { executeHiddenPost } from './hidden-post-table'
 import { keepsStore } from './store-owner'
 import { executeLeftName, leftNameTable } from './left-name-table'
-import { executeFieldDraft, fieldDraftTable, pruneEditDrafts } from './field-draft-table'
+import { executeWiderBlock, widerBlockTable } from './wider-block-table'
+import { executeFolderChange, folderChangeTable } from './folder-change-table'
+import { dialogChoiceTable, executeDialogChoice } from './dialog-choice-table'
+import { clearInquiryDrafts, dropPostEdit, executeFieldDraft, fieldDraftTable, pruneEditDrafts } from './field-draft-table'
 import { executeContactPhoto } from './contact-photo-table'
 import { executeContactDetails } from './contact-details-table'
 import { executeForward, executeShareText } from './forward-table'
 import { executeForwardTexts } from './forward-text-batch-table'
+import { withForwardComment } from './forward-comment'
 import { executeNoticeReply } from './notice-reply-table'
-import { dropForwardJobCopy, executeForwardJob, feedForwardJobs, forgetForwardJobs, forwardJobWaiting } from './forward-job-table'
+import { dropForwardJobCopy, executeForwardJob, feedForwardJobs, forgetForwardJobs, forgetForwardJobsSignedOut, forwardJobWaiting } from './forward-job-table'
 import { forwardJobPartsTable, forwardJobsTable } from './forward-job-protocol'
 import { executeForwardBatch } from './forward-batch-table'
 import { forwardHeaderShown } from './forward-media-table'
@@ -173,7 +177,10 @@ db.transaction(() => {
     CREATE TABLE IF NOT EXISTS contact_name_sync (peer_uid TEXT PRIMARY KEY, state TEXT NOT NULL, operation_id TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS local_drafts (chat_id TEXT PRIMARY KEY, text TEXT NOT NULL);
     ${fieldDraftTable};
+    ${dialogChoiceTable};
     ${leftNameTable};
+    ${widerBlockTable};
+    ${folderChangeTable};
     CREATE TABLE IF NOT EXISTS reply_drafts (chat_id TEXT PRIMARY KEY, selection_id TEXT NOT NULL, message_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS draft_clear (id INTEGER PRIMARY KEY CHECK (id = 1), cleared_at REAL NOT NULL, pending INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS switch_memory (name TEXT PRIMARY KEY, on_at REAL NOT NULL);
@@ -212,6 +219,8 @@ db.transaction(() => {
   if (!(db.pragma('table_info(chat_flags)') as { name: string }[]).some(column => column.name === 'silent')) db.exec('ALTER TABLE chat_flags ADD COLUMN silent INTEGER NOT NULL DEFAULT 0')
   // #668: when a mute for a while ends (chat-flag-table.ts).
   if (!(db.pragma('table_info(chat_flags)') as { name: string }[]).some(column => column.name === 'muted_until')) db.exec('ALTER TABLE chat_flags ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0')
+  // #906: a pin for everyone kept on this device alone (message-bookmark-table.ts).
+  if (!(db.pragma('table_info(message_bookmarks)') as { name: string }[]).some(column => column.name === 'scope')) db.exec('ALTER TABLE message_bookmarks ADD COLUMN scope INTEGER NOT NULL DEFAULT 1')
   // #742: whether a new note's words were kept by the box that opens with them (space-note-drafts.ts).
   if (!(db.pragma('table_info(space_note_drafts)') as { name: string }[]).some(column => column.name === 'kept')) db.exec('ALTER TABLE space_note_drafts ADD COLUMN kept INTEGER NOT NULL DEFAULT 0')
   // #259: a room's own chat theme beside its background (null = the app's).
@@ -230,11 +239,12 @@ db.transaction(() => {
   const localDraftColumns = new Set((db.pragma('table_info(local_drafts)') as { name: string }[]).map(column => column.name))
   if (!localDraftColumns.has('synced')) db.exec('ALTER TABLE local_drafts ADD COLUMN synced TEXT')
   if (!localDraftColumns.has('edited_at')) db.exec('ALTER TABLE local_drafts ADD COLUMN edited_at REAL')
+  if (!localDraftColumns.has('synced_reply')) db.exec('ALTER TABLE local_drafts ADD COLUMN synced_reply TEXT')
   for (const name of ['parent_id', 'parent_revision']) if (!draftColumns.has(name)) db.exec(`ALTER TABLE channel_comment_drafts ADD COLUMN ${name} TEXT`)
   const columns = new Set((db.pragma('table_info(intents)') as { name: string }[]).map(column => column.name))
   for (const [name, type] of [['upload', 'TEXT'], ['source', 'BLOB'], ['source_digest', 'TEXT'], ['upload_request_digest', 'TEXT'], ['forward_operation_id', 'TEXT'], ['queued', 'TEXT']]) if (!columns.has(name!)) db.exec(`ALTER TABLE intents ADD COLUMN ${name} ${type}`)
   if (!keepsStore(db, scope, earlier)) {
-    db.exec('DELETE FROM content_reads; DELETE FROM draft_clear; DELETE FROM switch_memory; DELETE FROM field_drafts; DELETE FROM left_names; DELETE FROM voice_drafts; DELETE FROM channel_post_photos; DELETE FROM story_publication_audios; DELETE FROM story_publication_commits; DELETE FROM story_photo_uploads; DELETE FROM story_video_commits; DELETE FROM story_video_uploads; DELETE FROM story_video_publications; DELETE FROM story_publications; DELETE FROM story_composer_audios; DELETE FROM story_composer_videos; DELETE FROM story_composer_photos; DELETE FROM story_composer_drafts; DELETE FROM story_reply_detachments; DELETE FROM story_reply_texts; DELETE FROM story_reply_drafts; DELETE FROM story_hidden_changes; DELETE FROM story_privacy_moves; DELETE FROM story_removals; DELETE FROM story_caption_saves; DELETE FROM story_caption_drafts; DELETE FROM space_note_removals; DELETE FROM space_note_text_saves; DELETE FROM space_note_edit_drafts; DELETE FROM space_note_creations; DELETE FROM space_note_drafts; DELETE FROM channel_creations; DELETE FROM channel_post_creations; DELETE FROM channel_post_drafts; DELETE FROM channel_comment_creations; DELETE FROM channel_comment_drafts; DELETE FROM channel_discussion_joins; DELETE FROM channel_join_decisions; DELETE FROM channel_access_changes; DELETE FROM channel_photo_uploads; DELETE FROM group_photo_uploads; DELETE FROM contact_personal_photos; DELETE FROM profile_photo_history; DELETE FROM profile_photo_upload; DELETE FROM chat_background_photos; DELETE FROM chat_backgrounds; DELETE FROM forward_receipts; DELETE FROM contact_details; DELETE FROM contact_name_sync; DELETE FROM reply_drafts; DELETE FROM message_bookmarks; DELETE FROM event_reminders; DELETE FROM hidden_posts; DELETE FROM pending_directs; DELETE FROM notification_receipts; DELETE FROM upload_parts; DELETE FROM intents; DELETE FROM local_drafts; DELETE FROM read_receipts; DELETE FROM hidden_chats; DELETE FROM cleared_chats; DELETE FROM hidden_messages; DELETE FROM peer_photos; DELETE FROM chat_flags; DELETE FROM contact_flags; DELETE FROM stickers; DELETE FROM message_actions; DELETE FROM inquiry_sends; DELETE FROM channel_operations; DELETE FROM history_clears; DELETE FROM owner;')
+    db.exec('DELETE FROM content_reads; DELETE FROM draft_clear; DELETE FROM switch_memory; DELETE FROM field_drafts; DELETE FROM dialog_choices; DELETE FROM left_names; DELETE FROM wider_blocks; DELETE FROM folder_changes; DELETE FROM voice_drafts; DELETE FROM channel_post_photos; DELETE FROM story_publication_audios; DELETE FROM story_publication_commits; DELETE FROM story_photo_uploads; DELETE FROM story_video_commits; DELETE FROM story_video_uploads; DELETE FROM story_video_publications; DELETE FROM story_publications; DELETE FROM story_composer_audios; DELETE FROM story_composer_videos; DELETE FROM story_composer_photos; DELETE FROM story_composer_drafts; DELETE FROM story_reply_detachments; DELETE FROM story_reply_texts; DELETE FROM story_reply_drafts; DELETE FROM story_hidden_changes; DELETE FROM story_privacy_moves; DELETE FROM story_removals; DELETE FROM story_caption_saves; DELETE FROM story_caption_drafts; DELETE FROM space_note_removals; DELETE FROM space_note_text_saves; DELETE FROM space_note_edit_drafts; DELETE FROM space_note_creations; DELETE FROM space_note_drafts; DELETE FROM channel_creations; DELETE FROM channel_post_creations; DELETE FROM channel_post_drafts; DELETE FROM channel_comment_creations; DELETE FROM channel_comment_drafts; DELETE FROM channel_discussion_joins; DELETE FROM channel_join_decisions; DELETE FROM channel_access_changes; DELETE FROM channel_photo_uploads; DELETE FROM group_photo_uploads; DELETE FROM contact_personal_photos; DELETE FROM profile_photo_history; DELETE FROM profile_photo_upload; DELETE FROM chat_background_photos; DELETE FROM chat_backgrounds; DELETE FROM forward_receipts; DELETE FROM contact_details; DELETE FROM contact_name_sync; DELETE FROM reply_drafts; DELETE FROM message_bookmarks; DELETE FROM event_reminders; DELETE FROM hidden_posts; DELETE FROM pending_directs; DELETE FROM notification_receipts; DELETE FROM upload_parts; DELETE FROM intents; DELETE FROM local_drafts; DELETE FROM read_receipts; DELETE FROM hidden_chats; DELETE FROM cleared_chats; DELETE FROM hidden_messages; DELETE FROM peer_photos; DELETE FROM chat_flags; DELETE FROM contact_flags; DELETE FROM stickers; DELETE FROM message_actions; DELETE FROM inquiry_sends; DELETE FROM channel_operations; DELETE FROM history_clears; DELETE FROM owner;')
     forgetForwardJobs(db)
     db.prepare('INSERT INTO owner(scope) VALUES(?)').run(scope)
     userpics.clear()
@@ -260,6 +270,7 @@ db.transaction(() => {
   // v64 (B408 S2): a story view or reaction is written straight to the story's views/{me}, as iOS and tdesktop send
   // it; the two journals that held them on the way go, and whatever they still held with them.
   if (version < 64) db.exec('DROP TABLE IF EXISTS story_view_receipts; DROP TABLE IF EXISTS story_reaction_changes;')
+  forgetForwardJobsSignedOut(db)
   db.pragma('user_version = 64')
 })()
 // Backlog #53 step 4-b: a job whose copies all left before it was fed (the app closed between a 'finish' and its feed)
@@ -270,7 +281,7 @@ try { feedForwardJobs(db, uid) } catch { /* the job waits */ }
 function execute(command: DeliveryCommand): unknown {
   guardDiscussionJoin(db, command)
   switch (command.kind) {
-    case 'comment-creation-read': case 'comment-creation-prepare': case 'comment-creation-state': case 'comment-creation-rebase': return executeCommentCreation(db, command, uid)
+    case 'comment-creation-list': case 'comment-creation-prepare': case 'comment-creation-state': case 'comment-creation-rebase': return executeCommentCreation(db, command, uid)
     case 'channel-operation-list': case 'channel-operation-put': case 'channel-operation-state': case 'channel-operation-remove': return executeChannelOperation(db, command)
     case 'history-clear-list': case 'history-clear-put': case 'history-clear-update': case 'history-clear-remove': case 'history-clear-server-applies': return executeHistoryClear(db, command)
     case 'inquiry-send-list': case 'inquiry-send-enqueue': case 'inquiry-send-media': case 'inquiry-send-uploaded': case 'inquiry-send-state': case 'inquiry-send-remove': case 'inquiry-send-forget-room': return executeInquirySend(db, command)
@@ -278,7 +289,7 @@ function execute(command: DeliveryCommand): unknown {
     case 'post-creation-read': case 'post-creation-prepare': case 'post-creation-state': case 'post-creation-rebase': return executePostCreation(db, command, uid)
     case 'post-photo-read': case 'post-photo-state': return executePostPhotos(db, command)
     case 'note-removal-read': case 'note-removal-prepare': case 'note-removal-state': return executeNoteRemoval(db, command, uid)
-    case 'note-text-save-read': case 'note-text-save-prepare': case 'note-text-save-state': return executeNoteTextSave(db, command, uid)
+    case 'note-text-save-open': case 'note-text-save-begin': case 'note-text-save-sent': case 'note-text-save-end': case 'note-text-save-stop': return executeNoteTextSave(db, command, uid)
     case 'story-reply-detach-known': case 'story-reply-detach-list': case 'story-reply-detach': return executeStoryReplyDetach(db, uid, command)
     case 'story-reply-send-history': case 'story-reply-send-known': case 'enqueue-story-reply': return executeStoryReplySend(db, command, uid)
     case 'story-reply-source-rebase': case 'story-reply-draft-read': case 'story-reply-draft-prepare': case 'story-reply-draft-dismiss': case 'story-reply-text-write': return executeStoryReplyDraft(db, command, uid)
@@ -287,7 +298,7 @@ function execute(command: DeliveryCommand): unknown {
     case 'story-removal-read': case 'story-removal-prepare': case 'story-removal-state': return executeStoryRemoval(db, command, uid)
     case 'story-caption-save-read': case 'story-caption-save-prepare': case 'story-caption-save-state': return executeStoryCaptionSave(db, command, uid)
     case 'story-caption-draft-rebase': case 'story-caption-draft-list': case 'story-caption-draft-read': case 'story-caption-draft-seed': case 'story-caption-draft-write': return executeStoryCaptionDraft(db, command)
-    case 'note-edit-draft-rebase': case 'note-edit-draft-list': case 'note-edit-draft-read': case 'note-edit-draft-seed': case 'note-edit-draft-write': return executeNoteEditDraft(db, command)
+    case 'note-edit-draft-rebase': case 'note-edit-draft-list': case 'note-edit-draft-read': case 'note-edit-draft-seed': case 'note-edit-draft-write': return executeNoteEditDraft(db, command, uid)
     case 'note-creation-read': case 'note-creation-prepare': case 'note-creation-state': return executeNoteCreation(db, command, uid)
     case 'story-publication-submit': case 'story-publication-outcome':
     case 'story-publication-upload-begin': case 'story-publication-upload-source': case 'story-publication-upload-session': case 'story-publication-upload-ack': case 'story-publication-upload-block':
@@ -311,13 +322,16 @@ function execute(command: DeliveryCommand): unknown {
     case 'profile-upload-finalize': case 'profile-history-restore': case 'profile-history-forget':
     case 'profile-upload-read': case 'profile-upload-create': case 'profile-upload-state': case 'profile-upload-discard': return executeProfileUpload(db, uid, command)
     case 'chat-background': case 'chat-background-save': case 'chat-background-photo': case 'background-storage-list': case 'background-storage-remove': return executeChatBackground(db, command)
-    case 'forward-batch-known': case 'enqueue-forward-batch': return executeForwardBatch(db, uid, command)
-    case 'forward-texts-known': case 'enqueue-forward-texts': return executeForwardTexts(db, uid, command)
+    case 'forward-batch-known': return executeForwardBatch(db, uid, command)
+    case 'enqueue-forward-batch': return withForwardComment(db, uid, command, () => executeForwardBatch(db, uid, command))
+    case 'forward-texts-known': return executeForwardTexts(db, uid, command)
+    case 'enqueue-forward-texts': return withForwardComment(db, uid, command, () => executeForwardTexts(db, uid, command))
     case 'enqueue-notice-reply': return executeNoticeReply(db, uid, command)
     case 'forward-job-known': case 'enqueue-forward-job': case 'feed-forward-jobs': case 'forward-job-origins': case 'forward-job-stop': return executeForwardJob(db, uid, command)
     case 'forward-job-waiting': return forwardJobWaiting(db, uid, identifier(command.chatId))
     case 'forward-job-drop': return dropForwardJobCopy(db, identifier(command.chatId), identifier(command.id))
-    case 'forward-known': case 'enqueue-forward': case 'enqueue-forward-media': return executeForward(db, uid, command)
+    case 'forward-known': return executeForward(db, uid, command)
+    case 'enqueue-forward': case 'enqueue-forward-media': return withForwardComment(db, uid, command, () => executeForward(db, uid, command))
     case 'share-text-known': case 'enqueue-share-text': return executeShareText(db, uid, command)
     case 'contact-photo-list': case 'contact-photo-source': case 'contact-photo-save': case 'contact-photo-remove': return executeContactPhoto(db, command)
     case 'contact-labels': case 'contact-details': case 'contact-details-save': case 'contact-name-pending': case 'contact-name-server': case 'contact-name-uploaded': case 'contact-name-refused': return executeContactDetails(db, command)
@@ -332,12 +346,17 @@ function execute(command: DeliveryCommand): unknown {
     case 'contact-flags-read': case 'contact-flag-set': return executeContactFlag(db, command)
     case 'stickers-list': case 'sticker-read': case 'sticker-add': case 'sticker-remove': case 'stickers-clear': return executeSticker(db, command)
     case 'enqueue-sticker-reference': return executeStickerReference(db, uid, command)
-    case 'userpic-read': case 'userpic-write': case 'userpic-owners': case 'userpic-owner': case 'userpic-usage': case 'userpic-clear': case 'userpic-forget': return userpics.execute(command)
+    case 'userpic-read': case 'userpic-write': case 'userpic-owners': case 'userpic-owner': case 'userpic-usage': case 'userpic-clear': case 'userpic-forget':
+    case 'photo-rules': case 'photo-rule': return userpics.execute(command)
+    case 'peer-names': case 'peer-name': return userpics.execute(command)
     case 'media-cache-read': case 'media-cache-has': case 'media-cache-write': case 'media-cache-usage': case 'media-cache-clear': case 'media-cache-delete':
     case 'media-cache-limits': case 'media-cache-usage-types': case 'media-cache-clear-type': return mediaFiles.execute(command)
     case 'hidden-posts-read': case 'hidden-posts-save': return executeHiddenPost(db, command)
+    case 'dialog-choices-read': case 'dialog-choice-put': case 'dialog-choice-drop': return executeDialogChoice(db, command)
     case 'field-draft-read': case 'field-draft-save': return executeFieldDraft(db, command)
     case 'left-names-read': case 'left-name-save': return executeLeftName(db, command)
+    case 'wider-blocks-read': case 'wider-block-save': return executeWiderBlock(db, command)
+    case 'folder-changes-read': case 'folder-change-add': case 'folder-change-over': return executeFolderChange(db, command)
     case 'event-reminders': case 'event-reminder-add': case 'event-reminder-remove': return executeEventReminder(db, command)
     case 'text-known': {
       const wire = command.wire
@@ -381,19 +400,11 @@ function execute(command: DeliveryCommand): unknown {
       .all() as { chat_id: string; text: string }[]).map(row => [row.chat_id, row.text]))
     case 'save-draft':
       db.prepare('INSERT INTO local_drafts(chat_id,text,edited_at) VALUES(?,?,?) ON CONFLICT(chat_id) DO UPDATE SET text=excluded.text,edited_at=CASE WHEN local_drafts.text=excluded.text THEN local_drafts.edited_at ELSE excluded.edited_at END')
-        .run(identifier(command.chatId), draftText(command.text), Date.now()); return null
-    // B530: a draft with the cloud copy it last matched and when it was typed here.
-    case 'draft-sync': {
-      const row = db.prepare('SELECT text,synced,edited_at FROM local_drafts WHERE chat_id=?').get(identifier(command.chatId)) as { text: string; synced: string | null; edited_at: number | null } | undefined
-      return { text: row?.text ?? '', synced: row?.synced ?? null, editedAt: row?.edited_at ?? null }
-    }
-    case 'draft-synced':
-      db.prepare("INSERT INTO local_drafts(chat_id,text,synced) VALUES(?,'',?) ON CONFLICT(chat_id) DO UPDATE SET synced=excluded.synced")
-        .run(identifier(command.chatId), draftText(command.synced)); return null
-    // Another device's copy taken as this device's draft: it matches the cloud copy now.
-    case 'adopt-draft':
-      db.prepare('INSERT INTO local_drafts(chat_id,text,synced) VALUES(?,?,?) ON CONFLICT(chat_id) DO UPDATE SET text=excluded.text,synced=excluded.synced')
-        .run(identifier(command.chatId), draftText(command.text), draftText(command.text)); return null
+        .run(identifier(command.chatId), draftText(command.text), Date.now()); return storedReply(db, command.chatId)?.messageId ?? null
+    // B530 · #315: a draft with its reply, the cloud copy the two last matched, and when it was changed here (reply-draft-table.ts).
+    case 'draft-sync': return draftSync(db, command.chatId)
+    case 'draft-synced': draftSynced(db, command.chatId, command.synced, command.replyTo ?? null); return null
+    case 'adopt-draft': adoptDraft(db, command.chatId, command.text, command.replyTo ?? null, command.selectionId); return null
     // #166 G16 «모든 초안 지우기»: the chats' drafts and reply targets (story reply drafts are kept — not a chat's draft).
     // Rehearsal -3 security pass P2: the time of the clear is kept, so the account's older copies are not taken back
     // after a restart (cloud-drafts.ts settle) even when the blank writes could not go before it.
@@ -404,11 +415,17 @@ function execute(command: DeliveryCommand): unknown {
       const chats = db.transaction(() => {
         const ids = (db.prepare('SELECT chat_id FROM local_drafts UNION SELECT chat_id FROM reply_drafts').all() as { chat_id: string }[]).map(row => row.chat_id)
         db.exec('DELETE FROM local_drafts; DELETE FROM reply_drafts;')
+        blankCommentDrafts(db); clearInquiryDrafts(db)
         const pending = typeof command.mark === 'number' && Number.isFinite(command.mark) ? 0 : 1
         db.prepare('INSERT INTO draft_clear(id, cleared_at, pending) VALUES(1, ?, ?) ON CONFLICT(id) DO UPDATE SET cleared_at=excluded.cleared_at, pending=excluded.pending').run(clearedAt, pending)
         return ids
       })()
       return { chats, clearedAt }
+    }
+    case 'channel-drafts-forget': {
+      const channelId = identifier(command.channelId), postId = command.postId === null ? undefined : identifier(command.postId)
+      db.transaction(() => { blankCommentDrafts(db, channelId, postId); dropPostEdit(db, channelId, postId) })()
+      return null
     }
     case 'switch-remembered': return Boolean(db.prepare('SELECT 1 FROM switch_memory WHERE name = ?').get(String(command.name).slice(0, 64)))
     case 'switch-remember': {
@@ -498,7 +515,7 @@ function execute(command: DeliveryCommand): unknown {
       })(); return dropped
     }
     case 'close':
-      if (command.purge) db.transaction(() => { db.exec('DELETE FROM content_reads; DELETE FROM draft_clear; DELETE FROM switch_memory; DELETE FROM field_drafts; DELETE FROM left_names; DELETE FROM voice_drafts; DELETE FROM channel_post_photos; DELETE FROM story_publication_audios; DELETE FROM story_publication_commits; DELETE FROM story_photo_uploads; DELETE FROM story_video_commits; DELETE FROM story_video_uploads; DELETE FROM story_video_publications; DELETE FROM story_publications; DELETE FROM story_composer_audios; DELETE FROM story_composer_videos; DELETE FROM story_composer_photos; DELETE FROM story_composer_drafts; DELETE FROM story_reply_detachments; DELETE FROM story_reply_texts; DELETE FROM story_reply_drafts; DELETE FROM story_hidden_changes; DELETE FROM story_privacy_moves; DELETE FROM story_removals; DELETE FROM story_caption_saves; DELETE FROM story_caption_drafts; DELETE FROM space_note_removals; DELETE FROM space_note_text_saves; DELETE FROM space_note_edit_drafts; DELETE FROM space_note_creations; DELETE FROM space_note_drafts; DELETE FROM channel_creations; DELETE FROM channel_post_creations; DELETE FROM channel_post_drafts; DELETE FROM channel_comment_creations; DELETE FROM channel_comment_drafts; DELETE FROM channel_discussion_joins; DELETE FROM channel_join_decisions; DELETE FROM channel_access_changes; DELETE FROM channel_photo_uploads; DELETE FROM group_photo_uploads; DELETE FROM contact_personal_photos; DELETE FROM profile_photo_history; DELETE FROM profile_photo_upload; DELETE FROM chat_background_photos; DELETE FROM chat_backgrounds; DELETE FROM forward_receipts; DELETE FROM contact_details; DELETE FROM contact_name_sync; DELETE FROM reply_drafts; DELETE FROM message_bookmarks; DELETE FROM event_reminders; DELETE FROM hidden_posts; DELETE FROM pending_directs; DELETE FROM notification_receipts; DELETE FROM upload_parts; DELETE FROM intents; DELETE FROM local_drafts; DELETE FROM read_receipts; DELETE FROM hidden_chats; DELETE FROM cleared_chats; DELETE FROM hidden_messages; DELETE FROM peer_photos; DELETE FROM chat_flags; DELETE FROM contact_flags; DELETE FROM stickers; DELETE FROM message_actions; DELETE FROM inquiry_sends; DELETE FROM channel_operations; DELETE FROM history_clears; DELETE FROM owner;'); forgetForwardJobs(db) })()
+      if (command.purge) db.transaction(() => { db.exec('DELETE FROM content_reads; DELETE FROM draft_clear; DELETE FROM switch_memory; DELETE FROM field_drafts; DELETE FROM dialog_choices; DELETE FROM left_names; DELETE FROM wider_blocks; DELETE FROM folder_changes; DELETE FROM voice_drafts; DELETE FROM channel_post_photos; DELETE FROM story_publication_audios; DELETE FROM story_publication_commits; DELETE FROM story_photo_uploads; DELETE FROM story_video_commits; DELETE FROM story_video_uploads; DELETE FROM story_video_publications; DELETE FROM story_publications; DELETE FROM story_composer_audios; DELETE FROM story_composer_videos; DELETE FROM story_composer_photos; DELETE FROM story_composer_drafts; DELETE FROM story_reply_detachments; DELETE FROM story_reply_texts; DELETE FROM story_reply_drafts; DELETE FROM story_hidden_changes; DELETE FROM story_privacy_moves; DELETE FROM story_removals; DELETE FROM story_caption_saves; DELETE FROM story_caption_drafts; DELETE FROM space_note_removals; DELETE FROM space_note_text_saves; DELETE FROM space_note_edit_drafts; DELETE FROM space_note_creations; DELETE FROM space_note_drafts; DELETE FROM channel_creations; DELETE FROM channel_post_creations; DELETE FROM channel_post_drafts; DELETE FROM channel_comment_creations; DELETE FROM channel_comment_drafts; DELETE FROM channel_discussion_joins; DELETE FROM channel_join_decisions; DELETE FROM channel_access_changes; DELETE FROM channel_photo_uploads; DELETE FROM group_photo_uploads; DELETE FROM contact_personal_photos; DELETE FROM profile_photo_history; DELETE FROM profile_photo_upload; DELETE FROM chat_background_photos; DELETE FROM chat_backgrounds; DELETE FROM forward_receipts; DELETE FROM contact_details; DELETE FROM contact_name_sync; DELETE FROM reply_drafts; DELETE FROM message_bookmarks; DELETE FROM event_reminders; DELETE FROM hidden_posts; DELETE FROM pending_directs; DELETE FROM notification_receipts; DELETE FROM upload_parts; DELETE FROM intents; DELETE FROM local_drafts; DELETE FROM read_receipts; DELETE FROM hidden_chats; DELETE FROM cleared_chats; DELETE FROM hidden_messages; DELETE FROM peer_photos; DELETE FROM chat_flags; DELETE FROM contact_flags; DELETE FROM stickers; DELETE FROM message_actions; DELETE FROM inquiry_sends; DELETE FROM channel_operations; DELETE FROM history_clears; DELETE FROM owner;'); forgetForwardJobs(db) })()
       if (command.purge) { userpics.clear(); mediaFiles.clear() }
       userpics.close(); mediaFiles.close()
       db.pragma('wal_checkpoint(TRUNCATE)'); db.close(); return null

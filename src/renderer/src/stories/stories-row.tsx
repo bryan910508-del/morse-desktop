@@ -124,13 +124,13 @@ export function StoriesRow({ bar, kind = 'main' }: { bar: StoryBar; kind?: 'main
   if (!rows.length && !mine) return null
   const order = rows.map(entry => entry.uid)
   return <AvatarScope accountUid={accountUid} enabled surface="contacts">
-    <div className={`stories-row${kind === 'archive' ? ' archive' : ''}`} role="list" aria-label={kind === 'archive' ? tr('숨긴 스토리') : tr('스토리')}
+    <div className={`stories-row${kind === 'archive' ? ' archive' : ''}`} role="group" aria-label={kind === 'archive' ? tr('숨긴 스토리') : tr('스토리')}
       onWheel={event => { if (event.deltaX || !event.deltaY) return; event.currentTarget.scrollLeft += event.deltaY }}>
-      {kind === 'main' && <button type="button" role="listitem" className="story-peer add" aria-label={tr('스토리 올리기')} onClick={() => showStoryComposer(accountUid, bar.refresh)}>
+      {kind === 'main' && <button type="button" className="story-peer add" aria-label={tr('스토리 올리기')} onClick={() => showStoryComposer(accountUid, bar.refresh)}>
         <span className="story-ring"><span className="story-add-icon"><Plus size={22} /></span></span>
         <span className="story-peer-name ellipsis">{tr('스토리 추가')}</span>
       </button>}
-      {mine && <button type="button" role="listitem" className="story-peer own" aria-label={tr('내 스토리')} onClick={() => showOwnStoryViewer(accountUid, bar.refresh)}>
+      {mine && <button type="button" className="story-peer own" aria-label={tr('내 스토리')} onClick={() => showOwnStoryViewer(accountUid, bar.refresh)}>
         <span className="story-ring"><Avatar name={self?.profile?.displayName || tr('나')} url={self?.photo.status === 'ready' ? self.photo.url : null} size={42} /></span>
         <span className="story-peer-name ellipsis">{tr('내 스토리')}</span>
       </button>}
@@ -139,7 +139,7 @@ export function StoriesRow({ bar, kind = 'main' }: { bar: StoryBar; kind?: 'main
         const contact = bar.contacts.get(entry.uid), dialog = bar.partners.get(entry.uid)
         const name = contact?.displayName ?? dialog?.title ?? ''
         const menu = (point: { x: number; y: number }): void => storyPeerMenu(bar, entry.uid, name, Boolean(entry.hidden), point)
-        return <button key={entry.uid} type="button" role="listitem" className={`story-peer${entry.unseen ? ' unseen' : ''}`}
+        return <button key={entry.uid} type="button" className={`story-peer${entry.unseen ? ' unseen' : ''}`}
           aria-label={tr('{0} 스토리{1}', [name, entry.unseen ? tr(', 새 스토리 있음') : ''])}
           onClick={() => showStoryViewer(accountUid, order, index, bar.refresh)}
           onContextMenu={event => { event.preventDefault(); menu(pointFor(event, event.currentTarget)) }}

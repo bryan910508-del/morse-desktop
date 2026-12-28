@@ -6,6 +6,7 @@ import { registrationDelay, registrationOutcome } from './registration-outcome'
 import { tr } from '../../shared/i18n'
 import { reachability } from './reachability'
 import { held, outageRetryDelay, outageRetryMs, socketTurnedAway } from './outage-retry'
+import { systemProxy } from './system-proxy'
 import { serverClock, serverNow } from './server-clock'
 
 export interface SessionCredentials {
@@ -53,6 +54,8 @@ export class SocketMessageTransport {
   // own count ends with every connection made, so one dropped at once was made again a second later each time.
   private failures = 0
   private registeredAt = 0
+  // How many connections registered so far (a renewal is the same one).
+  private registrations = 0
   private endHeld(): void { if (held(this.registeredAt)) this.failures = 0; this.registeredAt = 0 }
   private currentState: ConnectionState = 'offline'
   private credentials: SessionCredentials | null = null
@@ -106,8 +109,20 @@ export class SocketMessageTransport {
   private readonly waiters = new Set<() => void>()
   // Whether a message can go over this socket now: what send() and markRead() ask before they emit.
   get sendable(): boolean {
-    const socket = this.socket
-    return Boolean(socket?.connected && socket.io.engine?.transport?.writable && this.ready && !this.renewing)
+    return Boolean(this.socket?.connected && this.socket.io.engine?.transport && this.ready && !this.renewing)
+  }
+  // The websocket takes one frame a tick: from the one it takes until the next tick it is not writable, and says «drain» when it is again
+  // (engine.io-client transports/websocket.js:60 · 79-81), and Socket.IO throws a volatile request away meanwhile (socket.js:270-275). «registered» lets
+  // all that waited go in one tick — every room's message, the reads, the reactions: each takes its turn here, in the order asked, instead of being
+  // told the line cannot carry it and going by the callable. A line that closes meanwhile is no longer connected, which ends the wait.
+  private get taking(): boolean { return this.sendable && this.socket!.io.engine.transport.writable === false }
+  // Looked at again right before each request: the first of them takes the frame, the next the one after, and one asked for while others wait goes
+  // behind them. Never without end: a line that stayed so would be one that cannot carry it.
+  private lined = 0
+  private async turn(signal: AbortSignal): Promise<void> {
+    this.lined++; let left = 100
+    do await new Promise<void>(resolve => setImmediate(resolve)); while (--left && this.taking && !signal.aborted)
+    this.lined--
   }
   // A15-3: true as soon as the socket can send, false when it cannot within `ms` (the message then takes the callable).
   whenSendable(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -117,6 +132,18 @@ export class SocketMessageTransport {
       const wake = (): void => { if (this.sendable) done(true) }
       const abort = (): void => done(false)
       const timer = setTimeout(() => done(this.sendable), ms)
+      this.waiters.add(wake); signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    })
+  }
+  // #488: true once a message can go over the socket after all — as soon as it can send, when it cannot now; on the next connection, when it can (one that
+  // fell silent keeps what was put on it). False when the signal ends first.
+  again(signal: AbortSignal): Promise<boolean> {
+    const from = this.sendable ? this.registrations : null
+    return new Promise(resolve => {
+      const done = (value: boolean): void => { this.waiters.delete(wake); signal.removeEventListener('abort', abort); resolve(value) }
+      const wake = (): void => { if (this.sendable && this.registrations !== from) done(true) }
+      const abort = (): void => done(false)
       this.waiters.add(wake); signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
     })
@@ -171,7 +198,9 @@ export class SocketMessageTransport {
     const socket = this.open(serverContract.socketURL, {
       autoConnect: false, reconnection: true, reconnectionAttempts: Infinity,
       reconnectionDelay: 1000, reconnectionDelayMax: 30000, randomizationFactor: 0.5,
-      transports: ['websocket'], timeout: this.connectMs
+      transports: ['websocket'], timeout: this.connectMs,
+      // #384: by the system's proxy when it is set to one.
+      agent: systemProxy.agent(new URL(serverContract.socketURL).hostname) as unknown as string
     })
     this.socket = socket
     const active = (): boolean => generation === this.generation && socket === this.socket
@@ -182,8 +211,10 @@ export class SocketMessageTransport {
     // (mtp_instance.cpp:335-338 availableChanges -> restart) and otherwise leaves the attempt to its own timer
     // (session_private.cpp:1015-1117 connectToServer); thrown away each time, a connection of 1.3 s was never made.
     this.unsubscribe = reachability.subscribe(reason => {
-      if (!active() || (this.currentState !== 'connecting' && this.currentState !== 'offline')) return
-      if (this.opening && reason !== 'system') return
+      // #384: the system's proxy changed — a connection made the other way is made again, whatever its state. So is one on the
+      // system's own word: it may have lost its network without a word, and what is sent on it waits for nothing.
+      if (!active() || (reason !== 'proxy' && reason !== 'system' && this.currentState !== 'connecting' && this.currentState !== 'offline')) return
+      if (this.opening && reason !== 'system' && reason !== 'proxy') return
       this.events.step?.('restart-now', reason)
       this.connect(credentials, forceRefresh)
     })
@@ -298,7 +329,9 @@ export class SocketMessageTransport {
       this.invalidateRegistration()
       this.registerAttempt = 0
       this.events.step?.(renewed ? 'renewed' : 'registered')
-      if (!renewed) { this.registeredAt = Date.now(); this.transition('ready') }
+      if (!renewed) { this.registeredAt = Date.now(); this.registrations++; this.transition('ready') }
+      // Renewed in place, the state stays «ready»: what waited for the moment of the renewal goes now, not when its own wait is up.
+      else for (const wake of [...this.waiters]) wake()
       // A socket that registers has the network: anything else still waiting for it goes now.
       if (!renewed) reachability.returned('socket')
       scheduleRenewal()
@@ -369,6 +402,7 @@ export class SocketMessageTransport {
   inOrder(): object | null { return this.sendable && !this.doubted && this.capabilities.includes('send-after') ? this.socket : null }
 
   async send(wire: SendWire, signal: AbortSignal, after?: string): Promise<SendAcknowledgement> {
+    if (this.taking || this.lined) await this.turn(signal)
     const socket = this.socket
     const generation = this.generation
     if (signal.aborted || !socket || !socket.connected || !socket.io.engine?.transport?.writable || !this.ready || this.renewing ||
@@ -395,11 +429,12 @@ export class SocketMessageTransport {
   }
 
   async markRead(chatId: string, readerId: string, target: MessagePosition, signal: AbortSignal): Promise<ReadAcknowledgement> {
+    if (this.taking || this.lined) await this.turn(signal)
     const socket = this.socket, generation = this.generation
     if (signal.aborted || !socket?.connected || !socket.io.engine?.transport?.writable || !this.ready || this.renewing ||
         readerId !== this.credentials?.uid) throw new NotEmitted(tr('연결을 기다리고 있습니다.'))
     // Existing contract: the server derives identity and timestamp itself.
-    const body = await this.ask(socket, generation, 'markRead', { chatId, messageId: target.id }, signal, tr('읽음 응답을 다시 확인해야 합니다.'))
+    const body = await this.ask(socket, generation, 'markRead', { chatId, messageId: target.id }, signal, tr('저장됐는지 확인하지 못했어요.'))
     this.unregistered(body)
     return committedReadAck(body, chatId, readerId, target)
   }
@@ -407,9 +442,10 @@ export class SocketMessageTransport {
   // #179 (server plan §3): «played» for a received voice or round video message — the server derives who; its answer is
   // content-read.ts contentReadAnswer's to read. Not sent while unregistered, as markRead.
   async markContentRead(chatId: string, messageId: string, signal: AbortSignal): Promise<unknown> {
+    if (this.taking || this.lined) await this.turn(signal)
     const socket = this.socket, generation = this.generation
     if (signal.aborted || !socket?.connected || !socket.io.engine?.transport?.writable || !this.ready || this.renewing) throw new NotEmitted(tr('연결을 기다리고 있습니다.'))
-    const body = await this.ask(socket, generation, 'markContentRead', { chatId, messageId }, signal, tr('읽음 응답을 다시 확인해야 합니다.'))
+    const body = await this.ask(socket, generation, 'markContentRead', { chatId, messageId }, signal, tr('저장됐는지 확인하지 못했어요.'))
     this.unregistered(body)
     return body
   }
@@ -419,9 +455,18 @@ export class SocketMessageTransport {
   // setReaction (contract §2), answered within 15 s; anything short of an answer is for the caller to send again
   // through the callable, which the same clientRevision keeps from applying twice.
   async setReaction(payload: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    if (this.taking || this.lined) await this.turn(signal)
     const socket = this.socket, generation = this.generation
     if (signal.aborted || !socket?.connected || !socket.io.engine?.transport?.writable || !this.reactionsReady) throw new NotEmitted(tr('연결을 기다리고 있습니다.'))
     return this.ask(socket, generation, 'setReaction', payload, signal, tr('반응 결과를 확인해야 합니다.'))
+  }
+  // #414: an edit goes over the socket the same way, while the server offers it.
+  get editsReady(): boolean { return this.ready && !this.renewing && this.capabilities.includes('message-edit') }
+  async editMessage(payload: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    if (this.taking || this.lined) await this.turn(signal)
+    const socket = this.socket, generation = this.generation
+    if (signal.aborted || !socket?.connected || !socket.io.engine?.transport?.writable || !this.editsReady) throw new NotEmitted(tr('연결을 기다리고 있습니다.'))
+    return this.ask(socket, generation, 'editMessage', payload, signal, tr('됐는지 확인하지 못했어요. 다시 확인해 주세요.'))
   }
   // One request answered within 15 s. B309: a FLOOD_WAIT answer is never the caller's — the same event with the same
   // payload (the server keeps an id once) goes again after the wait it names (floodWaitDelay), on the same connection;

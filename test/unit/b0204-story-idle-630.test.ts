@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mock, test } from 'node:test'
+import './no-line'
 import { ChannelStories } from '../../src/main/accounts/channel-stories'
 import { OwnStoryAudio } from '../../src/main/accounts/own-story-audio'
 import { OwnStoryPhoto } from '../../src/main/accounts/own-story-photo'
@@ -20,12 +21,14 @@ const m4a = Buffer.alloc(4000, 7); m4a.writeUInt32BE(32, 0); m4a.write('ftypM4A 
 
 // Storage gives a tenth of the object every `every` ms, `parts` times, then nothing. On a clock the test moves.
 async function read(bytes: Buffer, type: string, custom: Record<string, string>, every: number, parts: number, begin: () => Promise<unknown>, seconds: number): Promise<{ ended: boolean; error: string }> {
+  let asked = false
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
   mock.method(AbortSignal, 'timeout', (ms: number) => { const out = new AbortController(); setTimeout(() => out.abort(new DOMException('Timed out', 'TimeoutError')), ms); return out.signal })
   mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const url = String(input)
     if (url.includes('authorizeMorseMediaRead')) return new Response(JSON.stringify({ result: { ok: true, resourceURL: (JSON.parse(String(init?.body)) as { data: { resourceURL: string } }).data.resourceURL } }), { status: 200 })
     if (!url.includes('alt=media')) return new Response('{}', { status: 404 })
+    asked = true
     const body = new ReadableStream<Uint8Array>({ start(controller) {
       init?.signal?.addEventListener('abort', () => { try { controller.error(init.signal!.reason) } catch { /* over */ } }, { once: true })
       const give = (at: number): void => {
@@ -38,10 +41,14 @@ async function read(bytes: Buffer, type: string, custom: Record<string, string>,
       ...Object.fromEntries(Object.entries(custom).map(([key, value]) => [`x-goog-meta-${key}`, value])) } })
   })
   let ended = false, error = ''
+  // What is done on the disk before the file is asked for, and after it ends, takes real time: the clock of the test stands still for it (a Windows run, 12-25).
+  const still = async (until: () => boolean): Promise<void> => { for (const from = performance.now(); !until() && performance.now() - from < 10000;) await tick() }
   try {
     await tick()
     void begin().then(() => { ended = true }, failure => { ended = true; error = String(failure) })
+    await still(() => asked || ended)
     for (let gone = 0; gone < seconds && !ended; gone++) { mock.timers.tick(1000); await tick() }
+    await still(() => ended)
     return { ended, error }
   } finally { mock.timers.reset(); mock.restoreAll() }
 }

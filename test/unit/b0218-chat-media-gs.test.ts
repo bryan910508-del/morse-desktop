@@ -38,12 +38,12 @@ const gs = `gs://${storageBucket}/${upload.path}`
 
 test('E-1 with the switch on, the sent object is named by its gs:// address, its token not needed', async () => {
   const seen = server(object(null))
-  const got = await (uploadAttachment as unknown as Upload)(auth, uid, upload, bytes, async () => {}, () => {}, new AbortController().signal, false, undefined, 'gs')
+  const got = await (uploadAttachment as unknown as Upload)(auth, uid, upload, bytes, async () => {}, () => {}, new AbortController().signal, false, 'gs')
   assert.equal(got, gs)
   assert.deepEqual(seen, ['prepare', 'start', 'bytes'])
   // The same integrity checks hold: another object's answer is refused.
   server(object(null, { md5Hash: 'other' }))
-  await assert.rejects((uploadAttachment as unknown as Upload)(auth, uid, upload, bytes, async () => {}, () => {}, new AbortController().signal, false, undefined, 'gs'))
+  await assert.rejects((uploadAttachment as unknown as Upload)(auth, uid, upload, bytes, async () => {}, () => {}, new AbortController().signal, false, 'gs'))
 })
 
 test('E-2 the stored reference may be its own gs:// address, and no other', () => {
@@ -57,9 +57,9 @@ test('E-2 the stored reference may be its own gs:// address, and no other', () =
 
 test('E-3 the outbox asks the address once per send, from forward_media_share for everyone', () => {
   const outbox = readFileSync('src/main/messaging/outbox.ts', 'utf8')
-  assert.match(outbox, /const address = await this\.chatMediaAddress\(signal\)/)
+  assert.match(outbox, /const address = this\.chatMediaAddress\(signal\)\n/)
   assert.match(outbox, /timer = setTimeout\(\(\) => resolve\('token'\), 3000\)/)
-  assert.match(outbox, /signal, Boolean\(part\.url\), this\.directCreation\(intent\.chatId, intent\.wire\), address\)/)
+  assert.match(outbox, /signal, Boolean\(part\.url\), address, room\)/)
   assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /newChatAutoDelete, async \(\) => await this\.chatMediaSwitch\(\) \? 'gs' : 'token'[,)]/)
   assert.match(readFileSync('src/main/accounts/forward-media-share.ts', 'utf8'), /return switchReader\(auth, uid, (?:'forward_media_share', true|'chat_media_gs_send')\)/)
 })

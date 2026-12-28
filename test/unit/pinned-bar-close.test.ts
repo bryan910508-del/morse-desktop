@@ -14,7 +14,7 @@ test('one pin: a ✕ beside the bar asks, then unpins it as the menu does; sever
   assert.match(bar, /if \(!await confirmBox\(\{ title: tr\('고정 해제'\), text: unpinQuestion\(target\.forAll && canPinAll\), confirm: tr\('고정 해제'\) \}\)\) return/)
   assert.match(bar, /await togglePin\(accountUid, chatId, target\.id, pinned, canPinAll\)/)
   // The jump stays the bar's own press.
-  assert.match(bar, /<button type="button" className="pinned-bar" onClick=\{open\} aria-label=\{tr\('고정된 메시지로 이동'\)\}>/)
+  assert.match(bar, /<button type="button" className="pinned-bar" onClick=\{open\} title=\{tr\('고정된 메시지로 이동'\)\}>/)
   const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')) as Record<string, string>
   const ru = JSON.parse(readFileSync('src/shared/i18n/ru.json', 'utf8')) as Record<string, string>
   assert.ok(en['이 메시지의 고정을 해제할까요?'] && ru['이 메시지의 고정을 해제할까요?'])

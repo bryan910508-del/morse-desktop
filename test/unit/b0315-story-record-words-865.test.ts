@@ -27,7 +27,7 @@ test('without a camera the button does not promise a video message; one let go o
   const { RecordButton, recordTips } = await import('../../src/renderer/src/history/record-button')
   const title = (choice: object): unknown => { const button = mounted(createElement(RecordButton, { choice: choice as never, disabled: false, area: () => null, onHold() {} })); const said = button.all.find(each => each.type === 'button')!.props.title; button.end(); return said }
   assert.equal(title({ mode: 'voice', recordVideoMessages: false, availability: 'audio' }), '길게 눌러 음성을 녹음하세요.')
-  assert.equal(title({ mode: 'voice', recordVideoMessages: false, availability: 'videoAndAudio' }), '길게 눌러 음성을 녹음하세요. 한 번 누르면 영상 메시지로 바뀝니다.'); assert.equal(title({ mode: 'video', recordVideoMessages: true, availability: 'videoAndAudio' }), recordTips.video)
+  assert.equal(title({ mode: 'voice', recordVideoMessages: false, availability: 'videoAndAudio' }), '길게 눌러 음성을 녹음하세요. 한 번 누르면 영상 메시지로 바뀌어요.'); assert.equal(title({ mode: 'video', recordVideoMessages: true, availability: 'videoAndAudio' }), recordTips.video)
   assert.equal(recordTips.holdVideo, '영상 메시지를 녹화하려면 마우스 버튼을 누르고 있으세요.')
   const round = readFileSync('src/renderer/src/history/round-video-record.tsx', 'utf8'); assert.equal(round.split('recordTips.holdVideo').length - 1, 2); assert.doesNotMatch(round, /recordTips\.hold\)/)
 })

@@ -15,12 +15,19 @@ export interface PinnedMessageItem {
   status: 'loading' | 'ready' | 'unavailable'
   preview: string
   position: MessagePosition | null
+  // Decide-86b F2: the message's forum topic, once read (none — the general one).
+  categoryId?: string
 }
 export interface PinnedMessagesSnapshot { chatId: string; items: PinnedMessageItem[]; limit: number }
 // B543: the open chat's pinned messages that can be shown — both kinds, in their order — for the pinned bar, the menu's
 // «고정 해제» and the pin on the bubble (tdesktop BottomInfo Flag::Pinned, history_view_bottom_info.cpp:677-678).
 export function shownPins(pinned: PinnedMessagesSnapshot | null, chatId: string): PinnedMessageItem[] {
   return pinned?.chatId === chatId ? pinned.items.filter(item => item.status !== 'unavailable') : []
+}
+// #1186 (user 12-28): the bar and its list have those whose message is known. A pin may stand for a message that is gone — nothing takes it off the room when its
+// message goes — and until the server has said so an empty bar would come, and go again, at every opening of the room.
+export function readyPins(pinned: PinnedMessagesSnapshot | null, chatId: string): PinnedMessageItem[] {
+  return shownPins(pinned, chatId).filter(item => item.status === 'ready')
 }
 export function pinnedMessageIds(pinned: PinnedMessagesSnapshot | null, chatId: string): Set<string> {
   return new Set(shownPins(pinned, chatId).map(item => item.id))

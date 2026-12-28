@@ -79,7 +79,7 @@ test('W-3 a slice read back from the disk leaves no plain read copy, and nothing
   const video = new RangedVideo({}, path, server(bytes, index => asked.push(index)), store, () => {})
   assert.equal(await video.start(), 'stream')
   assert.ok((await video.part(1)).equals(bytes.subarray(partBytes, 2 * partBytes)), 'part 1 from the disk')
-  assert.deepEqual(asked, [0])
+  assert.deepEqual(asked, [], '#1211: nor part 0 from the server')
   assert.ok(store.handed.filter(copy => copy.length > 1024).length > 0)
   assert.ok(store.handed.filter(copy => copy.length > 1024).every(zero), 'the read copy is zeroed once its parts are held')
   video.close()

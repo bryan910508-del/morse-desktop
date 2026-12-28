@@ -16,7 +16,7 @@ test('L-1 a switch, on by default', () => {
 test('L-2 the chat\'s sticker plays once while it is off; the view loops only what moves and only when asked', () => {
   const view = readFileSync('src/renderer/src/history/sticker-video.tsx', 'utf8')
   // Bundle 0315 (D26 beside it): the same video takes still too — loop is still its own prop.
-  assert.match(view, /export function StickerVideo\(\{ src, loop = true, still = false, onReady \}: \{ src: string; loop\?: boolean; still\?: boolean; onReady\?: \(\) => void \}\)/)
+  assert.match(view, /export function StickerVideo\(\{ src, loop = true, still = false, lazy = false, onReady \}: \{ src: string; loop\?: boolean; still\?: boolean; lazy\?: boolean; onReady\?: \(\) => void \}\)/)
   assert.match(view, /video\.loop = moves && loop\n/)
   const message = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
   assert.match(message, /const loopStickers = useDesktop\(snapshot => snapshot\?\.preferences\.loopAnimatedStickers \?\? true\)/)

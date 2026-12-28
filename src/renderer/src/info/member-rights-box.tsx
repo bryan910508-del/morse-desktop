@@ -37,7 +37,7 @@ function MemberRightsBox({ accountUid, request, initial, close }: { accountUid: 
       <span className="settings-toggle-text"><span>{tr('그룹 정보 바꾸기')}</span></span>
       <Switch label={tr('그룹 정보 바꾸기')} checked={info} disabled={busy} onChange={setInfo} />
     </label>
-    <p className="box-note">{tr('끄면 그룹을 만든 사람만 할 수 있어요')}</p>
+    <p className="box-note">{tr('끄면 방장만 할 수 있어요.')}</p>
   </Box>
 }
 

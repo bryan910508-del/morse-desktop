@@ -25,10 +25,20 @@ export function localMediaMessage(item: Pick<LocalOutgoing, 'id' | 'chatId' | 'm
 // the ChatMessage its server copy will be, drawn by the one MessageView, so the answer changes its state and not its row.
 export function localChatMessage(item: LocalOutgoing, senderId: string, reply?: ReplyPreview): ChatMessage {
   const media = localMediaMessage(item)
-  const base: ChatMessage = media ?? { id: item.id, chatId: item.chatId, senderId, kind: item.voicePreview ? 'voice' : 'text', text: item.voicePreview ? '' : item.text,
+  const base: ChatMessage = media ?? { id: item.id, chatId: item.chatId, senderId, kind: item.voicePreview ? 'voice' : 'text', text: item.voicePreview ? '' : item.text, ...(item.event ? { event: item.event } : {}),
     attachments: [], position: positionAt(item.createdAt, item.id), version: localMediaVersion, serverConfirmed: false, encrypted: false, silent: false,
     state: 'sent', readEligible: false, edited: false, system: false, reactions: [] } as ChatMessage
-  return { ...base, senderId, ...(reply ? { reply } : {}) }
+  return { ...base, senderId, ...(item.postCard ? { postCard: item.postCard } : {}), ...(reply ? { reply } : {}) }
+}
+// P2 gaps-34 #4 (tdesktop history_view_photo.cpp:772 · :975): an album's photos go up one after another (outbox.ts current ·
+// count); each tile draws its own — gone up (nothing), going up (its share, turning while unknown), or waiting its turn.
+// Nothing known yet: null, and the group keeps its one ring.
+export type AlbumPartProgress = { state: 'done' } | { state: 'going'; value: number | null } | { state: 'waiting' }
+export function albumPartProgress(progress: LocalOutgoing['progress'], index: number): AlbumPartProgress | null {
+  if (!progress || progress.count < 2 || progress.current < 1) return null
+  if (index < progress.current - 1) return { state: 'done' }
+  if (index > progress.current - 1) return { state: 'waiting' }
+  return { state: 'going', value: progress.partTotal && progress.partTotal > 0 && progress.partLoaded !== undefined ? Math.max(0, Math.min(1, progress.partLoaded / progress.partTotal)) : null }
 }
 // How far the message's media has gone up, 0 to 1, or null while it waits (tdesktop's radial: uploadingData offset/size,
 // data_photo.cpp:223-233).

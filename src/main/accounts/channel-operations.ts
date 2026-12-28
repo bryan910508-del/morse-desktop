@@ -79,7 +79,7 @@ export class ChannelOperations {
   constructor(private readonly uid: string, auth: ReadCredentials, private readonly allowed: () => void,
     private readonly store: <T>(command: ChannelOperationCommand) => Promise<T>, private readonly changed: () => void,
     // A change that is over (done, gone or refused), for a screen that keeps its own copy of the post to read it again.
-    private readonly settled: (request: ChannelOperationRequest) => void = () => {},
+    private readonly settled: (request: ChannelOperationRequest, over: 'done' | 'gone' | 'refused') => void = () => {},
     private readonly open: () => ChannelOperationSession = () => readerSession(uid, auth),
     private readonly settleMs = channelOperationSettleMs,
     private readonly slow: (kind: string, outcome: string, tryMs: number, totalMs: number) => void = recordSlowChannelOperation) {}
@@ -206,10 +206,10 @@ export class ChannelOperations {
       await this.store({ kind: 'channel-operation-remove', id: request.id })
       // Done: the screens keep drawing it until their copies show it. Gone: the post is gone, nothing to draw.
       if (outcome === 'done') this.confirm(request, createdAt)
-      this.retries.delete(request.id); this.settled(request)
+      this.retries.delete(request.id); this.settled(request, outcome)
     } else if (typeof outcome === 'object' && 'refused' in outcome) {
       await this.store({ kind: 'channel-operation-state', id: request.id, state: 'failed', reason: outcome.refused })
-      this.retries.delete(request.id); this.settled(request)
+      this.retries.delete(request.id); this.settled(request, 'refused')
     } else {
       const attempt = (this.retries.get(request.id)?.attempt ?? 0) + 1
       recordRetry(`channel-${request.kind}`, this.stage, outcome === 'race' ? { delivery: 'answered', code: 'race' } : outcome.again, channelOperationRetryDelay(attempt))

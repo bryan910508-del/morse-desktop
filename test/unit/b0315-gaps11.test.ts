@@ -20,8 +20,8 @@ test('G11-2 a document\'s name is copied from its menu', () => {
 test('G11-3 the search bar jumps to a date', () => {
   const search = readFileSync('src/renderer/src/history/chat-search.tsx', 'utf8')
   // The bar is SearchPanel's, shared with an inquiry room's search, which has no calendar: the chat passes its own.
-  assert.match(search, /\{dateJump && <button className="icon-button small" aria-label=\{tr\('날짜로 이동'\)\} title=\{tr\('날짜로 이동'\)\} onClick=\{dateJump\}><CalendarDays size=\{18\} \/><\/button>\}/)
-  assert.match(search, /dateJump=\{\(\) => showDateJumpBox\(accountUid, chatId, Date\.now\(\)\)\}/)
+  assert.match(search, /\{dateJump && <button className="icon-button small" aria-label=\{tr\('날짜로 이동'\)\} title=\{tr\('날짜로 이동'\)\} onClick=\{\(\) => \{ fold\(\); dateJump\(\) \}\}><CalendarDays size=\{18\} \/><\/button>\}/)
+  assert.match(search, /dateJump=\{\(\) => showDateJumpBox\(accountUid, chatId, topDate\(accountUid, chatId\) \?\? Date\.now\(\)\)\}/)
   for (const file of ['en', 'ru', 'ja']) {
     const table = JSON.parse(readFileSync(`src/shared/i18n/${file}.json`, 'utf8')) as Record<string, unknown>
     for (const key of ['투표 취소', '파일 이름 복사', '파일 이름을 복사했습니다.']) assert.ok(table[key], `${file}: ${key}`)

@@ -81,13 +81,53 @@ export function prepareChatMediaRequest(chatId: string, uid: string, create?: { 
   }
   return request
 }
+// prepareMorseChatMedia checks the room and this account before a message with a file may go. One that never left or whose
+// outcome is unknown is a network failure the queue resumes, and so is an answer that only puts it off (#274: the proof had
+// just expired, the server is busy — transientAnswers, B40); any other answer from the function is a refusal.
+export async function prepareChatMedia(auth: ReadCredentials, uid: string, chatId: string, ownerSignal: AbortSignal, create?: { peerUid: string; autoDeleteSeconds?: number }): Promise<void> {
+  let prepared: Record<string, unknown>
+  try { prepared = await callMorseFunction(auth, 'prepareMorseChatMedia', prepareChatMediaRequest(chatId, uid, create), AbortSignal.any([ownerSignal, auth.signal]), { limit: 2 * 1024 * 1024, refreshUnauthenticated: true }) }
+  catch (error) {
+    const reason = uploadRefusalOf(error)
+    // The message says only that it was not sent (#906), so what the answer was is written down here: its status, and a name this build does not know.
+    if (reason === 'upload-permission' && error instanceof MorseCallableFailure) recordRetry('upload', 'prepare', { delivery: error.delivery, code: `callable/${error.status}${/^[A-Z][A-Z_]{0,39}$/.test(error.reason) ? `/${error.reason}` : ''}` })
+    throw new UploadFailure(reason, callableWaitMs(error))
+  }
+  if (prepared.ok !== true || prepared.chatId !== chatId) throw new UploadFailure('upload-permission')
+}
+// `ready`: that check, one for all the files of a send. `beside`: the chat list has the room, so the files go up while it is asked — it took 0.5–3.5 s
+// of the 3–6 s of a photo (upload-timing, 12-25) — and only the message waits for it, as tdesktop learns of a refusal at the send (apiwrap.cpp
+// sendMedia) and as iOS does (MorseChatMediaPreparation.swift). A room not made yet has no place for files before it (storage.rules isChatParticipant).
+export interface RoomCheck { ready: Promise<void>; beside: boolean }
+type Lap = (name: string) => void
 export async function uploadAttachment(auth: ReadCredentials, uid: string, upload: UploadDescriptor, bytes: Buffer,
   saveSession: (url: string) => Promise<void>, progress: (loaded: number) => void, ownerSignal: AbortSignal, wasConfirmed = false,
-  create?: { peerUid: string; autoDeleteSeconds?: number }, address: ChatMediaAddress = 'token'): Promise<string> {
-  const signal = AbortSignal.any([ownerSignal, auth.signal])
-  const steps: [string, number][] = []
-  let mark = Date.now(), requests = 0
-  const lap = (name: string): void => { const now = Date.now(); steps.push([name, now - mark]); mark = now }
+  address: ChatMediaAddress | Promise<ChatMediaAddress> = 'token', room: RoomCheck = { ready: prepareChatMedia(auth, uid, upload.chatId, ownerSignal), beside: false }): Promise<string> {
+  const signal = AbortSignal.any([ownerSignal, auth.signal]), steps: [string, number][] = [], count = { requests: 0 }
+  let mark = Date.now()
+  const lap: Lap = name => { const now = Date.now(); steps.push([name, now - mark]); mark = now }
+  const put = (stop: AbortSignal): Promise<string> => putObject(auth, uid, upload, bytes, saveSession, progress, stop, wasConfirmed, address, lap, count)
+  let url: string
+  if (!room.beside) { await room.ready; lap('prepare'); url = await put(signal) }
+  else {
+    const refused = new AbortController()
+    room.ready.catch(() => refused.abort())
+    try { url = await put(AbortSignal.any([signal, refused.signal])) }
+    catch (error) {
+      if (!refused.signal.aborted && !(error instanceof UploadFailure && error.reason === 'upload-permission')) throw error
+      // The check says why, where Storage says only no; when it says yes, Storage did not know the room yet.
+      await room.ready
+      lap('prepare'); url = await put(signal)
+    }
+    await room.ready
+    lap('prepare')
+  }
+  signal.throwIfAborted()
+  recordConnectionStep('upload-timing', uploadTimingLine(steps, upload.size, count.requests))
+  return url
+}
+async function putObject(auth: ReadCredentials, uid: string, upload: UploadDescriptor, bytes: Buffer, saveSession: (url: string) => Promise<void>,
+  progress: (loaded: number) => void, signal: AbortSignal, wasConfirmed: boolean, address: ChatMediaAddress | Promise<ChatMediaAddress>, lap: Lap, count: { requests: number }): Promise<string> {
   const request = async (url: string, init: { method: string; headers?: Record<string, string>; body?: string | Uint8Array }): Promise<Response> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const bounded = AbortSignal.any([signal, AbortSignal.timeout(65000)])
@@ -98,30 +138,17 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
         headers: { ...init.headers, Authorization: `Firebase ${authorization.idToken}`, 'X-Firebase-AppCheck': authorization.appCheckToken } })
       if (response.status === 401 && attempt === 0) { await response.body?.cancel(); continue }
       if ([401, 403].includes(response.status)) { await response.body?.cancel(); recordRetry('upload', 'storage', { delivery: 'answered', code: `http/${response.status}` }); throw new UploadFailure('upload-permission') }
-      requests++
+      count.requests++
       return response
     }
     throw new UploadFailure('upload-network')
   }
-  // prepareMorseChatMedia checks the room and this account before any byte goes up. One that never left or whose
-  // outcome is unknown is a network failure the queue resumes, and so is an answer that only puts it off (#274: the proof had
-  // just expired, the server is busy — transientAnswers, B40); any other answer from the function is a refusal.
-  let prepared: Record<string, unknown>
-  try { prepared = await callMorseFunction(auth, 'prepareMorseChatMedia', prepareChatMediaRequest(upload.chatId, uid, create), signal, { limit: 2 * 1024 * 1024, refreshUnauthenticated: true }) }
-  catch (error) {
-    const reason = uploadRefusalOf(error)
-    // The message says only that it was not sent (#906), so what the answer was is written down here: its status, and a name this build does not know.
-    if (reason === 'upload-permission' && error instanceof MorseCallableFailure) recordRetry('upload', 'prepare', { delivery: error.delivery, code: `callable/${error.status}${/^[A-Z][A-Z_]{0,39}$/.test(error.reason) ? `/${error.reason}` : ''}` })
-    throw new UploadFailure(reason, callableWaitMs(error))
-  }
-  if (prepared.ok !== true || prepared.chatId !== upload.chatId) throw new UploadFailure('upload-permission')
-  lap('prepare')
   const objectURL = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(upload.path)}`
   const metadata = async (): Promise<string | null> => {
     const response = await request(objectURL, { method: 'GET' })
     if (response.status === 404) { await response.body?.cancel(); return null }
     if (response.status !== 200) { await response.body?.cancel(); throw new UploadFailure('upload-network') }
-    return confirmedURL(await json(response), upload, uid, address)
+    return confirmedURL(await json(response), upload, uid, await address)
   }
   // B185 A3: a send that has never started an upload session has put no byte up (the session is saved before the first
   // byte), so there is nothing to look for first; only a resumed one asks what is already there.
@@ -181,7 +208,7 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
       if (part.status !== 200 || uploadStatus !== (final ? 'final' : 'active')) { await part.body?.cancel(); throw new UploadFailure('upload-network') }
       if (final) {
         // Anything short of a full match — no token, or a field this answer leaves out — is settled by the separate read.
-        try { confirmed = confirmedURL(await json(part), upload, uid, address) } catch { confirmed = null }
+        try { confirmed = confirmedURL(await json(part), upload, uid, await address) } catch { confirmed = null }
       } else await part.body?.cancel()
       offset = end; progress(offset)
       if (final) break
@@ -193,8 +220,6 @@ export async function uploadAttachment(auth: ReadCredentials, uid: string, uploa
     lap('meta')
   }
   if (!confirmed) throw new UploadFailure('upload-metadata')
-  signal.throwIfAborted()
-  recordConnectionStep('upload-timing', uploadTimingLine(steps, upload.size, requests))
   return confirmed
 }
 

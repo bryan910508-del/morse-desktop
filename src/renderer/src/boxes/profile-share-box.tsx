@@ -6,6 +6,7 @@ import { qrcodegen } from '../../../../vendor/qrcodegen/qrcodegen'
 import { morseWebHost } from '../../../shared/text-links'
 import { privateMode } from '../app/account-settings'
 import { copyText } from '../app/clipboard'
+import { useOwnPhotoRule } from '../app/own-photo-rule'
 import { useDesktop } from '../app/store'
 import { controller } from '../app/ui'
 import { Avatar } from '../ui/avatar'
@@ -41,12 +42,15 @@ function ProfileShareBox({ name, userId, photo, own, close }: { name: string; us
   const url = profileShareURL(userId)
   // #875 (marketing 12-24, screen texts 13): the server answers «no such account» for a private one, by this link as by its id; an invite link still works.
   const accountUid = useDesktop(snapshot => snapshot?.activeAccountUid ?? null), unfound = privateMode.use(accountUid ?? '') === true && own
+  // #1011: one's own link is for anyone; the picture is told of only as its rule lets it be seen.
+  const photoRule = useOwnPhotoRule(own ? accountUid ?? '' : '')
+  const words = !own ? tr('QR 코드로 친구를 빠르게 추가하세요') : photoRule === 'contacts' ? tr('누구나 볼 수 있는 내 링크예요. 사진은 서로 추가한 뒤에 보여요.') : tr('누구나 볼 수 있는 내 링크예요.')
   useEffect(() => { if (own && accountUid) void privateMode.load(accountUid) }, [own, accountUid])
   return <Box title={own ? tr('내 프로필 공유') : tr('프로필 공유')} width={380} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
     <div className="profile-share">
       <Avatar name={name || 'M'} url={photo} size={88} />
       <strong>{name}</strong><span>@{userId}</span>
-      <div className="profile-share-qr"><QrCode text={url} size={220} /><small>{unfound ? tr('비공개 모드에서는 이 QR 코드와 링크로 나를 찾을 수 없어요. 초대 링크를 보내 주세요.') : tr('QR 코드로 친구를 빠르게 추가하세요')}</small></div>
+      <div className="profile-share-qr"><QrCode text={url} size={220} /><small>{unfound ? tr('비공개 모드에서는 이 QR 코드와 링크로 나를 찾을 수 없어요. 초대 링크를 보내 주세요.') : words}</small></div>
       <div className="profile-share-link"><LinkIcon size={16} /><span className="ellipsis selectable">{url}</span>
         <button type="button" className="icon-button small" aria-label={tr('링크 복사')} onClick={() => controller.toast(copyText(url) ? tr('복사 완료') : tr('복사하지 못했습니다.'))}><Copy size={16} /></button>
       </div>

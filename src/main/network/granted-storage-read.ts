@@ -5,6 +5,7 @@ import { callMorseFunction, MorseCallableFailure } from './morse-callable'
 import { placeAddress, placeURL, splitPlace } from '../media/storage-place'
 import { sendAgain } from './resend'
 import { morseFetch } from './client-agent'
+import { lineSoon } from './storage-line'
 
 // What a read of one granted Storage object must find: the custom metadata the uploader wrote, the content types it
 // may have, its largest size, and the words its errors use ('Story photo', 'Channel media', …).
@@ -68,6 +69,7 @@ export async function readGrantedStorageObject(auth: ReadCredentials, path: stri
   progress: (loaded: number, total: number) => void, timing?: (marks: string) => void): Promise<GrantedObject> {
   const resourceURL = placeAddress(path), started = performance.now(), marks: string[] = []
   const mark = (name: string): void => { marks.push(`${name}=${Math.round(performance.now() - started)}`) }
+  lineSoon('firebasestorage.googleapis.com')
   // The grant is the one callable of a read; morse-callable.ts sends it again while the connection was never made.
   const grant = await callMorseFunction(auth, 'authorizeMorseMediaRead', { resourceURL }, signal, { validate, limit: 64 * 1024 }).catch(error => {
     throw error instanceof MorseCallableFailure && error.delivery === 'answered' && error.status === 'NOT_FOUND' ? new MediaGone(check.label) : error

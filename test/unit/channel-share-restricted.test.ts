@@ -31,7 +31,7 @@ test('the one rule: a public channel the operator has not closed', () => {
   assert.equal((shareable!(open) as { access: string }).access, 'public')
   assert.equal((shareable!(notClosed) as { access: string }).access, 'public', 'restriction null is not closed')
   for (const [label, fields] of closings) {
-    assert.throws(() => shareable!(channel(fields)), (error: Error) => error.message === '현재 공개 채널을 확인할 수 없습니다.', label)
+    assert.throws(() => shareable!(channel(fields)), (error: Error) => error.message === '현재 공개 채널을 확인할 수 없어요.', label)
     assert.equal(values.linkedChannelMetadata(channel(fields)).access, 'public', `${label}: still what the link shows`)
   }
   const sharable = (preview as Record<string, unknown>).channelShareable as ((metadata: unknown) => boolean) | undefined
@@ -51,9 +51,9 @@ test('pressed: main refuses a closed channel\'s link, from the channel screen an
   for (const [label, fields] of closings) {
     const doc = channel(fields), request = { requestId: 'r', channelId: 'c1', channelVersion: documentVersion(doc) }
     const listed = { postSource: () => ({ doc }), posts: { shareSource: () => {} } }
-    assert.throws(() => ChannelsSession.prototype.shareLink.call(listed as never, request), /현재 공개 채널을 확인할 수 없습니다/, `${label}: channel screen`)
+    assert.throws(() => ChannelsSession.prototype.shareLink.call(listed as never, request), /현재 공개 채널을 확인할 수 없어요/, `${label}: channel screen`)
     const shown = { membershipSource: () => ({ doc }), owner: { request: { requestId: 'r' } } }
-    assert.throws(() => ChannelPublicPreview.prototype.shareLink.call(shown as never, request), /현재 공개 채널을 확인할 수 없습니다/, `${label}: link preview`)
+    assert.throws(() => ChannelPublicPreview.prototype.shareLink.call(shown as never, request), /현재 공개 채널을 확인할 수 없어요/, `${label}: link preview`)
   }
   const request = { requestId: 'r', channelId: 'c1', channelVersion: documentVersion(open) }
   assert.match(ChannelsSession.prototype.shareLink.call({ postSource: () => ({ doc: open }), posts: { shareSource: () => {} } } as never, request), /\/channel\/c1$/)

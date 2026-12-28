@@ -20,6 +20,6 @@ export interface ChannelMembershipSnapshot extends ChannelMembershipRequest {
 }
 export function channelMembershipRequest(raw: unknown): ChannelMembershipRequest {
   const value = object(raw)
-  if (Object.keys(value).some(key => !['requestId', 'channelId'].includes(key))) throw new Error(tr('채널 가입 상태를 다시 열어 주세요.'))
+  if (Object.keys(value).some(key => !['requestId', 'channelId'].includes(key))) throw new Error(tr('채널 구독 상태를 다시 열어 주세요.'))
   return { requestId: identifier(value.requestId), channelId: identifier(value.channelId) }
 }

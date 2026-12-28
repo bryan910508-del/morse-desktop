@@ -115,7 +115,7 @@ test('«연락처에 추가» from a profile saves its public name and @id, the 
   pane.events.snapshot(rows(publicProfile('u2', { userId: text('jiho'), displayName: text('지호'), photoURL: text('gs://j'), ...everyone })))
   const first = contacts.addFromProfile('r1'), second = contacts.addFromProfile('r1')
   assert.equal(first, second, 'one save at a time')
-  assert.deepEqual(await first, { outcome: 'added', message: '내 연락처에 추가했습니다.' })
+  assert.deepEqual(await first, { outcome: 'added', message: '내 연락처에 추가했어요.' })
   assert.deepEqual(added, [{ uid: 'u2', userId: 'jiho', displayName: '지호', photoURL: 'gs://j' }])
   contacts.open('u1', 'r2')
   targets.at(-1)!.events.snapshot(rows(publicProfile('u1', { displayName: text('민지') })))

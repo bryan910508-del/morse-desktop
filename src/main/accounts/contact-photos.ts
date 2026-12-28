@@ -59,7 +59,7 @@ export class ContactPhotos {
     const row = await this.store<ContactPhotoRecord>({ kind: 'contact-photo-save', uid, edit, bytes }, validate)
     this.valid(row)
     if (row.uid !== uid || row.version !== edit.operationId || row.photoId !== edit.photoId ||
-      row.sha256 !== (bytes ? createHash('sha256').update(bytes).digest('hex') : null)) throw new Error(tr('개인 사진 저장 응답을 확인하지 못했습니다.'))
+      row.sha256 !== (bytes ? createHash('sha256').update(bytes).digest('hex') : null)) throw new Error(tr('저장됐는지 확인하지 못했어요. 다시 열어 확인해 주세요.'))
     this.revision++; this.rows.set(uid, row); this.state = 'ready'; this.revoke(); this.changed()
   }
   revoke(): void {
@@ -72,7 +72,7 @@ export class ContactPhotos {
     try {
       const row = await this.store<ContactPhotoRecord>({ kind: 'contact-photo-remove', removal }, validate)
       this.valid(row)
-      if (row.uid !== removal.uid || row.version !== removal.operationId || row.photoId !== null || row.bytes !== 0) throw new Error(tr('사진 정리 응답을 확인하지 못했습니다.'))
+      if (row.uid !== removal.uid || row.version !== removal.operationId || row.photoId !== null || row.bytes !== 0) throw new Error(tr('저장됐는지 확인하지 못했어요. 다시 열어 확인해 주세요.'))
       this.revision++; this.rows.set(row.uid, row); this.state = 'ready'
     } catch (error) {
       // A lost worker reply may follow a commit. Require a fresh inventory, never replay.

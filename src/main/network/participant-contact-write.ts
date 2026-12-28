@@ -52,6 +52,6 @@ export async function createParticipantContact(client: CommitClient, auth: Metad
     recordContactStep(committing ? 'commit-failed' : 'prepare-failed', code !== undefined ? `grpc-${code}` : error instanceof Error ? error.message : 'unknown')
     throw new ParticipantContactWriteFailure(uncertain, uncertain ? tr('저장 결과를 확인하지 못했습니다. 연락처 목록을 확인한 뒤 필요하면 다시 추가해 주세요.')
       : code === status.PERMISSION_DENIED ? tr('연락처를 저장할 권한을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.')
-        : tr('대화나 참여자 정보가 바뀌었습니다. 최신 목록에서 다시 선택해 주세요.'))
+        : tr('대화나 멤버 정보가 바뀌었습니다. 최신 목록에서 다시 선택해 주세요.'))
   }
 }

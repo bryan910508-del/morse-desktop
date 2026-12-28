@@ -41,5 +41,5 @@ test('Esc clears a selection before the side column, in a chat and in an inquiry
   assert.match(chat, /useShortcut\(30, command => \{\n\s*if \(command === 'back' && selection !== null\) \{ setSelection\(null\); return true \}/)
   assert.match(inquiry, /useShortcut\(30, command => \{\n\s*if \(command === 'back' && selection !== null\) \{ setSelection\(null\); return true \}/)
   const window = readFileSync('src/renderer/src/window/main-window.tsx', 'utf8')
-  assert.match(window, /useShortcut\(0, command => \{[\s\S]{0,120}case 'back':\n\s*if \(state\.right\) \{ controller\.setRight\(null\); return true \}/)
+  assert.match(window, /useShortcut\(0, command => \{[\s\S]{0,120}case 'back':\n(?:\s*\/\/[^\n]*\n)*\s*if \(state\.right\) \{ if \(!panelBack\(\)\) \{ controller\.setRight\(null\); if \(state\.right === 'search'\) controller\.focusComposer\(\) \} return true \}/)
 })

@@ -79,7 +79,7 @@ export class DesktopShell {
       try {
         app.dock?.setBadge('')
         this.updateMenus(true, false)
-      } catch { this.message = tr('Dock 메뉴와 메시지 수 표시를 초기화하지 못했습니다.') }
+      } catch { this.message = tr('Dock 메뉴와 메시지 수를 표시하지 못했어요.') }
       return
     }
     if (this.platform !== 'win32') return
@@ -264,7 +264,7 @@ export class DesktopShell {
           { label: tr('Morse 종료'), click: this.quit }]))
       } else return
       this.menusFor = key
-    } catch { this.message = this.platform === 'darwin' ? tr('Dock 메뉴와 메시지 수 표시를 초기화하지 못했습니다.') : tr('시스템 트레이를 만들지 못했습니다. 창을 닫으면 앱이 종료됩니다.') }
+    } catch { this.message = this.platform === 'darwin' ? tr('Dock 메뉴와 메시지 수를 표시하지 못했어요.') : tr('시스템 트레이를 만들지 못했습니다. 창을 닫으면 앱이 종료됩니다.') }
   }
   // B378 ②: tdesktop maybeFlashBounce → QWindow::alert(kSystemAlertDuration) (notifications_manager.cpp:751-761, tdesktop
   // 42f8a36d4), which does nothing to a window in front. Windows flashes the taskbar button until the window comes in front

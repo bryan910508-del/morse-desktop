@@ -147,5 +147,5 @@ test('an inquiry room: a refused reference with no bytes to be had stays refused
   await sends.enqueue({ id: messageId, inquiryId: room, message: { senderType: 'subscriber', type: 'sticker', text: '', stickerId: 'a'.repeat(64), stickerKind: 'png' },
     preview: { kind: 'sticker', text: '스티커' } })
   await wait(60)
-  assert.deepEqual(sends.items().map(item => [item.state, item.reason]), [['failed', '이 스티커를 보내지 못했습니다. 스티커를 다시 골라 보내 주세요.']])
+  assert.deepEqual(sends.items().map(item => [item.state, item.reason]), [['failed', '이 스티커를 보내지 못했어요. 스티커를 다시 골라 보내 주세요.']])
 })

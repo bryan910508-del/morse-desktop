@@ -9,7 +9,7 @@ import { object } from '../../shared/validation'
 import { tr } from '../../shared/i18n'
 export interface ExtraPinWriteSource { channel: FirestoreDocument; post: FirestoreDocument }
 export class ChannelPostExtraPinFailure extends Error {
-  constructor(readonly uncertain: boolean) { super(uncertain ? tr('별도 고정 표시 해제 응답을 확인하지 못했습니다. 같은 요청을 자동 반복하지 않습니다.') : tr('채널 대상·게시물·작성자 또는 고정 표시가 변경되었습니다. 현재 값을 다시 확인해 주세요.')) }
+  constructor(readonly uncertain: boolean) { super(uncertain ? tr('고정이 바뀌었는지 확인하지 못했어요. 채널을 다시 열어 확인해 주세요.') : tr('고정을 바꾸지 못했어요. 채널을 다시 열어 확인해 주세요.')) }
 }
 interface CommitClient { commit(request: WireObject, metadata: Metadata, options: { deadline: Date }, callback: (error: ServiceError | null, response: WireObject) => void): ClientUnaryCall }
 export async function writeChannelPostExtraPin(client: CommitClient, auth: Metadata, uid: string, input: ChannelPostExtraPinRequest, source: ExtraPinWriteSource, signal: AbortSignal): Promise<void> {

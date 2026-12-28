@@ -15,9 +15,9 @@ type Row = { label: string; checked: boolean; disabled: boolean; onChange(next: 
 test('people who come in by my invite: the row is there, on when nothing is stored, and turned off it asks the server once', async () => {
   const asked: boolean[] = []; let answer: 'done' | 'unsupported' = 'done'
   bridge({ accountPrivacy: async () => ({ isPrivate: false, autoDeleteMonths: 0, inviteAddBack: true, hideReadTime: false, archiveAndMuteNewNonContacts: false }), setInviteAddBack: async (_uid: string, next: boolean) => { asked.push(next); return answer } })
-  const { AccountPrivacySection, Toggle } = await import('../../src/renderer/src/settings/settings-box')
-  const section = mounted({ type: AccountPrivacySection, props: { accountUid: 'me' } })
-  const row = (): Row => { const one = section.all.find((each: Drawn) => each.type === Toggle && String(each.props.label).startsWith('내 초대로')); assert.ok(one, 'the row is drawn'); return one.props as never }
+  const { Toggle } = await import('../../src/renderer/src/settings/settings-box'), { NewChatSwitches } = await import('../../src/renderer/src/settings/security-boxes')
+  const section = mounted({ type: NewChatSwitches, props: { accountUid: 'me' } })
+  const row = (): Row => { const one = section.all.find((each: Drawn) => each.type === Toggle && String(each.props.label).startsWith('연락처에 자동으로')); assert.ok(one, 'the row is drawn'); return one.props as never }
   assert.deepEqual([row().checked, row().disabled], [true, true], 'on, and not pressed before it is read')
   await settle(); row().onChange(false); await settle(); assert.deepEqual([asked, row().checked], [[false], false])
   answer = 'unsupported'; row().onChange(true); await settle(); assert.deepEqual([row().checked, row().disabled], [false, false], 'a server that does not take it: back to what it was')

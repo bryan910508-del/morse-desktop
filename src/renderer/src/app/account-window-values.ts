@@ -7,6 +7,7 @@ import { forgetVideoPositions } from '../media/viewer-position'
 import { forgetNotesRow } from '../dialogs/notes-row-state'
 import { forgetAllInquiryRows } from '../dialogs/inquiry-row-state'
 import { forgetRecentReactions } from '../history/recent-reactions'
+import { forgetQuickReaction } from './quick-reaction'
 import { forgetJoinApprovedLines } from '../channels/join-approved-line'
 import { forgetUnsentReplies } from '../stories/story-reply-unsent'
 
@@ -25,7 +26,7 @@ export function forgetAccountWindowValues(accountUid: string): void {
   forgetRoomTargets(accountUid)
   forgetPinsHiddenHere(accountUid)
   forgetVideoPositions(accountUid)
-  forgetNotesRow(accountUid); forgetAllInquiryRows(accountUid); forgetRecentReactions(accountUid); forgetJoinApprovedLines(accountUid); forgetUnsentReplies(accountUid)
+  forgetNotesRow(accountUid); forgetAllInquiryRows(accountUid); forgetRecentReactions(accountUid); forgetQuickReaction(accountUid); forgetJoinApprovedLines(accountUid); forgetUnsentReplies(accountUid)
 }
 // Asked when the window starts and on each 'accounts-forgotten' — a close while the window was not listening still counts.
 export function takeForgottenAccounts(): void {

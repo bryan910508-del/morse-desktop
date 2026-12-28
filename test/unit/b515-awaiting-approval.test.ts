@@ -9,9 +9,9 @@ test('a pending join request shows «승인 대기 중» on the button and keeps
   assert.match(box, /const requested = membership\?\.joinRequest === 'pending'/)
   // #494: an invitation joins past it, so only a preview opened without one waits.
   assert.match(box, /const waiting = requested && \(!invite \|\| inviteAsks\)\n/)
-  assert.match(box, /disabled=\{joining \|\| waiting\}[^\n]*\{waiting \? tr\('승인 대기 중'\) : inviteAsks \? tr\('가입 요청', \[\], 'button'\) : tr\('가입'\)\}/)
-  assert.match(box, /\{waiting && <p className="box-note">\{tr\('가입 요청을 보냈습니다\. 채널 소유자의 승인을 기다리고 있습니다\.'\)\}<\/p>\}/)
-  assert.doesNotMatch(box, /가입 요청 보냄/)
+  assert.match(box, /disabled=\{joining \|\| waiting\}[^\n]*\{waiting \? tr\('승인 대기 중'\) : inviteAsks \? tr\('구독 요청', \[\], 'button'\) : tr\('구독', \[\], 'join'\)\}/)
+  assert.match(box, /\{waiting && <p className="box-note">\{tr\('구독 요청을 보냈습니다\. 채널 소유자의 승인을 기다리고 있습니다\.'\)\}<\/p>\}/)
+  assert.doesNotMatch(box, /구독 요청 보냄/)
   const en = JSON.parse(readFileSync('src/shared/i18n/en.json', 'utf8')) as Record<string, string>
   const ru = JSON.parse(readFileSync('src/shared/i18n/ru.json', 'utf8')) as Record<string, string>
   assert.equal(en['승인 대기 중'], 'Awaiting approval')
@@ -19,8 +19,8 @@ test('a pending join request shows «승인 대기 중» on the button and keeps
 })
 
 // The server's B515 (claude/b515-join-request-pushes 11dd704c, reports/server/2026-11-01-b515-join-request-server.md §5):
-// pending → «승인 대기 중»; denied → «가입» again; the request gone with the subscription made → joined («채널 열기»).
-test('denied asks again with «가입»; a joined channel opens; only pending waits', () => {
+// pending → «승인 대기 중»; denied → «구독» again; the request gone with the subscription made → joined («채널 열기»).
+test('denied asks again with «구독»; a joined channel opens; only pending waits', () => {
   const box = readFileSync('src/renderer/src/channels/channel-discovery-box.tsx', 'utf8')
   assert.match(box, /const requested = membership\?\.joinRequest === 'pending'\n/, 'denied and none are not waiting')
   assert.match(box, /\? listed\n\s*\? <button className="button flat" onClick=\{\(\) => open\(metadata\.id\)\}>\{tr\('채널 열기'\)\}<\/button>/)
@@ -54,9 +54,9 @@ test('a channel joined by an approved request shows its line once on this device
   const channels = readFileSync('src/main/accounts/channels.ts', 'utf8')
   assert.match(channels, /fields\.joinedByRequest\?\.booleanValue === true \? \{ joinedByRequest: true as const \} : \{\}/)
   const section = readFileSync('src/renderer/src/channels/channel-section.tsx', 'utf8')
-  assert.match(section, /\{approvedLine === channelId && <div className="channel-service-line" role="status"><span className="service-pill">\{tr\('가입 요청이 승인되었어요\.'\)\}<\/span><\/div>\}/)
+  assert.match(section, /\{approvedLine === channelId && <div className="channel-service-line" role="status"><span className="service-pill">\{tr\('구독 요청이 승인되었어요\.'\)\}<\/span><\/div>\}/)
   for (const file of ['src/shared/i18n/en.json', 'src/shared/i18n/ru.json']) {
     const words = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
-    assert.ok(words['가입 요청이 승인되었어요.'] && words['"{0}" 가입 요청이 승인되었어요.'], file)
+    assert.ok(words['구독 요청이 승인되었어요.'] && words['"{0}" 구독 요청이 승인되었어요.'], file)
   }
 })

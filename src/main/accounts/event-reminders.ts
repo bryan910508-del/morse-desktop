@@ -38,7 +38,8 @@ export class EventReminders {
   }
   async add(request: EventReminderRequest): Promise<'done'> {
     if (this.closed) throw new Error(tr('일정 알림을 저장하지 못했습니다.'))
-    if (request.fireAt <= Date.now() + 2000) return 'done'
+    // #1073: the box offers only times still ahead; one that came due while its message was sent rings at once (arm).
+    if (request.fireAt < Date.now() - lateGrace) return 'done'
     await this.store({ kind: 'event-reminder-add', reminder: request })
     this.arm(request)
     return 'done'

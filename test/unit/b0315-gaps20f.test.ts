@@ -24,7 +24,7 @@ test('G20F-2 main keeps when the list listens again, and «지금 시도» liste
 })
 
 test('G20F-3 the list\'s connection line counts down and offers «지금 시도» while it waits to listen again', () => {
-  const list = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8'), css = readFileSync('src/renderer/src/styles/dialogs.css', 'utf8')
+  const list = readFileSync('src/renderer/src/dialogs/connection-bar.tsx', 'utf8'), css = readFileSync('src/renderer/src/styles/dialogs.css', 'utf8')
   assert.match(list, /tr\('\{0\}초 뒤 다시 연결…', \[retrySeconds\(retryAt, now\)\]\)/)
   assert.match(list, /onClick=\{\(\) => \{ void window\.morse\.retryLinkNow\(accountUid\)\.catch\(\(\) => \{\}\) \}\}>\{tr\('지금 시도'\)\}<\/button>/)
   assert.match(css, /\.dialogs-connection button \{ pointer-events: auto;/)

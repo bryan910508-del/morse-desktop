@@ -7,6 +7,7 @@ import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { NoteCreationFailure } from '../network/space-note-creation-write'
 import { NoteCarry } from './note-carry'
 import { tr } from '../../shared/i18n'
+const queuedWords = (): string => tr('노트를 저장하는 중입니다. 연결되면 자동으로 저장합니다.')
 export class NoteCreation {
   private closed = false
   private job: Promise<void> | null = null
@@ -43,7 +44,7 @@ export class NoteCreation {
     this.clearObservation()
     const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''
     const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => {
-      this.value.status = 'error'; this.value.message = tr('노트 저장 기록을 다시 읽어 주세요. 응답이 불확실한 동안 새 저장을 준비하지 않습니다.'); throw error
+      this.value.status = 'error'; this.value.message = tr('앞에서 한 일을 아직 확인하고 있어요. 잠시 후 다시 시도해 주세요.'); throw error
     }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
     this.job = task; this.publish(); return task
   }
@@ -60,12 +61,14 @@ export class NoteCreation {
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.validate() }
       this.value.pending = await this.store<PendingNoteCreation>({ kind: 'note-creation-prepare', request }, validate)
-      this.value.status = 'ready'; this.value.message = tr('저장한 기기 초안을 고정했습니다. 제목·본문·고정 여부를 확인한 뒤 새 노트로 저장해 주세요.')
+      this.value.status = 'ready'
     })
   }
   action(action: NoteCreationAction): Promise<void> {
     const pending = this.value.pending
     if (this.value.status !== 'ready' || !pending || pending.id !== action.id || pending.state !== action.state || (action.action === 'send' && pending.state !== 'prepared') || (action.action === 'check' && !['submitted', 'confirmed', 'rejected'].includes(pending.state))) throw new Error(tr('최신 노트 저장 기록을 확인해 주세요.'))
+    // #1079: written without a line, it is on its way as one whose line was lost: resume() sends it when the line is back.
+    if (action.action === 'send') { this.validate(); try { this.validate(true) } catch { this.value.message = queuedWords(); this.publish(); return Promise.resolve() } }
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.validate() }
       if (action.action === 'check') {
@@ -76,15 +79,15 @@ export class NoteCreation {
           const doc = await reader.getDocument(`${documents}/users/${this.uid}/spaceNotes/${pending.id}`, signal, access)
           access(); this.observation = observeNoteCreation(pending, doc)
         } catch {
-          try { access(); this.observation = { outcome: 'unavailable', observedAt: Date.now(), message: tr('현재 노트 문서를 확인하지 못했습니다. 부재·삭제·거절로 판단하지 않습니다. 저장 기록과 초안을 유지합니다.') } }
-          catch { this.value.message = tr('현재 계정과 조회 조건이 변경되어 결과를 표시하지 않습니다. 저장 기록은 유지합니다.') }
+          try { access(); this.observation = { outcome: 'unavailable', observedAt: Date.now() } }
+          catch { /* The account, the place or the record changed meanwhile: nothing is told. */ }
         } finally { reader.close() }
         if (this.observation) this.observationTimer = setTimeout(() => { this.clearObservation(); this.publish() }, 30000)
         return
       }
       if (action.action === 'dismiss') {
         this.value.pending = await this.store<null>({ kind: 'note-creation-state', id: pending.id, expected: pending.state, state: 'dismissed' }, validate)
-        this.value.message = tr('이 기기의 저장 기록을 닫았습니다. 서버 노트를 삭제하거나 시작된 요청을 취소하지 않습니다.'); return
+        return
       }
       await this.deliver(signal)
     }).then(() => { if (action.action === 'send' && this.onItsWay()) this.carry.later() })
@@ -108,7 +111,7 @@ export class NoteCreation {
     } catch (error) {
       if (error instanceof NoteCreationFailure && error.delivery === 'refused') outcome = 'rejected'
       else if (this.value.pending?.state !== 'submitted') throw error // The record itself could not be written.
-      else this.value.message = tr('노트를 저장하는 중입니다. 연결되면 자동으로 저장합니다.')
+      else this.value.message = queuedWords()
     } finally { reader.close() }
     if (!outcome) return
     this.value.pending = await this.store<PendingNoteCreation>({ kind: 'note-creation-state', id: pending.id, expected: 'submitted', state: outcome }, validate)

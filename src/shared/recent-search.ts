@@ -27,8 +27,8 @@ export function recentIds(raw: unknown): string[] {
 }
 
 // tdesktop keeps a peer it can still draw; here a chat is a row only while it is in the list — a chat left, deleted for
-// me or gone from this account is not one, and the notes chat lives in the notes screen, not in this list.
-export function recentDialogs<T extends { id: string }>(ids: readonly string[], dialogs: readonly T[], hidden: string): T[] {
+// me or gone from this account is not one.
+export function recentDialogs<T extends { id: string }>(ids: readonly string[], dialogs: readonly T[]): T[] {
   const byId = new Map(dialogs.map(dialog => [dialog.id, dialog]))
-  return ids.flatMap(id => { const dialog = id === hidden ? undefined : byId.get(id); return dialog ? [dialog] : [] })
+  return ids.flatMap(id => { const dialog = byId.get(id); return dialog ? [dialog] : [] })
 }

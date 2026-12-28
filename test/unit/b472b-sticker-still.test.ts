@@ -24,7 +24,8 @@ test('one view draws every MP4 sticker: paused on its first frame, repeated only
   const view = read('history/sticker-video.tsx')
   // Review 12-02 19:0x (D13): the view now takes a `loop` prop for «스티커 반복 재생»; what this guards is the tag's own attribute.
   assert.doesNotMatch(view, /autoPlay|<video[^>]*\bloop\b/, 'no autoplay or loop attribute: a file of length 0 would restart without end')
-  assert.match(view, /preload="auto"/)
+  // D2 ⑥b (review 12-14 05:06): loaded at once when drawn — a panel's sticker only once near the view (lazy).
+  assert.match(view, /preload=\{near \? 'auto' : 'none'\}/)
   // Review 11-22 09:5x: playing is the watcher's (sticker-playback.ts), only while it can be seen; a still one stays.
   // Review 12-02 19:0x (D13): and only while «스티커 반복 재생» asks it to (b0301-loop-stickers).
   assert.match(view, /onDurationChange=\{event => \{\n      const video = event\.currentTarget, moves = stickerMoves\(video\.duration\)\n      video\.loop = moves && loop\n      watch\.current\?\.setMoves\(moves\)/)

@@ -14,21 +14,43 @@
 .story-close { position: absolute; top: 12px; right: 12px }
 .story-frame { position: relative; display: flex; flex-direction: column; height: min(92vh, 860px); aspect-ratio: 9 / 16; max-width: calc(100vw - 144px); overflow: hidden; border-radius: 14px; background: #000 }
 .story-progress { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 3; display: flex; gap: 3px }
-.story-progress span { flex: 1; height: 2px; overflow: hidden; border-radius: 1px; background: rgb(255 255 255 / .35) }
+/* What is left is a grey, so that over a white picture too it is not what is gone; a dark edge round both. */
+.story-progress span { flex: 1; height: 2px; overflow: hidden; border-radius: 1px; background: rgb(155 155 155 / .58); box-shadow: 0 0 0 1px rgb(0 0 0 / .35) }
 .story-progress i { display: block; height: 100%; background: #fff }
-.story-header { position: absolute; top: 16px; left: 10px; right: 6px; z-index: 3; display: flex; align-items: center; gap: 8px; text-shadow: 0 1px 2px rgb(0 0 0 / .45) }
-.story-header > span:not(.avatar), .story-header-person > span:not(.avatar) { flex: 1; min-width: 0; display: grid; gap: 1px }
-.story-header > .avatar { flex: none }
-.story-header strong { font-size: 13px; font-weight: 600 }
-.story-header small { font-size: 12px; opacity: .8 }
-.story-header .icon-button { color: #fff }
+/* #968 (contracts/968-story-words-in-bubble.md), the three apps alike: no shade over the picture; what is written on it stands on this, white words on it 5 : 1 over a white picture. */
+.story-header-person, .story-header .icon-button, .story-caption, .story-foot > :not(.story-words) { background: rgb(22 24 28 / .62); box-shadow: inset 0 1px 0 rgb(255 255 255 / .24); backdrop-filter: blur(20px) }
+@media (prefers-reduced-transparency: reduce) {
+  .story-header-person, .story-header .icon-button, .story-caption, .story-foot > :not(.story-words) { background: rgb(22 24 28 / .92); backdrop-filter: none }
+}
+.story-header { position: absolute; top: 16px; left: 8px; right: 8px; z-index: 3; display: flex; align-items: center; gap: 8px }
+/* P2 gaps-9 #7: the person is a button that opens them; one's own and a channel's are not. */
+.story-header-person { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 auto 0 0; padding: 4px 14px 4px 4px; border: 0; border-radius: 20px; color: inherit; text-align: left }
+button.story-header-person { cursor: pointer }
+button.story-header-person:disabled { cursor: default }
+.story-header-person > span:not(.avatar) { min-width: 0; display: grid; gap: 1px }
+.story-header-person strong { font-size: 13px; font-weight: 600 }
+.story-header-person small { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap }
+.story-header .icon-button { position: relative; flex: none; width: 36px; height: 36px; color: #fff }
+.story-header .icon-button::after { content: ''; position: absolute; inset: -4px }
+.story-header .icon-button:hover:not(:disabled) { background: rgb(58 60 64 / .7); color: #fff }
+/* A story in the smallest windows is under 300 wide: the name keeps its room. */
+@media (max-width: 443px), (max-height: 579px) {
+  .story-header { gap: 4px }
+  .story-header .icon-button { width: 32px; height: 32px }
+  .story-header .icon-button::after { inset: -6px -2px }
+}
 .story-stage { flex: 1; min-height: 0; display: grid; place-items: center }
 .story-stage img, .story-stage video { width: 100%; height: 100%; object-fit: contain }
 .story-tap { position: absolute; top: 60px; bottom: 64px; z-index: 1; padding: 0; background: none; cursor: default }
-.story-tap.previous { left: 0; width: 35% }
-.story-tap.next { right: 0; width: 65% }
-.story-caption { position: absolute; left: 0; right: 0; bottom: 58px; z-index: 2; max-height: 30%; margin: 0; padding: 28px 14px 10px; overflow-y: auto; background: linear-gradient(transparent, rgb(0 0 0 / .65)); font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word }
-.story-reactions { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; justify-content: center; gap: 6px; padding: 8px 10px 12px; background: rgb(0 0 0 / .65) }
+.story-tap.previous { left: 0; width: 33% }
+.story-tap.next { right: 0; width: 67% }
+/* The words right above the bar, whatever the bar holds; beside them a press is the picture's. */
+.story-foot { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; pointer-events: none }
+.story-foot > :not(.story-words), .story-caption { pointer-events: auto }
+.story-words { display: flex; align-items: flex-end; gap: 7px; margin: 0 30px 12px 10px }
+.story-words > .avatar { flex: none }
+.story-caption { min-width: 0; max-height: min(36.8vh, 344px); margin: 0; padding: 9px 14px; overflow-y: auto; border-radius: 19px 19px 19px 6px; font-size: 15px; line-height: 21px; white-space: pre-wrap; word-break: break-word }
+.story-reactions { display: flex; justify-content: center; gap: 6px; padding: 8px 10px 12px }
 /* In the smallest window a story is narrower than six of them: they draw together, and do not push the reply's button out of it. */
 .story-reactions button { flex: 0 1 38px; min-width: 0; height: 38px; border-radius: 50%; font-size: 20px; line-height: 1 }
 .story-reactions button:hover:not(:disabled) { background: rgb(255 255 255 / .14) }
@@ -40,12 +62,13 @@
 /* Own stories: ring, views and audience bar. */
 .story-peer.own .story-ring { background: linear-gradient(135deg, var(--accent), #6985C1) }
 .story-peer.own .story-peer-name { color: var(--text); font-weight: 500 }
-.story-owner-bar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 8px 10px 12px; background: rgb(0 0 0 / .65) }
+.story-owner-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px 12px }
 .story-owner-views { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 17px; color: #fff; font-size: 13px; font-weight: 500 }
 .story-owner-views:hover:not(:disabled) { background: rgb(255 255 255 / .14) }
 .story-owner-views:disabled { opacity: .6 }
-.story-owner-privacy { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; opacity: .85 }
-.story-owner-bar .icon-button { color: #fff }
+.story-owner-privacy { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px }
+.story-owner-bar .icon-button, .story-owner-bar .icon-button:is(:hover:not(:disabled), [aria-expanded=true]) { color: #fff }
+.story-owner-bar .icon-button:is(:hover:not(:disabled), [aria-expanded=true]) { background: rgb(255 255 255 / .14) }
 .story-viewer-reaction { flex: none; font-size: 18px }
 
 /* Add story entry and composer. */
@@ -65,15 +88,14 @@
 .story-compose-hide:disabled { opacity: .6 }
 
 /* Story reply bar above the reactions. */
-.story-bottom { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 10px 10px 12px; background: rgb(0 0 0 / .65) }
-.story-bottom .story-reactions { position: static; padding: 0; background: none }
+.story-bottom { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 10px 10px 12px }
+.story-bottom .story-reactions { padding: 0 }
 .story-reply { display: flex; align-items: center; gap: 6px }
-.story-reply-field { flex: 1; min-width: 0; height: 36px; padding: 0 14px; border: 1px solid rgb(255 255 255 / .3); border-radius: 18px; background: rgb(255 255 255 / .08); color: #fff; font: inherit; font-size: 14px; outline: none }
-.story-reply-field::placeholder { color: rgb(255 255 255 / .6) }
+.story-reply-field { flex: 1; min-width: 0; height: 36px; padding: 0 14px; border: 1px solid rgb(255 255 255 / .3); border-radius: 18px; background: rgb(0 0 0 / .2); color: #fff; font: inherit; font-size: 14px; outline: none }
+.story-reply-field::placeholder { color: rgb(255 255 255 / .8) }
 .story-reply-field:focus { border-color: rgb(255 255 255 / .6) }
 .story-reply-send { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff }
 .story-reply-send:disabled { opacity: .5 }
-.story-caption.with-reply { bottom: 104px }
 .story-tap { bottom: 110px }
 
 /* Story composer: video poster badge, media buttons and sound row. */
@@ -84,10 +106,7 @@
 .story-compose-sound span { flex: 1 }
 
 /* Link found in a story caption. */
-.story-caption-link { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 0; color: #8fc1ff; font-size: 13px; pointer-events: auto }
+.story-caption-link { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 0; color: inherit; font-size: 13px; text-decoration: underline }
 
 /* Reaction already sent to this story. */
 .story-reactions button.selected { background: rgb(255 255 255 / .22); box-shadow: inset 0 0 0 2px rgb(255 255 255 / .55) }
-/* P2 gaps-9 #7: the header's person is a button that opens them. */
-.story-header-person { text-shadow: inherit; display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; padding: 0; background: none; border: 0; color: inherit; text-align: left; cursor: pointer }
-.story-header-person:disabled { cursor: default }

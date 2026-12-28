@@ -14,7 +14,8 @@ export interface ChannelPostText {
   // Review 11-30 18:0x ③: it can go into chats as copies (its media shared, or its words alone) — what a subscribers-only
   // post needs for «전달» (channel-posts.ts decodeChannelPost).
   forwardsAsCopy?: boolean
-  visibility: 'public' | 'subscribers'; id: string; revision: string; mediaCount: number; media: ChannelPostMediaItem[]; position: MessagePosition; text: string; hasMedia: boolean; pinned: boolean; likeCount: number | null; commentCount: number | null
+  // openToAll (#993): «전체 공개» chosen in a private channel (post-audience.ts); asked: its author was asked, whatever the answer.
+  visibility: 'public' | 'subscribers'; openToAll: boolean; asked?: true; id: string; revision: string; mediaCount: number; media: ChannelPostMediaItem[]; position: MessagePosition; text: string; hasMedia: boolean; pinned: boolean; likeCount: number | null; commentCount: number | null
 }
 export interface ChannelPostsSnapshot extends ChannelPostsRequest {
   authoring: import('./channel-post-authoring').ChannelPostAuthoring | null

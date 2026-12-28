@@ -53,8 +53,8 @@ export async function setMessageReaction(auth: ReadCredentials, uid: string, act
 function reactionResult(result: Record<string, unknown>, uid: string, action: ReactionAction, inquiryId?: string): void {
   if (result.ok !== true || result.chatId !== action.chatId || result.roomId !== (inquiryId ?? action.chatId) ||
       result.messageId !== action.messageId || result.actorUid !== uid || result.clientRevision !== action.id ||
-      typeof result.reactionVersion !== 'number' || !Number.isSafeInteger(result.reactionVersion) || result.reactionVersion < 0) throw new MessageMutationFailure(tr('반응 저장 응답을 확인하지 못했습니다.'))
+      typeof result.reactionVersion !== 'number' || !Number.isSafeInteger(result.reactionVersion) || result.reactionVersion < 0) throw new MessageMutationFailure(tr('반응이 저장됐는지 확인하지 못했어요. 대화를 다시 열어 확인해 주세요.'))
   const reactions = object(result.reactions)
   const selection = Object.entries(reactions).filter(([, users]) => Array.isArray(users) && users.includes(uid)).map(([emoji]) => emoji).sort()
-  if (JSON.stringify(selection) !== JSON.stringify(action.reactions)) throw new MessageMutationFailure(tr('반응 저장 응답이 요청과 일치하지 않습니다.'))
+  if (JSON.stringify(selection) !== JSON.stringify(action.reactions)) throw new MessageMutationFailure(tr('반응이 저장됐는지 확인하지 못했어요. 대화를 다시 열어 확인해 주세요.'))
 }

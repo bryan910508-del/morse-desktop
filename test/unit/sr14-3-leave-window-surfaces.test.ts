@@ -78,6 +78,7 @@ const closes: Record<string, RegExp> = {
   'close-room-media': /if \(this\.selected\) this\.clearHistory\(\)/,
   'close-media': /this\.media\.clear\(\)/,
   'close-round-loop': /this\.roundLoops\.clear\(\)/,
+  'close-channel-film': /this\.channelFilms\.clear\(\)/,
   'close-profile-photos': /this\.peerPhotos\.close\(\)/,
 }
 // Not a surface's close: the «친한 친구» list is read through it (closeFriendsApi.list).

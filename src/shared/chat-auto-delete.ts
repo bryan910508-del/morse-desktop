@@ -16,6 +16,8 @@ export const autoDeleteOptions: { seconds: number; label: string; detail: string
 // Secret chats cannot be opened on Desktop, so their policy is not offered here.
 export function canChangeAutoDelete(dialog: Pick<DialogSummary, 'kind' | 'participantUids' | 'createdBy'>, uid: string): boolean {
   if (dialog.kind === 'secret' || !dialog.participantUids.includes(uid)) return false
+  // P2 gaps-74 A1 (menu_ttl_validator.cpp:99-100 isSelf): not in one's own notes, the room only its owner is in.
+  if (dialog.kind === 'direct' && dialog.participantUids.every(member => member === uid)) return false
   if (dialog.kind !== 'group' || dialog.participantUids.length < 3) return true
   return Boolean(dialog.createdBy) && dialog.createdBy === uid
 }

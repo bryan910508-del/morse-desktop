@@ -10,6 +10,10 @@ import { tr } from '../../shared/i18n'
 // the same on the account (messages.saveDraft, tdesktop ApiWrap::saveDraftToCloud apiwrap.cpp:2515); the time is the
 // server's (REQUEST_TIME), as the draft date tdesktop compares is the server's (data_drafts.cpp:108).
 export const maxCloudDraftChars = 8000
+// #315 (contract B315 §1): the message it answers goes as replyTo { messageId, at }, `at` the same server time as updatedAt. Whole
+// documents are written here, so a draft without one leaves none; an older app's write of the words alone leaves the two times apart,
+// and a reader takes no reply then (cloud-drafts.ts). The rules take no other shape of id.
+export const cloudReplyId = /^[A-Za-z0-9_-]{1,160}$/
 // retry: the write did not reach the server or its answer was lost (offline, a sign-in token not renewed, a deadline), so
 // it is tried again once the network is back; a refusal by the rules or a bad value is not.
 export class ComposerDraftWriteFailure extends Error {
@@ -27,12 +31,14 @@ export function commitNanos(raw: unknown): CommitTime {
   return BigInt(at.seconds) * 1_000_000_000n + BigInt(at.nanoseconds)
 }
 
-export function writeComposerDraft(client: CommitClient, auth: Metadata, uid: string, chatId: string, text: string, signal: AbortSignal, validate: () => void): Promise<CommitTime> {
+export function writeComposerDraft(client: CommitClient, auth: Metadata, uid: string, chatId: string, text: string, signal: AbortSignal, validate: () => void, replyTo: string | null = null): Promise<CommitTime> {
   identifier(uid); identifier(chatId)
   if (typeof text !== 'string' || text.length > maxCloudDraftChars) throw new ComposerDraftWriteFailure(false)
   const name = `${documents}/users/${uid}/composerDrafts/${chatId}`
+  const now = (fieldPath: string): WireObject => ({ fieldPath, setToServerValue: 'REQUEST_TIME' })
+  const reply = replyTo !== null && cloudReplyId.test(replyTo) ? { replyTo: { mapValue: { fields: { messageId: { stringValue: replyTo } } } } } : null
   const write: WireObject = text
-    ? { update: { name, fields: { text: { stringValue: text } } }, updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }] }
+    ? { update: { name, fields: { text: { stringValue: text }, ...reply } }, updateTransforms: [now('updatedAt'), ...(reply ? [now('replyTo.at')] : [])] }
     : { delete: name }
   signal.throwIfAborted(); validate()
   return new Promise((done, reject) => {

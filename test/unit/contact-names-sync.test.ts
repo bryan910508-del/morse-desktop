@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import Database from 'better-sqlite3-multiple-ciphers'
 import { ContactNamesSync, contactNameRefused, decodeContactNames } from '../../src/main/accounts/contact-names-sync'
@@ -91,6 +92,34 @@ test('the server list is read before anything is sent, and a failed send goes ag
   assert.equal(sent[0]!.operationId, sent[1]!.operationId, 'under the same id')
   assert.deepEqual(pending(db), [])
   sync.close()
+})
+
+// 12-25: a name given with no line waited out its own delay, up to a minute after the line was back, while everything else went at once.
+test('a name that waits goes as soon as the line is back, and the waits start over', async () => {
+  const db = database()
+  save(db, 'a', '에이')
+  let events: WatchEvents | null = null, line = false, sent = 0
+  const reader = {
+    watch: (_target: unknown, _signal: AbortSignal, value: WatchEvents) => { events = value; return () => {} },
+    setContactName: async () => { sent++; if (!line) throw Object.assign(new Error('offline'), { code: 'network' }) }
+  }
+  const sync = new ContactNamesSync(me, async <T,>(command: ContactDetailsCommand) => executeContactDetails(db, command) as T, () => {})
+  sync.retryNow()
+  sync.bind(reader as never, new AbortController().signal)
+  events!.snapshot(new Map())
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sent, 1, 'tried, no line')
+  sync.kick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sent, 1, 'waits')
+  line = true
+  sync.retryNow()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sent, 2)
+  assert.deepEqual(pending(db), [])
+  sync.close()
+  const session = readFileSync('src/main/accounts/session.ts', 'utf8')
+  assert.match(session, /reachability\.subscribe\(\(\) => \{[\s\S]{0,800}?this\.contacts\.retryNow\(\)/, 'told with the others')
 })
 
 // B63 (Telegram EditContactBox, edit_contact_box.cpp:105-123: the name changes only once the server took it): a save

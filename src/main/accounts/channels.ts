@@ -1,6 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { publicChannelMetadata, shareableChannelMetadata } from './channel-discovery-values'
+import { linkedChannelMetadata, publicChannelMetadata, shareableChannelMetadata } from './channel-discovery-values'
 import { channelShareText, channelShareURL, type ChannelShareRequest } from '../../shared/channel-share'
 import { channelDiscussionReference } from './channel-discussion-reference'
 import type { ChannelDiscussionNavigation } from '../../shared/channel-discussion-navigation'
@@ -177,6 +177,12 @@ export class ChannelsSession {
     const { doc, post } = this.posts.forwardSource(request)
     return { doc, text: post.text, visibility: post.visibility }
   }
+  // #993: a channel this account is in, whose posts its people may share — any but one the operator closed. Its link still asks for a public one.
+  sharedChannel(channelId: string): { id: string; name: string; isPublic: boolean } {
+    const metadata = linkedChannelMetadata(this.postSource(channelId).doc)
+    if (metadata.restricted) throw new Error(tr('지금 전달할 수 없어요'))
+    return { id: channelId, name: metadata.name, isPublic: metadata.access === 'public' }
+  }
   // The share queue's content key for a forward that never sends the card (a subscribers-only post): the card it stands for.
   forwardText(request: ChannelShareRequest): string {
     this.forwardPost(request)
@@ -187,6 +193,8 @@ export class ChannelsSession {
     const name = publicChannelMetadata(this.postSource(request.channelId).doc).name
     return channelShareText(name, request.channelId, request.post?.id)
   }
+  // #993: whether the last list read has the channel as this account's own, whatever is on screen now.
+  owns(channelId: string): boolean { return this.rows.owned.has(`${documents}/channels/${channelId}`) }
   currentDocument(channelId: string): FirestoreDocument | null {
     try { return this.postSource(channelId).doc } catch { return null }
   }
@@ -263,7 +271,7 @@ export class ChannelsSession {
   joinDecisionSource(request: import('../../shared/channel-join-decisions').ChannelJoinDecisionRequest): void {
     const doc = this.ownerEditDocument(request, true), pending = this.joinRequests.snapshot
     if (request.userId === this.uid || stringField(doc.fields, 'name', 512) !== request.title || pending?.status !== 'ready' || pending.channelId !== request.channelId ||
-      !pending.rows.some(row => row.uid === request.userId && row.version === request.requestVersion)) throw new Error(tr('최신 가입 요청 목록에서 신청자를 다시 선택해 주세요.'))
+      !pending.rows.some(row => row.uid === request.userId && row.version === request.requestVersion)) throw new Error(tr('최신 구독 요청 목록에서 신청자를 다시 선택해 주세요.'))
   }
   openPhotoClear(request: ChannelPhotoClear): void {
     this.photoClearDocument(request, true)

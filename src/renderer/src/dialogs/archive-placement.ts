@@ -84,7 +84,7 @@ export interface ArchiveNames { names: { name: string; unread: boolean }[]; more
 export const archiveNamesShown = 8
 export function archiveNames(dialogs: readonly DialogSummary[], inquiries: readonly InquiryRow[], rowState: (id: string) => InquiryRowState, accountUid: string): ArchiveNames {
   const chats = [
-    ...dialogs.filter(dialog => dialog.archived).map(dialog => ({ name: dialog.id === `memo_${accountUid}` ? tr('저장한 메시지') : dialog.title,
+    ...dialogs.filter(dialog => dialog.archived).map(dialog => ({ name: dialog.title,
       unread: effectiveUnreadCount(dialog) > 0, at: dialog.top ? positionMilliseconds(dialog.top) : 0 })),
     ...inquiries.filter(row => rowState(row.id).archived).map(row => ({ name: row.title, unread: row.unread > 0 || rowState(row.id).unread, at: row.lastMessageAt ?? 0 }))
   ].sort((a, b) => b.at - a.at)

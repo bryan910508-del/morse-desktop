@@ -87,7 +87,7 @@ test('held → ↓: the room goes to its end and reads there', async () => {
   // At the live page already, ↓ says the person's input at the end (main latest is for a window short of the newest).
   const panel = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')
   assert.match(panel, /if \(thread\?\.newerAvailable\) toLatest\(\)\n {4}else if \(thread\?\.entryHeld\) void window\.morse\.inquiryReadView\(accountUid, \{ requestId, inquiryId \}, \{ seenId: null, atBottom: true, person: true \}\)/)
-  assert.match(panel, /<button className="history-down" aria-label=\{tr\('최근 메시지로 이동'\)\} onClick=\{goDown\}>/)
+  assert.match(panel, /<button className="history-down" aria-label=\{withUnread\(tr\('최근 메시지로 이동'\), thread\?\.unread \?\? 0\)\} onClick=\{goDown\}>/)
 })
 
 test('held → a send from the room: the hold goes', async () => {

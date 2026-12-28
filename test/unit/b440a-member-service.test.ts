@@ -21,7 +21,7 @@ test('the words, by kind — one target, several, and joining by oneself; names:
   assert.equal(memberServiceText({ kind: 'memberAdded', actorUid: 'bob', targetUids: ['bob'], names: copy }, now), '보브님이 들어왔어요')
   assert.equal(memberServiceText({ kind: 'memberRemoved', actorUid: 'ann', targetUids: ['bob'], names: copy }, now), '안나님이 보브님을 내보냈어요')
   assert.equal(memberServiceText({ kind: 'memberLeft', actorUid: 'bob', targetUids: ['bob'], names: copy }, now), '보브님이 나갔어요')
-  assert.equal(memberServiceText({ kind: 'groupOwnerChanged', actorUid: 'bob', targetUids: ['ann'], names: copy }, now), '안나님이 이제 그룹 주인이에요')
+  assert.equal(memberServiceText({ kind: 'groupOwnerChanged', actorUid: 'bob', targetUids: ['ann'], names: copy }, now), '안나님이 이제 방장이에요')
   assert.equal(memberServiceText({ kind: 'memberRemoved', actorUid: 'ann', targetUids: ['zed'], names: {} }, now), '안나님이 알 수 없는 사용자님을 내보냈어요')
   assert.equal(memberServiceText({ kind: 'memberRemoved', actorUid: 'ann', targetUids: ['bob'], names: copy }, uid => uid === 'bob' ? '연락처 보브' : now(uid)), '안나님이 연락처 보브님을 내보냈어요',
     'the name known now comes before the copy')
@@ -51,7 +51,7 @@ test('a member line in the room reads in this window\'s words, counts as unread,
   assert.equal(removed.readEligible, true)
   assert.equal(removed.memberService, 'memberRemoved')
   const owner = decodeMessage(line({ systemKind: s('groupOwnerChanged'), systemActorUid: s('bob'), systemTargetUids: uids('ann'), systemNames: names({ bob: '보브', ann: 'Anna' }) }), group)!
-  assert.equal(owner.text, '안나님이 이제 그룹 주인이에요')
+  assert.equal(owner.text, '안나님이 이제 방장이에요')
   const unknown = decodeMessage(line({ systemKind: s('somethingNew') }), group)!
   assert.equal(unknown.text, 'Anna removed Bob', 'an unknown kind keeps the server\'s own sentence, as before')
   assert.equal(unknown.readEligible, false)

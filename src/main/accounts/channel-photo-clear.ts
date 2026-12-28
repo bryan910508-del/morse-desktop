@@ -32,7 +32,7 @@ export class ChannelPhotoClearEditor {
     try {
       reader = new FirestoreReader(this.auth)
       const related = await reader.clearChannelPhoto(this.uid, request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('{0} 해제{1}의 저장 응답을 확인했습니다. 원본 파일은 삭제하지 않습니다.', [request.kind === 'cover' ? tr('커버') : tr('대표 사진'), related ? tr('와 관련 문서 {0}개 갱신', [related]) : '']) }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof ChannelMetadataWriteFailure && error.uncertain ? 'uncertain' : 'rejected',
         message: error instanceof ChannelMetadataWriteFailure ? error.message : tr('채널 사진 저장을 시작하지 못했습니다. 연결과 최신 채널 정보를 확인해 주세요.') }

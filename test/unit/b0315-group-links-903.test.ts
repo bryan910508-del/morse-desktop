@@ -44,7 +44,7 @@ test('those left out by their own rule are offered the link while links are on, 
 test('the «그룹 초대» setting tells of a link only while links are on; the other settings say what they said', async () => {
   for (const on of [true, false, null]) {
     const { boxes } = await shown(on, () => showPrivacyRuleBox('me', 'groupAdds')), text = boxes[0]!.text; boxes[0]!.end()
-    assert.equal(text.includes('바로 추가할 수 없고, 초대 링크를 보낼 수 있어요.'), on === true, `${on}`); assert.equal(text.includes('허용하지 않은 사람은 나를 그룹에 추가할 수 없어요.'), on !== true, `${on}`)
+    assert.equal(text.includes('바로 추가할 수 없지만, 초대 링크는 보낼 수 있어요.'), on === true, `${on}`); assert.equal(text.includes('허용하지 않은 사람은 나를 그룹에 추가할 수 없어요.'), on !== true, `${on}`)
   }
   const { boxes } = await shown(true, () => showPrivacyRuleBox('me', 'lastSeen')); assert.ok(boxes[0]!.text.includes('마지막 접속을 숨기면')); assert.ok(!boxes[0]!.text.includes('초대 링크')); boxes[0]!.end()
 })
@@ -52,6 +52,6 @@ test('the «그룹 초대» setting tells of a link only while links are on; the
 test('the group panel’s row waits for the same switch, by the names the contract gives it', () => {
   assert.equal(featureSwitches.group_invite_links, 'groupInviteLinks')
   const panel = readFileSync('src/renderer/src/info/info-panel.tsx', 'utf8')
-  assert.match(panel, /const linksOn = useGroupInviteLinks\(accountUid, current\?\.status === 'ready' && !current\.discussion && current\.members\.some\(member => member\.self && member\.owner\)\)/)
+  assert.match(panel, /const ownGroup = current\?\.status === 'ready' && !current\.discussion && current\.members\.some\(member => member\.self && member\.owner\)\n\s+const linksOn = useGroupInviteLinks\(accountUid, ownGroup\)/)
   assert.match(panel, /\{owner && plain && linksOn && <ActionRow icon=\{<Link2 size=\{20\} \/>\} label=\{tr\('초대 링크'\)\}/)
 })

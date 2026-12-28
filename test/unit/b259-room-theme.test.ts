@@ -58,7 +58,9 @@ test('RT-3 the room\'s screen, bubbles and motion take the room\'s theme, else t
   assert.doesNotMatch(css, /:root\[data-chat-picture\]/)
   // Review 12-07 12:3x: the compose bar's and the down button's theme glass are gone (b0107-theme-bars-light).
   // #493 (12-22) adds three: one's own round bubble stays clear, and the reply beside a round video takes the chip (×2).
-  assert.equal(css.match(/\.history-widget\[data-chat-picture\]/g)?.length, 18)
+  // #993 adds two: a shared post's card. 12-25 (b0106-theme-bubble-colors) adds eleven: emoji alone (four), a sent link's card (four), the words for a place, a call's telephone, a quiz's green.
+  // 30 with #342's searched words, in the theme's ink on both bubbles.
+  assert.equal(css.match(/\.history-widget\[data-chat-picture\]/g)?.length, 32)
   // A «클래식» room under a picture app theme shows no picture; the box's preview shows the room's theme (added with the fix).
   assert.match(css, /\.history-widget:not\(\[data-chat-picture\]\) \{ --chat-image: none \}/)
   assert.match(readFileSync('src/renderer/src/boxes/chat-background-box.tsx', 'utf8'), /<div className=\{`background-preview\$\{photo \? ' movable' : ''\}`\} style=\{previewLook\}/ /* 12-07 17:0x b0107-background-box: the photo is dragged in it */)

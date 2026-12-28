@@ -48,14 +48,14 @@ async function failure(grants: ChatMediaGrants, status = 200): Promise<MediaFail
 test('D1: a grant refused or a signed read refused twice is «no such media»; the status stays for the size copy\'s fallback', async () => {
   for (const code of ['PERMISSION_DENIED', 'NOT_FOUND']) {
     const refused = await failure(new ChatMediaGrants(async () => { throw new MorseCallableFailure('answered', code) }))
-    assert.equal(refused.message, '첨부 원본이 삭제되었거나 없습니다.', code)
+    assert.equal(refused.message, '파일이 없어졌어요.', code)
     assert.equal(refused.status, code === 'NOT_FOUND' ? 404 : 403)
   }
   const signed = `https://storage.googleapis.com/${storageBucket}/chat_media/roomA/p.jpg?X-Goog-Signature=s`
   const expired = await failure(new ChatMediaGrants(async () => ({ ok: true, resourceURL: gs('chat_media/roomA/p.jpg'), downloadURL: signed, expiresAtMs: 9e15 })), 403)
-  assert.deepEqual([expired.message, expired.status], ['첨부 원본이 삭제되었거나 없습니다.', 403])
+  assert.deepEqual([expired.message, expired.status], ['파일이 없어졌어요.', 403])
   const busy = await failure(new ChatMediaGrants(async () => { throw new MorseCallableFailure('answered', 'RESOURCE_EXHAUSTED') }))
-  assert.equal(busy.message, '첨부를 불러오지 못했습니다. 다시 시도해 주세요.', 'a busy server is not «none»')
+  assert.equal(busy.message, '첨부를 불러오지 못했어요. 다시 시도해 주세요.', 'a busy server is not «none»')
   const previews = readFileSync('src/main/media/photo-previews.ts', 'utf8')
   assert.match(previews, /error\.status === 404 \|\| error\.status === 403/, 'a size copy refused still falls back to the original')
 })

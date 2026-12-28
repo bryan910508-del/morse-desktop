@@ -98,6 +98,17 @@ class FakeSocket extends EventEmitter {
   override emit(event: string | symbol, ...args: unknown[]): boolean { return event === 'register' ? true : super.emit(event, ...args) }
 }
 
+test('a socket that looks registered is made again on the system\'s word, and on no other', async () => {
+  const sockets: FakeSocket[] = [], transport = new SocketMessageTransport('test', { state: () => {}, message: () => {}, needsReconciliation: () => {} }, (() => { const socket = new FakeSocket(); sockets.push(socket); return socket }) as unknown as Opener)
+  try {
+    transport.connect(credentials); const socket = sockets[0]!; socket.connected = true; socket.emit('connect'); await pause(5)
+    socket.emit('registered', { ok: true, uid: 'u1', clientProtocolVersion: 2, capabilities: ['durable-message-ack', 'session-bound-registration'] }); assert.equal(transport.ready, true)
+    reachability.returned('socket'); reachability.lost(); reachability.reached('firestore'); assert.equal(sockets.length, 1); assert.equal(transport.ready, true)
+    // It may have lost its network without a word: its server hears nothing for 45 s, and what is sent meanwhile waits for an answer that does not come.
+    reachability.returned('system'); assert.equal(sockets.length, 2); assert.equal(transport.ready, false)
+  } finally { transport.stop() }
+})
+
 test('#400 two accounts: one registering leaves the other\'s attempt standing', async () => {
   const first = await rig(() => false, 60000), sockets: FakeSocket[] = []
   const second = new SocketMessageTransport('test', { state: () => {}, message: () => {}, needsReconciliation: () => {} }, (() => { const socket = new FakeSocket(); sockets.push(socket); return socket }) as unknown as Opener)

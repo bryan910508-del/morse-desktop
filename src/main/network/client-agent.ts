@@ -19,7 +19,18 @@ export function clientAgent(): string {
 
 // fetch with that text as the request's User-Agent (a User-Agent the caller set is kept). Every request to the
 // project's servers goes through here; test/unit/client-agent.test.ts finds any that does not.
-export function morseFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+const heard = new Map<string, number>()
+// When a host last answered a request of this app (storage-line.ts); 0: not in this run.
+export const hostHeard = (host: string): number => heard.get(host) ?? 0
+export async function morseFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  const host = new URL(input).host
+  // Node gives a line back a turn after its answer is read: a request made at once took a new one (0.9 s more, measured 12-25).
+  if (Date.now() - hostHeard(host) < 5000) { await new Promise<void>(done => { setImmediate(done) }); init.signal?.throwIfAborted() }
+  const answer = await named(input, init)
+  heard.set(host, Date.now())
+  return answer
+}
+function named(input: string | URL, init: RequestInit): Promise<Response> {
   const given = init.headers
   if (given instanceof Headers || Array.isArray(given)) {
     const headers = new Headers(given)

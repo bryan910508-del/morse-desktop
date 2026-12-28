@@ -27,6 +27,6 @@ test('the QR line and the 24-hour refusal read as Android shows them', () => {
   assert.equal(sessionQrLine({ approvedBy: 'iPhone 15', approverSessionId: 'p', approverGone: false }), 'QR 로그인 · iPhone 15에서 승인')
   assert.equal(sessionQrLine({ approvedBy: 'iPhone 15', approverSessionId: 'p', approverGone: true }), 'QR 로그인 · 승인 기기 로그아웃됨')
   assert.equal(revokeRefusal(new MorseCallableFailure('answered', 'FAILED_PRECONDITION', 'fresh-session')), '새로 로그인한 기기는 24시간 동안 다른 기기를 로그아웃할 수 없어요.')
-  assert.equal(revokeRefusal(new MorseCallableFailure('answered', 'PERMISSION_DENIED', 'other')), '세션을 종료하지 못했습니다.')
-  assert.equal(revokeRefusal(new Error('offline')), '세션을 종료하지 못했습니다.')
+  assert.equal(revokeRefusal(new MorseCallableFailure('answered', 'PERMISSION_DENIED', 'other')), '세션을 종료하지 못했어요.')
+  assert.equal(revokeRefusal(new Error('offline')), '세션을 종료하지 못했어요.')
 })

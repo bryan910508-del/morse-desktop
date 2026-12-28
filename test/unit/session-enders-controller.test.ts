@@ -56,7 +56,7 @@ test('a sign-out that does not get through leaves its session for its own creden
   await controller.signOut()
   assert.deepEqual(events, ['removed', 'written', 'now'])
   assert.deepEqual(ended.map(entry => [entry.uid, entry.sessionId, entry.authTime]), [[uid, sessionId, authTime]])
-  assert.match(controller.snapshot.message, /확인하지 못했습니다/)
+  assert.match(controller.snapshot.message, /확인하지 못했어요/)
   await controller.close()
 })
 

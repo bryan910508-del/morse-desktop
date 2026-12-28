@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useEffect, useRef, useState } from 'react'
-import { Camera, Copy, FileText, Hash, Image as ImageIcon, Link, LogOut, MessageCircle, Pencil, Shield, SlidersHorizontal, Trash2, UserPlus, Users, X, Inbox, MessageSquare, Flag, QrCode } from 'lucide-react'
+import { Camera, Copy, FileText, Hash, Image as ImageIcon, Link, LogOut, MessageCircle, Pencil, Shield, ShieldOff, SlidersHorizontal, Trash2, UserPlus, Users, X, Inbox, MessageSquare, Flag, QrCode } from 'lucide-react'
 import type { RightPanel } from '../app/ui'
 import { channelIntroductionLimit } from '../../../shared/channel-introduction'
 import { channelShareURL } from '../../../shared/channel-share'
@@ -19,6 +19,8 @@ import { ActionRow, InfoRow } from '../info/info-panel'
 import { showLinkQrBox } from '../boxes/profile-share-box'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { LinkedText } from '../history/linked-text'
+import { aboutMenu } from '../info/about-text'
+import { channelContentProtected } from '../../../shared/copy-protection'
 import { showReportBox } from '../boxes/report-box'
 import { AvatarScope, PeerAvatar } from '../ui/avatar'
 import { showPhotoViewer } from '../ui/photo-viewer'
@@ -30,6 +32,7 @@ import { showChannelMembersBox } from './channel-members-box'
 import { channelSubtitle } from './channel-section'
 import { openInquiries, useCommentsPost, useInquiryTarget } from './channel-ui'
 import { ChannelInquiryPanel } from './channel-inquiry-panel'
+import { showInquiryBansBox, useInquiryBlockOn } from './inquiry-block'
 import { leaveDiscussionRoom } from './discussion-leave'
 import { leaveChannel } from './post-menu'
 import { SwipeBack, useSwipeBack } from '../history/use-swipe'
@@ -49,7 +52,7 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
   const [deleting, setDeleting] = useState(false)
   const [inquiring, setInquiring] = useState(false)
   const ready = channel?.status === 'ready' ? channel : null
-  const version = ready?.version ?? null
+  const version = ready?.version ?? null, blocks = useInquiryBlockOn(accountUid, ready?.owned === true)
   const editable = Boolean(ready?.owned && version)
   let link: string | null = null
   if (ready?.publicSharing) { try { link = channelShareURL(channelId) } catch { link = null } }
@@ -200,7 +203,7 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
         </div>
         <div className="info-section">
           {/* P2 gaps-7 #4 (tdesktop AboutWithEntities keeps a broadcast channel's links, info_profile_values.cpp:241-262). */}
-          {ready.description && <InfoRow icon={<FileText size={20} />} value={<LinkedText accountUid={accountUid} text={ready.description} />} label={tr('소개')} />}
+          {ready.description && <InfoRow icon={<FileText size={20} />} value={<LinkedText accountUid={accountUid} text={ready.description} />} label={tr('소개')} onMenu={channelContentProtected(ready.type) ? undefined : aboutMenu(ready.description)} />}
           {link && <InfoRow icon={<Link size={20} />} value={link} label={tr('링크 · 눌러서 복사')} onClick={copyLink} onMenu={event => { event.preventDefault(); popupMenu.open(pointFor(event, event.currentTarget), [
             // P2 gaps-12 #9 (info_profile_actions.cpp:1841-1854): the link's QR code beside its copy.
             { label: tr('링크 복사'), icon: <Copy size={18} />, onSelect: copyLink },
@@ -218,8 +221,9 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
         {ready.owned && <div className="info-section">
           <ActionRow icon={<Users size={20} />} label={ready.subscriberCount !== null ? tr('구독자 {0}명', [ready.subscriberCount.toLocaleString(locale())]) : tr('구독자')} onClick={() => showChannelMembersBox(accountUid, ready, 'subscribers')} />
           <ActionRow icon={<Shield size={20} />} label={tr('관리자')} onClick={() => showChannelMembersBox(accountUid, ready, 'admins')} />
-          <ActionRow icon={<UserPlus size={20} />} label={tr('가입 요청')} disabled={!version} onClick={() => showChannelMembersBox(accountUid, ready, 'requests')} />
+          <ActionRow icon={<UserPlus size={20} />} label={tr('구독 요청')} disabled={!version} onClick={() => showChannelMembersBox(accountUid, ready, 'requests')} />
           <ActionRow icon={<Inbox size={20} />} label={tr('1:1 문의')} onClick={() => openInquiries(channelId, null)} />
+          {blocks && <ActionRow icon={<ShieldOff size={20} />} label={tr('차단한 사람')} onClick={() => showInquiryBansBox(accountUid, channelId)} />}
         </div>}
         {editable && <div className="info-section">
           <ActionRow icon={<Pencil size={20} />} label={tr('채널 이름 변경')} onClick={editName} />
@@ -236,7 +240,7 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
         </div>}
         {!ready.owned && ready.subscriptionListed && <div className="info-section">
           <ActionRow icon={inquiring ? <Spinner size={20} /> : <MessageSquare size={20} />} label={tr('운영자에게 1:1 문의')} disabled={inquiring} onClick={() => { void openInquiry() }} />
-          <ActionRow icon={leaving ? <Spinner size={20} /> : <LogOut size={20} />} label={tr('채널 나가기')} danger disabled={leaving} onClick={() => { void leave() }} />
+          <ActionRow icon={leaving ? <Spinner size={20} /> : <LogOut size={20} />} label={tr('구독 취소')} danger disabled={leaving} onClick={() => { void leave() }} />
         </div>}
         {/* iOS ChannelDetailView «신고» (ChannelReportView .channel). */}
         {!ready.owned && <div className="info-section">

@@ -15,7 +15,7 @@ test('the read times are asked for in a request that can be sent', async () => {
   const sent: any[] = [], owner = Object.create(AccountSession.prototype)
   Object.assign(owner, { profile: { uid: 'me' }, credentials: { signal: new AbortController().signal }, reader: { getDocument: async () => ({ name: 'x', fields: {} }), query: async (parent: string, structuredQuery: unknown) => { sent.push(runQuery.requestDeserialize(runQuery.requestSerialize({ parent, structuredQuery }))); return [] } } })
   const times = await (owner as { readTimes(chatId: string, target: unknown): Promise<Map<string, unknown> | null> }).readTimes('g1', { at: 1, id: 'm1' })
-  assert.equal(times?.size, 0); assert.equal(sent[0].structuredQuery.limit.value, 50); assert.equal(sent[0].structuredQuery.from[0].collectionId, 'readTimes')
+  assert.equal(times?.size, 0); assert.equal(sent[0].structuredQuery.limit.value, 100); assert.equal(sent[0].structuredQuery.from[0].collectionId, 'readTimes')
 })
 
 test('no query in the app gives its limit as a bare number', () => {

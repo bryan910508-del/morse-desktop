@@ -30,7 +30,7 @@ test('① any code the server answers a send with is final, but the ones that sa
 test('② a forward the server refuses says why (the words 2-04 has, review 11-27 10:4x ②); an unknown refusal says it was not sent', () => {
   assert.equal(identity.deliveryReason('FORWARDS_RESTRICTED'), '비공개 채널의 게시물은 전달할 수 없어요.')
   assert.equal(identity.deliveryReason('SOME_CODE_FROM_A_LATER_SERVER'), '보내지 못했어요')
-  assert.equal(identity.deliveryReason('ack-pending'), '전송 결과를 확인하고 있습니다.', 'the queue\'s own states keep their words')
+  assert.equal(identity.deliveryReason('ack-pending'), '전송 결과를 확인하고 있어요.', 'the queue\'s own states keep their words')
   for (const file of ['src/shared/i18n/en.json', 'src/shared/i18n/ru.json']) {
     const words = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
     assert.ok(words['비공개 채널의 게시물은 전달할 수 없어요.'], file)

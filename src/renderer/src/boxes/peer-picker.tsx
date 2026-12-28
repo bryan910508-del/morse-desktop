@@ -4,8 +4,10 @@ import { Search, X } from 'lucide-react'
 import type { ContactSummary } from '../../../shared/contacts'
 import { contactMatches } from '../../../shared/dialog-search'
 import { useDesktop } from '../app/store'
+import { controller } from '../app/ui'
+import { errorText } from '../app/format'
 import { AvatarScope } from '../ui/avatar'
-import { RoundCheck, Spinner } from '../ui/controls'
+import { ReadFailed, RoundCheck, Spinner } from '../ui/controls'
 import { ContactAvatar } from '../ui/user-avatar'
 import { tr } from '../../../shared/i18n'
 import { clearsSearch, pickClearsSearch } from '../ui/search-keys'
@@ -15,6 +17,11 @@ const noContacts: ContactSummary[] = []
 
 export { ContactAvatar } from '../ui/user-avatar'
 
+// #1093: a refused or unreadable list ends its listen (Contacts.refresh starts it anew); with no line, or while a contact is being saved, main
+// refuses it and says why.
+export const readContactsAgain = (accountUid: string): void => {
+  void window.morse.refreshContacts(accountUid).catch(reason => controller.toast(errorText(reason, tr('연락처를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.')), 'error'))
+}
 export function useContactList(): { status: 'loading' | 'ready' | 'error'; items: ContactSummary[]; message: string } {
   const status = useDesktop(state => state?.contacts?.status ?? 'loading')
   const items = useDesktop(state => state?.contacts?.items ?? noContacts)
@@ -42,7 +49,8 @@ export function PeerPicker({ accountUid, selected, onToggle, exclude, members, m
     </button>)}</div>}
     <AvatarScope accountUid={accountUid} enabled surface="contacts">
       <div className="peer-list">
-        {contacts.status !== 'ready' ? <div className="empty-state">{contacts.status === 'error' ? contacts.message || tr('연락처를 불러오지 못했습니다.') : <Spinner size={22} />}</div>
+        {contacts.status === 'error' ? <ReadFailed text={contacts.message || tr('연락처를 불러오지 못했습니다.')} again={() => readContactsAgain(accountUid)} />
+          : contacts.status !== 'ready' ? <div className="empty-state"><Spinner size={22} /></div>
           : !rows.length ? <div className="empty-state">{query ? tr('검색 결과가 없습니다.') : tr('선택할 수 있는 연락처가 없습니다.')}</div>
             : rows.map(contact => {
               const member = members?.has(contact.uid) === true, checked = member || selected.includes(contact.uid)

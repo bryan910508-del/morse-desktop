@@ -18,6 +18,13 @@ export type UserpicCommand =
   | { kind: 'userpic-clear' }
   // Bundle 0315 security pass P2: one picture taken out (a person the server's rule now hides).
   | { kind: 'userpic-forget'; key: string }
+  // Backlog #275 (contracts/profile-photo-rule-cache.md): the server's picture rule as last answered for each person — a
+  // start draws from it and this file before the rule is asked again; a «hidden» answer is kept as hidden.
+  | { kind: 'photo-rules' }
+  | { kind: 'photo-rule'; uid: string; rule: { path: string; version: string } | 'hidden' | null }
+  // #908: the public name last read of a contact or a 1:1 peer, what a start draws before their profile answers.
+  | { kind: 'peer-names' }
+  | { kind: 'peer-name'; uid: string; name: string | null }
 
 export const maxUserpicCacheBytes = 256 * 1024 * 1024
 export const maxUserpicCacheEntries = 4000
@@ -32,6 +39,20 @@ const validKey = (key: unknown): string => {
 const validOwner = (owner: unknown): string => {
   if (typeof owner !== 'string' || !/^(user|group|channel):[A-Za-z0-9_.:-]{1,200}$/.test(owner)) throw new Error('Invalid userpic owner')
   return owner
+}
+const validUid = (uid: unknown): string => {
+  if (typeof uid !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(uid)) throw new Error('Invalid userpic uid')
+  return uid
+}
+const validRule = (rule: unknown): { path: string; version: string } | 'hidden' | null => {
+  if (rule === null || rule === 'hidden') return rule
+  const value = rule as { path?: unknown; version?: unknown } | undefined
+  if (typeof value?.path !== 'string' || !value.path || value.path.length > 1024 || typeof value.version !== 'string' || value.version.length > 200) throw new Error('Invalid photo rule')
+  return { path: value.path, version: value.version }
+}
+const validName = (name: unknown): string => {
+  if (typeof name !== 'string' || !name || name.length > 512) throw new Error('Invalid peer name')
+  return name
 }
 const validRaw = (raw: unknown): string => {
   if (typeof raw !== 'string' || !raw || raw.length > 10000) throw new Error('Invalid userpic address')
@@ -63,8 +84,10 @@ export class UserpicStore {
       chmodSync(this.file, 0o600)
       db.pragma('journal_mode = WAL'); db.pragma('synchronous = NORMAL'); db.pragma('busy_timeout = 5000')
       db.exec(`CREATE TABLE IF NOT EXISTS userpics (key TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL, used_at INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS userpics_used ON userpics(used_at);
-        CREATE TABLE IF NOT EXISTS userpic_owners (owner TEXT PRIMARY KEY, raw TEXT NOT NULL, confirmed_at INTEGER NOT NULL);`)
+        CREATE INDEX IF NOT EXISTS userpics_kept ON userpics(used_at, key, size); DROP INDEX IF EXISTS userpics_used;
+        CREATE TABLE IF NOT EXISTS userpic_owners (owner TEXT PRIMARY KEY, raw TEXT NOT NULL, confirmed_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS photo_rules (uid TEXT PRIMARY KEY, path TEXT, version TEXT, hidden INTEGER NOT NULL, received_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS peer_names (uid TEXT PRIMARY KEY, name TEXT NOT NULL, received_at INTEGER NOT NULL);`)
       return db
     } catch (error) { db.close(); throw error }
   }
@@ -106,6 +129,32 @@ export class UserpicStore {
         this.clear(); return null
       case 'userpic-forget':
         db.prepare('DELETE FROM userpics WHERE key=?').run(validKey(command.key)); return null
+      case 'photo-rules':
+        return db.prepare('SELECT uid, path, version, hidden FROM photo_rules ORDER BY uid').all() as { uid: string; path: string | null; version: string | null; hidden: number }[]
+      case 'photo-rule': {
+        const uid = validUid(command.uid), rule = validRule(command.rule)
+        if (rule === null) db.prepare('DELETE FROM photo_rules WHERE uid=?').run(uid)
+        else db.transaction(() => {
+          db.prepare('INSERT OR REPLACE INTO photo_rules(uid,path,version,hidden,received_at) VALUES(?,?,?,?,?)')
+            .run(uid, rule === 'hidden' ? null : rule.path, rule === 'hidden' ? null : rule.version, rule === 'hidden' ? 1 : 0, this.now())
+          const count = (db.prepare('SELECT COUNT(*) AS count FROM photo_rules').get() as { count: number }).count
+          if (count > maxOwners) db.prepare('DELETE FROM photo_rules WHERE uid IN (SELECT uid FROM photo_rules ORDER BY received_at LIMIT ?)').run(count - maxOwners)
+        })()
+        return null
+      }
+      case 'peer-names':
+        return db.prepare('SELECT uid, name FROM peer_names ORDER BY uid').all() as { uid: string; name: string }[]
+      case 'peer-name': {
+        const uid = validUid(command.uid)
+        if (command.name === null) { db.prepare('DELETE FROM peer_names WHERE uid=?').run(uid); return null }
+        const name = validName(command.name)
+        db.transaction(() => {
+          db.prepare('INSERT OR REPLACE INTO peer_names(uid,name,received_at) VALUES(?,?,?)').run(uid, name, this.now())
+          const count = (db.prepare('SELECT COUNT(*) AS count FROM peer_names').get() as { count: number }).count
+          if (count > maxOwners) db.prepare('DELETE FROM peer_names WHERE uid IN (SELECT uid FROM peer_names ORDER BY received_at LIMIT ?)').run(count - maxOwners)
+        })()
+        return null
+      }
     }
   }
   private evict(db: Database.Database): void {
@@ -127,7 +176,7 @@ export class UserpicStore {
   clear(): void {
     try {
       const db = this.open()
-      db.exec('DELETE FROM userpics; DELETE FROM userpic_owners;')
+      db.exec('DELETE FROM userpics; DELETE FROM userpic_owners; DELETE FROM photo_rules; DELETE FROM peer_names;')
       db.pragma('wal_checkpoint(TRUNCATE)'); db.exec('VACUUM')
     } catch {
       try { this.db?.close() } catch { /* Removed below. */ }

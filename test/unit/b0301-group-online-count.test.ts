@@ -7,8 +7,8 @@ import * as mainPresence from '../../src/main/accounts/presence'
 // Review 12-01 11:0x ② (#74 ②4-2, contracts/group-online-count.md §6 · 덧, server 40a0a242): a group with more than 48
 // other members draws «M명 온라인» from the server's groupOnlineCount — members only, online only, kept 60 s, null for
 // 48 or fewer others and above 1000 members. Asked when the group opens and every 60 s while it is in front; not while the
-// window is behind. online ≥ 1 → «참여자 N명, (online + 1)명 온라인» (this viewer with them); 0 or null → «참여자 N명»; a
-// refusal or failure keeps the last count, else «참여자 N명» — an older server without the function (NOT_FOUND) too.
+// window is behind. online ≥ 1 → «멤버 N명, (online + 1)명 온라인» (this viewer with them); 0 or null → «멤버 N명»; a
+// refusal or failure keeps the last count, else «멤버 N명» — an older server without the function (NOT_FOUND) too.
 // Telegram asks messages.getOnlines for the count alone (TI ChatOnlineMembers.swift:6-25, again every 30 s
 // PeerChannelMemberCategoriesContextsManager.swift:80-96; TA MessagesController.java:10745-10765, 5 min) and takes any
 // error as 0 (ChatOnlineMembers.swift:22-24).
@@ -35,8 +35,8 @@ test('G-2 only a group above the watch bound is asked, and its count is drawn wi
   assert.equal(api.servedGroupOnline!({ chatId: 'g', online: 0 }, 'g'), 0)
   assert.equal(api.servedGroupOnline!({ chatId: 'g', online: 4 }, 'h'), 0, 'another group')
   assert.equal(api.servedGroupOnline!(null, 'g'), 0)
-  assert.equal(shared.groupStatusText(80, api.servedGroupOnline!({ chatId: 'g', online: 4 }, 'g')), '참여자 80명, 5명 온라인')
-  assert.equal(shared.groupStatusText(80, api.servedGroupOnline!({ chatId: 'g', online: 0 }, 'g')), '참여자 80명')
+  assert.equal(shared.groupStatusText(80, api.servedGroupOnline!({ chatId: 'g', online: 4 }, 'g')), '멤버 80명, 5명 온라인')
+  assert.equal(shared.groupStatusText(80, api.servedGroupOnline!({ chatId: 'g', online: 0 }, 'g')), '멤버 80명')
 })
 
 // Timers mocked and the clock injected: each step is exact, not a margin of milliseconds under load.

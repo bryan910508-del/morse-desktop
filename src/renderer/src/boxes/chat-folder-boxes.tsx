@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, FolderPlus, ListChecks, ListX, Search, Trash2 } from 'lucide-react'
 import type { DialogSummary } from '../../../shared/model'
-import { folderEditName, folderPlainName, folderTitle, splitFolderName, type ChatFolder } from '../../../shared/chat-folders'
+import { folderEditName, folderPlainName, folderTakesKind, folderTitle, splitFolderName, type ChatFolder } from '../../../shared/chat-folders'
 import { searchFold } from '../../../shared/search'
-import { useDesktop } from '../app/store'
+import { dialogById, useDesktop } from '../app/store'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
-import { deleteChatFolder, loadChatFolders, reorderChatFolders, saveChatFolder, toggleChatInFolder, useChatFolders } from '../app/chat-folders'
+import { deleteChatFolder, loadChatFolders, reorderChatFolders, putChatInFolder, saveChatFolder, useChatFolders } from '../app/chat-folders'
 import { PeerAvatar } from '../ui/avatar'
 import { RoundCheck, Spinner, Switch, TextField } from '../ui/controls'
 import { Box, confirmBox } from '../ui/layers'
 import { tr } from '../../../shared/i18n'
 import { PeerRowName } from '../ui/official-mark'
+import { SelfAvatar, SelfName, savedChatId, savedMatches, savedRow, savedRowShown, useOwnFace } from '../app/self-row'
 
 const noDialogs: DialogSummary[] = []
 
@@ -36,10 +37,12 @@ export async function removeChatFolder(accountUid: string, folder: ChatFolder): 
   return true
 }
 
-function ChatPickerBox({ title, initial, close, onDone }: { title: string; initial: string[]; close(): void; onDone(ids: string[]): void }) {
-  const dialogs = useDesktop(state => state?.dialogs ?? noDialogs)
+function ChatPickerBox({ accountUid, title, initial, close, onDone }: { accountUid: string; title: string; initial: string[]; close(): void; onDone(ids: string[]): void }) {
+  // #1150: the room of one's own as its row shows it (self-row.tsx); an empty one is chosen no more than it is listed.
+  const stored = useDesktop(state => state?.dialogs ?? noDialogs), savedId = savedChatId(accountUid), ownName = useOwnFace(accountUid).name
+  const dialogs = useMemo(() => stored.flatMap(dialog => dialog.id !== savedId ? [dialog] : savedRowShown(dialog) || initial.includes(savedId) ? [savedRow(dialog, ownName)] : []), [stored, savedId, ownName, initial])
   const [selected, setSelected] = useState(() => new Set(initial)), [query, setQuery] = useState('')
-  const rows = useMemo(() => { const needle = searchFold(query); return dialogs.filter(dialog => dialog.kind !== 'secret' && (!needle || searchFold(dialog.title).includes(needle))) }, [dialogs, query])
+  const rows = useMemo(() => { const needle = searchFold(query); return dialogs.filter(dialog => dialog.kind !== 'secret' && (!needle || (dialog.id === savedId ? savedMatches(query, dialog.title) : searchFold(dialog.title).includes(needle)))) }, [dialogs, query, savedId])
   const toggle = (id: string): void => setSelected(value => { const next = new Set(value); if (next.has(id)) next.delete(id); else next.add(id); return next })
   return <Box title={title} width={400} onClose={close} buttons={<>
     <button className="button flat" onClick={close}>{tr('취소')}</button>
@@ -51,8 +54,8 @@ function ChatPickerBox({ title, initial, close, onDone }: { title: string; initi
         {!rows.length ? <div className="empty-state">{query ? tr('검색 결과가 없습니다.') : tr('추가할 채팅이 없어요')}</div> : rows.map(dialog => {
           const checked = selected.has(dialog.id), secret = dialog.kind === 'secret'
           return <button key={dialog.id} type="button" className="peer-row" aria-pressed={checked} onClick={() => toggle(dialog.id)}>
-            <PeerAvatar id={dialog.id} name={dialog.title} image={secret ? null : dialog.avatar} surface="dialogs" kind={secret ? 'secret' : undefined} size={42} />
-            <span className="peer-row-text"><PeerRowName name={dialog.title} official={dialog.official} /></span>
+            {dialog.id === savedId ? <SelfAvatar accountUid={accountUid} size={42} /> : <PeerAvatar id={dialog.id} name={dialog.title} image={secret ? null : dialog.avatar} surface="dialogs" kind={secret ? 'secret' : undefined} size={42} />}
+            <span className="peer-row-text">{dialog.id === savedId ? <strong className="peer-row-name"><SelfName name={dialog.title} /></strong> : <PeerRowName name={dialog.title} official={dialog.official} />}</span>
             <RoundCheck checked={checked} />
           </button>
         })}
@@ -81,7 +84,7 @@ function FolderEditBox({ accountUid, folder, close }: { accountUid: string; fold
   }
   async function remove(): Promise<void> { if (folder && await removeChatFolder(accountUid, folder)) close() }
   const pick = (title: string, initial: string[], done: (ids: string[]) => void): void => {
-    controller.showLayer(closePicker => <ChatPickerBox title={title} initial={initial} close={closePicker} onDone={done} />)
+    controller.showLayer(closePicker => <ChatPickerBox accountUid={accountUid} title={title} initial={initial} close={closePicker} onDone={done} />)
   }
   return <Box title={folder ? tr('폴더 편집') : tr('새 폴더')} width={420} onClose={close} className="folder-box" buttons={<>
     {folder && <button className="button flat danger" onClick={() => { void remove() }}>{tr('폴더 삭제')}</button>}
@@ -144,15 +147,18 @@ function FoldersBox({ accountUid, close }: { accountUid: string; close(): void }
 }
 
 // MorseChatFolderPickerSheet: tap a folder to add or remove this chat.
-function FolderPickerBox({ accountUid, chatId, close }: { accountUid: string; chatId: string; close(): void }) {
+export function FolderPickerBox({ accountUid, chatId, close }: { accountUid: string; chatId: string; close(): void }) {
   const folders = useChatFolders(accountUid)
+  const dialog = useDesktop(snapshot => dialogById(snapshot, chatId)), contacts = useDesktop(snapshot => snapshot?.contacts?.status === 'ready' ? snapshot.contacts.items : null)
+  const context = useMemo(() => ({ uid: accountUid, contacts: contacts && new Set(contacts.map(item => item.uid)) }), [accountUid, contacts])
   useEffect(() => { void loadChatFolders(accountUid).catch(() => {}) }, [accountUid])
   return <Box title={tr('폴더에 추가')} width={360} onClose={close} className="folder-box" buttons={<button className="button flat" onClick={close}>{tr('닫기')}</button>}>
     {folders.map(item => {
       const checked = item.chatIds.includes(chatId)
-      return <button key={item.id} type="button" className="peer-row folder-pick-row" aria-pressed={checked} onClick={() => { void toggleChatInFolder(accountUid, item, chatId) }}>
+      return <button key={item.id} type="button" className="peer-row folder-pick-row" aria-label={folderTitle(item)} aria-pressed={checked} onClick={() => { void putChatInFolder(accountUid, item, chatId, !checked, Boolean(dialog && folderTakesKind(dialog, item, context))) }}>
+        {/* #1036 (the user, 12-26): a folder named by an emoji alone shows it once, at the left. */}
         <span className="folder-pick-emoji" aria-hidden="true">{item.emoji || '📁'}</span>
-        <span className="peer-row-text"><strong className="ellipsis">{folderPlainName(item) || item.emoji}</strong></span>
+        <span className="peer-row-text"><strong className="ellipsis">{folderPlainName(item) || (item.emoji ? '' : folderTitle(item))}</strong></span>
         <RoundCheck checked={checked} />
       </button>
     })}

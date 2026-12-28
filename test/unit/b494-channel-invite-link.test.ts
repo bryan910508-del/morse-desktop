@@ -11,6 +11,7 @@ import { maskReportText } from '../../src/main/platform/problem-report'
 // this app refused any channel address with a query. tdesktop: a t.me/+hash opens CheckChatInvite's preview, and its button
 // joins by that hash (api_chat_invite.cpp:669, :115).
 const link = 'https://talky-a38c3.web.app/channel/ch_1?invite=Ab3dEf'
+const made = link.replace('talky-a38c3', 'morsemessenger') // backlog #180: what this app writes itself is at the new address
 
 test('an invitation address opens its channel, the code kept beside it', () => {
   assert.deepEqual(share.publicChannelLinkTarget(link), { channelId: 'ch_1', postId: null, inviteCode: 'Ab3dEf' })
@@ -23,14 +24,14 @@ test('an invitation address opens its channel, the code kept beside it', () => {
 })
 
 test('the preview is asked for by the plain address; a list of plain addresses leaves an invitation out', () => {
-  assert.equal(share.publicChannelLinkRequest({ requestId: 'r1', url: link }).url, 'https://talky-a38c3.web.app/channel/ch_1')
-  assert.deepEqual(share.publicSharingLinks(`보세요 ${link} https://talky-a38c3.web.app/channel/ch_2`).urls, ['https://talky-a38c3.web.app/channel/ch_2'])
+  assert.equal(share.publicChannelLinkRequest({ requestId: 'r1', url: link }).url, 'https://morsemessenger.web.app/channel/ch_1')
+  assert.deepEqual(share.publicSharingLinks(`보세요 ${link} https://talky-a38c3.web.app/channel/ch_2`).urls, ['https://morsemessenger.web.app/channel/ch_2'])
 })
 
 test('the app-scheme form carries the code to the same address, and nothing else', () => {
-  assert.equal(schemeLinkTarget('morse://channel/ch_1?invite=Ab3dEf'), link)
-  assert.equal(schemeLinkTarget('talky://channel/ch_1/post/p_2?invite=Ab3dEf'), 'https://talky-a38c3.web.app/channel/ch_1/post/p_2?invite=Ab3dEf')
-  assert.deepEqual(classifyLink(schemeLinkTarget('morse://channel/ch_1?invite=Ab3dEf')!), { kind: 'channel', url: link, channelId: 'ch_1' })
+  assert.equal(schemeLinkTarget('morse://channel/ch_1?invite=Ab3dEf'), made)
+  assert.equal(schemeLinkTarget('talky://channel/ch_1/post/p_2?invite=Ab3dEf'), 'https://morsemessenger.web.app/channel/ch_1/post/p_2?invite=Ab3dEf')
+  assert.deepEqual(classifyLink(schemeLinkTarget('morse://channel/ch_1?invite=Ab3dEf')!), { kind: 'channel', url: made, channelId: 'ch_1' })
   for (const bad of ['morse://channel/ch_1?invite=', 'morse://channel/ch_1?invite=a%20b', 'morse://channel/ch_1?x=1', 'morse://channel/ch_1?invite=Ab3dEf&x=1', 'morse://channel/ch_1?invite=Ab3dEf#x',
     'morse://user/abcd2345?invite=Ab3dEf', 'morse://i/abcdefgh12345678?invite=Ab3dEf']) assert.equal(schemeLinkTarget(bad), null, bad)
 })
@@ -50,7 +51,7 @@ async function joined(channelId: string, code: string | undefined, invite: Field
 const good: Fields = { channelId: { stringValue: 'ch_1' }, isActive: { booleanValue: true } }
 const ok = { body: { result: { ok: true, channelId: 'ch_1', status: 'joined' } } }
 const refused = { status: 403, body: { error: { status: 'PERMISSION_DENIED', message: 'x' } } }
-const expired = '! 초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.', restricted = '! 채널에 가입할 수 없습니다. 채널이 없어졌거나 참여가 제한되었습니다.'
+const expired = '! 초대 링크를 열지 못했어요. 링크를 다시 확인해 주세요.', restricted = '! 채널을 구독할 수 없어요. 채널이 없어졌거나 구독이 제한됐어요.'
 
 test('joining sends the code; without one the request is as before', async () => {
   const invited = await joined('ch_1', 'Ab3dEf', good, ok)
@@ -65,7 +66,7 @@ test('a code of another channel is never sent; one that cannot be read is not ei
   const other = await joined('ch_1', 'Ab3dEf', { ...good, channelId: { stringValue: 'ch_2' } }, ok)
   assert.deepEqual([other.result, other.bodies], [expired, []])
   const unread = await joined('ch_1', 'Ab3dEf', 'fails', ok)
-  assert.deepEqual([unread.result, unread.bodies], ['! 채널에 가입하지 못했습니다.', []])
+  assert.deepEqual([unread.result, unread.bodies], ['! 채널을 구독하지 못했어요.', []])
 })
 
 test('a refusal says the link when the invitation is over, the channel when it is not', async () => {
@@ -91,11 +92,11 @@ test('the box keeps the code only for its own join, and an invitation joins past
   assert.match(box, /setInvite\(publicChannelLinkTarget\(link\)\.inviteCode \?\? null\)/)
   assert.match(box, /window\.morse\.joinChannel\(accountUid, channelId, invite \?\? undefined\)/)
   assert.match(box, /const waiting = requested && \(!invite \|\| inviteAsks\)\n/)
-  assert.match(box, /disabled=\{joining \|\| waiting\}[^\n]*\{waiting \? tr\('승인 대기 중'\) : inviteAsks \? tr\('가입 요청', \[\], 'button'\) : tr\('가입'\)\}/)
+  assert.match(box, /disabled=\{joining \|\| waiting\}[^\n]*\{waiting \? tr\('승인 대기 중'\) : inviteAsks \? tr\('구독 요청', \[\], 'button'\) : tr\('구독', \[\], 'join'\)\}/)
   assert.match(box, /if \(result === 'pending'\) \{ setInvite\(null\); /, 'an invitation that asked for approval waits as any request')
   assert.match(box, /function openRow[^}]*setInvite\(null\)/, 'a channel found by search is not joined by the last link')
   const main = readFileSync('src/main/index.ts', 'utf8')
-  assert.match(main, /channelMembershipApi\.join\(identifier\(channelId\), channelInviteCode\(invite\)\)/)
+  assert.match(main, /channel = identifier\(channelId\)\n[^\n]*\n\s+return session\.channelMembershipApi\.join\(channel, channelInviteCode\(invite\)\)/)
   assert.match(readFileSync('src/preload/index.ts', 'utf8'), /joinChannel: \(uid, channelId, invite\) => ipcRenderer\.invoke\('morse:join-channel', uid, channelId, invite\)/)
   assert.equal(typeof (share as Record<string, unknown>).channelInviteCode, 'function')
 })

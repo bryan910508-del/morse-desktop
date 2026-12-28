@@ -8,7 +8,8 @@ import { test } from 'node:test'
 // received file saved and then opened goes through Gatekeeper like one from a browser. Left out of 0.241.64 (12-25): the mark falls on the update this app
 // downloads too, and Squirrel.Mac's ShipIt takes it off the files inside the new app but not off the app's own folder. macOS then opens the updated app from a
 // read-only place of its own (translocation), where it cannot update again; seen without a window with ShipIt itself (reports/desktop/2026-12-25-shipped-only.md).
-// It comes with 0.241.65, which takes the mark off that folder as tdesktop's updater does (_other/updater_osx.m RemoveQuarantineFromBundle).
+// tdesktop's updater takes the mark off that folder itself (_other/updater_osx.m RemoveQuarantineFromBundle); since 0.241.65 each received file saved or
+// opened is marked by itself instead (src/main/platform/zone-mark.ts, b0105-mac-saved-file-mark.test.ts).
 const root = process.cwd()
 const build = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).build
 

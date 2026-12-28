@@ -33,6 +33,6 @@ export function commentDraftWrite(raw: unknown): CommentDraftWrite {
   const value = object(raw), target = commentDraftTarget({ channelId: value.channelId, postId: value.postId })
   if (Object.keys(value).some(key => !['channelId', 'postId', 'text', 'expected', 'revision'].includes(key)) || value.expected === undefined) throw new Error(tr('현재 댓글 초안을 다시 확인해 주세요.'))
   const revision = backgroundPhotoId(value.revision), expected = value.expected === null ? null : backgroundPhotoId(value.expected)
-  if (revision === expected) throw new Error(tr('새 초안 저장 식별자가 필요합니다.'))
+  if (revision === expected) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.'))
   return { ...target, text: commentDraftText(value.text), expected, revision }
 }

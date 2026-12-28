@@ -84,10 +84,10 @@ test('window: the history and the shared media panel give the viewer their list;
   assert.match(strip, /const slots = useMemo\(\(\) => stripSlots\(entries, shown\.entry\), \[entries, shown\.entry\]\)/)
   // The header, caption and «N / M» belong to the message on screen.
   assert.match(viewer, /<strong className="ellipsis">\{shown\.sender\}<\/strong>/)
-  assert.match(viewer, /\{message\.caption && <p className="media-viewer-caption selectable"><LinkedText accountUid=\{accountUid\} text=\{message\.caption\} \/><\/p>\}/)
+  assert.match(viewer, /\{caption && <p className="media-viewer-caption selectable"><LinkedText accountUid=\{accountUid\} text=\{caption\} \/><\/p>\}/)
   const history = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
   assert.match(history, /showMediaViewer\(accountUid, chatId, message, index, senderOf\(message\), secret \? undefined : strip\.current(?:,\n\s+\{ removable: [^\n]*\})?\)/)
-  assert.match(history, /useEffect\(\(\) => \{ strip\.current\.set\(history\.messages\.map\(message => \(\{ message, sender: senderOf\(message\) \}\)\)\) \}/)
+  assert.match(history, /strip\.current\.set\(history\.messages\.map\(message => \(\{ message, sender: senderOf\(message\) \}\)\)\)\n\s*\}, \[history\.messages, senderOf,/)
   const shared = readFileSync('src/renderer/src/info/shared-media.tsx', 'utf8')
   assert.match(shared, /showMediaViewer\(accountUid, chatId, message, index, hits\[hitIndex\]!\.sender, filter === 'media' \? strip\.current : undefined, roomRemoval\(accountUid, chatId\)\)/)
   const inquiry = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')

@@ -8,7 +8,7 @@ export interface StoryPublicationIntent extends StoryPublicationPrepare, StoryCo
 export type StoryPhotoPart = 'full' | 'thumbnail' | 'audio'
 export type StoryPhotoTransferState = 'pending' | 'acknowledged' | 'unknown' | 'expired'
 export interface PendingStoryPublication extends StoryPublicationIntent { state: 'prepared' | 'uploading' | 'uploaded' | 'submitted' | 'confirmed' | 'rejected'; time: import('./story-publication-commit').StoryPublicationTime | null; uploads: (Record<Exclude<StoryPhotoPart,'audio'>, StoryPhotoTransferState> & {audio?:StoryPhotoTransferState}) | null }
-export interface StoryPublicationObservation { outcome: 'matching' | 'different' | 'expired' | 'absent' | 'unavailable'; observedAt: number; expiresAt: number | null; message: string }
+export interface StoryPublicationObservation { outcome: 'matching' | 'different' | 'expired' | 'absent' | 'unavailable'; observedAt: number; expiresAt: number | null }
 export interface StoryPublicationSnapshot { observation: StoryPublicationObservation | null; canCheck: boolean; status: 'loading' | 'ready' | 'error'; busy: boolean; pending: PendingStoryPublication | null; message: string; progress: number }
 export interface StoryPublicationAction { id: string; state: PendingStoryPublication['state']; action: 'dismiss' | 'upload' | 'publish' | 'check' }
 const prepareKeys = ['id', 'draftId', 'draftRevision', 'photoRevision', 'audioRevision']
@@ -23,7 +23,7 @@ export function storyPublicationIntent(raw: unknown): StoryPublicationIntent {
   const ownerId = identifier(v.ownerId), draft = storyComposerDraftContent({ caption: v.caption, privacy: v.privacy, hiddenFrom: v.hiddenFrom }), points = Array.from(draft.caption)
   if (draft.hiddenFrom.includes(ownerId) || points.length > 2000 || points.some(char => { const point = char.codePointAt(0)!; return point >= 0xD800 && point <= 0xDFFF })) throw new Error(tr('게시할 설명은2,000자까지이며 본인은 숨김 대상으로 지정할 수 없습니다. 원문을 자동으로 자르지 않습니다.'))
   const size = (key: string, limit: number): number => { const value = v[key]; if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > limit) throw new Error(tr('검토할 사진 크기를 확인해 주세요.')); return value }
-  const hash = (key: string, pattern: RegExp): string => { const value = v[key]; if (typeof value !== 'string' || !pattern.test(value)) throw new Error(tr('검토할 사진 식별값을 확인해 주세요.')); return value }
+  const hash = (key: string, pattern: RegExp): string => { const value = v[key]; if (typeof value !== 'string' || !pattern.test(value)) throw new Error(tr('지금은 할 수 없어요. 다시 시도해 주세요.')); return value }
   const width = size('width', 1080), height = size('height', 1080), thumbnailWidth = size('thumbnailWidth', 360), thumbnailHeight = size('thumbnailHeight', 360), ratio = Math.min(1, 360 / Math.max(width, height))
   if (thumbnailWidth !== Math.max(1, Math.round(width * ratio)) || thumbnailHeight !== Math.max(1, Math.round(height * ratio))) throw new Error(tr('사진 비율이 변경되었습니다.'))
   return { ...storyPublicationPrepare(Object.fromEntries(prepareKeys.map(key => [key, v[key]]))), ...draft, ...storyPublicationAudioFields(v.audioRevision,v.audio),ownerId, photoId: backgroundPhotoId(v.photoId), width, height, thumbnailWidth, thumbnailHeight, fullBytes: size('fullBytes', 2 * 1024 * 1024), thumbnailBytes: size('thumbnailBytes', 2 * 1024 * 1024), fullSHA256: hash('fullSHA256', /^[a-f0-9]{64}$/), thumbnailSHA256: hash('thumbnailSHA256', /^[a-f0-9]{64}$/), fullMD5: hash('fullMD5', /^[A-Za-z0-9+/]{22}==$/), thumbnailMD5: hash('thumbnailMD5', /^[A-Za-z0-9+/]{22}==$/) }

@@ -70,7 +70,7 @@ function SavedAccountRow({ state }: { state: AccountAuthState }) {
     finally { setBusy(false) }
   }
   async function forget(): Promise<void> {
-    if (!await confirmBox({ title: tr('저장된 로그인 지우기'), text: tr('{0} 계정의 이 기기 로그인, 로컬 초안과 미완료 전송 기록을 지웁니다. 계정과 서버에 저장된 대화는 삭제하지 않습니다.', [name]) + ` ${onlyHereNote()}\n\n${signInAgainNote()}`, confirm: tr('지우기'), danger: true })) return
+    if (!await confirmBox({ title: tr('저장된 로그인 지우기'), text: tr('이 컴퓨터에서 {0} 계정을 지워요. 쓰던 글과 보내지 못한 메시지도 지워져요. 서버에 있는 대화는 남아요.', [name]) + ` ${onlyHereNote()}\n\n${signInAgainNote()}`, confirm: tr('지우기'), danger: true })) return
     try { await window.morse.authentication.signOut(state.uid) }
     catch (reason) { controller.toast(errorText(reason, tr('저장된 로그인을 지우지 못했습니다.')), 'error') }
   }

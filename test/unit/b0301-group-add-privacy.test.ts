@@ -10,7 +10,7 @@ import { groupInviteLinkAllowed, groupInviteSendRequest, groupLeftOut, privacyDe
 // only while the server's switch app_config/group_add_privacy is on (an older server would skip the field). A create or an
 // add the server answers with privacyUids — the people left out by their own setting, a subset of missingUids — offers to
 // send them the group's invite link in a 1:1 each (tdesktop add_participants_box.cpp:692-735, lng_via_link_*); only the
-// owner makes links (server morse-group-invite.js assertOwner), so anyone else reads «링크로 초대할 수 없어요» (:461-470).
+// owner makes links (server morse-group-invite.js assertOwner), so anyone else reads «초대 링크는 방장만 보낼 수 있어요.» (:461-470).
 
 test('G-1 the third privacy key, «내 연락처» when nothing is stored; the others keep «모든 사람»', () => {
   assert.ok((privacyKeys as readonly string[]).includes('groupAdds'))
@@ -83,6 +83,6 @@ test('G-6 wired: switch, rule default, save refusal, both answers, the sending p
   assert.match(settings, /\{groupAdds && <Entry icon=\{<UsersRound size=\{20\} \/>\} label=\{tr\('그룹 초대'\)\}/)
   const boxes = readFileSync('src/renderer/src/boxes/group-boxes.tsx', 'utf8')
   assert.equal((boxes.match(/await tellLeftOut\(accountUid, /g) ?? []).length, 2, 'create and add both offer the link (b0315-group-links-903.test.ts)')
-  assert.match(boxes, /tr\('링크로 초대할 수 없어요'\)/)
+  assert.match(boxes, /tr\('초대 링크는 방장만 보낼 수 있어요\.'\)/)
   assert.match(boxes, /tr\('초대 링크 보내기'\)/)
 })

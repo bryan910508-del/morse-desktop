@@ -32,7 +32,7 @@ export class NotePinEditor {
     try {
       reader = new FirestoreReader(this.auth)
       await reader.setSpaceNotePin(this.uid, request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('노트 고정 변경 응답을 확인했습니다. 현재 목록은 이후 다른 변경을 포함할 수 있습니다.') }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof NotePinFailure && error.uncertain ? 'uncertain' : 'rejected',
         message: error instanceof NotePinFailure ? error.message : tr('노트 고정 변경을 시작하지 못했습니다. 현재 노트와 접근 권한을 확인해 주세요.') }

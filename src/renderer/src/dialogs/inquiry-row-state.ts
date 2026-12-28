@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { useDesktop } from '../app/store'
 import { subscriberRowId } from '../../../shared/channel-inquiries'
 
 // iOS ChatListLocalStateStore: an inquiry row's notifications, pin, unread mark and archive are kept on
@@ -77,11 +78,37 @@ export function storedSubscriberRooms(accountUid: string): string[] {
 const subscriberRowPrefix = subscriberRowId('')
 
 const subscribe = (listener: () => void): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
+
+// Decide-73 Q7 (notifications_manager.cpp skipNotification: a muted peer announces nothing): main shows inquiry
+// notifications, so it is told which rows each signed-in account has muted here, and again whenever that changes.
+export function mutedInquiryRowIds(accountUid: string): string[] { return rowIds(accountUid, 'muted') }
+// The app's number is counted in main too: what stands behind a row put away is not in it (channel-inquiries.ts countedDialogs).
+export function archivedInquiryRowIds(accountUid: string): string[] { return rowIds(accountUid, 'archived') }
+function rowIds(accountUid: string, which: 'muted' | 'archived'): string[] {
+  // Only well-formed row ids, so one odd stored key cannot keep the rest from main.
+  return Object.entries(all(accountUid)).flatMap(([id, state]) => state[which] && /^(?:sub|own)_inq_[A-Za-z0-9_-]{1,400}$/.test(id) ? [id] : []).sort()
+}
+export function useInquiryMuteSync(): void {
+  const uids = useDesktop(state => state?.accounts.map(account => account.uid).join('\n') ?? '')
+  useEffect(() => {
+    const accounts = uids ? uids.split('\n') : [], sent = new Map<string, string>(), sentAway = new Map<string, string>()
+    const send = (): void => {
+      for (const uid of accounts) {
+        const ids = mutedInquiryRowIds(uid), told = ids.join('\n'), away = archivedInquiryRowIds(uid), toldAway = away.join('\n')
+        if (sent.get(uid) !== told) { sent.set(uid, told); void window.morse.setInquiryMutes(uid, ids).catch(() => { sent.delete(uid) }) }
+        if ((sentAway.get(uid) ?? '') !== toldAway) { sentAway.set(uid, toldAway); void window.morse.setInquiryArchiveState(uid, away).catch(() => { sentAway.delete(uid) }) }
+      }
+    }
+    send()
+    return subscribe(send)
+  }, [uids])
+}
 export function useInquiryRowState(accountUid: string, id: string): InquiryRowState {
   return useSyncExternalStore(subscribe, () => read(accountUid, id))
 }
 // The rows the list is drawing, so it can order and place them without a hook per row.
 export function useInquiryRowStates(accountUid: string): (id: string) => InquiryRowState {
-  useSyncExternalStore(subscribe, () => all(accountUid))
-  return id => read(accountUid, id)
+  const kept = useSyncExternalStore(subscribe, () => all(accountUid))
+  // #1035: the same function until a row's state changes — the list makes its rows anew with each new one, and was given one at every roll.
+  return useCallback((id: string) => read(accountUid, id), [accountUid, kept])
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Copy, Download, Film, Heart, Image as ImageIcon, Link, Lock, Megaphone, MessageCircle, Play, Search } from 'lucide-react'
 import { channelDiscoveryRequest } from '../../../shared/channel-discovery'
 import { channelShareURL, publicChannelLinkRequest, publicChannelLinkTarget } from '../../../shared/channel-share'
@@ -12,7 +12,7 @@ import { trackWrite } from '../app/drafts'
 import { waitFor } from '../app/contacts'
 import { retainChannels } from '../app/channel-visibility'
 import { Avatar } from '../ui/avatar'
-import { Spinner } from '../ui/controls'
+import { ReadFailed, Spinner } from '../ui/controls'
 import { Box } from '../ui/layers'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { postSafetyItems } from './post-menu'
@@ -29,10 +29,15 @@ import { ChannelCover } from './channel-cover'
 
 function PreviewPost({ accountUid, post, likes, onLike, onMedia, onComments, onMenu }: {
   accountUid: string; post: PublicChannelPost; likes: { selected: boolean | null; count: number | null }
-  onLike(): void; onMedia(index: number): void; onComments(): void; onMenu(point: { x: number; y: number }): void
+  onLike(): void; onMedia(index: number): void; onComments(): void; onMenu(point: { x: number; y: number }, link?: { url: string; email: boolean }): void
 }) {
   const time = positionTime(post.position)
-  return <article className="channel-post" onContextMenu={event => { event.preventDefault(); onMenu(pointFor(event, event.currentTarget)) }}>
+  // P2 gaps-85 L2 (history_view_context_menu.cpp:1427-1442): the link under the pointer, as the channel tab's post menu has it.
+  return <article className="channel-post" onContextMenu={event => {
+    event.preventDefault()
+    const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>('a.bubble-link')
+    onMenu(pointFor(event, event.currentTarget), anchor?.dataset.link ? { url: anchor.dataset.link, email: anchor.dataset.email !== undefined } : undefined)
+  }}>
     {post.hasMedia && <div className="channel-post-media">
       {/* #619 S15: the post's own small blurred picture at its place, as in the channel tab the person came from, not a chip of words; a press
           opens the whole one. */}
@@ -67,7 +72,7 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
   const [searchId, setSearchId] = useState<string | null>(null), [previewId, setPreviewId] = useState<string | null>(null)
   const [error, setError] = useState(''), [joining, setJoining] = useState(false), [feedBusy, setFeedBusy] = useState(false)
   const [commentsPost, setCommentsPost] = useState<string | null>(null), [count, setCount] = useState(30)
-  // #494: the code of the invitation link this preview was opened by; its «가입» joins with it.
+  // #494: the code of the invitation link this preview was opened by; its «구독» joins with it.
   const [invite, setInvite] = useState<string | null>(null)
   // #519: that link asks the owner first — the button says so, and a request already waiting is waited for.
   const [inviteAsks, setInviteAsks] = useState(false)
@@ -79,6 +84,11 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
   const readyChannel = preview?.status === 'ready' && preview.metadata ? preview.channelId : null
   const listed = useDesktop(state => previewChannel ? Boolean(state?.channels?.items.some(item => item.id === previewChannel && item.status === 'ready' && (item.owned || item.subscriptionListed))) : false)
   useEffect(() => retainChannels(accountUid), [accountUid])
+  // P2 gaps-73 L2 (api_chat_invite.cpp:728-734 chatInviteAlready → the chat; iOS AppRouter.swift:246-258): a link to a channel in
+  // this account's list opens the channel screen, at the post it names, once the list says so.
+  const linkTarget = useMemo(() => { try { return initialLink ? publicChannelLinkTarget(initialLink) : null } catch { return null } }, [initialLink])
+  const linkListed = useDesktop(state => linkTarget ? Boolean(state?.channels?.items.some(item => item.id === linkTarget.channelId && item.status === 'ready' && (item.owned || item.subscriptionListed))) : false)
+  useEffect(() => { if (linkListed && linkTarget) { close(); controller.openChannel(linkTarget.channelId, linkTarget.postId) } }, [linkListed])
   useEffect(() => () => { if (searchId) void window.morse.closeChannelDiscovery(accountUid, searchId).catch(() => {}) }, [accountUid, searchId])
   useEffect(() => {
     setCommentsPost(null); setCount(30)
@@ -122,14 +132,17 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
     if (post.media[initialMedia.index]?.available) showChannelMedia(accountUid, preview.channelId, preview.requestId, post, initialMedia.index, preview.metadata.name, 'public-preview')
   }, [preview])
 
-  function runSearch(): void {
+  function runSearch(text = query): void {
     let request
-    try { request = channelDiscoveryRequest({ requestId: crypto.randomUUID(), query }) }
+    try { request = channelDiscoveryRequest({ requestId: crypto.randomUUID(), query: text }) }
     catch (reason) { setError(errorText(reason, tr('검색어를 확인해 주세요.'))); return }
     setError(''); setPreviewId(null); setSearchId(request.requestId)
     void window.morse.searchPublicChannels(accountUid, request).catch(reason => setError(errorText(reason, tr('채널을 찾지 못했습니다.'))))
   }
+  // The way the preview shown was opened, for «다시 시도».
+  const reopen = useRef((): void => {})
   function openLink(): void {
+    reopen.current = openLink
     let request
     try { request = publicChannelLinkRequest({ requestId: crypto.randomUUID(), url: link }); setInvite(publicChannelLinkTarget(link).inviteCode ?? null) }
     catch (reason) { setError(errorText(reason, tr('채널 링크를 확인해 주세요.'))); return }
@@ -140,6 +153,7 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
   useEffect(() => { if (initialLink) openLink() }, [])
   function openRow(channelId: string, version: string): void {
     if (!searchId) return
+    reopen.current = () => openRow(channelId, version)
     const id = crypto.randomUUID()
     setError(''); setInvite(null); setPreviewId(id)
     void window.morse.openPublicChannelPreview(accountUid, { requestId: id, searchRequestId: searchId, channelId, version })
@@ -152,15 +166,15 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
     setJoining(true)
     try {
       const result = await trackWrite(window.morse.joinChannel(accountUid, channelId, invite ?? undefined))
-      if (result === 'pending') { setInvite(null); controller.toast(tr('가입 요청을 보냈어요. 채널 소유자 승인 후 입장됩니다.')) }
-      else if (result === 'unconfirmed') { controller.toast(tr('가입 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.')); void unknown(joinOutcome(accountUid, channelId, atOnce)) }
+      if (result === 'pending') { setInvite(null); controller.toast(tr('구독 요청을 보냈어요. 채널 소유자 승인 후 입장됩니다.')) }
+      else if (result === 'unconfirmed') { controller.toast(tr('구독 결과를 확인하고 있습니다. 잠시 후 채널 목록을 확인해 주세요.')); void unknown(joinOutcome(accountUid, channelId, atOnce)) }
       else {
         // B581 §4: subscribed, but the discussion is at its cap — said once, here, as Android says it after joining.
-        controller.toast(result === 'joined-discussion-full' ? tr('채널을 구독했어요. 토론방은 인원이 다 차서 댓글은 쓸 수 없어요.') : tr('채널에 가입했습니다.'))
+        controller.toast(result === 'joined-discussion-full' ? tr('채널을 구독했어요. 토론방은 인원이 다 차서 들어갈 수 없어요.') : tr('채널을 구독했습니다.'))
         await waitFor(() => desktop.value?.channels?.items.some(item => item.id === channelId && item.status === 'ready') ? true : null, 15000)
           .then(() => open(channelId)).catch(() => {})
       }
-    } catch (reason) { controller.toast(errorText(reason, tr('채널에 가입하지 못했습니다.')), 'error') }
+    } catch (reason) { controller.toast(errorText(reason, tr('채널을 구독하지 못했습니다.')), 'error') }
     finally { setJoining(false) }
   }
   function openFeed(): void {
@@ -185,9 +199,10 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
     if (post.likes.status !== 'ready' || view.selected === null) { controller.toast(post.likes.message || tr('좋아요 상태를 확인하고 있습니다.')); return }
     void enqueueChannelOperation(accountUid, { kind: 'post-like', id: crypto.randomUUID(), channelId: state.channelId, postId: post.id, liked: !view.selected })
   }
-  function openPostMenu(state: PublicChannelPreviewSnapshot, post: PublicChannelPost, point: { x: number; y: number }): void {
+  function openPostMenu(state: PublicChannelPreviewSnapshot, post: PublicChannelPost, point: { x: number; y: number }, link?: { url: string; email: boolean }): void {
     popupMenu.open(point, [
       { label: tr('댓글 보기'), icon: <MessageCircle size={18} />, onSelect: () => setCommentsPost(post.id) },
+      link ? { label: link.email ? tr('이메일 복사') : tr('링크 복사'), icon: <Link size={18} />, onSelect: () => { const done = copyText(link.email ? link.url.replace(/^mailto:/, '') : link.url); controller.toast(done ? tr('복사했습니다.') : tr('복사하지 못했습니다.'), done ? 'default' : 'error') } } : null,
       post.text ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(post.text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
       { label: tr('게시물 링크 복사'), icon: <Link size={18} />, onSelect: () => share(state, 'link', post) },
       { label: tr('공유 문구 복사'), icon: <Copy size={18} />, onSelect: () => share(state, 'text', post) },
@@ -212,8 +227,9 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
     width={440} onClose={close} className="channel-discovery"
     buttons={previewId && metadata && !commentsPost ? listed
       ? <button className="button flat" onClick={() => open(metadata.id)}>{tr('채널 열기')}</button>
-      : <button className="button flat" disabled={joining || waiting} onClick={() => { void join() }}>{joining && <Spinner size={14} />}{waiting ? tr('승인 대기 중') : inviteAsks ? tr('가입 요청', [], 'button') : tr('가입')}</button> : undefined}>
+      : <button className="button flat" disabled={joining || waiting} onClick={() => { void join() }}>{joining && <Spinner size={14} />}{waiting ? tr('승인 대기 중') : inviteAsks ? tr('구독 요청', [], 'button') : tr('구독', [], 'join')}</button> : undefined}>
     {previewId ? !preview || preview.status === 'loading' ? <div className="empty-state"><Spinner size={22} /></div>
+      : preview.status === 'error' ? <ReadFailed text={preview.message || tr('채널을 열 수 없습니다.')} again={() => reopen.current()} />
       : !metadata ? <div className="empty-state">{preview.message || tr('채널을 열 수 없습니다.')}</div>
         : commentsPost ? !commentTarget ? <div className="empty-state">{tr('게시물을 찾을 수 없습니다.')}</div>
           : <div className="channel-preview-comments">
@@ -234,18 +250,19 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
               <button className="button flat" onClick={() => share(preview, 'link')}><Link size={16} />{tr('링크 복사')}</button>
               <button className="button flat" onClick={() => share(preview, 'text')}><Copy size={16} />{tr('공유 문구 복사')}</button>
             </div>}
-            {waiting && <p className="box-note">{tr('가입 요청을 보냈습니다. 채널 소유자의 승인을 기다리고 있습니다.')}</p>}
+            {waiting && <p className="box-note">{tr('구독 요청을 보냈습니다. 채널 소유자의 승인을 기다리고 있습니다.')}</p>}
             {publicChannel && <>
             {preview.linkedPostId && <div className="channel-preview-linked"><span>{tr('공유받은 게시물만 표시하고 있습니다.')}</span>
               <button className="button flat" disabled={feedBusy} onClick={openFeed}>{feedBusy && <Spinner size={14} />}{tr('전체 글 보기')}</button></div>}
             <div className="section-label">{preview.linkedPostId ? tr('공유받은 게시물') : tr('최근 게시물')}</div>
             {preview.postStatus === 'loading' || preview.postStatus === 'idle' ? <div className="empty-state"><Spinner size={20} /></div>
+              : preview.postStatus === 'error' ? <ReadFailed text={preview.postMessage || tr('게시물을 불러오지 못했습니다.')} again={() => { void window.morse.loadPublicPreviewPosts(accountUid, previewId).catch(reason => controller.toast(errorText(reason, tr('게시물을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.')), 'error')) }} />
               : preview.postStatus !== 'ready' ? <div className="empty-state">{preview.postMessage || tr('게시물을 불러오지 못했습니다.')}</div>
                 : !preview.posts.length ? <div className="empty-state">{tr('공개 게시물이 없습니다.')}</div>
                   : <div className="channel-preview-posts">
                     {preview.posts.slice(0, count).map(post => <PreviewPost key={post.id} accountUid={accountUid} post={post} likes={likeState(post)}
                       onLike={() => toggleLike(preview, post)} onMedia={index => showChannelMedia(accountUid, preview.channelId, preview.requestId, post, index, metadata.name, 'public-preview')}
-                      onComments={() => setCommentsPost(post.id)} onMenu={point => openPostMenu(preview, post, point)} />)}
+                      onComments={() => setCommentsPost(post.id)} onMenu={(point, link) => openPostMenu(preview, post, point, link)} />)}
                     {count < preview.posts.length && <button className="button flat" onClick={() => setCount(value => value + 30)}>{tr('더 보기')}</button>}
                     {preview.postMessage && <p className="box-note">{preview.postMessage}</p>}
                   </div>}
@@ -261,6 +278,7 @@ function ChannelDiscoveryBox({ accountUid, initialLink, initialMedia, close }: {
         {error && <p className="box-error" role="alert">{error}</p>}
         {!search ? <div className="empty-state"><Megaphone size={28} /><span>{tr('이름 앞부분이나 태그로 공개 채널을 찾을 수 있습니다.')}</span></div>
           : search.status === 'loading' ? <div className="empty-state"><Spinner size={22} /></div>
+            : search.status === 'error' ? <ReadFailed text={search.message || tr('검색 결과를 불러오지 못했습니다.')} again={() => runSearch(search.query)} />
             : search.status !== 'ready' ? <div className="empty-state">{search.message || tr('검색 결과를 불러오지 못했습니다.')}</div>
               : !search.rows.length ? <div className="empty-state">{tr('일치하는 공개 채널이 없습니다.')}</div>
                 : <div className="peer-list tall">

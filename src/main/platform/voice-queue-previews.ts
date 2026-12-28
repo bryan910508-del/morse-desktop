@@ -18,7 +18,7 @@ export class VoiceQueuePreviews {
       source=await owner.load();owner.validate()
       if(this.slot!==slot || !source || !sameVoiceQueue(source.reference,request))throw new Error(tr('보관 음성이 변경되었거나 전송 목록에서 정리되었습니다.'))
       const bytes=Buffer.from(source.bytes.buffer,source.bytes.byteOffset,source.bytes.byteLength)
-      if(bytes.byteLength!==request.bytes || createHash('sha256').update(bytes).digest('hex')!==request.sha256)throw new Error(tr('보관 음성 원본이 일치하지 않습니다.'))
+      if(bytes.byteLength!==request.bytes || createHash('sha256').update(bytes).digest('hex')!==request.sha256)throw new Error(tr('녹음을 보내지 못했어요. 다시 녹음해 주세요.'))
       forwardMediaFormat('voice',bytes)
       const token=randomUUID(),expiresAt=Date.now()+600000,view={request,url:`morse://app/__voice-queue/${token}`,expiresAt}
       slot.token=token;slot.view=view;slot.bytes=bytes;slot.timer=setTimeout(()=>this.clear(request.requestId),600000);slot.timer.unref();adopted=true;return view

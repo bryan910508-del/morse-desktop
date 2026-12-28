@@ -23,6 +23,7 @@ function server(headers: Record<string, string>, meta: { md5?: string; custom?: 
   const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
   globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url === 'https://firebasestorage.googleapis.com/') return new Response('none', { status: 404 }) // The line made beside the grant (storage-line.ts).
     if (url.includes('authorizeMorseMediaRead')) { log.push('grant'); return new Response(JSON.stringify({ result: { ok: true, resourceURL: `gs://${storageBucket}/${path}` } }), { status: 200 }) }
     if (url.endsWith('?alt=media')) {
       log.push('media')

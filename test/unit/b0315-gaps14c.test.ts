@@ -28,7 +28,7 @@ test('G14C-1 the choice changes only by the person\'s own open or close in three
 
 test('G14C-2 a chat opens with info while the window has three columns; the window says when it has', () => {
   const ui = readFileSync('src/renderer/src/app/ui.ts', 'utf8')
-  assert.match(ui, /right: state\.right === 'info' \|\| \(infoWanted && threeColumns\) \? 'info' : null/)
+  assert.match(ui, /right: threeColumns && \(state\.right === 'info' \|\| infoWanted\) \? 'info' : null/)
   assert.match(ui, /setRight\(right: RightPanel\): void \{ keepInfo\(nextInfoWanted\(infoWanted, state\.right, right, threeColumns\)\); set\(\{ right \}\) \}/)
   assert.match(ui, /export function setThreeColumns\(value: boolean\): void \{ threeColumns = value \}/)
   const window = readFileSync('src/renderer/src/window/main-window.tsx', 'utf8')

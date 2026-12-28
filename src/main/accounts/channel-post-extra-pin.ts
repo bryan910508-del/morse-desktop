@@ -32,10 +32,10 @@ export class ChannelPostExtraPinEditor {
     try {
       reader = new FirestoreReader(this.auth)
       await reader.clearChannelPostExtraPin(this.uid, request, signal, () => this.source(request, true))
-      return { outcome: 'saved', message: tr('현재 채널의 고정 대상을 유지하고 이 게시물의 별도 고정 표시를 해제한 응답을 확인했습니다. 다른 표시까지 보정하지 않습니다.') }
+      return { outcome: 'saved', message: '' }
     } catch (error) {
       return { outcome: error instanceof ChannelPostExtraPinFailure && error.uncertain ? 'uncertain' : 'rejected',
-        message: error instanceof ChannelPostExtraPinFailure ? error.message : tr('별도 고정 표시 해제를 시작하지 못했습니다. 현재 게시물과 접근 권한을 확인해 주세요.') }
+        message: error instanceof ChannelPostExtraPinFailure ? error.message : tr('고정을 바꾸지 못했어요. 채널을 다시 열어 확인해 주세요.') }
     } finally { reader?.close() }
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.active?.task; this.attempts.clear(); this.selection = null }

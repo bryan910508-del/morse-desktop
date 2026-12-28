@@ -15,6 +15,6 @@ export function channelPostLikeState(doc: FirestoreDocument, uid: string): { inf
     // mismatches), so a stored count that differs no longer holds the like back.
     return { members, info: { status: 'ready', selected: members.includes(uid), count: members.length, storedCount, message: '' } }
   } catch {
-    return { members: null, info: { status: 'unknown', selected: null, count: null, storedCount, message: tr('좋아요 목록을 해석할 수 없거나 10,000개 범위를 넘습니다. 본인 상태를 추정하지 않습니다.') } }
+    return { members: null, info: { status: 'unknown', selected: null, count: null, storedCount, message: tr('좋아요를 확인하지 못했어요. 채널을 다시 열어 주세요.') } }
   }
 }

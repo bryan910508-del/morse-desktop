@@ -1,7 +1,7 @@
 import { maxStoryAudioInputBytes, type StoryAudioHeaderInfo } from '../../shared/story-composer-audio'
 import { tr } from '../../shared/i18n'
 // Microsoft RIFF/WAVEFORMATEX: bounded PCM container inspection, no playback.
-const invalid = (): never => { throw new Error(tr('15 MiB 미만의 8·16비트 모노/스테레오 PCM WAV를 선택해 주세요. 현재 지원하는 컨테이너 구조를 확인하지 못했습니다.')) }
+const invalid = (): never => { throw new Error(tr('이 소리 파일은 쓸 수 없어요. 15 MB보다 작은 WAV 파일을 골라 주세요.')) }
 export function storyAudioHeaders(bytes: Buffer): StoryAudioHeaderInfo {
   if (bytes.length < 44 || bytes.length >= maxStoryAudioInputBytes || bytes.toString('latin1',0,4) !== 'RIFF' || bytes.readUInt32LE(4)+8 !== bytes.length || bytes.toString('latin1',8,12) !== 'WAVE') return invalid()
   let offset = 12, count = 0, format: { channels:1|2;sampleRate:number;bitsPerSample:8|16;block:number } | null = null, dataBytes: number | null = null
@@ -22,6 +22,6 @@ export function storyAudioHeaders(bytes: Buffer): StoryAudioHeaderInfo {
   }
   if (!format || dataBytes === null || dataBytes%format.block !== 0) return invalid()
   const frames = dataBytes/format.block, declaredDuration = frames/format.sampleRate
-  if (!Number.isFinite(declaredDuration) || declaredDuration < .5 || declaredDuration > 600) throw new Error(tr('현재 Desktop 오디오 입력 범위는 0.5초부터 10분까지입니다. 원본을 자동으로 자르지 않습니다.'))
+  if (!Number.isFinite(declaredDuration) || declaredDuration < .5 || declaredDuration > 600) throw new Error(tr('0.5초부터 10분까지의 소리만 넣을 수 있어요.'))
   return { format:'pcm-wav',mime:'audio/wav',channels:format.channels,sampleRate:format.sampleRate,bitsPerSample:format.bitsPerSample,frames,declaredDuration,dataBytes }
 }

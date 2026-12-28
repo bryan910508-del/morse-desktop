@@ -3,10 +3,13 @@ import { InViewerWindow, useViewerWindow } from './viewer-surface'
 import { ViewerFullScreenButton } from './viewer-full-screen-button'
 import { ChevronLeft, ChevronRight, Copy, Download, EllipsisVertical, File as FileIcon, FolderOpen, Forward, Images, MessageSquare, Trash2, X } from 'lucide-react'
 import type { ChatMessage } from '../../../shared/model'
-import type { MediaReady } from '../../../shared/media'
+import { localMediaVersion, type MediaReady } from '../../../shared/media'
 import { positionMilliseconds } from '../../../shared/model'
 import { controller } from '../app/ui'
 import { dialogById, useDesktop, useDesktopEvent } from '../app/store'
+import { useTranslation } from '../app/translations'
+import { translationAvailable, translationText } from '../../../shared/translation'
+import { inquiryQueueChatId } from '../../../shared/channel-inquiries'
 import { useShortcut } from '../app/shortcuts'
 import { useLineBack } from '../app/line-back'
 import { videoLineLost } from './video-error'
@@ -94,34 +97,42 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
   const played = useRef<HTMLMediaElement | null>(null)
   // The newest copy of the message on screen (an edited caption); its attachment is read as it was when it was chosen.
   const message = slots[position]?.entry.message ?? shown.message
+  // P2 gaps-74 T6 (media_view_overlay_widget.cpp:4240): the caption as the chat shows it — translated by hand, or by «전체번역»
+  // where the chat takes it (history-widget.tsx autoTranslateOn) — by the bubble's rule (message.tsx `translated`). An inquiry
+  // room keeps its translations under its own name and takes no «전체번역» (channel-inquiry-panel.tsx).
+  const translation = useTranslation(accountUid, room ? inquiryQueueChatId(chatId) : chatId, message.id)
+  const autoTranslating = useDesktop(snapshot => (snapshot?.preferences.autoTranslateChats ?? false) && translationAvailable(snapshot?.translationRoute)) && !room && !chatId.startsWith('memo_')
+  const caption = !message.encrypted && translation?.status === 'shown' && translation.source === translationText(message) && (translation.manual || autoTranslating) ? translation.text : message.caption
   const album = slots.filter(slot => slot.entry.message.id === shown.message.id), inAlbum = album.findIndex(slot => slot.index === index)
   // «n / all» of the room once all of it is known; until then only a message's own album is counted.
   const count = whole ? { at: position, of: slots.length } : { at: inAlbum, of: album.length }
   const attachment = message.attachments?.find(item => item.index === index)
   const savedKey = `${message.id}:${index}`
+  // One's own picture opened while it goes up: main has it under its id once the server does — the room's list then holds it —, and it is asked
+  // for then. Until that the picture the chat drew stands, as tdesktop's viewer shows a photo being sent from what this device has.
+  const came = useRef('')
+  if (entries.some(item => item.message.id === shown.message.id)) came.current = shown.message.id
+  const sending = shown.message.version === localMediaVersion && came.current !== shown.message.id
   const lineReady = useLineBack(Boolean(error) && !unplayable, () => setRequestId(crypto.randomUUID()))
   useDesktopEvent(event => { if (event.type === 'media-progress' && event.accountUid === accountUid && event.requestId === requestId) setProgress({ loaded: event.loaded, total: event.total }) })
   useEffect(() => {
     let current = true
     setReady(null); setError(''); setUnplayable(false); setProgress({ loaded: 0, total: null })
-    void window.morse.openMedia(accountUid, chatId, { requestId, messageId: shown.message.id, version: shown.message.version, index }).then(value => { if (current) setReady(value) })
+    if (sending) return
+    const version = shown.message.version === localMediaVersion ? entries.find(item => item.message.id === shown.message.id)?.message.version ?? shown.message.version : shown.message.version
+    void window.morse.openMedia(accountUid, chatId, { requestId, messageId: shown.message.id, version, index }).then(value => { if (current) setReady(value) })
       .catch(reason => { if (current) setError(errorText(reason, tr('첨부를 불러오지 못했습니다.'))) })
     return () => {
       current = false; saveVideoPosition(played.current, accountUid, chatVideoPlace(chatId, shown.message.id, shown.message.version, index)); played.current = null
       player.current?.pause(); void window.morse.closeMedia(accountUid, requestId).catch(() => {})
     }
-  }, [accountUid, chatId, shown.message.id, shown.message.version, index, requestId])
-  useEffect(() => {
-    const pause = (): void => player.current?.pause()
-    // The window the viewer is in (#516): the chat window has lost the keyboard to it.
-    const own = root.current?.ownerDocument.defaultView ?? window
-    own.addEventListener('blur', pause)
-    return () => own.removeEventListener('blur', pause)
-  }, [])
+  }, [accountUid, chatId, shown.message.id, shown.message.version, index, requestId, sending])
+  // P2 gaps-34 ★1: a video goes on when another app or window is clicked — tdesktop pauses only for a call
+  // (media_view_overlay_widget.cpp:960-972); closing the viewer still stops it.
   // backlog #59 (review 11-30 07:1x 3): the message on screen deleted, the viewer shows what is now at its place, or closes
   // when no photo or video is left (Telegram Android PhotoViewer messagesDeleted, shared/media-strip.ts stripAfterDelete).
   useEffect(() => {
-    const next = stripAfterDelete(entries, shown)
+    const next = stripAfterDelete(entries, shown, feed.reaches, came.current === shown.message.id)
     if (next.kind === 'close') close()
     else if (next.kind === 'show') { setPlace({ entry: next.slot.entry, index: next.slot.index }); setRequestId(crypto.randomUUID()) }
   }, [entries]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -202,7 +213,7 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
     // Review 12-22 23:5x ⑧: until the viewer knows what it shows, the message's kind says whether it is a file.
     const shownAs = presentation ?? (message.kind === 'file' ? 'file' : null)
     const items = viewerMenuItems({ confirmed: message.serverConfirmed === true, presentation, ready: Boolean(loaded), copyProtected,
-      forwardable: canForwardMessage(message, copyProtected), removable: removal?.removable(message) === true, fileHere: message.kind === 'file' && fileReady(chatId, message.id, index), savedHere: Boolean(saved[savedKey]), overview })
+      forwardable: canForwardMessage(message, copyProtected), removable: !sending && removal?.removable(message) === true, fileHere: message.kind === 'file' && fileReady(chatId, message.id, index), savedHere: Boolean(saved[savedKey]), overview })
     const act: Record<ViewerMenuItem, () => void> = {
       chat: () => showInChat(),
       folder: () => { if (saved[savedKey]) { showSavedFile(saved[savedKey]); return }
@@ -256,7 +267,7 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
       {!ready && !error && !early && !film && coming}
       {error && <div className="media-viewer-loading" role="alert"><p>{error}</p><button className="button secondary" onClick={() => setRequestId(crypto.randomUUID())}>{tr('다시 시도')}</button></div>}
       {(still || (early && !ready && !error)) && <ZoomImage ref={zoom} key={requestId} src={still} early={early} onEarlyError={() => { if (early) { pictureGone(shownKey, early.src); setNoEarly(early.src) } }} alt={message.caption || attachment?.name || tr('사진')} onBackground={close}
-        rotation={turn.rotation} flipX={turn.flipX} flipY={turn.flipY}>{!still && coming}</ZoomImage>}
+        rotation={turn.rotation} flipX={turn.flipX} flipY={turn.flipY}>{!still && !sending && coming}</ZoomImage>}
       {/* P2 gaps-4 #8: tdesktop's rotate button among its lower controls, a quarter to the left a press (playbackControlsRotate :5493-5500). */}
       {still && <button className="media-viewer-button media-viewer-rotate" aria-label={tr('왼쪽으로 돌리기')} title={tr('왼쪽으로 돌리기')}
         onClick={() => setTurn(value => ({ ...value, rotation: rotatedLeft(value.rotation) }))}><RotateCcw size={20} /></button>}
@@ -276,7 +287,7 @@ function MediaViewer({ accountUid, chatId, opened, initialIndex, senderName, str
     {(position > 0 || more.older) && <button className="media-viewer-nav previous" aria-label={tr('이전')} aria-busy={waiting === 'older' || undefined} onClick={() => go(-1)}>{waiting === 'older' ? <Spinner size={28} /> : <ChevronLeft size={32} />}</button>}
     {((position >= 0 && position < slots.length - 1) || more.newer) && <button className="media-viewer-nav next" aria-label={tr('다음')} aria-busy={waiting === 'newer' || undefined} onClick={() => go(1)}>{waiting === 'newer' ? <Spinner size={28} /> : <ChevronRight size={32} />}</button>}
     {/* P2 gaps-6 #11 (tdesktop refreshCaption, media_view_overlay_widget.cpp:4252-4275): the caption's links as the chat's. */}
-    {message.caption && <p className="media-viewer-caption selectable"><LinkedText accountUid={accountUid} text={message.caption} /></p>}
+    {caption && <p className="media-viewer-caption selectable"><LinkedText accountUid={accountUid} text={caption} /></p>}
   </div>
 }
 

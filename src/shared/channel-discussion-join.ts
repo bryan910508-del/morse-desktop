@@ -7,7 +7,7 @@ export type DiscussionJoinState = 'prepared' | 'submitted' | 'confirmed' | 'reje
 export interface PendingDiscussionJoin extends DiscussionJoinRequest { state: DiscussionJoinState }
 export interface DiscussionJoinSnapshot { status: 'loading' | 'ready' | 'error'; busy: boolean; canSend: boolean; pending: PendingDiscussionJoin | null; message: string
   // #840: what the last check saw — in the discussion, not in it (the server refuses its reading), or not told.
-  observation?: { outcome: 'joined' | 'absent' | 'unavailable'; observedAt: number; message: string } | null }
+  observation?: { outcome: 'joined' | 'absent' | 'unavailable'; observedAt: number } | null }
 export interface DiscussionJoinAction { id: string; state: DiscussionJoinState; action: 'send' | 'check' | 'dismiss' }
 export function discussionJoinRequest(raw: unknown): DiscussionJoinRequest {
   const value = object(raw)

@@ -9,6 +9,7 @@ import { useVideoShown } from './video-shown'
 import { learnStickerId } from './sticker-favourite'
 import { deliveryFailed, type LocalOutgoing } from '../../../shared/delivery'
 import { translationText } from '../../../shared/translation'
+import { shownTranslation, shownWords } from '../../../shared/event-date'
 import type { MessageStorySource } from '../../../shared/message-story-source'
 import { positionMilliseconds } from '../../../shared/model'
 import { decodeMemoNote } from '../../../shared/memo-note'
@@ -19,33 +20,37 @@ import { RoundCheck, Spinner } from '../ui/controls'
 import { SendingClock } from '../ui/sending-clock'
 import { pointFor } from '../ui/popup-menu'
 import { useVoiceTranscript } from './voice-transcripts'
-import { ForwardedHeader } from './forwarded-header'
-import { localMediaMessage, sendingProgress } from './local-media'
+import { ForwardedHeader, ForwardedOnItsWay } from './forwarded-header'
+import { PostCardBody } from './post-card'
+import { albumPartProgress, localMediaMessage, sendingProgress } from './local-media'
 import { QueuedVoicePlay } from './voice-record'
 import { UserAvatar } from '../ui/user-avatar'
+import { FileName } from '../ui/file-name'
 import { useTranslation } from '../app/translations'
 import { useSlow } from '../app/slow'
 import { useDesktop, useDesktopEvent } from '../app/store'
 import { usePowerSaving } from '../app/power-saving'
 import { controller } from '../app/ui'
 import { endVoiceOf, isCurrentPlayback, playVoice, useVoicePlayback } from './playback-bar'
-import { voiceBubbleTime, waveSeekFraction } from './voice-seek'
+import { voiceBodyPlays, voiceBubbleTime, waveSeekFraction } from './voice-seek'
 import { MediaUnreadDot, useMediaUnread } from './media-unread'
 import { onMessageText } from './text-point'
+import { UnreadPill, unreadMost, unreadPillTakes, unreadPillWidth } from './unread-count'
 import { ReactorAvatar, showReactionPeople } from './reaction-people'
 import { showStickerPackSheet } from './sticker-pack-sheet'
 import { StickerSheetPlace } from './sticker-sheet-target'
 import { emojiOnlyFontSize, emojiOnlyText, LinkCard, linkCardFor, LinkedText } from './linked-text'
+import { useFoundQuery } from './found-words'
 import { PollCard } from './attachment-cards'
 import { locale, tr } from '../../../shared/i18n'
 import { bubbleSlack, coverEdge } from '../../../shared/photo-sizes'
 import { onScaleChange } from '../app/screen-scale'
-import { pictureDrawn, pictureGone, pictureKey } from '../media/drawn-pictures'
+import { drawnPicture, pictureDrawn, pictureGone, pictureKey } from '../media/drawn-pictures'
 import { LineRounds, limitsAllowMore, nextPhotoLoad, type PhotoLoad, photoLoadAsks, photoLoadStart, photoLoadView, type PhotoLoadEvent, photoRetryDelay } from './photo-load'
 import { thumbFallsShort, useVideoFrame } from './video-frame'
 import { previewInterrupted } from '../../../shared/media'
 import { systemNoticeShortcut } from '../../../shared/system-notices'
-import { showSessionsBox } from '../settings/security-boxes'
+import { changeBackupCode, showSessionsBox } from '../settings/security-boxes'
 import { showTwoStepBox } from '../settings/two-step-box'
 import { albumPlaceholder, fileThumbOk, inlineJpegSrc } from '../../../shared/media-metadata'
 import { albumMosaic, singleMediaWidth } from './album-mosaic'
@@ -53,16 +58,21 @@ import { fileKey, setFileState } from './file-states'
 import type { FileState } from '../../../shared/media'
 import { serverTimeNow } from '../app/server-time'
 import { groupNameColorIndex } from '../../../shared/group-name-colors'
+import { reactionFaceSlots, reactionFacesShown } from '../../../shared/reaction-faces'
 
 // owner: the group's owner wrote it — its name carries «방장» (P2 gaps-13 ★9).
-export interface MessageLayout { date: boolean; unread: boolean; top: boolean; bottom: boolean; name: boolean; photo: boolean; gutter: boolean; roomOnly: boolean; owner?: boolean }
+// direct: a 1:1 room, where the reaction chips always show their people's photos (shared/reaction-faces.ts).
+export interface MessageLayout { date: boolean; unread: boolean; top: boolean; bottom: boolean; name: boolean; photo: boolean; gutter: boolean; roomOnly: boolean; owner?: boolean; direct?: boolean }
 
 function rowClass(own: boolean, layout: Pick<MessageLayout, 'top' | 'bottom'>, extra = ''): string {
   return `history-message ${own ? 'own' : 'peer'}${layout.top ? ' attached-top' : ''}${layout.bottom ? ' attached-bottom' : ''}${extra}`
 }
 
 // A message still on its way quotes the same original the same way (B46); it has nowhere to jump yet, so onOpen is left out.
-function ReplyQuote({ preview, onOpen }: { preview: ReplyPreview; onOpen?(): void }) {
+function ReplyQuote({ preview, onOpen, onUnasked }: { preview: ReplyPreview; onOpen?(): void; onUnasked?(): void }) {
+  // #915: a row is drawn only near what is on screen, so its original is asked for as it comes there.
+  const unasked = preview.state === 'loading' && preview.unasked === true
+  useEffect(() => { if (unasked) onUnasked?.() }, [unasked])
   const slow = useSlow(preview.state === 'loading')
   // B354: an original deleted for everyone or for me is «삭제된 메시지», with no name or excerpt and nowhere to go —
   // tdesktop history_view_reply.cpp:715-725 (lng_deleted_message).
@@ -110,11 +120,11 @@ export function VoicePlayer({ accountUid, chatId, message, own }: { accountUid: 
   const canTranscribe = useDesktop(snapshot => snapshot?.onDevice.voiceToText ?? false)
   const unread = useMediaUnread(accountUid, chatId, message)
   return <div className="voice-message-wrap" onClick={event => event.stopPropagation()}>
-  <div className={`voice-message${own ? ' own' : ''}`}>
+  <div className={`voice-message${own ? ' own' : ''}`} onDoubleClick={event => event.stopPropagation()}>
     <button type="button" className="voice-message-play" aria-label={state === 'playing' ? tr('일시 정지') : tr('재생')} disabled={!message.attachments?.[0]?.available} onClick={toggle}>
       {state === 'loading' ? <Spinner size={18} /> : state === 'playing' ? <Pause size={20} /> : <Play size={20} />}
     </button>
-    <span className="voice-message-body">
+    <span className="voice-message-body" onClick={() => { if (voiceBodyPlays({ available: Boolean(message.attachments?.[0]?.available), seekable, loading: state === 'loading' })) toggle() }}>
       <span className={`voice-message-wave${seekable ? ' seekable' : ''}`} aria-hidden="true"
         onPointerDown={event => { if (!seekable) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setSeeking(waveSeekFraction(event.clientX, event.currentTarget.getBoundingClientRect())) }}
         onPointerMove={event => { if (seeking !== null) setSeeking(waveSeekFraction(event.clientX, event.currentTarget.getBoundingClientRect())) }}
@@ -160,7 +170,9 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
   shape?: 'fixed' | 'natural'
   onOpen(message: ChatMessage, index: number): void
 }) {
-  const [preview, setPreview] = useState<string | null>(null)
+  // #619 S18: the viewer opens on this picture while the whole one comes. #1195: a cell of the shared media opened again begins with it.
+  const drawnKey = pictureKey(accountUid, chatId, message.id, part.index), [early] = useState(() => grid && part.kind === 'image' ? drawnPicture(drawnKey, message.version) : null)
+  const [preview, setPreview] = useState<string | null>(early?.url ?? null)
   const [fetched, setFetched] = useState('')
   const tile = useRef<HTMLButtonElement>(null)
   const ownRatio = photoRatio(message.mediaMetadata, part.index, (message.attachments?.length ?? 1) > 1)
@@ -189,10 +201,8 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
   // #619 S3: what was answered of the message before it changed is not its answer now.
   useEffect(() => step('message-moved'), [message.version])
   // The device pixels the picture drawn was asked for; 0: the original.
-  const drawnFit = useRef(0)
-  // #619 S18: the viewer opens on this picture while the whole one comes.
-  const drawnKey = pictureKey(accountUid, chatId, message.id, part.index)
-  useEffect(() => { if (preview) pictureDrawn(drawnKey, preview) }, [preview, drawnKey])
+  const drawnFit = useRef(early?.fit ?? 0)
+  useEffect(() => { if (preview) pictureDrawn(drawnKey, preview, message.version, drawnFit.current) }, [preview, drawnKey, message.version])
   // Telegram draws the tiny placeholder that came with the message, blurred, until the picture
   // itself is there. A message carrying none is the case Telegram answers by asking the server for
   // the small size whatever the preference says, so a photo is never a blank tile; Morse keeps no
@@ -278,7 +288,7 @@ export function MediaTile({ accountUid, chatId, message, part, label, single, ra
           : loading || (grid && placeholder) ? null
             : fetches ? <span className="media-download" aria-hidden="true"><Download size={22} /></span> : <ImageIcon size={26} />}
     {/* tdesktop draws no word on a photo; a video keeps its length, a hidden one says what it is. */}
-    {(part.kind !== 'image' || part.blind) && <span>{label}</span>}
+    {(part.kind !== 'image' || part.blind) && <span className={part.kind === 'video' && !part.blind && !grid ? 'media-length' : undefined}>{label}</span>}
   </button>
 }
 
@@ -415,25 +425,34 @@ function fileThumb(message: ChatMessage): string {
   return (message.attachments?.length ?? 0) === 1 && fileThumbOk(thumb) ? thumb : ''
 }
 
-function FileMessage({ accountUid, chatId, message, part, onOpen }: { accountUid: string; chatId: string; message: ChatMessage
-  part: NonNullable<ChatMessage['attachments']>[number]; onOpen(message: ChatMessage, index: number): void }) {
+function FileMessage({ accountUid, chatId, message, part, onOpen, time }: { accountUid: string; chatId: string; message: ChatMessage
+  part: NonNullable<ChatMessage['attachments']>[number]; onOpen(message: ChatMessage, index: number): void; time?: ReactNode }) {
   const { file, press, status, total } = useFilePress(accountUid, chatId, message, part, onOpen)
   const thumb = fileThumb(message)
   const ring = file?.state === 'loading' ? <><SendingRing value={total ? Math.min(1, file.loaded / total) : null} label={tr('내려받는 중')} /><X size={16} className="file-message-stop" /></> : null
-  return <button type="button" className={`file-message${thumb ? ' thumbed' : ''}${file?.state === 'remote' ? ' remote' : ''}`}
+  return <button type="button" className={`file-message${thumb ? ' thumbed' : ''}${file?.state === 'remote' ? ' remote' : ''}${time ? ' with-time' : ''}`}
     aria-label={`${part.name} · ${file?.state === 'loading' ? tr('내려받기 멈추기') : file?.state === 'remote' ? tr('파일 내려받기') : tr('파일 열기')}`}
     onClick={event => { event.stopPropagation(); press() }}>
     <FileLook thumb={thumb} icon={ring ?? (file?.state === 'remote' ? <Download size={20} /> : <FileIcon size={20} />)} button={ring ?? (file?.state === 'remote' ? <Download size={20} /> : null)} />
-    <span className="file-message-text"><strong className="ellipsis" title={part.name}>{part.name}</strong><small>{status}</small></span>
+    <span className="file-message-text"><FileName name={part.name} /><small>{status}{time}</small></span>
   </button>
 }
 
 // local (B269): a message on its way, drawn by the same views as the server's copy — the ring over it while it goes up.
-export function Attachments({ accountUid, chatId, message, own, onOpen, local }: { accountUid: string; chatId: string; message: ChatMessage; own: boolean; onOpen(message: ChatMessage, index: number): void
+export function Attachments({ accountUid, chatId, message, own, onOpen, local, time }: { accountUid: string; chatId: string; message: ChatMessage; own: boolean; onOpen(message: ChatMessage, index: number): void
   // bytes: how much of an upload has gone, and its whole (P2 gaps-16 ★5).
-  local?: { progress: number | null; going: boolean; bytes?: { loaded: number; total: number }; cancel?(): void } }) {
+  // upload (P2 gaps-34 #4): the outbox's progress as it came, for an album's own ring on each tile.
+  // time: the room the message's time takes on the size's line of its last file, when the time is the bubble's own there (as on the phones).
+  time?: ReactNode
+  local?: { progress: number | null; going: boolean; bytes?: { loaded: number; total: number }; upload?: LocalOutgoing['progress']; cancel?(): void } }) {
   const parts = message.attachments ?? []
-  const ring = local?.going ? <SendingRing value={local.progress} className="over-media" onCancel={local.cancel} /> : null
+  // P2 gaps-34 #4 (tdesktop history_view_photo.cpp:772 · :975): an album's photos each draw their own upload at their place in
+  // the mosaic — nothing once gone up, the share of the one going up (its ✕ cancels the message), a turning ring for the rest.
+  const albumRings = local?.going && parts.length > 1 && albumPartProgress(local.upload, 0) ? parts.map(part => {
+    const state = albumPartProgress(local.upload, part.index)
+    return state && state.state !== 'done' ? { index: part.index, value: state.state === 'going' ? state.value : null, going: state.state === 'going' } : null
+  }).filter(ring => ring !== null) : null
+  const ring = local?.going && !albumRings ? <SendingRing value={local.progress} className="over-media" onCancel={local.cancel} /> : null
   if (message.kind === 'voice' && parts[0] && !parts[0].blind) return <VoicePlayer accountUid={accountUid} chatId={chatId} message={message} own={own} />
   if (message.kind === 'video' && message.circular && parts.length === 1 && !parts[0]!.blind) return ring ? <div className="local-media"><RoundVideo accountUid={accountUid} chatId={chatId} message={message} />{ring}</div>
     : <RoundVideo accountUid={accountUid} chatId={chatId} message={message} />
@@ -441,15 +460,16 @@ export function Attachments({ accountUid, chatId, message, own, onOpen, local }:
   // #496: one going up is stopped by its press, as one coming down is (FileMessage): the ✕ in its ring, and «gone / all» under its
   // name (history_view_document.cpp:972 · :1755 · :1775 — FormatDownloadText for an upload too).
   const stop = message.kind === 'file' && local?.going ? local.cancel : undefined
+  const fileTime = message.kind === 'file' && !fileThumb(message) ? time : undefined
   if (message.kind === 'file') return <>{parts.map(part => local || part.blind || !part.available
-    ? <button key={part.index} type="button" className={`file-message${fileThumb(message) ? ' thumbed' : ''}${local ? ' sending' : ''}`} disabled={!part.available && !stop} aria-label={stop ? `${part.name} · ${tr('업로드 취소')}` : undefined}
+    ? <button key={part.index} type="button" className={`file-message${fileThumb(message) ? ' thumbed' : ''}${local ? ' sending' : ''}${fileTime && part === parts.at(-1) ? ' with-time' : ''}`} disabled={!part.available && !stop} aria-label={stop ? `${part.name} · ${tr('업로드 취소')}` : undefined}
       onClick={event => { event.stopPropagation(); if (stop) stop(); else onOpen(message, part.index) }}>
       <FileLook thumb={fileThumb(message)} blind={part.blind}
         icon={part.blind ? <LockKeyhole size={20} /> : local?.going ? <><SendingRing value={local.progress} />{stop && <X size={16} className="file-message-stop" />}</> : <FileIcon size={20} />}
         button={part.blind ? <LockKeyhole size={20} /> : local?.going ? <><SendingRing value={local.progress} />{stop && <X size={16} className="file-message-stop" />}</> : null} />
-      <span className="file-message-text"><strong className="ellipsis" title={part.name}>{part.name}</strong><small>{local ? local.going ? local.bytes ? `${bytes(local.bytes.loaded)} / ${bytes(local.bytes.total)}` : part.size ? `${bytes((local.progress ?? 0) * part.size)} / ${bytes(part.size)}` : tr('업로드 중') : tr('보내는 중') : part.available ? (part.size ? bytes(part.size) : tr('파일')) : tr('아직 열 수 없습니다')}</small></span>
+      <span className="file-message-text"><FileName name={part.name} /><small>{local ? local.going ? local.bytes ? `${bytes(local.bytes.loaded)} / ${bytes(local.bytes.total)}` : part.size ? `${bytes((local.progress ?? 0) * part.size)} / ${bytes(part.size)}` : tr('업로드 중') : tr('보내는 중') : part.available ? (part.size ? bytes(part.size) : tr('파일')) : tr('아직 열 수 없습니다')}{part === parts.at(-1) ? fileTime : null}</small></span>
     </button>
-    : <FileMessage key={part.index} accountUid={accountUid} chatId={chatId} message={message} part={part} onOpen={onOpen} />)}</>
+    : <FileMessage key={part.index} accountUid={accountUid} chatId={chatId} message={message} part={part} onOpen={onOpen} time={part === parts.at(-1) ? fileTime : undefined} />)}</>
   const metadata = message.mediaMetadata
   const single = parts.length === 1
   // iOS records a photo's size in mediaWidthPx/mediaHeightPx and a video's in videoWidthPx/videoHeightPx.
@@ -460,19 +480,23 @@ export function Attachments({ accountUid, chatId, message, own, onOpen, local }:
   const mosaic = parts.length > 1 ? albumMosaic(parts.length, metadata) : null
   return <div className={`media-grid ${mosaic ? 'mosaic' : `count-${Math.min(parts.length, 4)}`}${local ? ' local-media' : ''}`} style={mosaic ? { aspectRatio: `${mosaic.width} / ${mosaic.height}` } : single && ratio ? { width: singleMediaWidth(ratio) } : undefined}>{parts.map(part => <MediaTile key={part.index} accountUid={accountUid} chatId={chatId} message={message} part={part} single={single} ratio={ratio} place={mosaic?.tiles[part.index]}
     label={mediaTileLabel(part, metadata?.videoDuration, Boolean(message.circular), formatDuration)}
-    onOpen={onOpen} />)}{ring}</div>
+    onOpen={onOpen} />)}{ring}{mosaic && albumRings?.map(item => {
+      const place = mosaic.tiles[item.index]
+      return place ? <span key={`ring-${item.index}`} className="album-ring" style={{ left: `${place.left}%`, top: `${place.top}%`, width: `${place.width}%`, height: `${place.height}%` }}>
+        <SendingRing value={item.value} className="over-media" onCancel={item.going ? local?.cancel : undefined} /></span> : null
+    })}</div>
 }
 
 // The link under the pointer when a message menu opens, for Telegram's «링크 복사» / «이메일 복사».
 export interface MessageLink { url: string; email: boolean }
 // The album item under the pointer, so «저장» saves that picture.
 // MorseOutgoingMessageStatusChrome .sent(read: true): iOS draws a read message as `checkmark.circle.fill` in readCheck,
-// and Android as the same filled circle with a white tick; sent stays one tick.
+// and Android as the same filled circle; sent stays one tick. #1162 (the user, 12-28): the tick is thin and small and cut out of the circle, so
+// what lies behind shows through and one colour draws it: Android's morse_ic_read_check, path for path, its circle as large here as before.
 // Review 11-28 15:2x ②: a menu row draws it at its icons' 18.
 export function ReadMark({ size = 15 }: { size?: number } = {}) {
-  return <svg className="read-mark" width={size} height={size} viewBox="0 0 16 16" role="img" aria-label={tr('읽음')}>
-    <circle cx="8" cy="8" r="7.5" fill="currentColor" />
-    <path d="M4.6 8.3 7 10.6l4.5-5" fill="none" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+  return <svg className="read-mark" width={size} height={size} viewBox="0.6 0.6 12.8 12.8" role="img" aria-label={tr('읽음')}>
+    <path fill="currentColor" fillRule="evenodd" d="M7,1A6,6 0,1 1,7 13A6,6 0,1 1,7 1ZM4.75,7.68L5.95,9.18A0.42,0.42 0,0 0,6.63,9.15L9.15,5.31A0.42,0.42 0,0 0,8.45,4.85L6.25,8.21L5.41,7.16A0.42,0.42 0,0 0,4.75,7.68Z" />
   </svg>
 }
 
@@ -492,6 +516,8 @@ export interface MessageViewProps {
   selecting: boolean; selected: boolean; highlighted: boolean
   // B543: pinned in this chat («나에게만» or «모두에게»), shown as a pin before the time (tdesktop BottomInfo Flag::Pinned).
   pinned?: boolean
+  // #933: one's own message in a group that counts who has not read it, and how many have not (0: no number).
+  counted?: boolean; unread?: number
   onMenu(message: ChatMessage, point: { x: number; y: number }, target?: MessageMenuTarget): void; onReply(message: ChatMessage): void; onJumpReply(message: ChatMessage): void
   onOpenMedia(message: ChatMessage, index: number): void; onToggle(message: ChatMessage): void; onReaction(message: ChatMessage, emoji: string): void
   autoTranslate: boolean
@@ -506,7 +532,7 @@ export interface OutgoingRow { item: LocalOutgoing; onMenu(item: LocalOutgoing, 
 // HistoryView::Message: bubble with Telegram geometry and Morse colors.
 export const MessageView = memo(function MessageView(props: MessageViewProps) {
   const { accountUid, chatId, message, own, layout, read, selecting, selected, highlighted, pinned } = props
-  const translation = useTranslation(accountUid, props.translationRoom ?? chatId, message.id)
+  const translation = useTranslation(accountUid, props.translationRoom ?? chatId, message.id), find = useFoundQuery(accountUid, props.translationRoom ?? chatId, message.id)
   // P2 gaps-5: tdesktop «Use large emoji» off draws an emoji-only message as text (history_view_element.cpp:1749-1757).
   const largeEmoji = useDesktop(snapshot => snapshot?.preferences.largeEmoji ?? true)
   // A channel post mirrored into the discussion room is a card with the post's picture, its channel and its text,
@@ -530,7 +556,6 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
       </div>
     </div>
   }
-  if (message.system) return <div className="history-service" data-message-id={message.id}><span className="service-pill selectable">{message.text || messageKindLabel(message.kind) || tr('시스템 메시지')}</span></div>
   const time = positionMilliseconds(message.position)
   // P2 gaps-17 #8 (history_view_bottom_info.cpp:759-764 ForwardedDate): in Saved Messages a forwarded message shows its original's time.
   const savedFrom = chatId === `memo_${accountUid}` && message.forward?.date ? message.forward.date : null
@@ -541,8 +566,8 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
     : <button type="button" className="bubble-name ellipsis" style={nameStyle} onClick={event => { event.stopPropagation(); controller.openPersonInfo(message.senderId, message.senderName ?? '') }}>{message.senderName}</button>) : null
   const openMenu = (event: MouseEvent<HTMLElement>): void => {
     if (local) { event.preventDefault(); props.outgoing!.onMenu(local, pointFor(event, event.currentTarget)); return }
-    // While choosing, only a chosen message has a menu: «선택한 메시지 복사» (B53).
-    if ((selecting && !selected) || message.encrypted) return
+    // While choosing, a chosen message has the selection's menu (B53 · B61) and one not chosen its own (P2 gaps-35 S1).
+    if (message.encrypted) return
     // Text chosen from this message into another keeps the system's copy, as before (gaps-11 #7 takes one message's part).
     const selection = window.getSelection()
     if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode) !== event.currentTarget.contains(selection.focusNode)) return
@@ -555,6 +580,8 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
       selectedText: chosenTextAt(event.currentTarget, event.clientX, event.clientY)
     })
   }
+  // #927 C15: a service line has the menu as well — its words, and «나에게만 삭제» (tdesktop HistoryItem::canDelete, history_item.cpp:3546-3570; Android 973b7fc66).
+  if (message.system) return <div className="history-service" data-message-id={message.id} onContextMenu={selecting ? undefined : openMenu}><span className="service-pill selectable">{message.text || messageKindLabel(message.kind) || tr('시스템 메시지')}{message.startsHere && `\n${tr('들어온 뒤의 대화부터 볼 수 있어요')}`}</span></div>
   // Caption translation: a photo's or a video's caption is shown translated in its own place, as a text is (translationText).
   const translated = !message.encrypted && translation?.status === 'shown' && translation.source === translationText(message) && (translation.manual || props.autoTranslate) ? translation.text : null
   const media = !message.encrypted && message.kind !== 'text' && (message.attachments?.length ?? 0) > 0
@@ -566,7 +593,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   // A caption with nothing to read (spaces, zero-width characters) is no caption: it would only add an empty
   // line and keep the picture in a bubble.
   const caption = message.caption ?? '', blankCaption = !/[^\s\u200B-\u200D\u2060\uFEFF]/.test(caption)
-  const text = message.encrypted ? tr('이 기기에서 열 수 없는 비밀 메시지입니다.') : message.kind === 'text' ? translated ?? message.text : media && blankCaption ? '' : translated ?? caption
+  const text = message.encrypted ? tr('이 기기에서 열 수 없는 비밀 메시지입니다.') : message.kind === 'text' ? translated === null ? shownWords(message) : shownTranslation(translated, message) : media && blankCaption ? '' : translated ?? caption
   // Telegram draws a video message on its own, never inside a bubble.
   const round = media && ((message.kind === 'video' && message.circular) || message.kind === 'sticker')
   // A bubble has room for the whole notice, and Telegram puts it in the message's own text; every other
@@ -578,7 +605,9 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
     : local && message.kind === 'text' && !message.text ? tr('첨부') : ''
   // A text message made only of emoji is drawn large with no bubble; a shared channel keeps the words before its
   // address and shows the channel as a card (iOS MorseChatManualTextBubble).
-  const plainText = !message.encrypted && message.kind === 'text' && translated === null
+  // #993: a channel's post shared as a card is drawn in place of the words, the link and the forward header the message carries for older apps.
+  const shared = message.encrypted ? undefined : message.postCard
+  const plainText = !message.encrypted && message.kind === 'text' && translated === null && !shared
   // A note iOS kept in the memo room's own messages, drawn as the note it is rather than as its wire
   // (MorseChatUIKitNativeBubbleRow: memoContentRow, gated on the room being memo_{uid}). It carries no
   // link card, as iOS leaves its linkURL nil.
@@ -597,28 +626,52 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   // otherwise — the date is the row's last item, pushed to its end. A picture alone and a sticker keep theirs on it.
   const overMedia = mediaOnly && infoOverMedia(message.kind)
   const inlineMeta = message.reactions.length > 0 && !overMedia && !round && !emojiOnly
-  const metaSpace = <span className={`bubble-meta-space${message.edited ? ' edited' : ''}${own ? ' own' : ''}${pinned ? ' pinned' : ''}`} />
+  // #933 (contracts/933-group-unread-count.md §7-2): the number is drawn once the server has the message. Whether the time stands on the text's last line, or in
+  // the reactions' last row, is always decided as with two digits — on its way, and once all have read it — so no number changes the bubble's height: a hidden
+  // twin of them, as wide as a bubble may be, holds that height, and what is seen takes the width of the number as it is (history.css .bubble-twin).
+  const counted = own && props.counted === true, unread = counted && (!local || local.state === 'sent') ? props.unread ?? 0 : 0
+  const spaceFor = (count: number): ReactElement => <span className={`bubble-meta-space${message.edited ? ' edited' : ''}${own ? ' own' : ''}${pinned ? ' pinned' : ''}`} style={count ? { marginRight: unreadPillTakes(count) } : undefined} />
+  const sized = counted && !round, metaSpace = spaceFor(counted && round ? unreadMost : unread)
   // B543: tdesktop draws the pin in the date line (history_view_bottom_info.cpp:328-337, its width :607-608); iOS and
   // Android put it first, before «수정됨» (MessageBubbleLayoutCalculator.swift:626-630, MessengerView.kt:5819-5823).
-  const meta = <span className={`bubble-meta${inlineMeta ? ' inline' : ''}`}>
+  const dateLine = (pill: ReactNode): ReactElement => <span className={`bubble-meta${inlineMeta ? ' inline' : ''}`}>
+    {pill}
     {pinned && <Pin size={12} className="bubble-pin" aria-label={tr('고정됨')} />}
     {/* gaps-16 #12 (review 12-06 07:3x): «수정됨» on emoji alone too — history_view_bottom_info.cpp:694-695 · media_unwrapped.cpp:277. */}
-    {message.edited && <span>{tr('수정됨')}</span>}
+    {message.edited && <span>{tr('편집됨')}</span>}
     <time dateTime={new Date(savedFrom ?? time).toISOString()}>{savedFrom ? savedFromTime(savedFrom) : messageTime(time)}</time>
-    {local ? (failed ? <CircleAlert size={14} aria-label={tr('전송 실패')} /> : local.state === 'sent' ? <Check size={15} aria-label={tr('보냄')} />
+    {local ? (failed ? null : local.state === 'sent' ? <Check size={15} aria-label={tr('보냄')} />
       : <SendingClock size={13} label={local.state === 'uploading' ? tr('업로드 중') : tr('보내는 중')} />)
       : own && (read === 'read' ? <ReadMark /> : <Check size={15} aria-label={tr('보냄')} />)}
   </span>
+  const meta = dateLine(unread > 0 ? <UnreadPill count={unread} /> : null)
+  // A photo on its way opens as the server's copy does (the user's own log, 12-24: a press on one just sent did nothing until that copy came);
+  // a video and a file have nothing here to open.
+  const onOpen = local && message.kind !== 'image' ? () => {} : props.onOpenMedia
   // A medium on its way carries the ring of its upload (B269); nothing for the server's copy.
   const going = local ? !failed && local.state !== 'sent' && (local.state === 'uploading' || Boolean(local.progress)) : false
   // P2 gaps-16 ★5 (history_view_file.cpp:83-84 FormatDownloadText): an upload's bytes for the file row, as a download's.
-  const sending = local ? { progress: sendingProgress(local.progress), going, bytes: local.progress && local.progress.total > 0 ? { loaded: Math.min(local.progress.loaded, local.progress.total), total: local.progress.total } : undefined, cancel: going && props.outgoing?.onCancel ? () => props.outgoing!.onCancel!(local) : undefined } : undefined
-  const forwardHeader = local?.forwarded ? <div className="bubble-forward ellipsis">{tr('전달된 메시지')}</div> : !message.encrypted && message.forward ? <ForwardedHeader accountUid={accountUid} forward={message.forward} disabled={selecting} /> : null
-  const replyQuote = !message.encrypted && message.reply ? <ReplyQuote preview={message.reply} onOpen={local ? undefined : () => props.onJumpReply(message)} /> : null
+  const sending = local ? { progress: sendingProgress(local.progress), going, upload: local.progress, bytes: local.progress && local.progress.total > 0 ? { loaded: Math.min(local.progress.loaded, local.progress.total), total: local.progress.total } : undefined, cancel: going && props.outgoing?.onCancel ? () => props.outgoing!.onCancel!(local) : undefined } : undefined
+  const forwardHeader = shared ? null : local?.forwarded ? <ForwardedOnItsWay /> : !message.encrypted && message.forward ? <ForwardedHeader accountUid={accountUid} forward={message.forward} disabled={selecting} roomOnly={layout.roomOnly} /> : null
+  const replyQuote = !message.encrypted && message.reply ? <ReplyQuote preview={message.reply} onOpen={local ? undefined : () => props.onJumpReply(message)}
+    onUnasked={local ? undefined : () => { void window.morse.replyShown(accountUid, chatId, message.id).catch(() => {}) }} /> : null
+  const reactionRow = (line: ReactElement): ReactElement => <div className="bubble-reactions">{[...message.reactions].sort((a, b) => Number(b.selected) - Number(a.selected)).slice(0, 20).map(reaction => {
+    // P2 gaps-65 = gaps-58: the three apps' rule (shared/reaction-faces.ts) — photos instead of a number in a 1:1 always, else while
+    // all the reactions together are three or fewer; a chip whose people are not all known shows its number.
+    const facesShown = reactionFacesShown(message.reactions.map(reaction => reaction.count), layout.direct === true)
+    const faces = facesShown && reaction.users && reaction.users.length >= Math.min(reaction.count, reactionFaceSlots(reaction.count, layout.direct === true)) ? reaction.users.slice(0, reactionFaceSlots(reaction.count, layout.direct === true)) : null
+    return <button key={reaction.emoji} type="button" className={reaction.selected ? 'selected' : undefined}
+      aria-pressed={reaction.selected} aria-label={`${reaction.emoji} ${reaction.count}${reaction.users?.length ? ` · ${reaction.users.map(user => user.name).join(', ')}` : ''}`} disabled={selecting || !message.version}
+      onClick={event => { event.stopPropagation(); props.onReaction(message, reaction.emoji) }}
+      onContextMenu={event => { if (!reaction.users?.length) return; event.preventDefault(); event.stopPropagation(); showReactionPeople(reaction.emoji, reaction.count, reaction.users, accountUid, !layout.roomOnly, chatId) }}>
+      <span>{reaction.emoji}</span>{faces ? <span className="bubble-reaction-faces">{faces.map(user => <ReactorAvatar key={user.uid} user={user} size={20} roomOnly={layout.roomOnly} />)}</span> : reaction.count}
+    </button>
+  })}{inlineMeta && line}</div>
+  const words = plainLabel ? <em className={message.kind === 'unsupported' ? 'unsupported' : undefined}>{plainLabel}</em> : message.encrypted ? text : <LinkedText accountUid={accountUid} text={shown} disabled={selecting} find={find} />
   return <div className={rowClass(own, layout, `${selected ? ' selected' : ''}${highlighted ? ' highlight' : ''}${selecting ? ' selecting' : ''}${failed ? ' failed' : ''}`)}
     data-message-id={local ? undefined : message.id} data-local-id={local ? message.id : undefined} onContextMenu={openMenu} onClick={selecting && !local ? () => props.onToggle(message) : undefined}
     onDoubleClick={event => { if (!local && !selecting && !message.encrypted && (event.target as HTMLElement).closest('.bubble') && !onMessageText(event.target, event.clientX, event.clientY)) { window.getSelection()?.removeAllRanges(); props.onReply(message) } }}>
-    {selecting && <span className="history-check"><RoundCheck checked={selected} /></span>}
+    {selecting && <span className="history-check" role="checkbox" aria-checked={selected} aria-label={tr('선택')}><RoundCheck checked={selected} /></span>}
     {failed && <button type="button" className="history-failed" aria-label={tr('보내지 못한 메시지 메뉴')} onClick={event => props.outgoing!.onMenu(local!, pointFor(event, event.currentTarget))}><CircleAlert size={22} /></button>}
     {/* B266 — tdesktop Element::fromLink / fromPhotoLink (history_view_element.cpp:2458-2493, .h:725-727): the sender's
         name and picture in a group open them as a person. Not in a channel's discussion room, which shows its owner by
@@ -627,7 +680,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
       : <button type="button" className="history-photo-button" aria-label={message.senderName || tr('보낸 사람')} onClick={event => { event.stopPropagation(); controller.openPersonInfo(message.senderId, message.senderName ?? '') }}>
         <UserAvatar uid={message.senderId} name={message.senderName || '?'} size={33} roomOnly={layout.roomOnly} />
       </button>)}</span>}
-    <div className={`bubble${message.encrypted ? ' encrypted' : ''}${mediaOnly ? ' media-only' : ''}${overMedia ? ' info-over' : ''}${bare ? ' bare' : ''}${round ? ' round' : ''}${emojiOnly ? ' emoji-only' : ''}${card?.url ? ' has-link-card' : ''}`}>
+    <div className={`bubble${message.encrypted ? ' encrypted' : ''}${mediaOnly ? ' media-only' : ''}${overMedia ? ' info-over' : ''}${bare ? ' bare' : ''}${round ? ' round' : ''}${emojiOnly ? ' emoji-only' : ''}${card?.url ? ' has-link-card' : ''}${shared ? ' has-post-card' : ''}`}>
       {nameLine && (layout.owner ? <div className="bubble-name-row">{nameLine}<span className="bubble-name-badge">{tr('방장')}</span></div> : nameLine)}
       {/* B263: the server names the original's sender by their privacy (forwardInfo); until it has, the header says only
           that it is a forward, in the place and look the confirmed one takes. */}
@@ -637,33 +690,30 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
       {local?.storyReply ? <div className="bubble-label">{tr('스토리 답장')}</div> : !message.encrypted && message.storySource && <StorySource source={message.storySource} />}
       {!round && replyQuote}
       {local?.voicePreview ? <div className="voice-message own local"><QueuedVoicePlay accountUid={accountUid} item={local} /><span className="voice-message-body"><small>{tr('음성 메시지 · {0}', [formatDuration(local.voicePreview.duration)])}</small></span></div>
-        : media && (overMedia ? <div className="bubble-media"><Attachments accountUid={accountUid} chatId={chatId} message={message} own={own} onOpen={local ? () => {} : props.onOpenMedia} local={sending} />{meta}</div>
-        : <Attachments accountUid={accountUid} chatId={chatId} message={message} own={own} onOpen={local ? () => {} : props.onOpenMedia} local={sending} />)}
+        : media && (overMedia ? <div className="bubble-media"><Attachments accountUid={accountUid} chatId={chatId} message={message} own={own} onOpen={onOpen} local={sending} />{meta}</div>
+        : <Attachments accountUid={accountUid} chatId={chatId} message={message} own={own} onOpen={onOpen} local={sending} time={mediaOnly && !inlineMeta ? spaceFor(counted ? unreadMost : 0) : undefined} />)}
       {poll && <PollCard accountUid={accountUid} message={message} poll={poll} />}
+      {shared && <PostCardBody accountUid={accountUid} card={shared} own={own} line={inlineMeta ? null : meta} disabled={selecting} />}
       {call ? <CallRow message={message} /> : memo ? <div className="bubble-memo selectable">
         {memo.title.trim() && <strong><NotebookPen size={14} aria-hidden />{memo.title.trim()}{!memo.body && metaSpace}</strong>}
         {/* The date sits at the bubble's end, so the room it needs belongs to the note's last line. */}
         {memo.body ? <span>{memo.body}{metaSpace}</span> : !memo.title.trim() && metaSpace}
       </div>
-        : emojiBody ? emojiBody : !local?.voicePreview && (text || plainLabel || !media) && <div className="bubble-text selectable">{plainLabel ? <em className={message.kind === 'unsupported' ? 'unsupported' : undefined}>{plainLabel}</em> : message.encrypted ? text : <LinkedText accountUid={accountUid} text={shown} disabled={selecting} />}{!card?.url && !inlineMeta && metaSpace}</div>}
+        : emojiBody ? emojiBody : !shared && !local?.voicePreview && (text || plainLabel || !media) && (sized && !card?.url && !inlineMeta
+          ? <div className="bubble-text selectable bubble-sized"><div>{words}{metaSpace}</div><div className="bubble-twin" aria-hidden="true">{plainLabel ? words : shown}{spaceFor(unreadMost)}</div></div>
+          : <div className="bubble-text selectable">{words}{!card?.url && !inlineMeta && metaSpace}</div>)}
       {card?.url && <LinkCard accountUid={accountUid} text={message.text} disabled={selecting} />}
       {/* B113: a sign-in this person may not have made leads to where its session ends (A13-5 §3-4 «기기 관리»). */}
       {message.notice && systemNoticeShortcut(message.notice) === 'sessions' && <button type="button" className="bubble-notice-action" disabled={selecting}
         onClick={event => { event.stopPropagation(); showSessionsBox(accountUid) }}>{tr('기기 관리')}</button>}
       {message.notice && systemNoticeShortcut(message.notice) === 'two-step' && <button type="button" className="bubble-notice-action" disabled={selecting}
         onClick={event => { event.stopPropagation(); showTwoStepBox(accountUid) }}>{tr('2단계 인증')}</button>}
+      {message.notice && systemNoticeShortcut(message.notice) === 'recovery-code' && <button type="button" className="bubble-notice-action" disabled={selecting}
+        onClick={event => { event.stopPropagation(); void changeBackupCode(accountUid) }}>{tr('복구 코드')}</button>}
       {!media && local?.progress && <div className="bubble-progress" role="progressbar" aria-valuenow={Math.round(100 * (sendingProgress(local.progress) ?? 0))} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.round(100 * (sendingProgress(local.progress) ?? 0))}%` }} /></div>}
-      {!inlineMeta && !overMedia && meta}
-      {message.reactions.length > 0 && <div className="bubble-reactions">{message.reactions.slice(0, 20).map(reaction => {
-        // Telegram and iOS MorseReactionButton: one to three people show as small photos instead of a number.
-        const faces = reaction.users && reaction.count <= 3 && reaction.users.length === reaction.count ? reaction.users : null
-        return <button key={reaction.emoji} type="button" className={reaction.selected ? 'selected' : undefined}
-          aria-pressed={reaction.selected} aria-label={`${reaction.emoji} ${reaction.count}${reaction.users?.length ? ` · ${reaction.users.map(user => user.name).join(', ')}` : ''}`} disabled={selecting || !message.version}
-          onClick={event => { event.stopPropagation(); props.onReaction(message, reaction.emoji) }}
-          onContextMenu={event => { if (!reaction.users?.length) return; event.preventDefault(); event.stopPropagation(); showReactionPeople(reaction.emoji, reaction.count, reaction.users, accountUid, !layout.roomOnly) }}>
-          <span>{reaction.emoji}</span>{faces ? <span className="bubble-reaction-faces">{faces.map(user => <ReactorAvatar key={user.uid} user={user} size={20} roomOnly={layout.roomOnly} />)}</span> : reaction.count}
-        </button>
-      })}{inlineMeta && meta}</div>}
+      {!inlineMeta && !overMedia && !shared && meta}
+      {message.reactions.length > 0 && (counted && inlineMeta ? <div className="bubble-sized">{reactionRow(meta)}
+        <div className="bubble-twin" aria-hidden="true">{reactionRow(dateLine(<span className="bubble-unread" style={{ width: unreadPillWidth(unreadMost) }} />))}</div></div> : reactionRow(meta))}
     </div>
     {failed && local?.reason && <div className="history-failed-reason">{local.reason}</div>}
   </div>

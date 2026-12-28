@@ -37,10 +37,10 @@ export class StoryPublication {
   private publish(): void { if (!this.closed) this.changed() }
   private run(operation: (signal: AbortSignal) => Promise<void>): Promise<void> {
     this.validate()
-    if (this.job) throw new Error(tr('진행 중인 게시 준비를 확인해 주세요.'))
+    if (this.job) throw new Error(tr('앞서 올리던 스토리를 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
     this.clearObservation()
     const abort = new AbortController(); this.abort = abort; this.value.busy = true; this.value.message = ''; this.value.progress = 0
-    const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => { this.value.status = 'error'; this.value.message = tr('기기 게시 준비 기록을 다시 읽어 주세요. 준비 결과가 불확실한 동안 새 기록을 만들지 않습니다.'); throw error }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
+    const task = Promise.resolve().then(() => operation(abort.signal)).catch(error => { this.value.status = 'error'; this.value.message = tr('앞서 올리던 스토리를 정리하고 있어요. 잠시 후 다시 시도해 주세요.'); throw error }).finally(() => { if (this.job === task) this.job = null; if (this.abort === abort) this.abort = null; this.value.busy = false; this.publish() })
     this.job = task; this.publish(); return task
   }
   refresh(): Promise<void> { return this.run(async signal => {
@@ -50,21 +50,20 @@ export class StoryPublication {
   }) }
   prepare(input: StoryPublicationPrepare): Promise<void> {
     const request = storyPublicationPrepare(input)
-    if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('이전 게시 준비 기록을 먼저 확인해 주세요.'))
+    if (this.value.status !== 'ready' || this.value.pending) throw new Error(tr('앞서 올리던 스토리를 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
     return this.run(async signal => {
       const validate = (): void => { signal.throwIfAborted(); this.validate() }
       this.value.pending = await this.store<PendingStoryPublication>({ kind: 'story-publication-prepare', request }, validate)
-      this.value.status = 'ready'; this.value.message = tr('설명·공개 범위·숨김 대상과 선택한 미디어를 기기 게시 준비 기록에 보관했습니다. 아직 서버에 업로드하거나 게시하지 않았습니다.')
+      this.value.status = 'ready'
     })
   }
   action(action: StoryPublicationAction): Promise<void> {
-    if (this.value.status !== 'ready' || this.value.pending?.id !== action.id || this.value.pending.state !== action.state) throw new Error(tr('최신 게시 준비 기록을 확인해 주세요.'))
+    if (this.value.status !== 'ready' || this.value.pending?.id !== action.id || this.value.pending.state !== action.state) throw new Error(tr('앞서 올리던 스토리를 정리하고 있어요. 잠시 후 다시 시도해 주세요.'))
     return this.run(async signal => {
       if (action.action === 'check') { await this.check(signal); return }
       if (action.action === 'publish') { await this.commit(signal); return }
       if (action.action === 'upload') { await this.upload(signal); return }
       this.value.pending = await this.store<null>({ kind: 'story-publication-dismiss', id: action.id }, () => { signal.throwIfAborted(); this.validate() })
-      this.value.message = tr('이 기기의 게시 기록을 닫았습니다. 서버 스토리·파일·업로드 세션을 삭제하거나 취소하지 않습니다. 성공 응답으로 이미 비운 초안은 복원하지 않습니다.')
     })
   }
   navigationSource(request: StoryPublicationNavigation): { storyId: string; privacy: PendingStoryPublication['privacy'] } {
@@ -85,8 +84,8 @@ export class StoryPublication {
       const doc = await reader.getDocument(`${documents}/users/${this.uid}/${ownStoryCollections[pending.privacy]}/${pending.id}`, signal, access)
       access(); this.observation = observeStoryPublication(pending, doc)
     } catch {
-      try { this.validate(); this.uploadAllowed(); outer.throwIfAborted(); if (this.value.pending?.id !== pending.id || this.value.pending.state !== pending.state) throw new Error('Changed publication'); this.observation = { outcome: 'unavailable', observedAt: Date.now(), expiresAt: null, message: tr('현재 스토리 문서를 확인하지 못했습니다. 연결·권한·응답 형식 문제를 문서 부재나 게시 거절로 판단하지 않습니다. 기기 기록과 초안을 유지합니다.') } }
-      catch { this.value.message = tr('계정 또는 조회 조건이 변경되어 관측 결과를 표시하지 않습니다.') }
+      try { this.validate(); this.uploadAllowed(); outer.throwIfAborted(); if (this.value.pending?.id !== pending.id || this.value.pending.state !== pending.state) throw new Error('Changed publication'); this.observation = { outcome: 'unavailable', observedAt: Date.now(), expiresAt: null } }
+      catch { /* The account, the place or the record changed meanwhile: nothing is told. */ }
     } finally { reader?.close() }
     if (this.observation) {
       const current = this.observation, remaining = current.expiresAt !== null && current.outcome !== 'expired' ? Math.max(1, storyTimeLeft(current.expiresAt)) : 30000
@@ -110,11 +109,9 @@ export class StoryPublication {
       outcome = 'confirmed'
     } catch (error) {
       if (error instanceof StoryPublicationFailure && !error.uncertain) outcome = 'rejected'
-      else this.value.message = tr('게시 요청 결과를 확인하지 못했습니다. 준비 기록과 원래 초안을 유지하며 자동으로 다시 게시하지 않습니다.')
     } finally { reader?.close() }
     if (outcome) {
       this.value.pending = await this.store<PendingStoryPublication>({ kind: 'story-publication-outcome', id: original.id, outcome }, validate)
-      this.value.message = outcome === 'confirmed' ? tr('스토리 문서 생성 응답을 확인하고 원래 기기 초안과 사진·선택 오디오를 함께 비웠습니다. 현재 스토리 목록은 별도로 조회해 주세요.') : tr('게시를 시작하지 못했거나 서버가 거절했습니다. 원래 기기 초안과 사진·선택 오디오는 유지합니다. 이 기록을 자동 재전송하지 않습니다.')
     }
   }
   private async upload(outer: AbortSignal): Promise<void> {
@@ -135,7 +132,7 @@ export class StoryPublication {
         let session = photo.transfer.session
         try {
           const receipt = await uploadStoryPhoto(this.auth, photo, signal, async value => { await update({ kind: 'story-publication-upload-session', id, part, session: value }); session = value }, bytes => { this.value.progress = (completedBytes + bytes) / total; this.publish() }, validate)
-          if (!session) throw new Error(tr('업로드 세션 저장을 확인해 주세요.'))
+          if (!session) throw new Error(tr('사진을 올리지 못했어요. 사진을 다시 골라 주세요.'))
           await update({ kind: 'story-publication-upload-ack', id, part, session, receipt });completedBytes+=photo.bytes.byteLength
         } catch (error) {
           if (error instanceof StoryPhotoUploadBlocked) await update({ kind: 'story-publication-upload-block', id, part, reason: error.reason })
@@ -144,7 +141,6 @@ export class StoryPublication {
         }
       } finally { photo.bytes.fill(0) }
     }
-    this.value.message = tr('준비한 사진·썸네일·선택 오디오의 업로드 완료 응답을 보관했습니다. 스토리 문서는 아직 게시하지 않았습니다.')
   }
   photoOwner(id: string): BackgroundPhotoOwner {
     const validate = (): void => { this.validate(); if (this.value.status !== 'ready' || this.value.pending?.id !== id) throw new Error(tr('게시 준비 사진이 변경되었습니다.')) }

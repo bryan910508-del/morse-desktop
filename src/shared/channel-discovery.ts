@@ -5,7 +5,7 @@ export interface ChannelDiscoveryRequest { requestId: string; query: string }
 export interface ChannelDiscoveryRow { id: string; version: string; name: string; description: string; tags: string[] | null; subscriberCount: number | null; matchesName: boolean; matchesTag: boolean }
 export type ChannelDiscoveryBranch = 'ready' | 'skipped' | 'index' | 'permission' | 'network' | 'data'
 export interface ChannelDiscoverySnapshot {
-  requestId: string | null; query: string; status: 'idle' | 'loading' | 'ready' | 'error' | 'expired'; rows: ChannelDiscoveryRow[]; message: string
+  requestId: string | null; query: string; status: 'idle' | 'loading' | 'ready' | 'error'; rows: ChannelDiscoveryRow[]; message: string
   nameResult: ChannelDiscoveryBranch | null; tagResult: ChannelDiscoveryBranch | null; limited: boolean; observedAt: number | null
 }
 export function channelDiscoveryRequest(raw: unknown): ChannelDiscoveryRequest {
