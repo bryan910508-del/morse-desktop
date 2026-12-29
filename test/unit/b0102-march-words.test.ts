@@ -46,7 +46,7 @@ test('no old text is left in the code or a table, and each new one is in both, i
   }
   for (const key of kept) { assert.ok(used(key) > 0, key); for (const [lang, table] of tables) assert.ok(table[key], `${lang}: ${key}`) }
   // Said in more than one place: every one of them.
-  for (const [key, count] of [['방장만 카테고리를 바꿀 수 있어요.', 2], ['초대 링크는 방장만 보낼 수 있어요.', 2], ['이 사람은 연락처에 있는 사람에게서만 새 메시지를 받아요.', 2], ['기한 없음', 2], ['들어올 수 있는 사람 수', 2], ['보관 해제', 3]] as const) assert.equal(used(key), count, key)
+  for (const [key, count] of [['방장만 카테고리를 바꿀 수 있어요.', 2], ['초대 링크는 방장만 보낼 수 있어요.', 2], ['이 사람은 연락처에 있는 사람에게서만 새 메시지를 받아요.', 2], ['기한 없음', 2], ['들어올 수 있는 사람 수', 2], ['보관 해제', 4]] as const) assert.equal(used(key), count, key)
 })
 
 test('the count of people has a noun and its form in English and Russian', () => {

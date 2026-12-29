@@ -26,7 +26,7 @@ test('#544 the page shown after one is taken out, and after more are added', () 
 test('#544 picking opens the step at the first new picture; a small picture on the write line opens its page', () => {
   assert.match(section, /if \(large && prepared\.length && !mediaStep\.current\) openMediaStep\(before\)/)
   assert.match(section, /mediaStep\.current = showPostMediaStep\(media, start, \(\) => \{ mediaStep\.current = null; requestAnimationFrame\(\(\) => field\.current\?\.focus\(\{ preventScroll: true \}\)\) \}\)/)
-  assert.match(section, /<button type="button" className="channel-compose-photo-open" aria-label=\{tr\('게시물 사진 \{0\}', \[index \+ 1\]\)\} disabled=\{sending\} onClick=\{\(\) => openMediaStep\(index\)\}>/)
+  assert.match(section, /<button type="button" className="channel-compose-photo-open" aria-label=\{tr\('게시물 사진 \{0\}', \[index \+ 1\]\)\} disabled=\{sending\} onClick=\{\(\) => openMediaStep\(index\)\} aria-keyshortcuts/)
 })
 
 test('#544 the step: «새 게시물», the picture fitted with its ✕ on it, ‹ › and dots, the strip with «+» and «다음»', () => {
@@ -36,7 +36,7 @@ test('#544 the step: «새 게시물», the picture fitted with its ✕ on it, �
   assert.match(step, /aria-label=\{tr\('이전 사진'\)\}/)
   assert.match(step, /aria-label=\{tr\('다음 사진'\)\}/)
   assert.match(step, /className=\{`post-media-dot\$\{index === page \? ' current' : ''\}`\}/)
-  assert.match(step, /className=\{`post-media-thumb\$\{index === page \? ' current' : ''\}`\}/)
+  assert.match(step, /className=\{`post-media-thumb\$\{index === page \? ' current' : ''\}\$\{piece\.className\}`\}/)
   assert.match(step, /className="post-media-add" aria-label=\{tr\('사진 추가'\)\} disabled=\{state\.picking \|\| state\.items\.length >= state\.max\}/)
   assert.match(step, /<button type="button" className="post-media-next" data-autofocus onClick=\{next\}>\{tr\('다음'\)\}<\/button>/)
   assert.match(step, /event\.key === 'ArrowLeft'[\s\S]*?event\.key === 'ArrowRight'/)

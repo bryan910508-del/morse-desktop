@@ -10,6 +10,28 @@ export const defaultMemberLimits: MemberLimits = Object.freeze({ groupMembersMax
 // group above a lowered cap can still be left or have people removed (B581 §7), so leaving is bound by this alone.
 export const roomMembersMax = 10000
 
+// #1173 (contracts/1173-discussion-size.md): how many people one channel's discussion may hold, its owner's choice in channels/{id}.discussionMembersMax. No
+// field = the app's own most (discussionMembersMax above; 1,000 while that is not known), and choosing the most takes the field away, so that it goes on
+// following the app's. The server's rule takes whole numbers from 2 to 200,000; anything else there is read as no field, as the server reads it.
+export const discussionSizeDefaultMax = 1000
+export const discussionSizeMin = 2
+const discussionSizeRuleMax = 200000
+export const discussionSizes = [500, 300, 100, 50] as const
+export function discussionSizeOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= discussionSizeMin && value <= discussionSizeRuleMax ? value : null
+}
+// What is typed by hand: digits alone, from 2 to the most. The most itself is the first row's choice (null = no field); undefined = cannot be saved.
+export function typedDiscussionSize(text: string, max: number): number | null | undefined {
+  if (!/^\d{1,6}$/.test(text.trim())) return undefined
+  const value = Number(text)
+  return value < discussionSizeMin || value > max ? undefined : value === max ? null : value
+}
+// The rows under the most: none that is the most or above it, and a number of one's own first when it is none of them.
+export function discussionSizeRows(size: number | null, max: number): number[] {
+  const rows: number[] = discussionSizes.filter(value => value < max)
+  return size !== null && size < max && !rows.includes(size) ? [size, ...rows] : rows
+}
+
 // One Firestore value (REST form): an integerValue (a decimal string) or a doubleValue (a number).
 export function memberCapOf(value: unknown): number | null {
   if (!value || typeof value !== 'object') return null

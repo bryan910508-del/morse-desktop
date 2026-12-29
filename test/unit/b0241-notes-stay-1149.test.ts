@@ -12,7 +12,7 @@ const name = (id: string): string => `${documents}/users/me/spaceNotes/${id}`
 const doc = (id: string, at: number) => ({ name: name(id), updateTime: { seconds: String(at), nanos: 0 }, fields: { title: { stringValue: id }, body: { stringValue: 'words' }, updatedAt: { timestampValue: { seconds: String(at), nanos: 0 } } } })
 async function reader(run: (made: { notes: SpaceNotesReader; watches: WatchEvents[]; reads: unknown[]; rows(...ids: string[]): Map<string, never>; drop(events: WatchEvents): void; lock: { on: boolean } }) => Promise<void>): Promise<void> {
   const real = { watch: FirestoreReader.prototype.watch, query: FirestoreReader.prototype.query }, watches: WatchEvents[] = [], reads: unknown[] = [], lock = { on: false }
-  FirestoreReader.prototype.watch = function (_target, _signal, events) { watches.push(events); return () => {} }
+  FirestoreReader.prototype.watch = function (target, _signal, events) { if (!JSON.stringify(target).includes('noteFolders')) watches.push(events); return () => {} }
   FirestoreReader.prototype.query = async function (_parent: string, asked: unknown) { reads.push(asked); return [doc('read', 5)] as never }
   const notes = new SpaceNotesReader('me', { signal: new AbortController().signal } as never, () => !lock.on, () => {})
   try {

@@ -29,6 +29,8 @@ export class DialogPins {
     private readonly orderSource: (request: DialogPinOrderRequest) => FirestoreDocument[] = () => { throw new Error('No pin order source') }) {}
   get snapshot(): DialogPinSnapshot | null { return this.latest ? { ...this.latest.value } : null }
   canChange(chatId: string): boolean { return !this.closed && !this.active && !this.ordering && this.attempts.get(chatId)?.value.state !== 'uncertain' }
+  // #1189: how that request ended, for the window that changes several one after another: the snapshot tells only of the latest.
+  outcome(request: { id: string; chatId: string }): DialogPinSnapshot['state'] | null { const attempt = this.attempts.get(request.chatId); return attempt?.request.id === request.id ? attempt.value.state : null }
   needsCheck(chatId: string): boolean { return !this.closed && !this.active && !this.ordering && this.attempts.get(chatId)?.value.state === 'uncertain' }
   private publish(): void { if (!this.closed) this.changed() }
   pause(): void { this.active?.abort.abort(); this.ordering?.abort.abort() }

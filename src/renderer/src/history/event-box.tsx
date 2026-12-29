@@ -3,6 +3,7 @@ import { eventAlarmShown, eventAlarmsLeft, eventFireAt, eventMessageText, maxEve
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { trackWrite } from '../app/drafts'
+import { unsentBox } from '../app/unsent-boxes'
 import { Box } from '../ui/layers'
 import { discardWritten, showWordsBox, type BoxWords } from '../ui/words-box'
 import { TextField } from '../ui/controls'
@@ -17,12 +18,16 @@ function localInput(ms: number): string {
 // iOS event sheet "일정 만들기": title, start time from now, reminder. It sends
 // "📅 제목\nM월 d일 a h:mm" and keeps the reminder on this device.
 function EventBox({ accountUid, chatId, words, close }: { accountUid: string; chatId: string; words: BoxWords; close(): void }) {
-  const [title, setTitle] = useState('')
-  const [start, setStart] = useState(() => { const next = new Date(Date.now() + 60 * 60 * 1000); next.setMinutes(0, 0, 0); return localInput(next.getTime()) })
-  const [alarm, setAlarm] = useState<EventAlarm>('none')
+  // As a poll's box (unsent-boxes.ts): closed by a lock or another room, it is as it was left; a time that has passed since is the next hour again.
+  const [unsent] = useState(() => unsentBox<{ title: string; start: string; alarm: EventAlarm }>(accountUid, 'event', chatId)), [before] = useState(() => unsent.value)
+  const [title, setTitle] = useState(before?.title ?? '')
+  const [start, setStart] = useState(() => { if (before && new Date(before.start).getTime() > Date.now()) return before.start; const next = new Date(Date.now() + 60 * 60 * 1000); next.setMinutes(0, 0, 0); return localInput(next.getTime()) })
+  const [alarm, setAlarm] = useState<EventAlarm>(before?.alarm ?? 'none')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   words.state = busy ? 'busy' : title.trim() ? 'changed' : 'same'
+  useEffect(() => unsent.keep(title.trim() ? { title, start, alarm } : null), [title, start, alarm])
+  const done = words.drop = (): void => unsent.keep(null)
   // #1073: the reminders still ahead, also while the box stays open.
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [])
@@ -40,11 +45,11 @@ function EventBox({ accountUid, chatId, words, close }: { accountUid: string; ch
         await window.morse.scheduleEventReminder(accountUid, { id, chatId, title: name, eventStart: at, fireAt })
           .catch(reason => controller.toast(errorText(reason, tr('일정 알림을 저장하지 못했습니다.')), 'error'))
       }
-      close()
+      done(); close()
     } catch (reason) { setError(errorText(reason, tr('일정을 보내지 못했습니다.'))); setBusy(false) }
   }
   return <Box title={tr('일정 만들기')} width={380} onClose={() => words.leave()} buttons={<>
-    <button className="button flat" onClick={close}>{tr('취소')}</button>
+    <button className="button flat" onClick={() => { done(); close() }}>{tr('취소')}</button>
     <button className="button flat" disabled={busy || !title.trim()} onClick={() => { void send() }}>{tr('보내기')}</button>
   </>}>
     <TextField label={tr('일정 제목')} value={title} maxLength={maxEventTitle} placeholder={tr('일정 제목')} autoFocus invalid={Boolean(error)} onChange={value => { setTitle(value); setError('') }} onSubmit={() => { void send() }} />

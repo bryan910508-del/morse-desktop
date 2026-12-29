@@ -5,6 +5,9 @@ export interface NoteEditDraftTarget { noteId: string }
 // base: the note as the window showed it at `version`, for words typed while the list was away or had moved on (#743).
 export interface NoteEditDraftStart extends NoteEditDraftTarget { requestId: string; version: string; base?: { title: string; body: string } }
 export interface NoteEditDraft { baseVersion: string; baseTitle: string; baseBody: string; title: string; body: string }
+// What is written on over the words a new note was made of, before that note is among the notes: its version is not known here yet.
+export interface NoteEditDraftCarry extends NoteEditDraftTarget { base: { title: string; body: string }; words: { title: string; body: string } }
+export const unknownNoteVersion = '0:0'
 export interface NoteEditDraftRecord extends NoteEditDraftTarget { revision: string | null; draft: NoteEditDraft | null }
 export interface NoteEditDraftRow extends NoteEditDraftTarget { title: string; preview: string; revision: string }
 export interface NoteEditDraftWrite extends NoteEditDraftTarget { expected: string; revision: string; draft: NoteEditDraft | null }
@@ -24,6 +27,12 @@ export function noteEditDraft(raw: unknown): NoteEditDraft {
   const v = object(raw)
   if (Object.keys(v).some(k => !['baseVersion', 'baseTitle', 'baseBody', 'title', 'body'].includes(k)) || [v.baseTitle, v.title].some(value => typeof value !== 'string' || value.length > 200) || [v.baseBody, v.body].some(value => typeof value !== 'string' || value.length > 120000)) throw new Error(tr('노트를 저장하지 못했어요. 제목은 200자, 내용은 12만 자까지예요.'))
   return { baseVersion: version(v.baseVersion), baseTitle: v.baseTitle as string, baseBody: v.baseBody as string, title: v.title as string, body: v.body as string }
+}
+export function noteEditDraftCarry(raw: unknown): NoteEditDraftCarry {
+  const v = object(raw), base = object(v.base), words = object(v.words)
+  if (Object.keys(v).some(k => !['noteId', 'base', 'words'].includes(k))) throw new Error(tr('편집 초안을 다시 선택해 주세요.'))
+  const draft = noteEditDraft({ baseVersion: unknownNoteVersion, baseTitle: base.title, baseBody: base.body, title: words.title, body: words.body })
+  return { noteId: identifier(v.noteId), base: { title: draft.baseTitle, body: draft.baseBody }, words: { title: draft.title, body: draft.body } }
 }
 export function noteEditDraftWrite(raw: unknown): NoteEditDraftWrite {
   const v = object(raw)

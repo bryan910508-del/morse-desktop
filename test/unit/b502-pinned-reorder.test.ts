@@ -145,7 +145,7 @@ test('the list: one clock for pinned chats and inquiry rows, the drag on the pin
   // B503 put the notes row's device place on the same clock (b503-notes-row.test.ts).
   assert.match(widget, /const pinRankOf = \(row: Row\): number => row\.kind === 'dialog' \? pinRank\(accountUid, row\.dialog\) : row\.kind === 'inquiry' \? rowState\(row\.inquiry\.id\)\.pinnedAt\n/)
   assert.match(widget, /let pinnedRange: PinnedRange \| null = needle \? null :/, 'no drag while searching')
-  assert.match(widget, /const draggable = !query && status === 'ready' && pinned\.every\(row => row\.kind !== 'dialog' \|\| inFolderPins \|\| \(row\.dialog\.kind !== 'secret' && !pinUnsettled\(accountUid, row\.dialog\)\)\)/)
+  assert.match(widget, /const draggable = !query && !selecting && status === 'ready' && pinned\.every\(row => row\.kind !== 'dialog' \|\| inFolderPins \|\| \(row\.dialog\.kind !== 'secret' && !pinUnsettled\(accountUid, row\.dialog\)\)\)/)
   assert.match(widget, /pinnedChatIds: \[\.\.\.ids, \.\.\.custom\.pinnedChatIds\.filter\(id => !ids\.includes\(id\)\)\]/, 'a folder keeps its pinned list')
   assert.match(widget, /void setPinOrder\(accountUid, chats\)/)
   assert.match(widget, /const ranks = droppedRanks\(next\.map\(row => row\.kind === 'dialog' \? pinRank\(accountUid, row\.dialog\) :/)

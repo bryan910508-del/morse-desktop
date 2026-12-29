@@ -1,3 +1,4 @@
+import { fileOwner } from './own-channels'
 import type { ReadCredentials } from './firestore-rpc'
 import { storageBucket } from '../media/media-document'
 import { object } from '../../shared/validation'
@@ -24,6 +25,7 @@ async function json(response: Response): Promise<Record<string, unknown>> {
 
 export async function uploadChannelPhoto(auth: ReadCredentials, uid: string, photo: ChannelPhotoUploadRecord, signal: AbortSignal,
   saveSession: (session: string) => Promise<void>, progress: (value: number) => void, validate: () => void): Promise<string> {
+  const { ownerUid } = fileOwner(auth, uid, `channels/${photo.channelId}`) // #564
   const path = channelPhotoUploadPath(photo.channelId, photo.id, photo.kind), objectURL = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(path)}`
   const request = async (url: string, init: { method: string; headers?: Record<string, string>; body?: string | Uint8Array }): Promise<Response> => {
     validate(); signal.throwIfAborted()
@@ -42,7 +44,7 @@ export async function uploadChannelPhoto(auth: ReadCredentials, uid: string, pho
     if (response.status !== 200) { await response.body?.cancel(); throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.')) }
     const raw = await json(response), custom = object(raw.metadata)
     if (raw.bucket !== storageBucket || raw.name !== path || raw.contentType !== 'image/jpeg' || Number(raw.size) !== photo.bytes.byteLength ||
-      raw.md5Hash !== photo.md5 || custom.ownerUid !== uid || custom.channelId !== photo.channelId || custom.morseUploadId !== photo.id || custom.morseSourceSHA256 !== photo.sha256 ||
+      raw.md5Hash !== photo.md5 || custom.ownerUid !== ownerUid || custom.channelId !== photo.channelId || custom.morseUploadId !== photo.id || custom.morseSourceSHA256 !== photo.sha256 ||
       typeof raw.generation !== 'string' || !/^\d+$/.test(raw.generation)) throw new Error(tr('업로드된 사진의 내용이나 소유 정보가 다릅니다. 이 대기 작업을 정리한 뒤 다시 선택해 주세요.'))
     const token = typeof raw.downloadTokens === 'string' ? raw.downloadTokens.split(',')[0]?.trim() : ''
     if (!token || token.length > 4096) throw new Error(tr('사진을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.'))
@@ -56,7 +58,7 @@ export async function uploadChannelPhoto(auth: ReadCredentials, uid: string, pho
     const start = await request(`https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o?name=${encodeURIComponent(path)}`, {
       method: 'POST', headers: { 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
         'X-Goog-Upload-Header-Content-Length': String(photo.bytes.byteLength), 'X-Goog-Upload-Header-Content-Type': 'image/jpeg', 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ name: path, contentType: 'image/jpeg', metadata: { ownerUid: uid, channelId: photo.channelId, morseUploadId: photo.id, morseSourceSHA256: photo.sha256 } })
+      body: JSON.stringify({ name: path, contentType: 'image/jpeg', metadata: { ownerUid, channelId: photo.channelId, morseUploadId: photo.id, morseSourceSHA256: photo.sha256 } })
     })
     const raw = start.headers.get('X-Goog-Upload-URL')
     await start.body?.cancel()

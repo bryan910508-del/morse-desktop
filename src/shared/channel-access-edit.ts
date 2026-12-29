@@ -2,9 +2,12 @@ import { backgroundPhotoId } from './chat-background'
 import { channelCategories, channelChatModes, channelJoinPolicies } from './channel-access'
 import { identifier, object } from './validation'
 import { tr } from './i18n'
+import { discussionSizeOf } from './member-limits'
 export interface ChannelAccessSettings {
   type: 'public' | 'private' | 'invite'; joinPolicy: keyof typeof channelJoinPolicies; chatMode: keyof typeof channelChatModes
   historyVisible: boolean; category: keyof typeof channelCategories | null
+  // #1173: only when the owner chose fewer than the app's most. Always the last key: two settings are compared as they are written out.
+  discussionSize?: number
 }
 export interface ChannelAccessTarget { channelId: string; version: string; title: string; settings: ChannelAccessSettings }
 export interface ChannelAccessRequest extends ChannelAccessTarget { id: string; mode: 'edit' | 'sync'; next: ChannelAccessSettings }
@@ -16,12 +19,13 @@ export interface ChannelAccessEditSnapshot { status: 'loading' | 'ready' | 'erro
 export const continuableAccessStates: readonly ChannelAccessState[] = ['prepared', 'settings-ready', 'discussion-ready', 'save-rejected', 'join-rejected', 'sync-rejected']
 export function channelAccessSettings(raw: unknown): ChannelAccessSettings {
   const value = object(raw)
-  if (Object.keys(value).some(key => !['type', 'joinPolicy', 'chatMode', 'historyVisible', 'category'].includes(key)) ||
+  if (Object.keys(value).some(key => !['type', 'joinPolicy', 'chatMode', 'historyVisible', 'category', 'discussionSize'].includes(key)) ||
     !['public', 'private', 'invite'].some(type => value.type === type) || typeof value.joinPolicy !== 'string' || !Object.hasOwn(channelJoinPolicies, value.joinPolicy) ||
     typeof value.chatMode !== 'string' || !Object.hasOwn(channelChatModes, value.chatMode) || typeof value.historyVisible !== 'boolean' ||
     (value.category !== null && (typeof value.category !== 'string' || !Object.hasOwn(channelCategories, value.category))) ||
+    (value.discussionSize !== undefined && discussionSizeOf(value.discussionSize) === null) ||
     (value.type !== 'public' && value.category !== null)) throw new Error(tr('채널 접근 설정을 다시 확인해 주세요.'))
-  return { type: value.type as ChannelAccessSettings['type'], joinPolicy: value.joinPolicy as ChannelAccessSettings['joinPolicy'], chatMode: value.chatMode as ChannelAccessSettings['chatMode'], historyVisible: value.historyVisible, category: value.category as ChannelAccessSettings['category'] }
+  return { type: value.type as ChannelAccessSettings['type'], joinPolicy: value.joinPolicy as ChannelAccessSettings['joinPolicy'], chatMode: value.chatMode as ChannelAccessSettings['chatMode'], historyVisible: value.historyVisible, category: value.category as ChannelAccessSettings['category'], ...(typeof value.discussionSize === 'number' ? { discussionSize: value.discussionSize } : {}) }
 }
 export function channelAccessTarget(raw: unknown): ChannelAccessTarget {
   const value = object(raw)

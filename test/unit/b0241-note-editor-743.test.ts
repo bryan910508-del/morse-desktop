@@ -5,21 +5,21 @@ import { mock, test } from 'node:test'
 import * as React from 'react'
 import Database from 'better-sqlite3-multiple-ciphers'
 import './b384-dom-stub'
-import { NoteRemoval } from '../../src/main/accounts/space-note-removal'
 import { SpaceNotesReader } from '../../src/main/accounts/space-notes'
 import { NoteTextSaves } from '../../src/main/accounts/space-note-text-save'
 import { NoteTextSaveFailure } from '../../src/main/network/space-note-text-save-write'
 import { executeNoteEditDraft } from '../../src/main/storage/space-note-edit-drafts'
-import { executeNoteRemoval } from '../../src/main/storage/space-note-removal-table'
+import { executeNoteChange, noteChangeTable, type StoredNoteChange } from '../../src/main/storage/note-change-table'
+import type { NoteChange } from '../../src/shared/note-changes'
 import { executeNoteTextSave } from '../../src/main/storage/space-note-text-save-table'
 import { noteEditDraftStart } from '../../src/shared/space-note-edit-drafts'
 import { desktop } from '../../src/renderer/src/app/store'
 import { controller, ui } from '../../src/renderer/src/app/ui'
 import { draftFlushers } from '../../src/renderer/src/app/drafts'
 import { popupMenu, type MenuEntry } from '../../src/renderer/src/ui/popup-menu'
-import { adoptNotesRequest } from '../../src/renderer/src/notes/notes-state'
+import { openNotesList } from '../../src/renderer/src/notes/notes-state'
 import { NoteEditor } from '../../src/renderer/src/notes/note-editor'
-import { NoteReadView } from '../../src/renderer/src/notes/note-read-view'
+import { NoteField } from '../../src/renderer/src/notes/note-field'
 
 // #743 (review 12-24) · #360 (contracts/360-note-autosave.md): the note editor over the real store, the real saves and the real note list, whose
 // rows the test gives. The component runs here as React would run it.
@@ -65,57 +65,66 @@ let revision = 0
 // `disk`: what the app that was here before left on this device.
 function world(first: { title: string; body: string; at?: number } = { title: '메모', body: '하나' }, disk?: Buffer) {
   const db = disk ? new Database(disk) : new Database(':memory:'), worker = readFileSync('src/main/storage/delivery-worker.ts', 'utf8')
-  for (const name of ['space_note_edit_drafts', 'space_note_text_saves', 'space_note_removals']) if (!disk) db.exec(new RegExp(`CREATE TABLE IF NOT EXISTS ${name}\\s*\\([\\s\\S]*?\\)\\s*(?:STRICT|WITHOUT ROWID)?\\s*;`).exec(worker)![0])
+  for (const name of ['space_note_edit_drafts', 'space_note_text_saves', 'space_note_creations']) if (!disk) db.exec(new RegExp(`CREATE TABLE IF NOT EXISTS ${name}\\s*\\([\\s\\S]*?\\)\\s*(?:STRICT|WITHOUT ROWID)?\\s*;`).exec(worker)![0])
+  db.exec(noteChangeTable)
   const requestId = randomUUID(), notes = new SpaceNotesReader(uid, { signal: new AbortController().signal } as never, () => true, () => {}), list = notes as unknown as Record<string, unknown>
   list.owner = { requestId, abort: new AbortController(), reader: { close() {} } }
   // The note on the server, each write a version later.
-  const server = { at: 5, ...first, online: true, sent: [] as string[], before: (async () => {}) as () => Promise<void>, after: (async () => {}) as () => Promise<void> }
+  const server = { at: 5, ...first, online: true, gone: false, made: null as null | { id: string; title: string; body: string; at: number }, sent: [] as string[], before: (async () => {}) as () => Promise<void>, after: (async () => {}) as () => Promise<void> }
   const now = () => ({ version: `${server.at}:0`, title: server.title, body: server.body })
   const saves = new NoteTextSaves(uid, (async (command: never) => executeNoteTextSave(db, command, uid)) as never, {
     online: () => server.online,
     write: async (request, signal) => {
       await Promise.race([server.before(), new Promise((_, reject) => { signal.addEventListener('abort', () => { reject(new NoteTextSaveFailure('unknown')) }, { once: true }) })])
-      if (request.draft.baseVersion !== `${server.at}:0`) throw new NoteTextSaveFailure('unknown', true)
+      const made = server.made
+      if (made?.id === request.noteId && request.draft.baseVersion === `${made.at}:0`) { made.at++; made.title = request.draft.title; made.body = request.draft.body; return `${made.at}:0` }
+      if (server.gone || request.draft.baseVersion !== `${server.at}:0`) throw new NoteTextSaveFailure('unknown', true)
       server.at++; server.title = request.draft.title; server.body = request.draft.body; server.sent.push(`${server.title}|${server.body}`); const version = `${server.at}:0`; await server.after(); return version
     },
-    read: async () => { if (!server.online) throw new Error('offline'); return now() }
+    create: async request => { assert.equal(server.made, null, 'made once'); server.made = { id: request.id, title: request.draft.title, body: request.draft.body, at: 40 } },
+    read: async id => { if (!server.online) throw new Error('offline'); if (id === 'n1') return server.gone ? null : now(); return server.made && { version: `${server.made.at}:0`, title: server.made.title, body: server.made.body } }
   })
-  const publish = (): void => { desktop.replace({ revision: ++revision, activeAccountUid: uid, dialogs: [], contacts: { items: [] }, preferences: {}, channelOperations: [], spaceNotes: notes.snapshot, noteRemoval: { status: 'ready', busy: false, canSend: true, canCheck: false, observation: null, pending: null, message: '' } } as never) }
-  // The list as main has it: the note as the server has it, or `null` while its line is away.
-  const show = (note: ReturnType<typeof now> | null = now(), request = requestId): void => {
-    const row = note && { id: 'n1', ...note, preview: note.body, created: null, updated: { seconds: Number(note.version.split(':')[0]), nanoseconds: 0, id: 'n1' }, pinned: false }
-    list.notes = new Map(row ? [[row.id, row]] : []); list.selectedId = row ? row.id : null; list.value = { ...(list.value as object), requestId: request, status: row ? 'ready' : 'loading', rows: row ? [row] : [] }; publish()
+  const publish = (): void => { desktop.replace({ revision: ++revision, activeAccountUid: uid, dialogs: [], contacts: { items: [] }, preferences: {}, channelOperations: [], spaceNotes: { ...notes.snapshot, shelf: true }} as never) }
+  // The list as main has it: the note as the server has it, or `null` while its line is away — or, with `rest`, a list that stands without it.
+  const show = (note: ReturnType<typeof now> | null = now(), request = requestId, rest?: 'none' | 'loading', id = 'n1'): void => {
+    const row = note && { id, ...note, preview: note.body, created: null, updated: { seconds: Number(note.version.split(':')[0]), nanoseconds: 0, id }, pinned: false }
+    list.notes = new Map(row ? [[row.id, row]] : []); list.selectedId = row ? row.id : null; list.value = { ...(list.value as object), requestId: request, status: row || rest ? 'ready' : 'loading', ...(rest ? { rest } : {}), rows: row ? [row] : [] }; publish()
   }
   // Written on a phone.
   const phone = (body: string): void => { server.at += 3; server.body = body }
   const toasts: string[] = []; let menu: MenuEntry[] = []
   ;(controller as unknown as { toast(text: string): void }).toast = text => { if (text) toasts.push(text) }
   // Every question is answered yes.
-  const asked: string[] = [], removals: { version: string; waiting: number }[] = []
+  const asked: string[] = []
   ;(controller as unknown as { showLayer(draw: (close: () => void) => unknown): void }).showLayer = draw => { const box = flat(draw(() => {}))[0]!; asked.push(String(box.props.title)); const buttons = flat(box.props.buttons); (buttons.at(-1)!.props.onClick as () => void)() }
   popupMenu.open = (_point, entries) => { menu = entries }
   const rows = () => (db.prepare('SELECT COUNT(*) AS n FROM space_note_text_saves').get() as { n: number }).n
   Object.assign(globalThis.window, { morse: {
     selectSpaceNote: async () => {}, readNoteEditDraft: async (_uid: string, target: { noteId: string }) => executeNoteEditDraft(db, { kind: 'note-edit-draft-read', target }, uid),
     startNoteEditDraft: async (_uid: string, raw: unknown) => { const target = noteEditDraftStart(raw); return executeNoteEditDraft(db, { kind: 'note-edit-draft-seed', target: { noteId: target.noteId }, draft: notes.editDraftSource(target), revision: randomUUID() }, uid) },
-    saveNoteEditDraft: async (_uid: string, request: never) => executeNoteEditDraft(db, { kind: 'note-edit-draft-write', request }, uid),
+    saveNoteEditDraft: async (_uid: string, request: { noteId: string }) => executeNoteEditDraft(db, { kind: 'note-edit-draft-write', request: { ...request, noteId: saves.at(request.noteId) } as never }, uid),
     // «내 편집 유지»: the note read from the server, and the draft put over it, as accounts/space-note-edit-comparison.ts does.
     compareNoteEditDraft: async () => ({ current: server.online ? now() : null, message: '' }), rebaseNoteEditDraft: async (_uid: string, request: never) => executeNoteEditDraft(db, { kind: 'note-edit-draft-rebase', request }, uid), closeNoteEditComparison: async () => {},
     saveSpaceNoteText: (_uid: string, noteId: string) => saves.save(noteId), stopSpaceNoteText: (_uid: string, noteId: string) => saves.stop(noteId),
-    refreshNoteRemoval: async () => {}, noteRemovalAction: async () => {}, prepareNoteRemoval: async (_uid: string, request: { version: string }) => { removals.push({ version: request.version, waiting: rows() }); throw new Error('test') }
+    changeNotes: async (_uid: string, change: NoteChange) => { executeNoteChange(db, { kind: 'note-change-add', change }, uid) }
   } })
-  adoptNotesRequest(uid, requestId); show()
+  // The list is opened as the screen opens it, under the request the reader above answers to.
+  const api = (globalThis.window as unknown as { morse: Record<string, unknown> }).morse, own = crypto.randomUUID
+  api.openSpaceNotes ??= async () => {}; api.closeSpaceNotes ??= async () => {}
+  crypto.randomUUID = () => requestId; void openNotesList(uid); crypto.randomUUID = own; show()
   const draft = () => (executeNoteEditDraft(db, { kind: 'note-edit-draft-read', target: { noteId: 'n1' } }, uid) as { draft: { baseVersion: string; title: string; body: string } | null }).draft
   const edit = () => { const editor = mount(NoteEditor, { accountUid: uid, noteId: 'n1', oneColumn: false, leftmost: false }), title = () => editor.all.find(each => each.props.className === 'note-editor-title')!
-    const reading = () => editor.all.find(each => each.type === NoteReadView)!, section = () => editor.all.find(each => each.type === 'section')!
+    const reading = () => editor.all.find(each => each.type === NoteField)!, section = () => editor.all.find(each => each.type === 'section')!
     return { editor, title, enter: () => { inside = true; (title().props.onFocus as () => void)() }, type: (value: string) => { (title().props.onChange as (event: unknown) => void)({ target: { value } }) },
-      text: () => (reading()?.props.text ?? editor.all.find(each => each.type === 'textarea')?.props.value) as string, check: (mark: number) => { (reading().props.onToggle as (mark: number) => void)(mark) },
-      line: () => wrote(flat(editor.all.find(each => each.props.className === 'top-bar-title'))[2]),
+      text: () => reading().props.text as string,
+      // A box pressed: the field gives the note with that one letter turned, and says it is to go at once.
+      check: (mark: number) => { const now = reading().props.text as string; (reading().props.onChange as (text: string, now: boolean) => void)(`${now.slice(0, mark)}${now[mark] === ' ' ? 'x' : ' '}${now.slice(mark + 1)}`, true) },
+      line: () => wrote(editor.all.find(each => String(each.props.className).startsWith('note-editor-status'))),
       save: () => { (section().props.onKeyDown as (event: unknown) => void)({ metaKey: true, key: 's', code: 'KeyS', preventDefault() {} }) },
       press: (label: string) => { const button = editor.all.find(each => each.type === 'button' && wrote(each) === label); assert.ok(button, label); (button.props.onClick as () => void)() },
       choose: (label: string) => { (editor.all.find(each => each.props['aria-label'] === '노트 메뉴')!.props.onClick as (event: unknown) => void)({ clientX: 1, clientY: 1, detail: 1, currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1, bottom: 1, width: 1, height: 1 }) } })
         const entry = menu.find(each => each && typeof each === 'object' && 'label' in each && each.label === label); assert.ok(entry, label); (entry as { onSelect(): void }).onSelect() }, labels: () => menu.flatMap(each => each && typeof each === 'object' && 'label' in each ? [each.label] : []) } }
-  return { db, list, now, show, phone, saves, server, draft, edit, toasts, asked, removals, rows, end: async () => { inside = false; await saves.close(); db.close() } }
+  return { db, list, now, show, phone, saves, server, draft, edit, toasts, asked, rows, changes: () => (executeNoteChange(db, { kind: 'note-changes-read' }, uid) as StoredNoteChange[]).map(row => row.change), end: async () => { inside = false; await saves.close(); db.close() } }
 }
 const pause = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms)), blur = (): void => { for (const each of [...behind]) each() }
 const bar = /다른 곳에서 이 노트가 바뀌었어요/
@@ -159,7 +168,7 @@ test('#360 it goes by itself 14 seconds after the last letter, the words and the
     e.type('제'); mock.timers.tick(10000); await settle(); e.type('제목'); mock.timers.tick(13999); await settle(); assert.deepEqual(w.server.sent, [])
     mock.timers.tick(1); await settle(); assert.deepEqual(w.server.sent, ['제목|하나']); assert.equal(e.title().props.value, '제목'); assert.deepEqual(w.toasts, [])
     w.show(); await settle(); assert.doesNotMatch(e.editor.text, bar); mock.timers.tick(60000); await settle(); assert.equal(w.server.sent.length, 1, 'nothing new, nothing sent')
-    e.choose('노트 삭제'); assert.deepEqual(e.labels(), ['고정', '노트 삭제']); assert.ok(!e.editor.all.some(each => each.type === 'button' && wrote(each) === '저장')); await settle(); e.editor.end(); await w.end()
+    e.choose('노트 삭제'); assert.deepEqual(e.labels(), ['고정', '노트에서 찾기', '공유', '텍스트 복사', '폴더로 이동', '노트 삭제']); assert.ok(!e.editor.all.some(each => each.type === 'button' && wrote(each) === '저장')); await settle(); e.editor.end(); await w.end()
   } finally { mock.timers.reset() }
 })
 
@@ -206,17 +215,21 @@ test('#360 a box pressed goes at once, and the next one right after it', async (
   assert.equal(w.server.body, '- [x] 우유\n- [x] 빵'); e.editor.end(); await w.end()
 })
 
-test('#360 deleting a note while its save is on its way: the save ends first, and the note is deleted as it is then', async () => {
-  const w = world(), e = w.edit(); await settle(); let open!: () => void; w.server.before = () => new Promise(resolve => { open = resolve })
-  e.type('하나'); blur(); await settle(); e.choose('노트 삭제'); await settle(); assert.deepEqual(w.removals, []); open(); await settle(); assert.deepEqual(w.removals, [], 'the list has not brought it yet')
-  w.show(); await settle(); assert.deepEqual(w.removals, [{ version: '6:0', waiting: 0 }]); e.editor.end(); await w.end()
+test('#1148 deleting a note while its save is on its way: it goes at once with every word, and the save leaves nothing behind', async () => {
+  const w = world(); controller.openNote('n1'); const e = w.edit(); await settle(); w.server.before = () => new Promise(() => {})
+  e.type('하나'); blur(); await settle(); e.type('둘'); e.choose('노트 삭제'); await settle()
+  assert.deepEqual(w.changes().map(change => change.kind === 'trash' ? change.notes.map(note => [note.noteId, note.draft?.title, note.sent?.title]) : change), [[['n1', '둘', '하나']]])
+  assert.equal(w.draft(), null); assert.equal(w.rows(), 0); assert.equal(ui().noteId, null); assert.deepEqual(w.asked, [], 'no question: it can be brought back')
+  // As the change is sent (session.ts): the save ends first.
+  w.server.online = false; await w.saves.stop('n1'); w.server.online = true; w.server.gone = true; e.editor.end(); await settle(); await w.saves.resume(); await settle()
+  assert.equal(w.server.made, null); assert.deepEqual([w.server.sent, w.toasts, w.changes().length], [[], [], 1]); await w.end()
 })
 
 test('#360 words taken back while a save waits: what went later by itself does not come back over them', async () => {
   const w = world(), e = w.edit(); await settle(); e.enter(); await settle(); w.server.after = async () => { w.server.online = false; throw new NoteTextSaveFailure('unknown') }
   e.type('지울 말'); blur(); await settle(); assert.match(e.line(), /저장하지 않은 변경이 있어요/); e.type('메모'); await pause(450); await settle()
   w.server.after = async () => {}; w.server.online = true; w.show(); await settle(); assert.equal(e.title().props.value, '메모'); assert.deepEqual([w.server.title, w.rows()], ['메모', 0]); assert.doesNotMatch(e.editor.text, bar)
-  w.show(); await settle(); assert.match(e.line(), /수정/); e.editor.end(); await w.end()
+  w.show(); await settle(); assert.equal(e.line(), ''); e.editor.end(); await w.end()
 })
 
 test('#360 a save the server refuses is said once, not each time the window goes behind; asked for by hand, it is said again', async () => {
@@ -232,15 +245,35 @@ test('#360 what is asked for as the note closes is answered under the lock and a
   assert.doesNotMatch(readFileSync('src/main/accounts/session.ts', 'utf8'), /noteTextSaves?\.pause\(\)/)
 })
 
-test('#360 a note off the first page moves there when it is saved: the list follows, the note stays open, and whoever has gone elsewhere meanwhile is not brought back', async () => {
-  for (const gone of [false, true]) {
-    const w = world(), list = w.list; list.value = { ...(list.value as object), page: { number: 2, canPrevious: true, older: null } }; w.show(); const opened: string[] = []
-    Object.assign((globalThis.window as unknown as { morse: object }).morse, { closeSpaceNotes: async () => {}, openSpaceNotes: async (_uid: string, requestId: string) => { opened.push(requestId); (list.owner as { requestId: string }).requestId = requestId
-      list.value = { ...(list.value as object), page: { number: 1, canPrevious: false, older: null }, requestId }; w.show(null, requestId); if (gone) controller.openNote('n2'); await settle(); w.show(undefined, requestId) } })
-    controller.openNote('n1'); const e = w.edit(); await settle(); e.type('둘째 쪽'); blur(); await settle(); await settle(); await settle()
-    assert.deepEqual(w.server.sent, ['둘째 쪽|하나']); assert.equal(opened.length, 1); assert.equal(ui().noteId, gone ? 'n2' : 'n1'); assert.doesNotMatch(e.editor.text, /찾을 수 없습니다/); assert.equal(e.title().props.value, '둘째 쪽')
-    e.type('둘째 쪽 끝'); blur(); await settle(); assert.equal(opened.length, 1, 'the first page is live'); e.editor.end(); await w.end()
-  }
+test('#1148 a note among those still being read is not said to be gone: its words are written and saved, and the list is not opened again for it', async () => {
+  const w = world(); let opened = 0; await settle()
+  Object.assign((globalThis.window as unknown as { morse: object }).morse, { closeSpaceNotes: async () => {}, openSpaceNotes: async () => { opened++ } })
+  controller.openNote('n1'); const e = w.edit(); await settle(); e.type('뒤쪽 노트'); w.show(null, undefined, 'loading'); await settle()
+  assert.doesNotMatch(e.editor.text, /찾을 수 없어요/); assert.equal(e.title().props.value, '뒤쪽 노트'); w.show(); blur(); await settle(); await settle()
+  assert.deepEqual(w.server.sent, ['뒤쪽 노트|하나']); assert.equal(opened, 0)
+  w.show(null, undefined, 'none'); await settle(); assert.match(e.editor.text, /찾을 수 없어요/); e.editor.end(); await w.end()
+})
+
+test('#1148 deleted on a phone while I write: my words go on in a new note, the field stays, and the new one takes its place where the caret was', async () => {
+  const w = world(); await settle(); controller.openNote('n1'); const e = w.edit(); await settle(); e.enter(); e.type('내가 쓰던 것'); await settle()
+  w.server.gone = true; w.show(null, undefined, 'none'); assert.doesNotMatch(e.editor.text, /찾을 수 없어요/); await settle(); await settle()
+  assert.deepEqual([w.server.made?.title, w.server.made?.body], ['내가 쓰던 것', '하나']); assert.deepEqual(w.server.sent, []); assert.equal(e.title().props.value, '내가 쓰던 것'); assert.doesNotMatch(e.editor.text, /찾을 수 없어요/); assert.equal(ui().noteId, 'n1')
+  // Typed before the list has it: into the new one.
+  e.type('내가 쓰던 것 더'); await pause(450); await settle(); const id = w.server.made!.id
+  w.show({ version: '40:0', title: '내가 쓰던 것', body: '하나' }, undefined, 'none', id); await settle(); assert.equal(ui().noteId, id)
+  e.editor.end(); await settle(); await settle(); assert.equal(w.server.made?.title, '내가 쓰던 것 더'); assert.equal(w.rows(), 0); assert.deepEqual(w.toasts, []); await w.end()
+})
+
+test('#1148 deleted on a phone with nothing of mine in it: it is said to be gone, and no note is made', async () => {
+  const w = world(), e = w.edit(); await settle(); w.server.gone = true; w.show(null, undefined, 'none'); await settle()
+  assert.match(e.editor.text, /찾을 수 없어요/); e.editor.end(); await settle(); assert.equal(w.server.made, null); await w.end()
+})
+
+test('#1148 deleted here: what is typed while it goes is not made a note', async () => {
+  const w = world(), e = w.edit(); await settle(); e.enter(); await settle(); e.type('지울 노트'); await settle(); let asked = 0
+  Object.assign((globalThis.window as unknown as { morse: object }).morse, { changeNotes: (_uid: string, change: NoteChange) => { asked++; executeNoteChange(w.db, { kind: 'note-change-add', change }, uid); w.server.gone = true; return new Promise(() => {}) } })
+  e.choose('노트 삭제'); await settle(); await settle(); assert.equal(asked, 1); e.type('지우는 사이에 친 글'); w.show(null, undefined, 'none'); blur(); await settle(); e.editor.end(); await settle(); await settle()
+  assert.equal(w.server.made, null); assert.equal(w.rows(), 0); await w.end()
 })
 
 // The two ways a note could be lost that the review asked to be shown first (12-25 11:36:13): the app gone before it was sent, and two devices at once.
@@ -307,18 +340,4 @@ test('#360 a box pressed twice while the first press has no answer: another note
     executeNoteEditDraft(w.db, { kind: 'note-edit-draft-seed', target: { noteId: 'n1' }, revision: randomUUID(), draft: { baseVersion: '9:0', baseTitle: '장', baseBody: '- [x] 우유', title: '장', body: '- [x] 우유' } }, uid)
     w.server.after = w.server.before = async () => {}; w.server.online = true; await w.saves.resume(); await settle(); assert.deepEqual([w.server.body, w.rows()], ['- [ ] 우유', 0], String(went)); await w.end()
   }
-})
-
-test('#360 a note whose deletion got no answer and that is still there: what is written in it goes', async () => {
-  const removal = (state: string) => { const w = world(), id = randomUUID()
-    w.db.prepare('INSERT INTO space_note_removals(id,payload,state) VALUES(?,?,?)').run(id, JSON.stringify({ id, ownerId: uid, noteId: 'n1', version: '5:0', title: '메모', body: '하나' }), state); return w }
-  const w = removal('submitted'), e = w.edit(); await settle(); e.enter(); await settle(); e.type('새 제목'); await pause(450); blur(); await settle()
-  assert.deepEqual(w.server.sent, ['새 제목|하나']); assert.deepEqual([w.toasts, w.rows()], [[], 0]); e.editor.end(); await w.end()
-  // One the app was closed over before it was sent never goes, and holds nothing after the start.
-  const cut = removal('prepared'), notes = new NoteRemoval(uid, { signal: new AbortController().signal } as never, () => {}, () => ({ title: '', body: '' }), (async (command: never, validate: () => void) => { validate(); return executeNoteRemoval(cut.db, command, uid) }) as never, () => {})
-  const typed = cut.edit(); await settle(); typed.type('하나'); blur(); await settle(); assert.deepEqual(cut.server.sent, [], 'one about to go is not run over')
-  await notes.start(); assert.equal(notes.snapshot.pending, null); typed.type('둘'); blur(); await settle(); assert.deepEqual(cut.server.sent, ['둘|하나']); typed.editor.end(); await cut.end()
-  const sent = removal('submitted'), kept = new NoteRemoval(uid, { signal: new AbortController().signal } as never, () => {}, () => ({ title: '', body: '' }), (async (command: never, validate: () => void) => { validate(); return executeNoteRemoval(sent.db, command, uid) }) as never, () => {})
-  await kept.start(); assert.equal(kept.snapshot.pending?.state, 'submitted', 'what became of it is still asked'); await sent.end()
-  assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /this\.noteRemoval\.start\(\)/)
 })

@@ -22,7 +22,8 @@ export class NoteCreation {
   private value: NoteCreationSnapshot = { observation: null, canCheck: false, status: 'loading', busy: false, canSend: false, pending: null, message: '' }
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: (network: boolean) => void,
     private readonly store: <T>(command: NoteCreationCommand, validate: () => void) => Promise<T>, private readonly changed: () => void,
-    private readonly open: () => Pick<FirestoreReader, 'getDocument' | 'createSpaceNote' | 'close'> = () => new FirestoreReader(auth)) {}
+    private readonly open: () => Pick<FirestoreReader, 'getDocument' | 'createSpaceNote' | 'close'> = () => new FirestoreReader(auth),
+    private readonly made: (noteId: string) => void = () => {}) {}
   private onItsWay(): boolean { return !this.closed && (this.value.pending?.state === 'prepared' || this.value.pending?.state === 'submitted') }
   private validate(network = false): void { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); this.auth.signal.throwIfAborted(); this.allowed(network) }
   get snapshot(): NoteCreationSnapshot {
@@ -116,6 +117,7 @@ export class NoteCreation {
     if (!outcome) return
     this.value.pending = await this.store<PendingNoteCreation>({ kind: 'note-creation-state', id: pending.id, expected: 'submitted', state: outcome }, validate)
     this.value.message = outcome === 'confirmed' ? tr('노트를 만들었습니다.') : tr('노트를 저장하지 못했습니다. 작성한 내용은 «새 노트»에 남아 있습니다.')
+    if (outcome === 'confirmed') this.made(pending.id)
   }
   async close(): Promise<void> { this.closed = true; this.pause(); await this.job?.catch(() => {}); this.value.pending = null }
 }

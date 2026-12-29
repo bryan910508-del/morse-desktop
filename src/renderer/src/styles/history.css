@@ -559,6 +559,27 @@ button.voice-message-play:disabled { opacity: .7 }
 /* Event sheet fields. */
 .event-field { display: grid; gap: 4px; margin-top: 12px; font-size: var(--t-caption); color: var(--text-weak) }
 .event-field .text-input { width: 100% }
+.poll-box .box-content { max-height: calc(100vh - 170px); overflow-y: auto }
+.poll-box .field textarea { min-height: 58px }
+.poll-box-options { display: grid; gap: 8px; margin-top: 16px }
+.poll-box-label { font-size: var(--t-caption); color: var(--text-weak); font-weight: 500 }
+.poll-box-option { position: relative; display: flex; align-items: center; gap: 10px }
+.poll-box-option .text-input { flex: 1; min-width: 0; padding-inline-end: 36px }
+.poll-box-option > .icon-button { position: absolute; inset-inline-end: 4px }
+.poll-box-correct { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50% }
+.poll-box-correct:disabled { opacity: .45 }
+.poll-box-correct .round-check.checked { background: var(--good, #2e9e5b); border-color: var(--good, #2e9e5b) }
+.poll-box-left { font-size: var(--t-caption); color: var(--text-weak) }
+.poll-box-settings { margin: 12px -22px 0; border-top: 1px solid var(--divider) }
+.poll-box .settings-toggle.off { opacity: .5; cursor: default }
+.poll-box .button.faint { opacity: .5 }
+.poll-results-question { display: block; font-size: var(--t-headline); font-weight: 600; overflow-wrap: anywhere }
+.poll-results-box .peer-list { max-height: min(460px, calc(100vh - 260px)) }
+.poll-results-option { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 14px 22px 4px; font-size: var(--t-caption); font-weight: 600; color: var(--text-weak) }
+.poll-results-option small { margin-inline-start: auto; flex: none; font-size: var(--t-caption); font-weight: 400 }
+.poll-results-box .peer-row-text { flex: 1; min-width: 0 }
+.poll-results-time { flex: none; font-size: var(--t-caption); color: var(--text-weak) }
+.poll-results-more { margin-inline: 14px }
 
 /* iOS MorseChatPlaybackHeaderView / Telegram Media::Player bar: what is playing, where, how fast. */
 .playback-bar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px; border-bottom: 1px solid var(--divider); background: var(--window-bg) }
@@ -717,6 +738,7 @@ button.service-pill { cursor: pointer }
 .poll-card-option.correct.picked .poll-card-bar-fill { background: var(--good, #2e9e5b) }
 .poll-card-option.wrong .poll-card-bar-fill { background: var(--danger) }
 /* An option is a button while the poll still takes a vote, and plain text once it does not. */
+.poll-card-choice.unread { visibility: hidden }
 .poll-card-option-button { display: grid; gap: 4px; width: 100%; padding: 4px 6px; margin: -4px -6px; border: 0;
   border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer }
 .poll-card-option-button:hover:not(:disabled) { background: rgb(127 127 127 / .12) }
@@ -790,3 +812,25 @@ button.service-pill { cursor: pointer }
 .post-card-join small { color: var(--text-weak) }
 .post-card-join p { margin: 14px 0 16px; line-height: 1.5 }
 .post-card-join .button.primary { width: 100%; min-height: 42px; border-radius: 21px }
+
+/* #1172: a note in a chat (note-bubble.tsx): its lines as its page has them, the boxes in the bubble's own colours, the time beside the count. */
+.bubble-note { min-width: 180px; padding: 1px 0 }
+.bubble-note-title { display: block; margin-bottom: 4px; font-size: 1.07em; font-weight: 600; overflow-wrap: anywhere }
+.bubble-note .note-line { overflow-wrap: anywhere; white-space: pre-wrap }
+.bubble-note .note-editor-read .note-check { gap: 8px; padding-top: 3px; padding-bottom: 3px }
+.bubble-note .note-check-text { flex: 1; min-width: 0 }
+.bubble-note .note-check-by { flex: none; max-width: 90px; padding-left: 8px; font-size: var(--t-caption); line-height: 1.7; color: var(--text-weak) }
+.bubble-note button.note-tick { cursor: pointer }
+.bubble-note button.note-tick:focus-visible { outline: 2px solid currentColor; outline-offset: 2px }
+.bubble-note-count { margin-top: 6px; padding: 6px 112px 0 0; border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); font-size: var(--t-caption) }
+/* Its own colour, thinner: white on the app's bubble, dark on a chat theme's light one. */
+.history-message.own .bubble-note { --note-tick: #fff; --note-mark: var(--accent) }
+.history-widget[data-chat-picture] .history-message.own .bubble-note { --note-tick: var(--theme-text); --note-mark: var(--theme-out) }
+.history-message.own .bubble-note :is(.note-check.done .note-check-text, .note-check-by, .note-quote) { color: color-mix(in srgb, currentColor 74%, transparent) }
+.history-message.own .bubble-note .note-tick { border-color: color-mix(in srgb, var(--note-tick) 75%, transparent) }
+.history-message.own .bubble-note .note-tick[aria-checked="true"] { border-color: var(--note-tick); background: var(--note-tick) }
+.history-message.own .bubble-note .note-tick[aria-checked="true"]::after { border-color: var(--note-mark) }
+.history-message.own .bubble-note .note-link { color: inherit; text-decoration: underline }
+/* A note with no box: the time has a line of its own under it, as in the picture the user chose. */
+.bubble-note.plain { padding-bottom: 18px }
+.bubble-note.plain + .bubble-reactions { margin-top: -12px }

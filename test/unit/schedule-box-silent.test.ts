@@ -30,7 +30,7 @@ test('the box: «무음 전송» on 완료\'s menu, and Ctrl (or ⌘) held on �
 test('a chat\'s scheduled text and an inquiry\'s go with the box\'s choice', () => {
   const compose = readFileSync('src/renderer/src/history/compose.tsx', 'utf8')
   assert.match(compose, /async function sendLater\(kind: 'scheduled' \| 'online', scheduledAt: number \| null, silent = false\): Promise<void> \{/)
-  assert.match(compose, /kind, text: raw, scheduledAt, silent, reply: binding \}/)
+  assert.match(compose, /kind, text: note \? note\.words : raw, scheduledAt, silent, reply: binding \}/)
   assert.match(compose, /showScheduleBox\(\(at, silent\) => \{ void sendLater\('scheduled', at, silent\) \}, scheduleLabel\)/)
   const inquiry = readFileSync('src/renderer/src/channels/channel-inquiry-panel.tsx', 'utf8')
   assert.match(inquiry, /showScheduleBox\(\(at, silent\) => \{ void sendLater\(at, silent\) \}\)/)

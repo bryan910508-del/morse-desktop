@@ -27,6 +27,8 @@ export interface UiState {
   section: Section
   folder: Folder
   archived: boolean
+  // #1166: the recently deleted chats stand in the list's place; the list behind is as it was.
+  deleted: boolean
   chatId: string | null
   channelId: string | null
   // A post the channel opens at (a post pressed in the channel tab's feed).
@@ -77,7 +79,7 @@ let threeColumns = false
 export function setThreeColumns(value: boolean): void { threeColumns = value }
 function keepInfo(value: boolean): void { if (value !== infoWanted) { infoWanted = value; writeInfoWanted(undefined, value) } }
 let state: UiState = {
-  section: 'chats', folder: 'all', archived: false, chatId: null, channelId: null, channelPostId: null, channelPostMedia: null, channelExplore: false, noteId: null, right: null, person: null, inquiry: null,
+  section: 'chats', folder: 'all', archived: false, deleted: false, chatId: null, channelId: null, channelPostId: null, channelPostMedia: null, channelExplore: false, noteId: null, right: null, person: null, inquiry: null,
   dialogsQuery: '', mainMenu: false, layers: [], toasts: [], composerFocus: 0, notificationJump: 0, entryMessage: null, searchFocus: 0, dialogsWidth: storedWidth(), sharedMediaAsk: null, thirdWidth: storedThirdWidth()
 }
 const listeners = new Set<() => void>()
@@ -118,6 +120,7 @@ function set(patch: Partial<UiState>): void {
   put(patch)
 }
 function put(patch: Partial<UiState>): void {
+  if (state.deleted && !('deleted' in patch) && ('section' in patch || 'folder' in patch || 'archived' in patch)) patch = { ...patch, deleted: false }
   state = { ...state, ...patch }
   const note = entryNoteKept(state.entryMessage, state)
   if (note !== state.entryMessage) state = { ...state, entryMessage: note }
@@ -249,6 +252,8 @@ export const controller = {
   // filter 0 first (window_session_controller.cpp:2097-2098), so «뒤로» comes back to the whole list. A search is
   // cleared, or it would stand in the archive's place.
   openArchive(): void { set({ section: 'chats', folder: 'all', archived: true, channelExplore: false, channelId: null, noteId: null, inquiry: null, mainMenu: false, dialogsQuery: '' }) },
+  openDeleted(): void { for (const layer of [...state.layers]) controller.closeLayer(layer.id); set({ section: 'chats', deleted: true, channelId: null, noteId: null, inquiry: null, chatId: null, right: null, mainMenu: false, dialogsQuery: '' }) },
+  closeDeleted(): void { set({ deleted: false }) },
   setMainMenu(mainMenu: boolean): void { set({ mainMenu }) },
   focusComposer(): void { set({ composerFocus: state.composerFocus + 1 }) },
   // P2 gaps-14 #7 (mainwidget.cpp:2917-2932): the third column's width, between its narrowest and widest, kept as the list's is.

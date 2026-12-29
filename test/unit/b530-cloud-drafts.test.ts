@@ -104,7 +104,7 @@ test('a send deletes the copy, even when an upload was still on its way', async 
   h.drafts.changed('c1', 'typed'); h.drafts.sent('c1'); await sleep(20)
   assert.equal(h.writes.length, 2, 'the server holds nothing, so the waiting change is just dropped')
   const session = readFileSync('src/main/accounts/session.ts', 'utf8')
-  assert.match(session, /\}, silent, event\)\n\s*this\.cloudDrafts\.sent\(chatId\)/)
+  assert.match(session, /\}, silent, event, note\)\n\s*this\.cloudDrafts\.sent\(chatId\)/)
   h.drafts.close()
 })
 

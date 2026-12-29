@@ -19,7 +19,11 @@ export interface MediaResource { summary: AttachmentSummary; path: string | null
   round?: true
   // B585 (A): the object lives in another room's folder (a forward shared the original's object): it is read by a signed
   // URL asked for with the message that carries it (chat-media-grant.ts).
-  shared?: { chatId: string; messageId: string } }
+  shared?: { chatId: string; messageId: string }
+  // #1182: `shared` though the object is this room's own: a message this account alone had back (firestore-values.ts roomMedia).
+  ownRoom?: true
+  // #1182: its room was had back a moment ago: a refusal, or «no such file», says only that the server is still opening it.
+  settling?: true }
 const labels: Record<AttachmentKind, string> = { image: tr('사진'), video: tr('동영상'), voice: tr('음성 메시지'), file: tr('파일'), sticker: tr('스티커') }
 
 // fileSize as iOS and Android write it (an integer of bytes); none when it is missing or out of range.

@@ -22,7 +22,7 @@ test('G11F-1 main closes a poll of this account\'s own, in the open chat, throug
 
 test('G11F-2 the menu offers «투표 종료» (a quiz «퀴즈 종료») on one\'s own open poll, asks first, and says why it failed', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /message\.poll && own && !message\.poll\.closed && message\.serverConfirmed && message\.version && !forwardedCopy\(message\)\n\s*\? \{ label: message\.poll\.quiz \? tr\('퀴즈 종료'\) : tr\('투표 종료'\)/)
+  assert.match(widget, /message\.poll && own && !message\.poll\.closed && !message\.alone && message\.serverConfirmed && message\.version && !forwardedCopy\(message\)\n\s*\? \{ label: message\.poll\.quiz \? tr\('퀴즈 종료'\) : tr\('투표 종료'\)/)
   assert.match(widget, /if \(!await confirmBox\(\{ text: quiz \? tr\('지금 퀴즈를 종료하면 더는 아무도 답할 수 없어요\. 되돌릴 수 없어요\.'\) : tr\('지금 투표를 종료하면 더는 아무도 투표할 수 없어요\. 되돌릴 수 없어요\.'\)/)
   assert.match(widget, /await window\.morse\.closePoll\(accountUid, chatId, message\.id, message\.version\)/)
   assert.match(widget, /controller\.toast\(errorText\(reason, tr\('투표를 종료하지 못했어요\.'\)\), 'error'\)/)

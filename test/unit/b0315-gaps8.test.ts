@@ -32,7 +32,7 @@ test('G8-2 the timer\'s tiny steps: hours to 9, days to 6, weeks to 3, months to
 
 test('G8-3 the list: typing and pasting go to the search, «맨 위로» and the same tab go to the top, the corner timer', () => {
   const widget = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8')
-  assert.match(widget, /if \(typesIntoComposer\(event\.nativeEvent, event\.target as Element\)\) \{ event\.preventDefault\(\); controller\.setQuery\(query \+ event\.key\); search\.current\?\.focus\(\); return \}/)
+  assert.match(widget, /if \(!selecting && typesIntoComposer\(event\.nativeEvent, event\.target as Element\)\) \{ event\.preventDefault\(\); controller\.setQuery\(query \+ event\.key\); search\.current\?\.focus\(\); return \}/)
   assert.match(widget, /onPaste=\{event => \{ const text = event\.clipboardData\?\.getData\('text\/plain'\) \?\? ''; if \(!text\.trim\(\) \|\| \(event\.target as Element\)\.closest\('input, textarea'\)\) return/)
   assert.match(widget, /\{toTopShown && <button type="button" className="dialogs-to-top" aria-label=\{tr\('맨 위로'\)\}/)
   assert.match(widget, /onClick=\{\(\) => \{ if \(folder === tab\.id\) toTop\(\); else controller\.setFolder\(tab\.id\) \}\}/)

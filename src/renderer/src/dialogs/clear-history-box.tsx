@@ -5,6 +5,7 @@ import { trackWrite } from '../app/drafts'
 import { Box, confirmBox } from '../ui/layers'
 import { DeleteChoice } from '../ui/delete-choice'
 import { tr } from '../../../shared/i18n'
+import { useRecentlyDeletedBothOn } from './recently-deleted'
 import { canChangeAutoDelete } from '../../../shared/chat-auto-delete'
 import { showChatAutoDeleteBox } from '../boxes/auto-delete-box'
 
@@ -31,7 +32,7 @@ export function showClearHistoryBox(accountUid: string, dialog: DialogSummary): 
     const choose = (everyone: boolean): void => { close(); void (everyone ? clearForEveryone(accountUid, dialog, false) : clearForMe(accountUid, dialog.id)) }
     return <Box title={tr('대화 기록 삭제')} width={360} onClose={close} buttons={<button className="button flat" onClick={close}>{tr('취소')}</button>}>
       <p className="box-text"><strong>{question}</strong></p>
-      <p className="box-text">{forEveryone ? tr('나에게만 지우면 내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 모두에게서 지우면 대화하는 모두의 기록에서 지워져요. 어느 쪽이든 되돌릴 수 없어요.') : tr('내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 되돌릴 수 없어요.')}</p>
+      <p className="box-text"><ClearWords accountUid={accountUid} direct={dialog.kind === 'direct'} forEveryone={forEveryone} /></p>
       <DeleteChoice rows={[
         { label: tr('나에게만 삭제'), choose: () => choose(false) },
         forEveryone && { label: tr('모두에게 삭제'), detail: dialog.kind === 'direct' ? tr('상대방 화면에서도 삭제돼요') : tr('모든 멤버의 화면에서 삭제돼요'), danger: true, choose: () => choose(true) }
@@ -39,6 +40,16 @@ export function showClearHistoryBox(accountUid: string, dialog: DialogSummary): 
       {autoDelete && <button type="button" className="link-button box-link" onClick={() => { close(); showChatAutoDeleteBox(accountUid, dialog) }}>{dialog.autoDeleteSeconds ? tr('자동 삭제 설정 바꾸기') : tr('자동 삭제 켜기')}</button>}
     </Box>
   })
+}
+
+// #1182 §6: a 1:1's cleared history can be had back for seven days while that is on: the box does not say it cannot.
+export function ClearWords({ accountUid, direct, forEveryone }: { accountUid: string; direct: boolean; forEveryone: boolean }) {
+  const kept = useRecentlyDeletedBothOn(accountUid) && direct
+  if (!forEveryone) return <>{tr('내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 되돌릴 수 없어요.')}</>
+  return <>{kept ? tr('나에게만 지우면 내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 모두에게서 지우면 대화하는 모두의 기록에서 지워져요.') : tr('나에게만 지우면 내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요. 모두에게서 지우면 대화하는 모두의 기록에서 지워져요. 어느 쪽이든 되돌릴 수 없어요.')}</>
+}
+export function SavedWords({ accountUid }: { accountUid: string }) {
+  return <>{useRecentlyDeletedBothOn(accountUid) ? tr('저장한 메시지를 모두 지울까요? 다른 기기에서도 사라져요.') : tr('저장한 메시지를 모두 지울까요? 다른 기기에서도 사라져요. 되돌릴 수 없어요.')}</>
 }
 
 async function clearForMe(accountUid: string, chatId: string): Promise<void> {
@@ -49,7 +60,7 @@ async function clearForMe(accountUid: string, chatId: string): Promise<void> {
 }
 
 async function clearSaved(accountUid: string, dialog: Pick<DialogSummary, 'id' | 'service'>): Promise<void> {
-  if (await confirmBox({ title: tr('대화 기록 삭제'), text: tr('저장한 메시지를 모두 지울까요? 다른 기기에서도 사라져요. 되돌릴 수 없어요.'), confirm: tr('모두 삭제'), danger: true })) await clearForEveryone(accountUid, dialog, false)
+  if (await confirmBox({ title: tr('대화 기록 삭제'), text: <SavedWords accountUid={accountUid} />, confirm: tr('모두 삭제'), danger: true })) await clearForEveryone(accountUid, dialog, false)
 }
 
 async function clearForEveryone(accountUid: string, dialog: Pick<DialogSummary, 'id' | 'service'>, service: boolean): Promise<void> {

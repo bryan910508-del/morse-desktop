@@ -6,11 +6,13 @@ import { tr } from './i18n'
 // its answer not known.
 export interface NoteTextSaveRequest { id: string; ownerId: string; noteId: string; draft: NoteEditDraft }
 export interface PendingNoteTextSave extends NoteTextSaveRequest { state: 'prepared' | 'submitted' }
-// How a save ended. changed: the note was written elsewhere meanwhile, nothing was covered. missing: it is gone. failed: the server refuses it.
+// How a save ended. changed: the note was written elsewhere meanwhile, nothing was covered. missing: it is gone, and no word was left to keep. failed:
+// the server refuses it.
 // waiting: not now — it goes by itself when the network is back. base: what the server holds after «saved», and what the
 // device knows it to hold for «unchanged».
 export type NoteSaveOutcome = 'saved' | 'unchanged' | 'changed' | 'missing' | 'failed' | 'waiting'
-export interface NoteSaveResult { outcome: NoteSaveOutcome; base: NoteBase | null }
+// noteId: the note was deleted elsewhere, and the words are a new note under this id (contracts/1148-notes-like-memo.md §7-2).
+export interface NoteSaveResult { outcome: NoteSaveOutcome; base: NoteBase | null; noteId?: string }
 export function noteTextSaveRequest(raw: unknown): NoteTextSaveRequest {
   const v = object(raw), draft = noteEditDraft(v.draft)
   // draftRevision: in what 0.241.63 – 65 kept.

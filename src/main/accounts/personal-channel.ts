@@ -38,7 +38,8 @@ interface Row { id: string; name: string; subscriberCount: number }
 function ownedRow(doc: FirestoreDocument, ownerUid: string): (Row & { updated: MessagePosition | null }) | null {
   try {
     const channel = decodeChannelSummary(doc, ownerUid, false)
-    return channel.owned ? { id: channel.id, name: channel.name, subscriberCount: channel.subscriberCount ?? 0, updated: channel.updated } : null
+    // #564: a channel that does not name its owner is the person's as their profile says (the server writes it there; review 12-28 ④).
+    return channel.owned || stringField(doc.fields, 'ownerId', 160) === channel.id ? { id: channel.id, name: channel.name, subscriberCount: channel.subscriberCount ?? 0, updated: channel.updated } : null
   } catch { return null }
 }
 

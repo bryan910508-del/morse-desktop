@@ -1,7 +1,8 @@
+import { fileOwner } from './own-channels'
 import type { ReadCredentials } from './firestore-rpc'
 import { callMorseFunction, MorseCallableFailure, transientAnswers, callableWaitMs } from './morse-callable'
 import type { UploadDescriptor } from '../storage/upload-protocol'
-import { storageBucket } from '../media/media-document'
+import { uploadBucket } from '../media/storage-place'
 import { object } from '../../shared/validation'
 import { recordConnectionStep, recordRetry } from '../platform/connection-diagnostics'
 import { morseFetch } from './client-agent'
@@ -37,7 +38,7 @@ function sessionURL(raw: string, upload: UploadDescriptor): string {
   try {
     const url = new URL(raw)
     if (url.protocol === 'https:' && url.host === 'firebasestorage.googleapis.com' && !url.username && !url.password && !url.hash &&
-        url.pathname === `/v0/b/${storageBucket}/o` && url.searchParams.get('upload_id') &&
+        url.pathname === `/v0/b/${uploadBucket(upload.bucket)}/o` && url.searchParams.get('upload_id') &&
         (!url.searchParams.has('name') || url.searchParams.get('name') === upload.path)) return url.href
   } catch { /* reject before supplying credentials */ }
   throw new UploadFailure('upload-metadata')
@@ -46,17 +47,17 @@ function sessionURL(raw: string, upload: UploadDescriptor): string {
 // room's participants through Storage with their sign-in (storage.rules isChatParticipant) — no download token, which
 // anyone holding the link could read. Telegram has no portable file link (upload.getFile by a signed-in session).
 export type ChatMediaAddress = 'gs' | 'token'
-function confirmedURL(raw: Record<string, unknown>, upload: UploadDescriptor, uid: string, address: ChatMediaAddress): string {
-  const metadata = object(raw.metadata ?? {})
-  if (raw.bucket !== storageBucket || raw.name !== upload.path || Number(raw.size) !== upload.size ||
-      raw.contentType !== upload.contentType || raw.md5Hash !== upload.md5 || metadata.ownerUid !== uid ||
+function confirmedURL(raw: Record<string, unknown>, upload: UploadDescriptor, owner: string, address: ChatMediaAddress): string {
+  const metadata = object(raw.metadata ?? {}), bucket = uploadBucket(upload.bucket)
+  if (raw.bucket !== bucket || raw.name !== upload.path || Number(raw.size) !== upload.size ||
+      raw.contentType !== upload.contentType || raw.md5Hash !== upload.md5 || metadata.ownerUid !== owner ||
       metadata.morseUploadId !== upload.id || metadata.morseSourceSHA256 !== upload.sha256 || typeof raw.generation !== 'string') throw new UploadFailure('upload-conflict')
-  if (address === 'gs') return `gs://${storageBucket}/${upload.path}`
+  if (address === 'gs') return `gs://${bucket}/${upload.path}`
   // Same downloadURL contract used by the existing iOS sender. Never mint a
   // token or weaken Storage rules when the server omits it.
   const token = typeof raw.downloadTokens === 'string' ? raw.downloadTokens.split(',')[0]?.trim() : ''
   if (!token || token.length > 4096) throw new UploadFailure('upload-metadata')
-  return `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(upload.path)}?alt=media&token=${encodeURIComponent(token)}`
+  return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(upload.path)}?alt=media&token=${encodeURIComponent(token)}`
 }
 
 // B185: a picture of up to this size goes in one request (the resumable protocol's last chunk may be any size); a larger
@@ -143,12 +144,13 @@ async function putObject(auth: ReadCredentials, uid: string, upload: UploadDescr
     }
     throw new UploadFailure('upload-network')
   }
-  const objectURL = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(upload.path)}`
+  const bucket = uploadBucket(upload.bucket), objectURL = `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(upload.path)}`
+  const owner = fileOwner(auth, uid, `chats/${upload.chatId}`) // #564
   const metadata = async (): Promise<string | null> => {
     const response = await request(objectURL, { method: 'GET' })
     if (response.status === 404) { await response.body?.cancel(); return null }
     if (response.status !== 200) { await response.body?.cancel(); throw new UploadFailure('upload-network') }
-    return confirmedURL(await json(response), upload, uid, await address)
+    return confirmedURL(await json(response), upload, owner.ownerUid, await address)
   }
   // B185 A3: a send that has never started an upload session has put no byte up (the session is saved before the first
   // byte), so there is nothing to look for first; only a resumed one asks what is already there.
@@ -160,11 +162,11 @@ async function putObject(auth: ReadCredentials, uid: string, upload: UploadDescr
     if (wasConfirmed) throw new UploadFailure('upload-conflict')
   }
   const begin = async (): Promise<string> => {
-    const start = await request(`https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o?name=${encodeURIComponent(upload.path)}`, {
+    const start = await request(`https://firebasestorage.googleapis.com/v0/b/${bucket}/o?name=${encodeURIComponent(upload.path)}`, {
       method: 'POST', headers: { 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
         'X-Goog-Upload-Header-Content-Length': String(upload.size), 'X-Goog-Upload-Header-Content-Type': upload.contentType, 'Content-Type': 'application/json; charset=utf-8' },
       body: JSON.stringify({ name: upload.path, contentType: upload.contentType,
-        metadata: { ownerUid: uid, morseUploadId: upload.id, morseSourceSHA256: upload.sha256, ...(upload.kind === 'file' ? { fileName: upload.name } : {}) } })
+        metadata: { ...owner, morseUploadId: upload.id, morseSourceSHA256: upload.sha256, ...(upload.kind === 'file' ? { fileName: upload.name } : {}) } })
     })
     const raw = start.headers.get('X-Goog-Upload-URL')
     await start.body?.cancel()
@@ -208,7 +210,7 @@ async function putObject(auth: ReadCredentials, uid: string, upload: UploadDescr
       if (part.status !== 200 || uploadStatus !== (final ? 'final' : 'active')) { await part.body?.cancel(); throw new UploadFailure('upload-network') }
       if (final) {
         // Anything short of a full match — no token, or a field this answer leaves out — is settled by the separate read.
-        try { confirmed = confirmedURL(await json(part), upload, uid, await address) } catch { confirmed = null }
+        try { confirmed = confirmedURL(await json(part), upload, owner.ownerUid, await address) } catch { confirmed = null }
       } else await part.body?.cancel()
       offset = end; progress(offset)
       if (final) break

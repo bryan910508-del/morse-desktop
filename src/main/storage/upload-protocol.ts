@@ -27,6 +27,8 @@ export interface UploadDescriptor extends Omit<AttachmentFile, 'kind'> {
   sha256: string
   md5: string
   session: string | null
+  // #399: which bucket it goes to, written once before a byte goes up (upload-place); none is the first.
+  bucket?: string
 }
 export interface UploadPart { index: number; upload: UploadDescriptor; url: string | null }
 // Contract attach-schedule «검토 정함 00:5x»: an attachment that goes into the server's queue once it is up, not into the
@@ -38,6 +40,8 @@ export type UploadCommand =
   // bytes — its row turns into this upload where it stands.
   | { kind: 'enqueue-attachment'; request: UploadRequest; wire: MediaSendWire; parts: { upload: UploadDescriptor; bytes: Uint8Array }[]; replacesReference?: true; queued?: QueuedSend }
   | { kind: 'upload-source'; id: string; index: number }
+  // #399: this send's files go to the bucket in Seoul — unless one of them is on its way already. Answers whether they do.
+  | { kind: 'upload-place'; id: string }
   | { kind: 'upload-session'; id: string; index: number; session: string }
   | { kind: 'upload-complete'; id: string; index: number; url: string }
   | { kind: 'upload-ready'; id: string }

@@ -57,7 +57,7 @@ export function pointFor(event: { clientX: number; clientY: number } | null, ele
 // up to the top stops below them; one higher than the window ends at its edge and rolls (tdesktop's PopupMenu rolls what does not fit the screen).
 export function menuPlace(at: { x: number; y: number; button?: boolean }, size: { width: number; height: number }, window: { width: number; height: number }, buttons: boolean): { left: number; top: number; maxHeight?: number } {
   const left = Math.max(8, Math.min(at.button ? at.x - size.width : at.x, window.width - size.width - 8)), roof = buttons && left < 80 ? 30 : 8, under = buttons && left < 80 ? Math.max(at.y, roof) : at.y
-  const top = under + size.height + 8 > window.height ? Math.max(roof, at.y - size.height) : under, room = window.height - top - 8
+  const top = under + size.height + 8 > window.height ? Math.max(roof, Math.min(at.y, window.height - 8) - size.height) : under, room = window.height - top - 8
   return size.height > room ? { left, top, maxHeight: room } : { left, top }
 }
 
@@ -77,7 +77,8 @@ export function MenuHost() {
   useLayoutEffect(() => {
     setPosition(null)
     if (!request || !element.current) return
-    const { width, height } = element.current.getBoundingClientRect(), look = document.documentElement.dataset
+    // Its whole height, also where a menu that rolled was here a moment ago (renew).
+    const { width, height: seen } = element.current.getBoundingClientRect(), height = seen + element.current.scrollHeight - element.current.clientHeight, look = document.documentElement.dataset
     setPosition(menuPlace(request, { width, height }, { width: window.innerWidth, height: window.innerHeight }, look.platform === 'macOS' && look.fullScreen !== 'true'))
   }, [request])
   useEffect(() => {

@@ -89,6 +89,18 @@ export function heldReactions(doc: FirestoreDocument, uid: string): HeldReaction
   } catch { return null }
 }
 
+// #1172: lines of a note this account checked while it was blocked: laid over the message's own for this account alone.
+export interface HeldChecks { chatId: string; messageId: string; checks: Readonly<Record<string, boolean>>; version: string }
+export function heldChecks(doc: FirestoreDocument, uid: string): HeldChecks | null {
+  const place = heldPlace(doc)
+  try {
+    if (!place || stringField(doc.fields, 'kind', 32) !== 'checks' || !place.id.startsWith(`checks_${uid}_`)) return null
+    const messageId = stringField(doc.fields, 'messageId', 160); if (!messageId) return null
+    const checks = Object.fromEntries(Object.entries(mapField(doc.fields, 'checks')).flatMap(([line, value]) => typeof value.booleanValue === 'boolean' ? [[line, value.booleanValue]] : []))
+    return { chatId: place.chatId, messageId, checks, version: JSON.stringify(doc.updateTime ?? null) }
+  } catch { return null }
+}
+
 // The requests an edit was taken from: the last, and those before it that the server still knows.
 export function requestsOf(fields: Record<string, WireObject>): string[] {
   const values = object(fields.earlier?.arrayValue ?? {}).values
@@ -181,6 +193,7 @@ export class HeldMessages {
   private rooms = new Map<string, Map<string, FirestoreDocument>>()
   private mine = new Map<string, HeldReactions>()
   private words = new Map<string, HeldEdit>()
+  private checked = new Map<string, HeldChecks>()
   // The list's own line those were last drawn over while the listen was current.
   private readonly under = new Map<string, string>()
   private readonly listeners = new Map<string, Set<() => void>>()
@@ -237,13 +250,14 @@ export class HeldMessages {
   // chats go on being told under one, and a scheduled message kept here is announced at its time as any other is.
   pause(): void { this.end() }
   close(): void {
-    this.closed = true; this.end(); this.rooms = new Map(); this.mine = new Map(); this.words = new Map()
+    this.closed = true; this.end(); this.rooms = new Map(); this.mine = new Map(); this.words = new Map(); this.checked = new Map()
     clearTimeout(this.again); for (const timer of this.leaving.values()) clearTimeout(timer); this.leaving.clear()
   }
 
   private receive(docs: Iterable<FirestoreDocument>): void {
-    const next = new Map<string, Map<string, FirestoreDocument>>(), mine = new Map<string, HeldReactions>(), words = new Map<string, HeldEdit>()
+    const next = new Map<string, Map<string, FirestoreDocument>>(), mine = new Map<string, HeldReactions>(), words = new Map<string, HeldEdit>(), checked = new Map<string, HeldChecks>()
     for (const doc of docs) {
+      const lines = heldChecks(doc, this.uid); if (lines) { checked.set(`${lines.chatId}/${lines.messageId}`, lines); continue }
       const own = heldReactions(doc, this.uid); if (own) { mine.set(`${own.chatId}/${own.messageId}`, own); continue }
       const edit = heldEdit(doc, this.uid); if (edit) { words.set(`${edit.chatId}/${edit.messageId}`, edit); continue }
       const held = heldMessage(doc, this.uid); if (!held) continue
@@ -264,7 +278,8 @@ export class HeldMessages {
     }))
     for (const [key, own] of [...this.mine, ...mine]) if (this.mine.get(key)?.version !== mine.get(key)?.version) moved.add(own.chatId)
     for (const [key, own] of [...this.words, ...words]) if (this.words.get(key)?.version !== words.get(key)?.version) moved.add(own.chatId)
-    this.rooms = next; this.mine = mine; this.words = words
+    for (const [key, own] of [...this.checked, ...checked]) if (this.checked.get(key)?.version !== checked.get(key)?.version) moved.add(own.chatId)
+    this.rooms = next; this.mine = mine; this.words = words; this.checked = checked
     for (const key of [...this.under.keys()]) if (!words.has(key)) this.under.delete(key)
     this.tell(moved)
   }
@@ -297,7 +312,7 @@ export class HeldMessages {
   inquiries(): string[] { return [...this.rooms.keys()].map(inquiryOfQueueChatId).filter(Boolean) }
   // A room's part of it, for what is open of that room.
   room(chatId: string): HeldRoom {
-    return { list: () => this.of(chatId), get: messageId => this.get(chatId, messageId), reactions: messageId => this.reactions(chatId, messageId),
+    return { list: () => this.of(chatId), get: messageId => this.get(chatId, messageId), reactions: messageId => this.reactions(chatId, messageId), checks: messageId => this.checked.get(`${chatId}/${messageId}`) ?? null,
       edit: messageId => this.words.get(`${chatId}/${messageId}`) ?? null, line: (messageId, written) => this.line(`${chatId}/${messageId}`, written), known: () => this.known,
       learn: (messageId, own) => this.learn(chatId, messageId, own as HeldEdit | null),
       changed: listener => {

@@ -25,20 +25,24 @@ export function executeMessageAction(db: Database.Database, command: MessageActi
       // adding its own). Without this a reaction whose outcome could not be proven ('uncertain') would refuse every
       // later reaction on that message for good: it is not dismissible until it is inspected, and inspecting a
       // reaction can never resolve it. An edit or a delete still refuses, being a conditional write on one version.
+      // #1172: lines checked in a note wait in a place of their own (one row waits in each: action_pending), so neither a reaction to it nor they hold the other.
+      const place = request.kind === 'note-checks' ? `${request.messageId}/lines` : request.messageId
       const pending = db.prepare("SELECT id,payload FROM message_actions WHERE chat_id=? AND message_id=? AND state IN ('queued','uncertain')")
-        .get(chatId, request.messageId) as { id: string; payload: string } | undefined
+        .get(chatId, place) as { id: string; payload: string } | undefined
       if (pending) {
-        const waiting = JSON.parse(pending.payload) as { kind?: string }
+        const waiting = JSON.parse(pending.payload) as { kind?: string; checks?: Record<string, boolean> }
+        // One after another they go as one, each as it was pressed last.
+        if (request.kind === 'note-checks') request.checks = { ...waiting.checks, ...request.checks }
         // A newer vote on the same poll replaces the one still waiting in the same way: the last choice is the one
         // that counts, and a vote whose outcome is unknown no longer holds the poll (user decision 2026-09-29).
-        const replaces = (request.kind === 'reaction' && waiting.kind === 'reaction') || (request.kind === 'poll-vote' && waiting.kind === 'poll-vote')
+        const replaces = (request.kind === 'reaction' && waiting.kind === 'reaction') || (request.kind === 'poll-vote' && waiting.kind === 'poll-vote') || request.kind === 'note-checks'
         if (!replaces) throw Object.assign(new Error('Action pending'), { deliveryCode: 'conflict' })
         db.prepare("UPDATE message_actions SET state='dismissed',payload=NULL,reason='' WHERE id=?").run(pending.id)
       }
       const count = db.prepare('SELECT COUNT(*) AS count FROM message_actions WHERE payload IS NOT NULL').get() as { count: number }
       if (count.count >= 100) throw Object.assign(new Error('Action queue full'), { deliveryCode: 'capacity' })
       db.prepare("INSERT INTO message_actions(id,chat_id,message_id,digest,payload,state) VALUES(?,?,?,?,?,'queued')")
-        .run(request.id, chatId, request.messageId, digest, JSON.stringify({ ...request, chatId, preview: String(input.preview).slice(0, 160) }))
+        .run(request.id, chatId, place, digest, JSON.stringify({ ...request, chatId, preview: String(input.preview).slice(0, 160) }))
       return null
     })()
     case 'action-claim': return db.prepare("UPDATE message_actions SET state='uncertain',reason='결과를 확인하고 있습니다.' WHERE id=? AND state='queued' AND payload IS NOT NULL").run(command.id).changes === 1

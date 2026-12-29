@@ -98,9 +98,11 @@ test('#399 KR-7: a forward pairs objects by bucket and path, and names the one t
   assert.equal(channelPostMedia(post, 'ch').items[0]!.path, gs('channel_posts/ch/a.jpg'))
 })
 
-test('#399: the name is this app\'s own, and no upload knows it', () => {
+test('#399: the name is this app\'s own, and what it is not for does not know it', () => {
   const place = readFileSync('src/main/media/storage-place.ts', 'utf8'); assert.match(place, /export const seoulBucket = 'morse-media-kr'\n/)
   assert.equal(placeURL('chat_media/room/a b.jpg'), `https://firebasestorage.googleapis.com/v0/b/${us}/o/chat_media%2Froom%2Fa%20b.jpg`)
-  for (const file of ['network/media-upload-api', 'network/storage-object', 'storage/upload-table']) assert.doesNotMatch(readFileSync(`src/main/${file}.ts`, 'utf8'), /storage-place/)
+  // §5, §6: of what is sent, only a chat's and an inquiry's files know it (b0241-seoul-upload-399); pictures of people, groups and channels, posts, stories and stickers do not.
+  for (const file of ['network/storage-object', 'network/profile-photo-upload-api', 'network/group-photo-upload-api', 'network/channel-photo-upload-api', 'network/channel-post-photo-upload-api', 'network/story-photo-upload-api', 'network/story-video-upload-api'])
+    assert.doesNotMatch(readFileSync(`src/main/${file}.ts`, 'utf8'), /storage-place|seoul/i, file)
   assert.doesNotMatch(place, /electron'/)
 })

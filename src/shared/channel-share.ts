@@ -52,6 +52,15 @@ export function channelShareURL(channelId: string, postId?: string): string {
   return `https://${morseWebHost}/channel/${encodeURIComponent(identifier(channelId))}${postId === undefined ? '' : `/post/${encodeURIComponent(identifier(postId))}`}`
 }
 
+// #1214: an invitation's address and code as the phones write them (iOS ChannelService.createInvite, Android ChannelInvite.kt): six of the
+// letters and digits that do not read alike.
+export const channelInviteLetters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'
+export function channelInviteURL(channelId: string, code: string): string { return `${channelShareURL(channelId)}?invite=${encodeURIComponent(identifier(code))}` }
+// Only the owner makes one, and only where there is no address for anyone: a private channel the operator has not closed.
+export function channelInvitable(channel: { status: string; owned: boolean; restricted: boolean; type: string }): boolean {
+  return channel.status === 'ready' && channel.owned && !channel.restricted && (channel.type === 'private' || channel.type === 'invite')
+}
+
 // inviteCode (#590): an invitation's own, beside the plain address, for the server to show a closed channel to who holds it.
 export interface PublicChannelLinkRequest { requestId: string; url: string; inviteCode?: string }
 // #494: the code of a channel's invitation as the window hands it over with its «구독»; none is an ordinary join.

@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Play, Plus, Scissors, X } from 'lucide-react
 import { controller } from '../app/ui'
 import { pausePlayback } from '../history/playback-bar'
 import { applyStoredLevel } from '../media/viewer-volume'
+import { usePieceOrder } from './piece-order'
 import { tr } from '../../../shared/i18n'
 
 // #544 (the user 12-22 «좋다» to the mock, iOS d897e2e69 · 624a2523f, after Instagram's new post): the media picked for
@@ -58,6 +59,8 @@ export interface PostMediaSource {
   subscribe(listener: () => void): () => void
   remove(id: string): void
   add(): void
+  // #609: this one takes that one's place.
+  move(id: string, target: string): void
   // S4: the minute of a long video — its window moved to a start, then used.
   windowStart?(id: string, start: number): void
   useWindow?(id: string): void
@@ -104,6 +107,11 @@ export function pageAfterAdd(before: number, after: number, index: number): numb
   return after > before ? before : index
 }
 
+// The page the picture shown is on once the one at `from` was put at `to`.
+export function pageAfterMove(index: number, from: number, to: number): number {
+  return index === from ? to : index > from && index <= to ? index - 1 : index < from && index >= to ? index + 1 : index
+}
+
 export function showPostMediaStep(source: PostMediaSource, start: number, onDone: () => void): string {
   return controller.showLayer(close => <PostMediaStep source={source} start={start} close={close} />, { onClose: onDone })
 }
@@ -128,6 +136,10 @@ function PostMediaStep({ source, start, close }: { source: PostMediaSource; star
   useEffect(() => { if (!item) close() }, [item])
   const go = (step: number): void => setPage(current => Math.max(0, Math.min(state.items.length - 1, current + step)))
   const next = (): void => close()
+  const strip = useRef<HTMLDivElement>(null), order = usePieceOrder(strip, strip, !state.picking && state.items.length > 1, (id, target) => {
+    const ids = source.get().items.map(each => each.id); source.move(id, target)
+    const after = source.get().items.map(each => each.id); if (after.join() !== ids.join()) setPage(current => pageAfterMove(current, ids.indexOf(id), ids.indexOf(target)))
+  })
   const keys = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.target instanceof HTMLButtonElement && event.target.closest('.post-media-strip')) return
     if (event.key === 'ArrowLeft') { event.preventDefault(); go(-1) }
@@ -153,10 +165,10 @@ function PostMediaStep({ source, start, close }: { source: PostMediaSource; star
       <PostVideoWindow duration={item.video.window.duration} start={item.video.window.start} onMove={start => source.windowStart!(item.id, start)} onUse={() => source.useWindow!(item.id)} />}
     {state.items.length > 1 && <div className="post-media-dots" aria-hidden="true">{state.items.map((each, index) => <i key={each.id} className={`post-media-dot${index === page ? ' current' : ''}`} />)}</div>}
     <footer className="post-media-bottom">
-      <div className="post-media-strip">
-        {state.items.map((each, index) => <button key={each.id} type="button" className={`post-media-thumb${index === page ? ' current' : ''}`}
+      <div ref={strip} className={`post-media-strip${order.className}`} {...order.list}>
+        {state.items.map((each, index) => { const piece = order.piece(each.id); return <button key={each.id} type="button" {...piece} className={`post-media-thumb${index === page ? ' current' : ''}${piece.className}`} aria-keyshortcuts={state.items.length > 1 ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}
           aria-label={tr('게시물 사진 {0}', [index + 1])} aria-current={index === page || undefined} onClick={() => setPage(index)}>{each.url ? <img src={each.url} alt="" /> : <span className="post-media-making" />}
-          {each.video && <PostVideoMark progress={each.video.progress} cut={!!each.video.window && !each.video.window.chosen} />}</button>)}
+          {each.video && <PostVideoMark progress={each.video.progress} cut={!!each.video.window && !each.video.window.chosen} />}</button> })}
         <button type="button" className="post-media-add" aria-label={tr('사진 추가')} disabled={state.picking || state.items.length >= state.max} onClick={() => source.add()}><Plus size={22} /></button>
       </div>
       <button type="button" className="post-media-next" data-autofocus onClick={next}>{tr('다음')}</button>

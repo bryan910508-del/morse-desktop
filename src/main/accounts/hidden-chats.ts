@@ -2,7 +2,7 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { comparePosition, positionAt, positionMilliseconds, withinCutoff, type DialogSummary, type MessagePosition } from '../../shared/model'
 import type { HiddenChatCommand } from '../storage/hidden-chat-table'
-import { boolField, documents, stringField, timestamp, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { boolField, documents, stringField, timestamp, type FirestoreDocument, type ReadDialog, type WireObject } from '../network/firestore-values'
 import { identifier } from '../../shared/validation'
 import { tr } from '../../shared/i18n'
 
@@ -19,7 +19,13 @@ import { tr } from '../../shared/i18n'
 // newer than what it brings back, so it is not overwritten. A boundary kept here before B327 is put in the queue once
 // (`uploaded`).
 // joined: the line of this account's coming in (#477), which stays where it is when the room is cleared later.
-export interface MyHistoryClear { cutoff: MessagePosition; removeRow: boolean; joined?: MessagePosition }
+// #1166 (contracts/1166-recently-deleted-chats.md): a 1:1 deleted for me can be had back until `until` (the server's milliseconds, the last of the document's
+// `undo`). Had back, its boundary goes back — a `cutoff` of 0 is none — and `restored` says when, until the room is deleted again.
+// #1182 (contracts/1182-restore-chat-deleted-for-both.md): so can one deleted for everyone by this account, and a cleared history. `line`: the boundary that
+// last deletion drew for everyone in the room itself; `cleared`: it cleared the history, the room staying in the list. `sees`: had back for this account
+// alone — while the room's boundary is still `cutoff`, what it sees starts after `before` (null: from the beginning); `pins`: what was pinned
+// for everyone and is this account's again, which the room itself cannot say.
+export interface MyHistoryClear { cutoff: MessagePosition; removeRow: boolean; joined?: MessagePosition; until?: number; restored?: string; line?: MessagePosition; cleared?: true; sees?: { cutoff: MessagePosition; before: MessagePosition | null; pins?: string[] } }
 interface LocalClear { at: number; removeRow: boolean; uploaded: boolean }
 
 // users/{uid}/historyClears: {kind: 'chat'|'inquiry', roomId, cutoff, messageId, clearedAt, removeRow} (server
@@ -34,12 +40,33 @@ export function decodeHistoryClears(rows: Iterable<FirestoreDocument>, uid: stri
       const raw = f.cutoff?.timestampValue
       if (!raw || (kind !== 'chat' && kind !== 'inquiry')) continue
       const line = f.joinCutoff?.timestampValue
-      const value = { cutoff: timestamp(raw, ''), removeRow: boolField(f, 'removeRow'), ...(line ? { joined: timestamp(line, '') } : {}) }
+      const undo = lastUndo(f.undo), restored = f.restoredAt?.timestampValue
+      const value: MyHistoryClear = { cutoff: timestamp(raw, ''), removeRow: boolField(f, 'removeRow'), ...(line ? { joined: timestamp(line, '') } : {}),
+        ...undo, ...seesOf(f.sees), ...(restored ? { restored: stamp(timestamp(restored, '')) } : {}) }
       ;(kind === 'chat' ? chats : inquiries).set(roomId, value)
     } catch { /* A document that cannot be read says nothing. */ }
   }
   return { chats, inquiries }
 }
+// undo: [{cutoff, until, both?, cleared?}], the last deletion last: the row says its words and its days, and having it back undoes them all. Without `both`
+// its cutoff is where this account's boundary was before; with it, the room's that it drew.
+type Fields = Record<string, WireObject | undefined>
+function lastUndo(raw: WireObject | undefined): Pick<MyHistoryClear, 'until' | 'line' | 'cleared'> {
+  const list = (raw?.arrayValue as { values?: { mapValue?: { fields?: Fields } }[] } | undefined)?.values, last = Array.isArray(list) ? list.at(-1)?.mapValue?.fields : undefined
+  if (!last?.until?.timestampValue) return {}
+  return { until: positionMilliseconds(timestamp(last.until.timestampValue, '')), ...(last.both?.booleanValue === true && last.cutoff?.timestampValue ? { line: timestamp(last.cutoff.timestampValue, '') } : {}),
+    ...(last.cleared?.booleanValue === true ? { cleared: true as const } : {}) }
+}
+function seesOf(raw: WireObject | undefined): Pick<MyHistoryClear, 'sees'> {
+  const f = (raw?.mapValue as { fields?: Fields } | undefined)?.fields
+  return f?.cutoff?.timestampValue ? { sees: { cutoff: timestamp(f.cutoff.timestampValue, ''), before: f.before?.timestampValue ? timestamp(f.before.timestampValue, '') : null, ...pinsOf(f.pins) } } : {}
+}
+function pinsOf(raw: WireObject | undefined): { pins?: string[] } {
+  const values = (raw?.arrayValue as { values?: { stringValue?: string }[] } | undefined)?.values
+  const pins = Array.isArray(values) ? values.flatMap(value => { try { return [identifier(value.stringValue)] } catch { return [] } }).slice(0, 200) : []
+  return pins.length ? { pins } : {}
+}
+const stamp = (at: MessagePosition): string => `${at.seconds}:${at.nanoseconds}`
 const later = (a: MessagePosition | null, b: MessagePosition | null): MessagePosition | null => !a ? b : !b ? a : comparePosition(a, b) >= 0 ? a : b
 
 export class HiddenChats {
@@ -53,6 +80,10 @@ export class HiddenChats {
   // Never written down: the owner may show the past later, which takes the document away.
   private readonly joined = new Map<string, MessagePosition>()
   private readonly touched = new Set<string>()
+  // #1166: what the server's document said of a restore (`restored`) when the room was deleted or cleared here; until it says another, this device's is newer.
+  private readonly pressed = new Map<string, string>()
+  // Whether a clear of this room still waits here to go to the server (history-clears.ts); so it is while that is not known.
+  waiting: (chatId: string) => boolean = () => false
   private state: 'unread' | 'reading' | 'read' = 'unread'
   private closed = false
 
@@ -82,9 +113,12 @@ export class HiddenChats {
     if (this.closed) return false
     const same = chats.size === this.server.size && [...chats].every(([id, value]) => {
       const known = this.server.get(id)
-      return known && known.removeRow === value.removeRow && comparePosition(known.cutoff, value.cutoff) === 0
+      return known && known.removeRow === value.removeRow && comparePosition(known.cutoff, value.cutoff) === 0 && known.until === value.until && known.restored === value.restored &&
+        JSON.stringify([known.line, known.cleared, known.sees]) === JSON.stringify([value.line, value.cleared, value.sees])
     })
     this.server = new Map(chats)
+    // #1182 §6: cleared for everyone on another device of this account: the room stays in this one's list too (keepsCleared), after the seven days as well.
+    for (const [chatId, { line, cleared }] of chats) if (line && cleared && !this.keepsCleared(chatId, line)) void this.noteCleared(chatId, positionMilliseconds(line))
     for (const [id, line] of this.joined) if (this.has(id, line)) this.joined.delete(id)
     return !same
   }
@@ -121,14 +155,50 @@ export class HiddenChats {
   // past its moment, since that moment is the last message's (rounded up) and a boundary keeps what lies exactly on it.
   cutoff(chatId: string): MessagePosition | null {
     if (this.closed) return null
-    const local = this.local.get(chatId)
-    return later(later(local ? positionAt(Math.floor(local.at) + 1, '') : null, this.server.get(chatId)?.cutoff ?? null), this.joined.get(chatId) ?? null)
+    const local = this.standing(chatId), server = this.server.get(chatId)?.cutoff
+    return later(later(local ? positionAt(Math.floor(local.at) + 1, '') : null, server && (server.seconds || server.nanoseconds) ? server : null), this.joined.get(chatId) ?? null)
+  }
+
+  // #1182 §2-5: the room's own boundary as this account has it. The two share it, so a room had back while either blocks the other keeps it as it is, and
+  // only this account's document says from where it reads on; a later deletion for everyone moves the room's, and that word is over.
+  roomLine(chatId: string, revoked: MessagePosition | null): MessagePosition | null {
+    const sees = this.closed ? undefined : this.server.get(chatId)?.sees
+    return sees && revoked && revoked.seconds === sees.cutoff.seconds && revoked.nanoseconds === sees.cutoff.nanoseconds ? sees.before : revoked
+  }
+
+  // #1166: a boundary may go back now — the room was had back, here or on another device — so the later one does not always hold: over a restore this
+  // device's own stands only while it is newer than that, still on its way to the server or its answer not yet heard.
+  private standing(chatId: string): LocalClear | undefined { return this.undone(chatId) ? undefined : this.local.get(chatId) }
+  private undone(chatId: string): boolean {
+    const local = this.local.get(chatId), restored = this.server.get(chatId)?.restored
+    return Boolean(local && restored) && local!.uploaded && this.pressed.get(chatId) !== restored && !this.waiting(chatId)
+  }
+  // What a restore undid is not kept on this device either: a later start would have it stand again.
+  dropUndone(): boolean {
+    const gone = this.closed ? [] : [...this.local.keys()].filter(chatId => this.undone(chatId))
+    for (const chatId of gone) void this.restore(chatId).catch(() => {})
+    return gone.length > 0
+  }
+  // The server's answer, ahead of its document: had back to `cutoff` (its milliseconds, 0 for none), or nothing left to have back of these.
+  async restored(chatId: string, cutoff: number): Promise<void> {
+    const { until: _until, line: _line, cleared: _cleared, ...known } = this.server.get(chatId) ?? { cutoff: positionAt(0, ''), removeRow: false }
+    this.server.set(chatId, { ...known, cutoff: positionAt(cutoff, ''), removeRow: false, restored: 'answered' })
+    await this.restore(chatId)
+  }
+  forgotten(chatIds: readonly string[]): void {
+    for (const chatId of chatIds) { const known = this.server.get(chatId); if (known) { const { until: _until, line: _line, cleared: _cleared, ...rest } = known; this.server.set(chatId, rest) } }
+  }
+
+  // The 1:1s that can be had back, as the server's document says; which of them there still is something to have back of, the room says (session.ts).
+  // `cutoff`: a boundary of the room's later than that is another deletion, and this one is over.
+  kept(): { chatId: string; until: number; cutoff: MessagePosition; both: boolean; cleared: boolean }[] {
+    return this.closed ? [] : [...this.server].flatMap(([chatId, { until, cutoff, line, cleared }]) => until === undefined ? [] : [{ chatId, until, cutoff: line ?? cutoff, both: line !== undefined, cleared: cleared === true }])
   }
 
   // Reading only: a deleted chat is left out while its last message is one that was deleted.
   hides(summary: DialogSummary): boolean {
     if (this.closed) return false
-    const local = this.local.get(summary.id), server = this.server.get(summary.id)
+    const local = this.standing(summary.id), server = this.server.get(summary.id)
     const gone = (cutoff: MessagePosition): boolean => !summary.top || withinCutoff(summary.top, cutoff)
     return Boolean((local?.removeRow && gone(positionAt(Math.floor(local.at) + 1, ''))) || (server?.removeRow && gone(server.cutoff)))
   }
@@ -158,7 +228,7 @@ export class HiddenChats {
     const before = this.local.get(chatId)
     if (this.state === 'reading') this.touched.add(chatId)
     const value: LocalClear = { at: latest ? Math.ceil(positionMilliseconds(latest)) : Math.floor(this.now()), removeRow, uploaded }
-    this.local.set(chatId, value)
+    this.local.set(chatId, value); this.pressed.set(chatId, this.server.get(chatId)?.restored ?? '')
     try { await this.store({ kind: 'hidden-chat-set', chatId, on: true, at: value.at, removeRow, uploaded }) }
     catch {
       if (before === undefined) this.local.delete(chatId)

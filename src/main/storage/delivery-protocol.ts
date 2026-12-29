@@ -12,7 +12,6 @@ import type { StoryPrivacyMoveCommand } from './story-privacy-move-table'
 import type { StoryRemovalCommand } from './story-removal-table'
 import type { StoryCaptionSaveCommand } from './story-caption-save-table'
 import type { StoryCaptionDraftCommand } from './story-caption-drafts'
-import type { NoteRemovalCommand } from './space-note-removal-table'
 import type { NoteTextSaveCommand } from './space-note-text-save-table'
 import type { NoteEditDraftCommand } from './space-note-edit-drafts'
 import type { NoteCreationCommand } from './space-note-creation-table'
@@ -50,6 +49,7 @@ import type { DialogChoiceCommand } from './dialog-choice-table'
 import type { LeftNameCommand } from './left-name-table'
 import type { WiderBlockCommand } from './wider-block-table'
 import type { FolderChangeCommand } from './folder-change-table'
+import type { NoteChangeCommand } from './note-change-table'
 import type { StickerCommand } from './sticker-table'
 import type { StickerReferenceCommand } from './sticker-reference-table'
 import type { UserpicCommand } from './userpic-cache-table'
@@ -87,7 +87,7 @@ export type DeliveryCommand =
   | GroupPhotoUploadCommand
   | ChannelPhotoUploadCommand
   | ChannelAccessCommand
-  | StoryReplyDetachCommand | StoryReplySendCommand | StoryReplyDraftCommand | StoryHiddenChangeCommand | StoryPrivacyMoveCommand | StoryRemovalCommand | StoryCaptionSaveCommand | StoryCaptionDraftCommand | NoteRemovalCommand | NoteTextSaveCommand | NoteEditDraftCommand | NoteCreationCommand | StoryPublicationCommand | StoryVideoPublicationCommand | StoryComposerAudioCommand | StoryComposerVideoCommand | StoryComposerPhotoCommand | StoryComposerDraftCommand | NoteDraftCommand | ChannelCreationCommand | PostCreationCommand | PostDraftCommand | CommentCreationCommand | CommentDraftCommand | InquirySendCommand | ChannelOperationCommand | HistoryClearCommand
+  | StoryReplyDetachCommand | StoryReplySendCommand | StoryReplyDraftCommand | StoryHiddenChangeCommand | StoryPrivacyMoveCommand | StoryRemovalCommand | StoryCaptionSaveCommand | StoryCaptionDraftCommand | NoteTextSaveCommand | NoteEditDraftCommand | NoteCreationCommand | StoryPublicationCommand | StoryVideoPublicationCommand | StoryComposerAudioCommand | StoryComposerVideoCommand | StoryComposerPhotoCommand | StoryComposerDraftCommand | NoteDraftCommand | ChannelCreationCommand | PostCreationCommand | PostDraftCommand | CommentCreationCommand | CommentDraftCommand | InquirySendCommand | ChannelOperationCommand | HistoryClearCommand
   | DiscussionJoinCommand
   | ChannelJoinDecisionCommand
   | ContactPhotoCommand
@@ -109,7 +109,7 @@ export type DeliveryCommand =
   | DialogChoiceCommand
   | LeftNameCommand
   | WiderBlockCommand
-  | FolderChangeCommand
+  | FolderChangeCommand | NoteChangeCommand
   | StickerCommand
   | StickerReferenceCommand
   | UserpicCommand
@@ -138,6 +138,7 @@ export type DeliveryCommand =
   // #166 G16: every chat's draft and reply target on this device gone at once; answers the chats that had one.
   | { kind: 'drafts-clear'; mark: number | null }
   | { kind: 'channel-drafts-forget'; channelId: string; postId: string | null }
+  | { kind: 'channel-drafts-listed'; ids: string[] }
   // Review 12-03 16:2x: the mark of a clear made before the account's first listing, once that listing answers.
   | { kind: 'drafts-clear-mark'; at: number }
   // The time of the last «모든 초안 지우기» on this device (null: never).
@@ -150,6 +151,7 @@ export type DeliveryCommand =
   | { kind: 'text-known'; wire: TextSendWire }
   | { kind: 'enqueue'; wire: TextSendWire; expectedDraft: string; reply: ReplyBinding | null }
   | import('./notice-reply-table').NoticeReplyCommand
+  | import('./poll-send-table').PollSendCommand
   | { kind: 'claim'; id: string }
   | { kind: 'release-unemitted'; id: string }
   | { kind: 'sent-times' }

@@ -17,6 +17,16 @@ export function blankCommentDrafts(db: Database.Database, channelId?: string, po
   const blank = db.prepare("UPDATE channel_comment_drafts SET text='',revision=?,parent_id=NULL,parent_revision=NULL WHERE channel_id=? AND post_id=?")
   for (const row of rows) if ((channelId === undefined || row.channel_id === channelId) && (postId === undefined || row.post_id === postId)) blank.run(randomUUID(), row.channel_id, row.post_id)
 }
+// #1146: the channels this account subscribes to, as last listed whole. One that was there and is not now was left on another device or deleted: what was
+// written under it goes. One never listed keeps its words — a public channel's posts are answered without a subscription.
+export const listedChannelsTable = 'CREATE TABLE IF NOT EXISTS listed_channels (channel_id TEXT PRIMARY KEY)'
+export function channelsListed(db: Database.Database, ids: readonly string[]): string[] {
+  const now = new Set(ids), gone = (db.prepare('SELECT channel_id FROM listed_channels').all() as { channel_id: string }[]).map(row => row.channel_id).filter(id => !now.has(id))
+  db.exec('DELETE FROM listed_channels')
+  const keep = db.prepare('INSERT INTO listed_channels(channel_id) VALUES(?)')
+  for (const id of now) keep.run(id)
+  return gone
+}
 const keptDrafts = 100
 export function executeCommentDraft(db: Database.Database, command: CommentDraftCommand): CommentDraftRecord | CommentDraftRecord[] {
   if (command.kind === 'comment-draft-read') return read(db, commentDraftTarget(command.target))

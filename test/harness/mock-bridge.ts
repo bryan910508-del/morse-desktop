@@ -1,3 +1,4 @@
+import { withNoteChange, type NoteChange, type TrashedNote } from '../../src/shared/note-changes'
 import { postVideoSize } from '../../src/main/media/post-video-size'
 import { sameRoom } from './same-room'
 import { far, type FarKind } from './extreme'
@@ -97,10 +98,17 @@ text(total - 7, '😂')
 text(total - 9, 'naver.com 에서 찾아봐요')
 // A poll as iOS sends one, so the card and its vote buttons can be looked at: several answers allowed,
 // nothing chosen yet. total-17 is a second one, a quiz that this account has already answered.
+if (harnessSwitches.has('checks')) {
+  // #1172: a list both check, and a note as it looks, from each side.
+  const list = '- [ ] 우유\n- [ ] 달걀 열 개\n- [ ] 사과\n- [ ] 빵', plan = '## 챙길 것\n* 여권, 충전기\n* 비행기는 **아홉 시**\n> 늦지 않기'
+  messages[total - 2] = { ...messages[total - 2]!, kind: 'text', text: '장보기\n☐ 우유\n☐ 달걀 열 개\n☐ 사과\n☐ 빵', senderId: me, note: { title: '장보기', body: list, lines: [0, 1, 2, 3], checks: { 0: me, 1: peer }, names: { [me]: '테스트', [peer]: '상대' } } }
+  messages[total - 1] = { ...messages[total - 1]!, kind: 'text', text: '장보기\n☐ 우유', senderId: peer, note: { title: '장보기', body: list, lines: [0, 1, 2, 3], checks: { 0: me, 1: peer }, names: { [me]: '테스트', [peer]: '상대' } } }
+  messages[total - 3] = { ...messages[total - 3]!, kind: 'text', text: '여행 준비', senderId: me, note: { title: '여행 준비', body: plan, lines: [], checks: {} } }
+}
 messages[total - 16] = { ...messages[total - 16]!, kind: 'poll', text: '', senderId: peer, senderName: '상대',
   poll: { question: '이번 주 회식 언제가 좋아요?', options: ['수요일', '목요일', '금요일'], anonymous: false,
     multipleAnswers: true, quiz: false, correctOption: null, canRevote: true, shuffleOptions: false,
-    voteCounts: [2, 5, 1], totalVoters: 7, mine: null, closed: false } } as unknown as ChatMessage
+    voteCounts: [2, 5, 1], totalVoters: 7, mine: harnessSwitches.has('unreadvote') ? null : [], closed: false } } as unknown as ChatMessage
 messages[total - 17] = { ...messages[total - 17]!, kind: 'poll', text: '', senderId: peer, senderName: '상대',
   poll: { question: '모스는 어느 나라 말로 처음 나왔을까요?', options: ['한국어', '영어'], anonymous: true,
     multipleAnswers: false, quiz: true, correctOption: 0, canRevote: false, shuffleOptions: false,
@@ -282,7 +290,7 @@ function harnessChannels(): unknown {
   const items = [{
     id: 'ch-mine', version: '4:0', publicSharing: closedMine ? null : { name: 'mine', version: '4:0' }, hasAvatar: true, hasCover: true,
     avatar: { status: 'ready', url: photo(280), message: '' }, cover: { status: 'ready', url: photo(200), message: '' },
-    status: 'ready', access: null, editableAccess: null, discussion: { status: 'known', chatId: 'harness-discussion' },
+    status: 'ready', access: null, editableAccess: new URLSearchParams(location.search).has('asks') ? { type: closedMine ? 'private' : 'public', joinPolicy: 'approval', chatMode: 'broadcast', historyVisible: true, category: null } : null, discussion: { status: 'known', chatId: 'harness-discussion' },
     tags: ['모스', '소식'], name: '내 채널', description: '사진과 글을 올리는 채널입니다.\n월 · 수 · 금 저녁에 올립니다.\n댓글은 언제나 환영합니다.\n문의는 1:1 문의로 보내 주세요.\n좋아하는 글은 친구에게 보내 주세요.\n여섯째 줄입니다.', owned: true,
     subscriptionListed: true, type: closedMine ? 'private' : 'public', subscriberCount: 1234, postCount: 9, updated: at(5)
   }, {
@@ -327,18 +335,30 @@ function harnessChannels(): unknown {
 
 // The notes page as SpaceNotesReader publishes it: a few notes, one of them pinned, one selected.
 const noteAt = (seconds: number, id: string) => ({ seconds, nanoseconds: 0, id })
-const noteRows: { id: string; version: string; title: string; preview: string; body?: string; updated: ReturnType<typeof noteAt>; created: ReturnType<typeof noteAt>; pinned: boolean }[] = [
-  { id: 'note-1', version: '3:0', title: '장보기', preview: '우유, 달걀, 빵', updated: noteAt(1_750_003_000, 'note-1'), created: noteAt(1_750_000_000, 'note-1'), pinned: true },
-  { id: 'note-2', version: '2:0', title: '회의 메모', preview: '금요일 회의: 배포 일정 확인', updated: noteAt(1_750_002_000, 'note-2'), created: noteAt(1_750_001_000, 'note-2'), pinned: false },
-  { id: 'note-3', version: '1:0', title: '', preview: '제목 없는 노트', updated: noteAt(1_750_001_500, 'note-3'), created: noteAt(1_750_001_400, 'note-3'), pinned: false },
+const noteRows: { id: string; version: string; title: string; preview: string; body?: string; updated: ReturnType<typeof noteAt>; created: ReturnType<typeof noteAt>; pinned: boolean; folderId: string | null }[] = [
+  { id: 'note-1', version: '3:0', title: '장보기', preview: '우유, 달걀, 빵', updated: noteAt(1_750_003_000, 'note-1'), created: noteAt(1_750_000_000, 'note-1'), pinned: true, folderId: null },
+  { id: 'note-2', version: '2:0', title: '회의 메모', preview: '금요일 회의: 배포 일정 확인', updated: noteAt(1_750_002_000, 'note-2'), created: noteAt(1_750_001_000, 'note-2'), pinned: false, folderId: null },
+  { id: 'note-3', version: '1:0', title: '', preview: '제목 없는 노트', updated: noteAt(1_750_001_500, 'note-3'), created: noteAt(1_750_001_400, 'note-3'), pinned: false, folderId: null },
 ]
+const noteFolders: { id: string; name: string; order: number }[] = []
+let noteTrash: TrashedNote[] = [], noteTrashOpen = false
+// ?notes: made-up notes of today, yesterday, this week, this month, an earlier month and an earlier year.
+if (new URLSearchParams(location.search).has('notes')) {
+  const day = 86400, now = Math.floor(Date.now() / 1000), made: [string, string, number, boolean][] = [['장보기', '저녁에 살 것 우유 달걀 열 개 사과', 600, true], ['여행 준비', '여권 확인하기', 1800, false], ['읽을 책', '도서관에서 빌릴 것', 5400, false],
+    ['운동 기록', '걷기 40분', day, false], ['', '이름 없이 적어 둔 한 줄', 4 * day, false], ['회의 때 나온 이야기를 길게 적어 둔 노트라서 이름이 한 줄에 다 들어가지 않는 것', '다음 주 할 일', 5 * day, false],
+    ['선물 고르기', '', 16 * day, false], ['집 고칠 곳', '부엌 불, 문고리', 60 * day, false], ['주소록 옮기기', '끝남', 420 * day, false]]
+  noteRows.splice(0, noteRows.length, ...made.map(([title, preview, ago, pinned], index) => { const id = `made-${index}`, at = noteAt(now - ago, id); return { id, version: `${now - ago}:0`, title, preview, updated: at, created: at, pinned, folderId: index === 2 || index === 7 ? 'made-home' : null } }))
+  noteRows[0]!.body = '## 저녁에 살 것\n- [x] 우유\n- [ ] 달걀 열 개\n- [ ] 사과\n  - [ ] 작은 것으로\n## 기억할 것\n- 봉투 챙기기\n- 빵집은 **여덟 시**에 닫음\n1. 시장 먼저\n2. 그다음 *빵집*\n> 늦으면 <u>내일</u> 가기, ~~모레~~\n---\n### 주소\n```\n시장길 12\n```\nhttps://example.com 에 여는 때가 있음\n'
+  noteTrash = [['지난 약속', '역 앞 3시', 2], ['', '이름 없던 줄', 21]].map(([title, preview, ago], index) => ({ id: `old-${index}`, version: '1:0', title: title as string, preview: preview as string, updated: noteAt(now - 40 * day, `old-${index}`), created: null, pinned: false, folderId: null, deletedAt: (now - (ago as number) * day) * 1000 }))
+  noteFolders.push({ id: 'made-home', name: '집', order: 0 }, { id: 'made-work', name: '일', order: 1 })
+}
 let notesRequestId: string | null = null
 let notesSelected: string | null = null
 function notesSnapshot(): unknown {
   const row = noteRows.find(item => item.id === notesSelected) ?? null
-  return { revision: '1', page: { number: 1, canPrevious: false, older: null }, requestId: notesRequestId,
-    status: notesRequestId ? 'ready' : 'idle', message: '', limited: false, rows: notesRequestId ? noteRows : [],
-    selected: row ? { ...row, body: row.body ?? `${row.title}\n\n${row.preview}` } : null }
+  return { revision: '1', requestId: notesRequestId,
+    status: notesRequestId ? 'ready' : 'idle', message: '', rest: 'none', rows: notesRequestId ? noteRows : [], shelf: !harnessSwitches.has('noshelf'), folders: notesRequestId && !harnessSwitches.has('noshelf') ? noteFolders : [], trash: noteTrashOpen ? { status: 'ready', rows: noteTrash } : null,
+    selected: row ? { ...row, body: row.body ?? row.preview } : null }
 }
 // The two note journals (space-note-creation.ts, space-note-text-save.ts) and the drafts under them. window.noteAnswer: how
 // long the server takes, or 'lost' while the connection is down (set it to a number and it is carried on).
@@ -350,7 +370,7 @@ const noteAnswer = (): number | 'lost' => (window as unknown as { noteAnswer?: n
 const noteWait = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 function settleNote(): void {
   const pending = noteJournal.pending!, at = 1_760_000_000 + ++revision, version = `${at}:0`
-  noteRows.unshift({ id: pending.id, version, title: pending.title!, preview: pending.body!, body: pending.body!, updated: noteAt(at, pending.id), created: noteAt(at, pending.id), pinned: false })
+  noteRows.unshift({ id: pending.id, version, title: pending.title!, preview: pending.body!, body: pending.body!, updated: noteAt(at, pending.id), created: noteAt(at, pending.id), pinned: false, folderId: null })
   noteDrafts.set(pending.draftId!, { title: '', body: '', pinned: false, revision: crypto.randomUUID() })
   pending.state = 'confirmed'
 }
@@ -378,6 +398,10 @@ async function saveNoteWords(noteId: string): Promise<{ outcome: string; base: {
   refresh(); return { outcome: 'saved', base: { version, title: sent.title, body: sent.body } }
 }
 // What a box of boxes.ts needs the account to have beside it (`extra`), and what main answers there (`answers`).
+// ?deleted: chats deleted for me only in the last seven days (#1166); with ?lockon the app lock is on, and its passcode is 1234.
+const from = (days: number): number => Date.now() + days * 86_400_000
+let deletedChats = !new URLSearchParams(location.search).has('deleted') ? [] : ([['민지', 6.9], ['하준', 5.2], ['서윤', 2.4], ['이름이 아주 길어서 한 줄에 다 들어가지 않는 상대', 0.3]] as const)
+  .map(([title, days], at) => ({ chatId: `deleted-${at}`, peerUid: `gone-${at}`, title, until: from(days), ...(at === 1 ? { both: true } : at === 2 ? { cleared: true } : {}) }))
 function snapshot(): unknown { return { ...made() as Record<string, unknown>, ...harness.extra } }
 function made(): unknown {
   return {
@@ -388,7 +412,7 @@ function made(): unknown {
     personalChannels: null, postCards: postCards, channelJoinDecisions: null, channelAccess: null, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null,
     ownStories: ownStoriesShown as never, channelDiscovery: null, appUpdate: { available: false, status: 'idle', version: null, progress: 0 }, versionGate: { blocked: new URLSearchParams(location.search).has('old'), message: null, storeUrl: '' },
     peerStoryPhoto: peerStoryShown as never, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null,
-    storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, noteRemoval: null, storyCaptionSave: null, noteCreation: { observation: null, canCheck: true, canSend: true, status: 'ready', message: '', ...noteJournal },
+    storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, storyCaptionSave: null, noteCreation: { observation: null, canCheck: true, canSend: true, status: 'ready', message: '', ...noteJournal },
     channelCreation: null, postCreation: { observation: null, canCheck: false, status: 'ready', busy: false, canSend: true, pending: null, message: '' } as never, commentCreation: { items: writtenComments }, canReadCommentDrafts: false, discussionJoin: null,
     accounts: [{ uid: me, userId: 'harness1', displayName: ownName }], activeAccountUid: me, connection: 'ready', link: 'ready',
     dialogs: [{ id: chatId, version: '1:0', kind: groupOf ? 'group' : 'direct', title: groupOf ? '시험 그룹' : '상대', ...(groupOf ? { createdBy: me } : {}), participantUids: groupOf ? [me, ...groupMembers] : [me, peer], preview: messages.at(-1)!.text, unreadCount: 0,
@@ -404,7 +428,7 @@ function made(): unknown {
           pinned: pin > 0, ...(pin ? { pinPosition: pin } : {}), pinVersion: '', muted: false, archived: false, top: messages.at(-(at + 4))!.position, avatar: null, pinnedForAll: [] })) : []),
       // A channel discussion room: deleting it from the list leaves it, as iOS does.
       { id: 'harness-discussion', version: '3:0', kind: 'group', title: '구독 채널 토론방', participantUids: [me, peer], preview: '댓글이 달렸어요', unreadCount: 0,
-        markedUnread: false, readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: false,
+        markedUnread: false, readPositions: {}, readSync: { status: 'ready' }, pinned: false, pinVersion: '', muted: false, archived: harnessSwitches.has('deleted'),
         top: messages.at(-2)!.position, avatar: null, draft: localDrafts.get('harness-discussion') ?? '', pinnedForAll: [], discussion: true, channelId: 'ch-a', createdBy: peer },
       // My own channel's discussion room: not a row of its own — the channel's row stands for it and counts it.
       { id: 'channel_discuss_ch-mine', version: '2:0', kind: 'group', title: '내 채널', participantUids: [me, peer], preview: '토론방에 새 글이 올라왔어요', unreadCount: 3,
@@ -420,9 +444,10 @@ function made(): unknown {
     // ?intro previews the sign-in screens as «Add Account» shows them.
     ...(new URLSearchParams(location.search).has('intro') ? { authentication: { available: true, phase: 'signed-out', account: null, message: '' } } : {}),
     // ?locked: the lock screen; ?old: «업데이트 필요».
-    appLock: { enabled: new URLSearchParams(location.search).has('locked'), locked: new URLSearchParams(location.search).has('locked'), autoLock: 0, systemUnlock: 'none', systemUnlockEnabled: false, systemUnlockAllowed: false },
+    recentlyDeleted: deletedChats,
+    appLock: { enabled: new URLSearchParams(location.search).has('locked') || harnessSwitches.has('lockon'), locked: new URLSearchParams(location.search).has('locked'), autoLock: 0, systemUnlock: 'none', systemUnlockEnabled: false, systemUnlockAllowed: false },
     // HR-1: every field the 3월 DesktopSnapshot requires, empty or idle (the screens that use them show their «nothing yet»).
-    openDialogs: [], postLikers: null, recentStickers: null, stickerPack: null, stickerPacks: null, inquirySends: [], channelOperations: [], onDevice: { translation: true, voiceToText: true, backgroundRemoval: true, videoTrim: true }, translationRoute: 'device', swipeBack: false, personalChannels: null, unlistedDirects: [], channelJoinDecisions: null, channelAccess: null, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null, ownStories: ownStoriesShown as never, channelDiscovery: null, channelStories: null, appUpdate: { available: true, status: 'latest', version: null, progress: 0 }, versionGate: { blocked: new URLSearchParams(location.search).has('old'), message: null, storeUrl: '' }, peerStoryPhoto: peerStoryShown as never, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null, storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, noteRemoval: null, storyCaptionSave: null, noteTextSave: null, noteCreation: null, channelCreation: null, postCreation: null, commentCreation: { items: writtenComments }, canReadCommentDrafts: true, discussionJoin: null,
+    openDialogs: [], postLikers: null, recentStickers: null, stickerPack: null, stickerPacks: null, inquirySends: [], channelOperations: [], onDevice: { translation: true, voiceToText: true, backgroundRemoval: true, videoTrim: true }, translationRoute: 'device', swipeBack: false, personalChannels: null, unlistedDirects: [], channelJoinDecisions: null, channelAccess: { status: 'ready', busy: false, canContinue: false, pending: null, message: '' }, channelPhotoUpload: null, groupPhotoUpload: null, channelPublicPreview: null, ownStories: ownStoriesShown as never, channelDiscovery: null, channelStories: null, appUpdate: { available: true, status: 'latest', version: null, progress: 0 }, versionGate: { blocked: new URLSearchParams(location.search).has('old'), message: null, storeUrl: '' }, peerStoryPhoto: peerStoryShown as never, peerStoryVideo: null, peerStoryPhotoAudio: null, peerStoriesDeleted: null, storyPublication: null, storyReplyDraft: null, storyHiddenChange: null, storyPrivacyMove: null, storyRemoval: null, storyCaptionSave: null, noteTextSave: null, noteCreation: { observation: null, canCheck: true, canSend: true, status: 'ready', message: '', ...noteJournal }, channelCreation: null, postCreation: null, commentCreation: { items: writtenComments }, canReadCommentDrafts: true, discussionJoin: null,
     accountStates: [], addingAccount: new URLSearchParams(location.search).has('intro'), maxAccounts: 2, presence: {}, chatFolders: liveFolders,
     // Premium limit, so pinning one more message opens the "나에게만 고정 / 모두에게 고정" choice.
     pinnedMessages: { chatId, limit: 10, items: pinnedIds.map(id => {
@@ -650,6 +675,8 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     { chatId: `memo_${me}`, title: '저장한 메시지', kind: 'direct', preview: '메모해 둔 링크' },
     { chatId: 'harness-discussion', title: '구독 채널 토론방', kind: 'group', preview: '댓글이 달렸어요' }
   ],
+  wordTargets: async () => (window as unknown as { morse: { forwardTargets(): unknown } }).morse.forwardTargets(),
+  putWords: async (_uid: unknown, chat: unknown, text: unknown) => { const was = localDrafts.get(String(chat)) ?? ''; localDrafts.set(String(chat), was ? `${was}\n${String(text)}` : String(text)); refresh() },
   inquiryForwardRooms: async () => [
     { inquiryId: 'ch-a_harness-me', channelId: 'ch-a', title: '구독 중인 채널', role: 'subscriber' }
   ],
@@ -712,10 +739,16 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     const { postId, index } = target as { postId: string; index: number }
     heldPictures.delete(({ 'cpost-1': [10], 'cpost-2': [40, 70, 110], 'cpost-3': [150], 'cpost-4': [190], 'cpost-7': [230], 'cpost-8': [320] } as Record<string, number[]>)[postId]![index]!); refresh()
   },
+  showNoteTrash: async (_uid: unknown, _requestId: unknown, open: unknown) => { noteTrashOpen = open === true; refresh() },
+  readNoteText: async (_uid: unknown, id: unknown) => { const row = [...noteTrash, ...noteRows].find(item => item.id === id); return row ? { title: row.title, body: (row as { body?: string }).body ?? row.preview } : null },
+  changeNotes: async (_uid: unknown, raw: unknown) => {
+    const next = withNoteChange({ rows: noteRows, folders: noteFolders, trash: noteTrash }, raw as NoteChange)
+    noteTrash = next.trash.map(row => ({ ...row, deletedAt: row.deletedAt ?? Date.now() }))
+    noteRows.splice(0, noteRows.length, ...next.rows); noteFolders.splice(0, noteFolders.length, ...next.folders); refresh()
+  },
   openSpaceNotes: async (_uid: unknown, requestId: unknown) => { notesRequestId = String(requestId); notesSelected = null; refresh() },
   closeSpaceNotes: async () => { notesRequestId = null; notesSelected = null; refresh() },
   selectSpaceNote: async (_uid: unknown, request: unknown) => { notesSelected = (request as { noteId: string | null }).noteId; refresh() },
-  pageSpaceNotes: async () => { refresh() },
   searchNotePage: async (_uid: unknown, request: unknown) => {
     const text = String((request as { text?: unknown }).text ?? '')
     const row = noteRows.find(item => item.title.includes(text) || item.preview.includes(text)) ?? null
@@ -740,6 +773,10 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
     const kept = noteEdits.get(noteId)?.draft
     if (!kept || (kept.title === kept.baseTitle && kept.body === kept.baseBody && kept.baseVersion !== version)) noteEdits.set(noteId, { revision: crypto.randomUUID(), draft: { baseVersion: version, baseTitle: row.title, baseBody: body, title: row.title, body } })
     return { noteId, ...noteEdits.get(noteId)! }
+  },
+  carryNewNote: async (_uid: unknown, request: unknown) => {
+    const { noteId, base, words } = request as { noteId: string; base: { title: string; body: string }; words: { title: string; body: string } }, held = noteEdits.get(noteId)?.draft
+    noteEdits.set(noteId, { revision: crypto.randomUUID(), draft: { ...(held ?? { baseVersion: '0:0', baseTitle: base.title, baseBody: base.body }), title: words.title, body: words.body } }); return { noteId, ...noteEdits.get(noteId)! }
   },
   saveNoteEditDraft: async (_uid: unknown, request: unknown) => {
     const { noteId, expected, revision: next, draft } = request as { noteId: string; expected: string; revision: string; draft: NoteDraft | null }
@@ -885,7 +922,19 @@ const implemented: Record<string, (...args: unknown[]) => unknown> = {
   // The server of 1-05: the privacy it keeps, the switch of «joined by my invite», and a queue that holds an attachment until its time.
   widerBlockOn: async () => false,
   // #626: a channel's owner blocks from the channel; `?blocked` starts with the person blocked.
+  makeChannel: async () => null,
+  shareWords: async () => {},
+  noteChecklistsOn: async () => harnessSwitches.has('checks'),
+  wroteChannelPost: async () => false,
+  discussionSizeOn: async () => harnessSwitches.has('checks'),
+  pollMakingOn: async () => harnessSwitches.has('checks'),
+  recentlyDeletedOn: async () => harnessSwitches.has('deleted'),
+  recentlyDeletedBothOn: async () => harnessSwitches.has('deleted'),
+  restoreChat: async (_uid: unknown, id: string) => { await new Promise(done => setTimeout(done, 400)); deletedChats = deletedChats.filter(row => row.chatId !== id); refresh(); return 'done' },
+  forgetDeletedChats: async (_uid: unknown, ids: string[]) => { await new Promise(done => setTimeout(done, 400)); deletedChats = deletedChats.filter(row => !ids.includes(row.chatId)); refresh() },
   inquiryBlockOn: async () => true,
+  channelInviteApproval: async () => new URLSearchParams(location.search).has('asks'),
+  makeChannelInvite: async (_uid: string, request: { channelId: string }) => { await new Promise(done => setTimeout(done, 300)); return `https://morsemessenger.web.app/channel/${request.channelId}?invite=Ab3dEf` },
   setInquiryBan: async (_uid: unknown, edit: unknown) => { inquiryBanned = (edit as { on: boolean }).on; refresh() },
   inquiryBans: async () => [...(inquiryBanned ? [{ uid: 'harness-asker', name: '문의한 사람' }] : []), { uid: 'out-1', name: '지훈' }, { uid: 'out-2', name: '' }],
   accountPrivacy: async () => ({ ...privacyKept }), contactJoinedMuted: async () => joinedMuted,

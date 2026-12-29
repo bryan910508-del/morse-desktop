@@ -1,3 +1,4 @@
+import { ownChannels } from './own-channels'
 import { createHash } from 'node:crypto'
 import { object } from '../../shared/validation'
 import { MessageMutationFailure, NotEmitted } from './contracts'
@@ -50,7 +51,9 @@ export async function setMessageReaction(auth: ReadCredentials, uid: string, act
   reactionResult(result, uid, action, inquiryId)
 }
 // The answer is for this request of this account, and holds the selection that was asked for.
-function reactionResult(result: Record<string, unknown>, uid: string, action: ReactionAction, inquiryId?: string): void {
+function reactionResult(answer: Record<string, unknown>, uid: string, action: ReactionAction, inquiryId?: string): void {
+  // #564: in a room of a channel that does not name me, I am the channel's id among those who reacted.
+  const result = ownChannels(uid).said(inquiryId ? `channelInquiries/${inquiryId}` : `chats/${action.chatId}`, answer)
   if (result.ok !== true || result.chatId !== action.chatId || result.roomId !== (inquiryId ?? action.chatId) ||
       result.messageId !== action.messageId || result.actorUid !== uid || result.clientRevision !== action.id ||
       typeof result.reactionVersion !== 'number' || !Number.isSafeInteger(result.reactionVersion) || result.reactionVersion < 0) throw new MessageMutationFailure(tr('반응이 저장됐는지 확인하지 못했어요. 대화를 다시 열어 확인해 주세요.'))

@@ -28,7 +28,7 @@ export class VideoFrames {
   private readonly none = new Set<string>()
   private closed = false
   constructor(private readonly credentials: ReadCredentials, private readonly resolve: (chatId: string, request: MediaRequest) => MediaResource | null,
-    private readonly cache: Pick<MediaCache, 'read' | 'write' | 'delete'>, private readonly range = (path: string): RangeFetch => storageRange(credentials, path)) {}
+    private readonly cache: Pick<MediaCache, 'read' | 'write' | 'delete'>, private readonly range = (path: string, shared?: MediaResource['shared']): RangeFetch => storageRange(credentials, path, undefined, shared)) {}
 
   // The frame kept, else where the window can draw it from, else nothing. `left`: its bubble went off the screen meanwhile.
   async ask(chatId: string, request: MediaRequest, limit: number, left?: AbortSignal): Promise<{ frame: string } | { token: string; at: number } | null> {
@@ -43,7 +43,7 @@ export class VideoFrames {
     const token = randomUUID(), video: Opened = { path, dropped: false, ranged: null, whole, mime: 'video/mp4', timer: undefined }
     let ranged: RangedVideo | null = null
     if (!whole) {
-      const read = this.range(path)
+      const read = this.range(path, this.resolve(chatId, request)?.shared)
       ranged = new RangedVideo(this.credentials, path, async (start, end, signal) => {
         try { return await read(start, end, signal) } catch (error) { video.dropped = true; throw error }
       }, this.cache, current)

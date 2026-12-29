@@ -14,8 +14,8 @@ test('G18C-1 the info panel\'s «그룹 나가기» asks the creator the list\'s
 
 test('G18C-2 the list and the panel use one choice box and one delete', () => {
   const list = readFileSync('src/renderer/src/dialogs/dialogs-widget.tsx', 'utf8')
-  assert.match(list, /import \{ ChatDeleteBox, groupLeaveText, runChatDelete, showGroupLeaveChoice \} from '\.\/chat-delete-box'/)
-  assert.doesNotMatch(list, /function ChatDeleteBox/)
+  assert.match(list, /import \{ DirectDeleteBox, groupLeaveText, runChatDelete, showGroupLeaveChoice \} from '\.\/chat-delete-box'/)
+  assert.doesNotMatch(list, /function (Chat|Direct)DeleteBox/)
   assert.match(list, /if \(dialog\.createdBy === accountUid\) \{\n\s+showGroupLeaveChoice\(dialog\.title, forEveryone => \{ void \(forEveryone \? runDelete\(dialog, true\) : leaveGroupRoom\(dialog\)\) \}\)/)
   const box = readFileSync('src/renderer/src/dialogs/chat-delete-box.tsx', 'utf8')
   assert.match(box, /export function ChatDeleteBox/)

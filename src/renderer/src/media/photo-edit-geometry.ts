@@ -64,6 +64,19 @@ export function dragCrop(start: Rect, handle: CropHandle, dx: number, dy: number
   if (handle.includes('s')) bottom = Math.min(area.height, Math.max(top + min, bottom + dy))
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
+// #1040 (contracts/1040-video-crop.md): a frame of one shape — the largest of it in the middle, and then moved, or drawn by a corner with the other
+// corner where it is and the shape kept.
+export function shapedCrop(area: Size, shape: number): Rect {
+  const width = Math.min(area.width, area.height * shape), height = width / shape
+  return { x: (area.width - width) / 2, y: (area.height - height) / 2, width, height }
+}
+export function dragShapedCrop(start: Rect, handle: 'move' | 'ne' | 'nw' | 'se' | 'sw', dx: number, dy: number, area: Size, minimum: number): Rect {
+  if (handle === 'move') return dragCrop(start, handle, dx, dy, area, minimum)
+  const shape = start.width / start.height, west = handle.endsWith('w'), north = handle.startsWith('n'), right = start.x + start.width, bottom = start.y + start.height
+  const room = Math.min(west ? right : area.width - start.x, (north ? bottom : area.height - start.y) * shape)
+  const width = Math.min(room, Math.max(minimum * Math.max(1, shape), start.width + (west ? -dx : dx), (start.height + (north ? -dy : dy)) * shape)), height = width / shape
+  return { x: west ? right - width : start.x, y: north ? bottom - height : start.y, width, height }
+}
 export function wholePicture(size: Size): Rect { return { x: 0, y: 0, width: size.width, height: size.height } }
 // Whole pixels for export, never outside the picture.
 export function pixelRect(rect: Rect, size: Size): Rect {

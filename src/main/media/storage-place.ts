@@ -7,9 +7,16 @@
 //   not be lost on the way: code that knows only bare paths finds no folder it knows in the second form, and reads nothing.
 // - This module is reached from worker threads: nothing here may need electron.
 export const storageBucket = 'talky-a38c3.firebasestorage.app'
-// The one in Seoul, named and made by the user (§0, 12-22): a name goes in only once it is made, for anyone could take it until then. It is read
-// from, and nothing is sent to it.
+// The one in Seoul, named and made by the user (§0, 12-22): a name goes in only once it is made, for anyone could take it until then. A chat's
+// and an inquiry's new files go there while seoul_media_upload is on (§6); everything else is sent to the first.
 export const seoulBucket = 'morse-media-kr'
+export type UploadBucket = typeof storageBucket | typeof seoulBucket
+// Where an upload goes, as its record says; one that says nothing goes to the first bucket, as each did before there were two.
+export function uploadBucket(written: string | undefined): UploadBucket {
+  if (written === undefined || written === storageBucket) return storageBucket
+  if (written === seoulBucket) return seoulBucket
+  throw new Error('Unknown upload bucket')
+}
 const known = (bucket: string): boolean => bucket === storageBucket || bucket === seoulBucket
 
 export interface StoragePlace { bucket: string; path: string }
@@ -22,6 +29,12 @@ export function splitPlace(place: string): StoragePlace {
 }
 // The folder and name inside its bucket, for the checks of scope.
 export const pathIn = (place: string): string => splitPlace(place).path
+// The chat whose folder an object of a message sits in, by the place or a key made from it (a frame, a slice); null for a forward's copy (chat_*/fwd_…) and
+// for anything that is not a chat's.
+export function roomOfPlace(place: string): string | null {
+  const room = /^(?:gs:\/\/[^/]+\/)?chat_(?:media|videos|files)\/([A-Za-z0-9_-]{1,160})\//.exec(place)?.[1]
+  return room && !room.startsWith('fwd_') ? room : null
+}
 // The address the server is asked with, and the object's own on Firebase Storage.
 export function placeAddress(place: string): string { const { bucket, path } = splitPlace(place); return `gs://${bucket}/${path}` }
 export function placeURL(place: string): string { const { bucket, path } = splitPlace(place); return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(path)}` }

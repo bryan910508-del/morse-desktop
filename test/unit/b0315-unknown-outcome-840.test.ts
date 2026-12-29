@@ -124,7 +124,7 @@ test('…it cannot be told: the person is asked about it, as before', async () =
 
 test('the places that say so are followed, and none promises a check that nobody makes', () => {
   const read = (path: string) => readFileSync(`src/renderer/src/${path}`, 'utf8')
-  for (const file of ['boxes/channel-create-box.tsx', 'notes/note-actions.tsx', 'notes/note-editor.tsx', 'stories/own-story-viewer.tsx', 'channels/channel-info-panel.tsx', 'channels/channel-members-box.tsx']) {
+  for (const file of ['boxes/channel-create-box.tsx', 'stories/own-story-viewer.tsx', 'channels/channel-info-panel.tsx', 'channels/channel-members-box.tsx']) {
     assert.equal(read(file).match(/unknown: \{ accountUid, /g)?.length, read(file).match(/await runJournal\(/g)?.length, file)
     // A new channel's box stays open with its name; everywhere else the next one pressed may be about another note, story or person.
     if (file !== 'boxes/channel-create-box.tsx') assert.equal(read(file).match(/unknown: \{ accountUid, same: old => old\./g)?.length, read(file).match(/await runJournal\(/g)?.length, file)

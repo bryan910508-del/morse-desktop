@@ -25,7 +25,7 @@ export function localMediaMessage(item: Pick<LocalOutgoing, 'id' | 'chatId' | 'm
 // the ChatMessage its server copy will be, drawn by the one MessageView, so the answer changes its state and not its row.
 export function localChatMessage(item: LocalOutgoing, senderId: string, reply?: ReplyPreview): ChatMessage {
   const media = localMediaMessage(item)
-  const base: ChatMessage = media ?? { id: item.id, chatId: item.chatId, senderId, kind: item.voicePreview ? 'voice' : 'text', text: item.voicePreview ? '' : item.text, ...(item.event ? { event: item.event } : {}),
+  const base: ChatMessage = media ?? { id: item.id, chatId: item.chatId, senderId, kind: item.voicePreview ? 'voice' : item.poll ? 'poll' : 'text', text: item.voicePreview || item.poll ? '' : item.text, ...(item.poll ? { poll: item.poll } : {}), ...(item.event ? { event: item.event } : {}), ...(item.note ? { note: item.note } : {}),
     attachments: [], position: positionAt(item.createdAt, item.id), version: localMediaVersion, serverConfirmed: false, encrypted: false, silent: false,
     state: 'sent', readEligible: false, edited: false, system: false, reactions: [] } as ChatMessage
   return { ...base, senderId, ...(item.postCard ? { postCard: item.postCard } : {}), ...(reply ? { reply } : {}) }

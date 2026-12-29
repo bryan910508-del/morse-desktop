@@ -19,7 +19,7 @@ test('the connection line floats over the foot of the list, as wide as it, and t
 })
 
 test('the list always ends with room for it, so the last chat is never under it and coming or going moves nothing', () => {
-  assert.match(widget, /paddingEnd: connectionBarRoom, scrollPaddingEnd: connectionBarRoom/)
+  assert.match(widget, /const endRoom = connectionBarRoom \+ \(selecting \? selectBarRoom : 0\)\n/); assert.match(widget, /paddingEnd: endRoom, scrollPaddingEnd: endRoom/)
   assert.ok(Number(bar.match(/connectionBarRoom = (\d+)/)?.[1]) >= 12 + 38 + 6)
 })
 

@@ -38,7 +38,7 @@ test('field: the forward bar, the send with no text, text first and the forward 
   assert.ok(text > 0 && copies > text, 'the text is queued before the copies')
   assert.match(send, /if \(!raw\.trim\(\) && forwarding\) \{[\s\S]*?if \(await sendForward\(options\.silent === true\)\) onSent\(\)/, 'a forward alone is a send too')
   assert.match(compose, /async function sendForward\(silent = false\): Promise<boolean> \{[\s\S]*?window\.morse\.sendForwardDraft\(accountUid, chatId, crypto\.randomUUID\(\), undefined, silent\)/)
-  assert.match(compose, /disabled=\{!loaded \|\| \(!editing && \(!outgoing\.canCompose \|\| \(!hasText && !forward\)\)\)\}/, 'the send button works with only a forward')
+  assert.match(compose, /disabled=\{!loaded \|\| \(!editing && \(!outgoing\.canCompose \|\| \(!hasText && !forward && !shared\)\)\)\}/, 'the send button works with only a forward, or a note held for this room')
   assert.match(compose, /if \(forward\) \{ void cancelForward\(\); return true \}/, 'Escape: after the edit and the reply')
   // The options moved from a menu to tdesktop's box (F-forward «검토 정함 4», forward-options-window.test.ts).
   const box = readFileSync('src/renderer/src/boxes/forward-options-box.tsx', 'utf8')

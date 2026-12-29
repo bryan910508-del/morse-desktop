@@ -32,7 +32,7 @@ test('a silent send sends the copies silently too, and the send menu offers it w
   assert.match(send, /if \(await sendForward\(options\.silent === true\)\) onSent\(\)/)
   assert.match(send, /if \(forwarding\) void sendForward\(options\.silent === true\)/)
   const menu = body(compose, '  const openSendMenu = ', '\n  }\n')
-  assert.match(menu, /if \(editing \|\| !loaded \|\| !outgoing\.canCompose \|\| \(!latest\.current\.trim\(\) && !forwardRef\.current\)\) return/)
+  assert.match(menu, /if \(editing \|\| !loaded \|\| !outgoing\.canCompose \|\| \(!latest\.current\.trim\(\) && !forwardRef\.current && !heldNote\(accountUid, chatId\)\)\) return/)
   assert.match(menu, /const text = latest\.current\.trim\(\)\.length > 0/, 'the server queue takes text: scheduled and online rows need it')
   assert.match(index, /handle\('send-forward-draft', \(uid, chatId, operationId, targets, silent, comment\) => \{/)
   assert.match(index, /sendForwardDraft\(identifier\(chatId\), identifier\(operationId\), chosen, silent === true, forwardComment\(comment\)\.comment\)/)

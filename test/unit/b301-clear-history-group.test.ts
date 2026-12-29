@@ -15,7 +15,8 @@ test('#301 «대화 기록 삭제» offers «모두에게 삭제» in a group to
 
 test('#301 a group member who may clear only their own copy is told only of that copy', () => {
   const box = read('src/renderer/src/dialogs/clear-history-box.tsx')
-  assert.match(box, /\{forEveryone \? tr\('나에게만 지우면 [^']*'\) : tr\('내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요\. 되돌릴 수 없어요\.'\)\}/)
+  assert.match(box, /<ClearWords accountUid=\{accountUid\} direct=\{dialog\.kind === 'direct'\} forEveryone=\{forEveryone\} \/>/)
+  assert.match(box, /if \(!forEveryone\) return <>\{tr\('내 모든 기기에서 이 대화의 기록이 지워지고, 대화는 목록에 남아요\. 되돌릴 수 없어요\.'\)\}<\/>/)
 })
 
 test('#301 the words of that text are in en, ru and ja', () => {

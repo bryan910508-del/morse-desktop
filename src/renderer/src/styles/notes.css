@@ -3,46 +3,99 @@
 /* #371: as at the chat list's end, room for the line that says what the connection is doing (connection-bar.tsx connectionBarRoom). */
 .notes-widget .dialogs-scroll { padding-bottom: 58px }
 .notes-widget { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--card) }
-.notes-title { flex: 1; min-width: 0; padding: 0 6px; font-size: var(--t-body); font-weight: 600 }
-.notes-search { flex: none; padding: 0 10px 8px; border-bottom: 1px solid var(--divider) }
-.note-row { display: grid; gap: 3px; width: 100%; height: 62px; padding: 9px 12px 9px 16px; text-align: left }
-.note-row:hover { background: var(--card-pressed) }
-/* #1152: as a pinned chat's (dialogs.css). */
-.note-row.pinned { background: color-mix(in srgb, var(--text) 5%, transparent) }
-.note-row.pinned:not(.active) { --text-weak: var(--text-weak-pinned) }
-.note-row.pinned:hover { background: color-mix(in srgb, var(--text) 10%, transparent) }
+.notes-widget .top-bar { border-bottom: 0 }
+.notes-title { flex: 1; min-width: 0 }
+.notes-heading { flex: none; display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 0 16px 8px; font-size: 26px; font-weight: 700; line-height: 1.25 }
+.notes-place { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0; font: inherit; color: inherit }
+.notes-place svg { flex: none; color: var(--icon-muted) }
+.notes-heading small { flex: none; font-size: var(--t-caption); font-weight: 400; color: var(--text-weak) }
+.notes-search { flex: none; padding: 0 10px 8px }
+/* #1148: the notes of one time in one rounded box, on the ground a pinned chat has (#1152), so its grey words are the pinned row's too. */
+.note-group { padding: 6px 10px 8px }
+.note-group-name { margin: 0; padding: 4px 8px 6px; font-size: var(--t-caption); font-weight: 600 }
+.note-group-rows { overflow: hidden; border-radius: 12px; background: color-mix(in srgb, var(--text) 5%, transparent); --text-weak: var(--text-weak-pinned) }
+.note-row { position: relative; display: grid; gap: 3px; width: 100%; height: 58px; padding: 8px 14px; text-align: left }
+.note-row + .note-row::before { content: ''; position: absolute; top: 0; left: 14px; right: 0; border-top: 1px solid color-mix(in srgb, var(--text) 12%, transparent) }
+.note-row:hover { background: color-mix(in srgb, var(--text) 5%, transparent) }
 .note-row.active, .note-row.active:hover { background: var(--accent); color: #fff }
-.note-row-line { display: flex; align-items: center; gap: 6px; min-width: 0 }
-.note-row-line strong { flex: 1; min-width: 0; font-size: var(--t-body); font-weight: 600 }
-.note-row-line time { flex: none; font-size: 12px; color: var(--text-weak) }
-.note-row-pin { flex: none; color: var(--icon-muted) }
+.note-row strong { min-width: 0; font-size: var(--t-body); font-weight: 600 }
 .note-row-preview { font-size: var(--t-caption); color: var(--text-weak) }
-.note-row.active .note-row-line time, .note-row.active .note-row-preview, .note-row.active .note-row-pin { color: rgb(255 255 255 / .8) }
+.note-row-preview time { margin-right: 8px; color: var(--text) }
+.note-row.active .note-row-preview, .note-row.active .note-row-preview time { color: rgb(255 255 255 / .86) }
+.note-trash-note { margin: 0; padding: 4px 18px 6px; font-size: var(--t-caption); line-height: 1.4; color: var(--text-weak) }
+.note-trash-text { max-height: min(60vh, 480px); overflow-y: auto; user-select: text }
+.note-trash-text .note-editor-read { min-height: 0; cursor: text }
 .notes-more { display: flex; justify-content: center; padding: 8px }
 
 .note-editor { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--card) }
 .note-editor-bar { flex: none; display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 6px 16px; border-bottom: 1px solid var(--divider); background: var(--sheet); font-size: var(--t-caption); color: var(--text-medium) }
 .note-editor-bar span { flex: 1; min-width: 0 }
 .note-editor-body { flex: 1; min-height: 0; display: flex; flex-direction: column; width: min(100%, 720px); margin: 0 auto; padding: 20px 24px 24px; overflow-y: auto }
-.note-editor-title { width: 100%; margin: 0 0 12px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 22px; font-weight: 700; outline: none }
+.note-editor-date { flex: none; margin: 0 0 14px; text-align: center; font-size: var(--t-caption); color: var(--text-weak) }
+.note-editor-title { flex: none; width: 100%; margin: 0 0 10px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 26px; font-weight: 700; line-height: 1.3; outline: none }
 .note-editor-text { flex: 1; min-height: 240px; width: 100%; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--message-font-size, var(--t-body)); line-height: 1.6; resize: none; outline: none }
 .note-editor-title::placeholder, .note-editor-text::placeholder { color: var(--text-weak) }
-/* B588 (D2): the read view lays the text out as the textarea does — wrapped, its own scroll — so the caret and the
-   scroll carry over when it turns into the textarea. Links: the link colour and an underline (contract §2). */
+/* B588 (D2): a note that is only read (note-read-view.tsx). Links: the link colour and an underline (contract §2). */
 .note-editor-read { overflow-y: auto; white-space: pre-wrap; overflow-wrap: break-word; cursor: text }
 .note-link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; cursor: pointer }
-/* Notes format (contracts/notes-format.md §3): the read view draws a note's marks as iOS and Android draw them. */
 .note-editor-read .note-line { min-height: 1.45em }
 .note-editor-read .note-heading { margin: 4px 0; font-size: 1.3em; font-weight: 700; line-height: 1.3 }
-.note-editor-read .note-check { display: flex; align-items: flex-start; gap: 6px }
-.note-check-box { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--accent); cursor: pointer }
-.note-check-box:disabled { cursor: default }
+.note-editor-read .note-heading.level-1 { margin: 8px 0 4px; font-size: 1.6em }
+.note-editor-read .note-heading.level-3 { font-size: 1.1em }
+.note-editor-read :is(.note-check, .note-item) { display: flex; align-items: flex-start; gap: 6px; padding-left: calc(var(--note-depth, 0) * 24px) }
+.note-item-sign { flex: none; min-width: 22px; text-align: center; font-variant-numeric: tabular-nums }
+.note-editor-read .note-quote { padding-left: 11px; border-left: 3px solid color-mix(in srgb, var(--text) 22%, transparent); color: var(--text-weak) }
+.note-editor-read .note-tick, .note-editor-read .note-tick:hover { position: relative; left: 0; top: calc(.8em - 10px); flex: none; margin: 0 1px; cursor: default }
+.note-editor-read .note-tick:not([aria-checked="true"]):hover { border-color: var(--icon-muted) }
 .note-check.done .note-check-text { color: var(--text-weak) }
-.note-editor-read .note-divider { height: 0; margin: 10px 0; border: 0; border-top: 1px solid var(--divider) }
+.note-editor-read .note-divider { height: 0; margin: 10px 0; border: 0; border-top: 1px solid color-mix(in srgb, var(--text) 22%, transparent) }
 .note-editor-read .note-code { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--card-pressed); font-family: ui-monospace, Menlo, monospace; font-size: .92em }
-.note-code-inline { padding: 0 4px; border-radius: 4px; background: var(--card-pressed); font-family: ui-monospace, Menlo, monospace; font-size: .92em }
-.note-editor-meta { flex: none; margin: 16px 0 0; font-size: 12px; color: var(--text-weak) }
-.note-editor-status { font-size: 12px; color: var(--text-weak) }
+.note-bold { font-weight: 700 }
+.note-italic { font-style: italic; font-synthesis: style }
+.note-underline { text-decoration: underline }
+.note-strike { text-decoration: line-through }
+.note-underline.note-strike { text-decoration: underline line-through }
+.note-editor-read span.note-code { margin: 0; padding: 0 4px; border-radius: 4px; background: var(--card-pressed); font-family: ui-monospace, Menlo, monospace; font-size: .92em }
+.note-editor-status { flex: 1; min-width: 0; padding: 0 8px; text-align: right; font-size: var(--t-caption); color: var(--text-weak) }
+/* #1148: the bar over a note, and the note written as it looks (note-field.tsx). CodeMirror's own rules are one class weaker than these. */
+.note-tools { flex: none; display: flex; align-items: center; gap: 4px }
+.note-tools .icon-button[aria-pressed="true"], .note-tools .icon-button[aria-expanded="true"], .note-looks .icon-button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent) }
+.note-aa { font-size: 17px; font-weight: 600 }
+.note-looks { display: flex; gap: 4px; padding: 2px 4px }
+.note-find { flex: none; display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 12px 4px 16px; border-bottom: 1px solid var(--divider); color: var(--icon-muted) }
+.note-find input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; outline: none }
+.note-find-count { flex: none; font-size: var(--t-caption); color: var(--text-weak); font-variant-numeric: tabular-nums }
+.note-page { flex: 1 0 auto; display: flex; flex-direction: column; font-size: var(--message-font-size, var(--t-body)) }
+.note-page .cm-editor { flex: 1 0 auto; outline: none }
+.note-page .cm-editor .cm-scroller { flex: 1 0 auto; overflow: visible; font-family: inherit; line-height: 1.6 }
+.note-page .cm-editor .cm-content { padding: 0 0 40px; caret-color: var(--accent); color: var(--text) }
+.note-page .cm-editor .cm-line { position: relative; padding: 0 }
+.note-page .cm-editor .cm-placeholder { color: var(--text-weak) }
+.note-page .cm-editor .cm-panels { display: none }
+.note-page .cm-editor .cm-searchMatch { border-radius: 3px; background: color-mix(in srgb, var(--accent) 28%, transparent) }
+.note-page .cm-editor .cm-searchMatch-selected { background: var(--accent); color: #fff }
+.note-page .cm-editor .note-heading { padding: 12px 0 4px; font-size: 1.3em; font-weight: 700; line-height: 1.35 }
+.note-page .cm-editor .note-heading:first-child { padding-top: 4px }
+.note-page .cm-editor .note-heading.level-1 { padding-top: 16px; font-size: 1.6em }
+.note-page .cm-editor .note-heading.level-3 { font-size: 1.1em }
+.note-page .cm-editor :is(.note-item, .note-check) { padding-left: calc(30px + var(--note-depth, 0) * 24px) }
+.note-page .cm-editor .note-item::before { content: attr(data-sign); position: absolute; left: calc(var(--note-depth, 0) * 24px); width: 24px; text-align: center; white-space: nowrap; color: var(--text-medium); font-variant-numeric: tabular-nums }
+.note-page .cm-editor .note-item[data-sign="•"]::before { font-size: 1.5em; line-height: 1.07 }
+.note-page .cm-editor .note-check { padding-top: 2px; padding-bottom: 2px }
+.note-tick { position: absolute; left: calc(var(--note-depth, 0) * 24px + 1px); top: calc(2px + .8em - 10px); width: 20px; height: 20px; padding: 0; border: 1.5px solid var(--icon-muted); border-radius: 50%; background: none; cursor: pointer }
+.note-tick:hover { border-color: var(--accent) }
+.note-tick[aria-checked="true"] { border-color: var(--accent); background: var(--accent) }
+.note-tick[aria-checked="true"]::after { content: ''; position: absolute; left: 6px; top: 2.5px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg) }
+.note-page .cm-editor .note-check.done { color: var(--text-weak) }
+.note-page .cm-editor .note-quote { padding-left: 14px; color: var(--text-weak) }
+.note-page .cm-editor .note-quote::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: color-mix(in srgb, var(--text) 22%, transparent) }
+.note-page .cm-editor .note-divider::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid color-mix(in srgb, var(--text) 22%, transparent) }
+.note-page .cm-editor .cm-line.note-code { padding: 0 12px; background: var(--card-pressed); font-family: ui-monospace, Menlo, monospace; font-size: .92em }
+.note-page .cm-editor .cm-line.note-code.first { padding-top: 8px; border-radius: 8px 8px 0 0 }
+.note-page .cm-editor .cm-line.note-code.last { padding-bottom: 8px; border-bottom-left-radius: 8px; border-bottom-right-radius: 8px }
+.note-page .cm-editor span.note-code { padding: 0 4px; border-radius: 4px; background: var(--card-pressed); font-family: ui-monospace, Menlo, monospace; font-size: .92em }
+.note-page .cm-editor:not(.cm-focused) .note-link { cursor: pointer }
+.note-page .cm-editor.cm-focused .note-link { cursor: text }
 
 /* Chat background box. */
 .background-preview { position: relative; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; height: 170px; margin-bottom: 8px; padding: 12px; overflow: hidden; border-radius: var(--r-control) }
@@ -83,3 +136,13 @@
 .storage-row-text { flex: 1; min-width: 0; display: grid; gap: 2px }
 .storage-row-text strong { font-size: var(--t-body); font-weight: 500 }
 .storage-row-text small { font-size: var(--t-caption); color: var(--text-weak) }
+
+/* #1172: the small window a note is shared from. */
+.note-share-chats { display: flex; gap: 6px; min-height: 86px; padding: 4px 12px 10px; overflow-x: auto; scrollbar-width: none }
+.note-share-chats .empty-state { flex: 1 }
+.note-share-chat { display: grid; flex: none; justify-items: center; align-content: start; gap: 6px; width: 74px; padding: 6px 4px; border-radius: 10px; font-size: var(--t-caption); color: var(--text) }
+.note-share-chat:hover:not(:disabled) { background: var(--card-pressed) }
+.note-share-chat > .ellipsis { max-width: 100% }
+.note-share-more { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 50%; background: var(--card-pressed); color: var(--text-medium) }
+.note-share-out { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 20px; border-top: 1px solid var(--divider); text-align: left; color: var(--text) }
+.note-share-out:hover { background: var(--card-pressed) }

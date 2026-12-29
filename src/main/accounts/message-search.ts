@@ -3,10 +3,9 @@ import { comparePosition } from '../../shared/model'
 import { searchFold, searchText, type SearchHit, type SearchSnapshot, type SharedMediaFilter } from '../../shared/search'
 import { findTextLinks, linkTarget } from '../../shared/text-links'
 import type { MediaRequest } from '../../shared/media'
-import { mediaResources } from '../media/media-document'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { serverNow } from '../network/server-clock'
-import { decodeMessage, senderNameOf, documents, expiry, messagesQuery, pageSize, rawPosition, refusedWithoutLine, ReadFailure, type FirestoreDocument, type ReadDialog, roomMediaNames, type WireObject } from '../network/firestore-values'
+import { decodeMessage, senderNameOf, documents, expiry, messagesQuery, pageSize, rawPosition, refusedWithoutLine, ReadFailure, type FirestoreDocument, type ReadDialog, roomMedia, type WireObject } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 import { shownWords } from '../../shared/event-date'
 import { inCategory } from '../../shared/forum'
@@ -139,7 +138,7 @@ export class MessageSearch {
     const doc = this.docOf(request.messageId)
     const matched = doc ? this.match(doc) : null
     if (!doc || !matched || matched.message.version !== request.version) return null
-    return mediaResources(doc, roomMediaNames(doc, this.dialog), matched.message.kind, false)[request.index] ?? null
+    return roomMedia(doc, this.dialog, matched.message.kind)[request.index] ?? null
   }
   target(messageId: string): MessagePosition | null {
     // P2 gaps-85 Q1 (compose_search.cpp:1053-1072): a result held is a target while the search still loads, as tdesktop's is.

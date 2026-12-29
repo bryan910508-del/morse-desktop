@@ -46,7 +46,7 @@ export interface ChannelHomePost {
   liked: boolean | null
   visibility: 'public' | 'subscribers'; promoted: boolean
   // This account wrote it (no «숨기기» · «신고» on it, #451).
-  own: boolean
+  own: boolean; byChannel?: true
 }
 export interface ChannelHomeSnapshot {
   status: 'loading' | 'ready' | 'error'; message: string

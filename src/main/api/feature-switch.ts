@@ -56,7 +56,31 @@ export const featureSwitches = { qr_login: 'qrLogin', two_step: 'twoStep', syste
   wider_block: 'widerBlock',
   // inquiry_block_hide (#626, contracts/626-inquiry-block.md): a channel's owner blocks a person who writes to the channel, from the channel alone —
   // the button, the bar and the list show only while it is on.
-  inquiry_block_hide: 'inquiryBlockHide' } as const
+  inquiry_block_hide: 'inquiryBlockHide',
+  // recently_deleted (#1166, contracts/1166-recently-deleted-chats.md): a 1:1 deleted for me only can be had back for seven days — the delete box says so and
+  // the screen is there only while it is on; what the server kept shows whatever it says.
+  recently_deleted: 'recentlyDeleted',
+  // recently_deleted_both (#1182, contracts/1182-restore-chat-deleted-for-both.md): so can a 1:1 deleted for everyone and a cleared history — only what the boxes
+  // and the screen say of it waits for this; what the server kept shows whatever it says. Turned on once every app that is still taken knows a boundary goes back.
+  recently_deleted_both: 'recentlyDeletedBoth',
+  // channel_identity (#564, contracts/564-596-channel-identity.md): a new channel is made by the server's one command (createMorseChannel) and does not name
+  // who runs it; off, it is made as before. What was moved or made so already is read and written by what it says, whatever this says (network/own-channels.ts).
+  channel_identity: 'channelIdentity',
+  // note_checklists (#1172, contracts/1172-note-to-chat.md): a note goes to a 1:1 or a group as it looks, its boxes checked by anyone there; off, its words go
+  // into the field as before. Turned on only once the oldest iPhone app is 1.0.38 and the oldest Android one 1.0.46.
+  note_checklists: 'noteChecklists',
+  // note_shelf (#1148, review 12-28 08:28): a note's folders and «최근 삭제된 노트», where a deleted note goes — places the server's rules must know first. Off, neither
+  // is shown, and a note is asked about and deleted at once as before; one that is in a folder already is among all the notes.
+  note_shelf: 'noteShelf',
+  // discussion_size (#1173, contracts/1173-discussion-size.md): a channel's owner chooses how many its discussion holds — the row shows only while it is on
+  // (before the server keeps to the number it would be a word only).
+  discussion_size: 'discussionSize',
+  // poll_making (#1191, contracts/1191-polls-on.md): the + menu makes a poll. Seeing one, voting, taking a vote back and ending it do not wait for this, nor does
+  // a poll already in the queue when it goes off.
+  poll_making: 'pollMaking',
+  // seoul_media_upload (#399, contracts/399-two-buckets.md §6): a chat's and an inquiry's new files go to the bucket in Seoul. Turned on only once the
+  // oldest app of each kind reads it.
+  seoul_media_upload: 'seoulMediaUpload' } as const
 export type FeatureSwitchName = keyof typeof featureSwitches
 export const featureAccessPath = (uid: string): string => `users/${uid}/featureAccess/state`
 

@@ -2,6 +2,8 @@ import type { FirestoreDocument } from '../network/firestore-values'
 import { mapField, stringField } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 export interface DiscussionComposePolicy { allowed: boolean; message: string }
+// #1191: a room where only those who run the channel write, read as the server does for a poll (morse-message-authority.js broadcastRoom).
+export const broadcastDiscussion = (channel: FirestoreDocument): boolean => stringField(channel.fields, 'chatMode', 32) === 'broadcast'
 export function discussionComposePolicy(uid: string, channel: FirestoreDocument, subscriber: FirestoreDocument | undefined, admin: FirestoreDocument | undefined): DiscussionComposePolicy {
   const unavailable = { allowed: false, message: tr('토론방 작성 조건을 확인할 수 없습니다. 기존 입력과 전송 대기는 보관합니다.') }
   try {

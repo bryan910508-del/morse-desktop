@@ -9,7 +9,7 @@ const read = (language: string): Record<string, unknown> => JSON.parse(readFileS
 const korean = read('ko') as Record<string, string>, english = read('en')
 
 test('#1093 each softer text goes by a name that every language has, and says the same thing with the same values', () => {
-  assert.ok(Object.keys(korean).length >= 1343)
+  assert.ok(Object.keys(korean).length >= 1340)
   const others = ['en', 'ru', 'ja'].map(language => ({ language, table: read(language) }))
   for (const [name, said] of Object.entries(korean)) {
     for (const { language, table } of others) assert.ok(name in table, `${language}: ${name}`)

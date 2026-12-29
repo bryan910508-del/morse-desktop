@@ -58,7 +58,7 @@ test('who sees it: the channel\'s owner, and an admin of it who manages its peop
   assert.equal(channelManagesPeople('me', channel, admin('ann', true)), false); assert.equal(channelManagesPeople('me', channel, undefined), false)
   assert.match(read('src/main/accounts/channel-discussion-history.ts'), /dialog\.summary\.managesPeople = false\n/)
   assert.match(read('src/main/accounts/channel-discussion-history.ts'), /dialog\.summary\.managesPeople = channelManagesPeople\(this\.uid, channel, batch\.rows\.get\(`\$\{path\}\/admins\/\$\{this\.uid\}`\)\)/)
-  assert.match(read('src/renderer/src/info/info-panel.tsx'), /Boolean\(dialog\.managesPeople && dialog\.channelId\) && \{ label: tr\('내보낸 사람'\)[^\n]*showDiscussionBansBox\(accountUid, dialog\.channelId!\)/)
+  assert.match(read('src/renderer/src/info/info-panel.tsx'), /Boolean\(dialog\.managesPeople && dialog\.channelId\) && \{ label: tr\('차단한 사람'\)[^\n]*showDiscussionBansBox\(accountUid, dialog\.channelId!\)/)
 })
 
 const box = async (own: Record<string, unknown>) => {
@@ -70,24 +70,24 @@ const box = async (own: Record<string, unknown>) => {
   const one = mounted(drawn); await settle(); return { one, toasts }
 }
 const two: DiscussionBan[] = [{ uid: 'a1', name: '가' }, { uid: 'b2', name: '' }]
-test('«다시 허용» asks nothing more: the row goes when the server has answered, with a line that says so; the note says they are not added', async () => {
+test('«차단 해제» asks nothing more: the row goes when the server has answered, with a line that says so; the note says they are not added', async () => {
   const asked: unknown[] = []; let done = (): void => {}
   const { one, toasts } = await box({ discussionBans: async () => two, restoreDiscussionMember: (_uid: string, edit: unknown) => { asked.push(edit); return new Promise<void>(resolve => { done = resolve }) } })
-  assert.ok(one.text.includes('가')); assert.ok(one.text.includes('알 수 없는 사용자')); assert.ok(one.text.includes('다시 허용해도 저절로 들어오지는 않아요. 본인이 토론방에 다시 참여할 수 있게 돼요.'))
-  one.press('가님 다시 허용'); assert.deepEqual(asked, [{ channelId: 'c1', uid: 'a1' }]); assert.ok(one.text.includes('가'), 'not before the answer'); assert.throws(() => one.press('가님 다시 허용'), 'once')
-  done(); await settle(); assert.deepEqual(toasts, ['가님이 토론방에 다시 참여할 수 있어요']); assert.throws(() => one.find('가님 다시 허용')); assert.ok(one.text.includes('알 수 없는 사용자'), 'the other stays')
-  one.press('알 수 없는 사용자님 다시 허용'); done(); await settle(); assert.ok(one.text.includes('내보낸 사람이 없어요')); one.end()
+  assert.ok(one.text.includes('가')); assert.ok(one.text.includes('알 수 없는 사용자')); assert.ok(one.text.includes('차단을 해제해도 저절로 들어오지는 않아요. 본인이 토론방에 다시 참여할 수 있게 돼요.'))
+  one.press('가, 차단 해제'); assert.deepEqual(asked, [{ channelId: 'c1', uid: 'a1' }]); assert.ok(one.text.includes('가'), 'not before the answer'); assert.throws(() => one.press('가, 차단 해제'), 'once')
+  done(); await settle(); assert.deepEqual(toasts, ['가님이 토론방에 다시 참여할 수 있어요']); assert.throws(() => one.find('가, 차단 해제')); assert.ok(one.text.includes('알 수 없는 사용자'), 'the other stays')
+  one.press('알 수 없는 사용자, 차단 해제'); done(); await settle(); assert.ok(one.text.includes('차단한 사람이 없어요')); one.end()
 })
 test('one that could not be let back stays, and may be pressed again; a list that was not read can be asked for again', async () => {
   let fails = true
   const { one, toasts } = await box({ discussionBans: async () => { if (fails) throw new Error('x'); return two }, restoreDiscussionMember: async () => { throw new Error('x') } })
   assert.ok(one.text.includes('목록을 불러오지 못했어요.')); fails = false; one.press('다시 시도'); await settle()
-  one.press('가님 다시 허용'); await settle(); assert.deepEqual(toasts, ['바꾸지 못했어요. 연결을 확인해 주세요.']); assert.equal(one.find('가님 다시 허용').props.disabled, false); one.end()
+  one.press('가, 차단 해제'); await settle(); assert.deepEqual(toasts, ['바꾸지 못했어요. 연결을 확인해 주세요.']); assert.equal(one.find('가, 차단 해제').props.disabled, false); one.end()
 })
 test('the words are in the three tables', () => {
   const words: Record<string, Record<string, string>> = {
-    '내보낸 사람': { en: 'Removed users', ru: 'Удалённые участники', ja: '退出させたユーザー' }, '다시 허용': { en: 'Allow', ru: 'Разрешить', ja: '許可' } }
-  const others = ['{0}님 다시 허용', '{0}님이 토론방에 다시 참여할 수 있어요', '내보낸 사람이 없어요', '이 작업을 할 수 없어요. 대화나 게시물이 삭제됐거나 권한이 바뀌었을 수 있어요.', '바꾸지 못했어요. 연결을 확인해 주세요.', '다시 허용해도 저절로 들어오지는 않아요. 본인이 토론방에 다시 참여할 수 있게 돼요.']
+    '차단한 사람': { en: 'Blocked people', ru: 'Заблокированные', ja: 'ブロック中のユーザー' }, '차단 해제': { en: 'Unblock', ru: 'Разблокировать', ja: 'ブロック解除' } }
+  const others = ['{0}님이 토론방에 다시 참여할 수 있어요', '차단한 사람이 없어요', '이 작업을 할 수 없어요. 대화나 게시물이 삭제됐거나 권한이 바뀌었을 수 있어요.', '바꾸지 못했어요. 연결을 확인해 주세요.', '차단을 해제해도 저절로 들어오지는 않아요. 본인이 토론방에 다시 참여할 수 있게 돼요.']
   for (const lang of ['en', 'ru', 'ja']) {
     const table = JSON.parse(read(`src/shared/i18n/${lang}.json`)) as Record<string, string>
     for (const [key, value] of Object.entries(words)) assert.equal(table[key], value[lang], `${lang}: ${key}`)

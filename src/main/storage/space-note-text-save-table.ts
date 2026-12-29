@@ -1,8 +1,8 @@
-import { pendingNoteRemoval } from './space-note-removal-table'
 import type Database from 'better-sqlite3-multiple-ciphers'
 import { randomUUID } from 'node:crypto'
 import { noteDraftDirty, noteTextSaveRequest, type NoteBase, type PendingNoteTextSave } from '../../shared/space-note-text-save'
 import { readNoteEditDraft } from './space-note-edit-drafts'
+import { pendingNoteCreation } from './space-note-creation-table'
 import type { NoteEditDraft } from '../../shared/space-note-edit-drafts'
 import { backgroundPhotoId } from '../../shared/chat-background'
 import { identifier } from '../../shared/validation'
@@ -11,6 +11,8 @@ import { identifier } from '../../shared/validation'
 export type NoteTextSaveCommand = { kind: 'note-text-save-open' } | { kind: 'note-text-save-begin'; id: string; noteId: string } | { kind: 'note-text-save-sent'; id: string }
   // saved: the server holds what this save sent, as `version`. moved: only the document's version changed (a pin), its text did not. dropped: it did not go.
   | { kind: 'note-text-save-end'; id: string; result: 'saved' | 'moved' | 'dropped'; version: string | null }
+  // The note was deleted elsewhere: this save's words are a new note, under the save's own id, and what is typed here goes on in that one.
+  | { kind: 'note-text-save-anew'; id: string; base: NoteBase }
   // The words are let go, or the note is: whatever its save had come to, it does not go again.
   | { kind: 'note-text-save-stop'; noteId: string }
 const conflict = (): never => { throw Object.assign(new Error('Note text save or draft changed'), { deliveryCode: 'conflict' }) }
@@ -25,19 +27,17 @@ export function pendingNoteTextSave(db: Database.Database, noteId: string): Pend
 const remove = (db: Database.Database, id: string): void => { db.prepare('DELETE FROM space_note_text_saves WHERE id=?').run(id) }
 // What was typed is thrown away, or the note is: a save not sent yet goes with it.
 export function dropUnsentNoteTextSave(db: Database.Database, noteId: string): void { const row = pendingNoteTextSave(db, noteId); if (row?.state === 'prepared') remove(db, row.id) }
-// A deletion written down and not sent yet: nothing goes in front of it. One sent holds nothing — it takes only the version it was asked for, as a save
-// does, so of the two the later one gives way; and one whose answer was lost may never have reached the note.
-const aboutToGo = (db: Database.Database, noteId: string): boolean => { const removal = pendingNoteRemoval(db); return removal?.noteId === noteId && removal.state === 'prepared' }
 // A draft was written: one that says something the server has not is wanted there, one gone back to what the note says is not. A line there is brought up
-// to the words when its save begins; a note about to be deleted gets none.
+// to the words when its save begins.
 export function wantNoteTextSave(db: Database.Database, ownerId: string, noteId: string, draft: NoteEditDraft | null): void {
   if (!draft || !noteDraftDirty(draft)) { dropUnsentNoteTextSave(db, noteId); return }
-  if (pendingNoteTextSave(db, noteId) || aboutToGo(db, noteId)) return
+  if (pendingNoteTextSave(db, noteId)) return
   const id = randomUUID()
   db.prepare("INSERT INTO space_note_text_saves(id,payload,state) VALUES(?,?,'prepared')").run(id, JSON.stringify(noteTextSaveRequest({ id, ownerId, noteId, draft })))
 }
 // base: what the device knows the server to hold, where an edit is kept.
-export interface NoteTextSaveBegun { pending: PendingNoteTextSave | null; base: NoteBase | null }
+// making: the note itself is still on its way to the server; its words follow it.
+export interface NoteTextSaveBegun { pending: PendingNoteTextSave | null; base: NoteBase | null; making?: true }
 export function executeNoteTextSave(db: Database.Database, command: NoteTextSaveCommand, uid: string): string[] | NoteTextSaveBegun | null {
   return db.transaction(() => {
     if (command.kind === 'note-text-save-open') return rows(db).filter(row => row.ownerId === uid).map(row => row.noteId)
@@ -55,8 +55,10 @@ export function executeNoteTextSave(db: Database.Database, command: NoteTextSave
       if (current && current.ownerId !== uid) return conflict()
       const draft = readNoteEditDraft(db, { noteId }).draft, base = draft ? { version: draft.baseVersion, title: draft.baseTitle, body: draft.baseBody } : null
       if (current?.state === 'submitted') return { pending: current, base }
+      const made = pendingNoteCreation(db)
+      if (made?.id === noteId && (made.state === 'prepared' || made.state === 'submitted')) return { pending: null, base, making: true as const }
       if (current) remove(db, current.id)
-      if (!draft || !noteDraftDirty(draft) || aboutToGo(db, noteId)) return { pending: null, base }
+      if (!draft || !noteDraftDirty(draft)) return { pending: null, base }
       const request = noteTextSaveRequest({ id: command.id, ownerId: uid, noteId, draft }), payload = JSON.stringify(request)
       if (payload.length > 2000000) return conflict()
       db.prepare("INSERT INTO space_note_text_saves(id,payload,state) VALUES(?,?,'prepared')").run(request.id, payload)
@@ -65,8 +67,17 @@ export function executeNoteTextSave(db: Database.Database, command: NoteTextSave
     const current = rows(db).find(row => row.id === backgroundPhotoId(command.id))
     if (!current || current.ownerId !== uid) return conflict()
     if (command.kind === 'note-text-save-sent') {
-      if (current.state !== 'prepared' || aboutToGo(db, current.noteId)) return conflict()
+      if (current.state !== 'prepared') return conflict()
       db.prepare("UPDATE space_note_text_saves SET state='submitted' WHERE id=?").run(current.id)
+      return null
+    }
+    if (command.kind === 'note-text-save-anew') {
+      const { version, title, body } = command.base, draft = readNoteEditDraft(db, { noteId: current.noteId }).draft
+      remove(db, current.id)
+      if (!draft) return null
+      const next = { ...draft, baseVersion: version, baseTitle: title, baseBody: body }
+      db.prepare('UPDATE space_note_edit_drafts SET note_id=?,payload=? WHERE note_id=?').run(current.id, JSON.stringify(next), current.noteId)
+      wantNoteTextSave(db, uid, current.id, next)
       return null
     }
     // What was typed since stays, on what the server holds now (#743). The revision stays too: the editor's next write is on it.

@@ -8,7 +8,7 @@ import { setLanguage, tr } from '../../src/shared/i18n'
 // server's requestNeeded repeats, morse-channel-preview.js:76). tdesktop says «Request to Join» for a link with request_needed.
 type Fields = Record<string, Record<string, unknown>>
 interface World { invite?: Fields | null | 'fails'; on?: boolean | 'fails'; account?: boolean; waiting?: boolean; answer?: { status?: number; body: unknown } }
-async function ask<T>(world: World, act: (api: { asksApproval(channelId: string, code: string): Promise<boolean>; join(channelId: string, code?: string): Promise<string> }) => Promise<T>): Promise<T> {
+async function ask<T>(world: World, act: (api: { asksApproval(channelId: string, code: string, told?: boolean | null): Promise<boolean>; join(channelId: string, code?: string, told?: boolean | null): Promise<string> }) => Promise<T>): Promise<T> {
   const before = globalThis.fetch
   globalThis.fetch = (async () => new Response(JSON.stringify(world.answer?.body ?? {}), { status: world.answer?.status ?? 200 })) as typeof fetch
   const auth = { signal: new AbortController().signal, authorize: async () => ({ idToken: 't', appCheckToken: 'a' }) }
@@ -55,4 +55,11 @@ test('#519-3: the words, and the box: asked for the shown preview only, forgotte
   const join = box.slice(box.indexOf('async function join()'), box.indexOf('function openFeed()'))
   assert.equal(join.match(/setInvite\(/g)?.length, 1); assert.match(join, /if \(result === 'pending'\) \{ setInvite\(null\);/)
   assert.match(readFileSync('src/main/index.ts', 'utf8'), /handle\('channel-invite-asks', async \(uid, channelId, invite\) => \{/)
+})
+
+test('#1215 §5: what the server said of the link goes before the link\'s own document, which stays as it was made when the channel\'s way changes', async () => {
+  const asks = (world: World, told: boolean | null): Promise<boolean> => ask(world, api => api.asksApproval('ch_1', 'Ab3dEf', told)), join = (world: World, told: boolean | null): Promise<string> => ask(world, api => api.join('ch_1', 'Ab3dEf', told))
+  assert.equal(await asks({ invite: plain, on: true }, true), true); assert.equal(await asks({ invite: asking, on: true }, false), false); assert.equal(await asks({ invite: 'fails', on: true }, true), true, 'the document is not read for it')
+  assert.equal(await asks({ invite: plain, on: false }, true), false, 'the switch off'); assert.equal(await asks({ invite: asking, on: true }, null), true, 'no such answer: the document')
+  assert.equal(await join({ invite: plain, waiting: true, answer: lost }, true), 'pending'); assert.equal(await join({ invite: asking, waiting: true, answer: lost }, false), 'unconfirmed')
 })

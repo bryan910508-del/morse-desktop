@@ -1,4 +1,4 @@
-import { discussionComposePolicy, type DiscussionComposePolicy } from './channel-discussion-compose'
+import { broadcastDiscussion, discussionComposePolicy, type DiscussionComposePolicy } from './channel-discussion-compose'
 import type { MessagePosition } from '../../shared/model'
 import { comparePosition, withinCutoff } from '../../shared/model'
 import { identifier } from '../../shared/validation'
@@ -103,7 +103,8 @@ export class ChannelDiscussionHistory {
         const raw = channel.fields.discussionHistoryVisible
         const visible = raw === undefined ? true : raw.booleanValue
         if (typeof visible !== 'boolean') throw new Error('Unknown history policy')
-        const index = channelAdminIndex(channel).ids, runs = owner === this.uid || (index?.has(this.uid) === true && batch.rows.has(`${path}/admins/${this.uid}`))
+        // #564: a channel that does not name its owner lists no admins either; my own place among them says it.
+        const index = channelAdminIndex(channel).ids, runs = owner === this.uid || ((index?.has(this.uid) === true || owner === id) && batch.rows.has(`${path}/admins/${this.uid}`))
         const open: Policy = { state: 'ready', cutoff: null, message: raw === undefined ? tr('토론 이전 기록 공개 · 기본값') : tr('토론 이전 기록 열람 가능') }
         const line = runs ? null : this.subscribedAt(batch.rows.get(`${path}/subscribers/${this.uid}`)), room = dialog.summary.id
         const drawn = !runs && this.drawn(chat, room, visible)
@@ -119,6 +120,7 @@ export class ChannelDiscussionHistory {
         dialog.summary.moderates = ['owner', 'moderator'].includes(channelDeleteRole(this.uid, channel, batch.rows.get(`${path}/admins/${this.uid}`), ''))
         // #100: who pins for everyone here (shared/pin-permission.ts).
         dialog.summary.pins = channelPinsMessages(this.uid, channel, batch.rows.get(`${path}/admins/${this.uid}`))
+        dialog.summary.broadcast = broadcastDiscussion(channel)
         dialog.summary.managesPeople = channelManagesPeople(this.uid, channel, batch.rows.get(`${path}/admins/${this.uid}`))
       } catch { /* Keep uncertainty closed; never turn failed lookup into unlimited history. */ }
     } else if (!batch && this.reader) policy.message = tr('이 토론방의 지난 메시지는 이 기기에서 볼 수 없어요.')

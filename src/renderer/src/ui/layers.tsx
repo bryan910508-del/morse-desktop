@@ -59,16 +59,19 @@ let boxesWithWords = 0
 const wordsId = (): string => `box-words-${++boxesWithWords}`
 // Confirmation is reserved for destructive or irreversible actions.
 // overLock: the lock screen's own box (ui.ts showLayer) — every other one answers «no» while the app is locked.
-export function confirmBox(options: { title?: string; text: string; confirm?: string; cancel?: string; danger?: boolean; overLock?: boolean; other?: { label: string; run(): void } }): Promise<boolean> {
+export function confirmBox(options: { title?: string; text: ReactNode; confirm?: string; cancel?: string; danger?: boolean; overLock?: boolean; other?: { label: string; run(): void }; signal?: AbortSignal }): Promise<boolean> {
   return new Promise(resolve => {
     let settled = false
     const settle = (value: boolean): void => { if (!settled) { settled = true; resolve(value) } }
     const words = wordsId()
-    controller.showLayer(close => <Box title={options.title} words={words} width={360} buttons={<>
+    let shut = (): void => {}
+    // Taken back by what asked: closed as «취소» does.
+    options.signal?.addEventListener('abort', () => { settle(false); shut() }, { once: true })
+    controller.showLayer(close => { shut = close; return <Box title={options.title} words={words} width={360} buttons={<>
       {options.other && <button className="button flat" onClick={() => { settle(false); close(); options.other!.run() }}>{options.other.label}</button>}
       <button className="button flat" onClick={() => { settle(false); close() }}>{options.cancel ?? tr('취소')}</button>
       <button className={`button flat${options.danger ? ' danger' : ''}`} data-autofocus onClick={() => { settle(true); close() }}>{options.confirm ?? tr('확인')}</button>
-    </>}><p className="box-text" id={words}>{options.text}</p></Box>, { onClose: () => settle(false), overLock: options.overLock })
+    </>}><p className="box-text" id={words}>{options.text}</p></Box> }, { onClose: () => settle(false), overLock: options.overLock })
   })
 }
 

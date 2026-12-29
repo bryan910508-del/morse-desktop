@@ -42,6 +42,8 @@ export class ChannelPublicPreview {
   private closed = false
   private owner: PreviewOwner | null = null
   private value: PublicChannelPreviewSnapshot | null = null
+  // #1215: whether joining by the invitation this preview was opened by asks the owner, as the server said when it was opened.
+  private invited: { channelId: string; code: string; asks: boolean } | null = null
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => boolean,
     private readonly selection: (request: PublicChannelPreviewRequest) => void, private readonly changed: () => void) { this.avatars = new ChannelImages(auth, id => this.membershipSource(id).doc, () => this.publish(), 'avatar', 'public-preview'); this.cover = new ChannelImages(auth, id => this.membershipSource(id).doc, () => this.publish(), 'cover', 'public-preview'); this.membership = new ChannelMembershipReader(uid, auth, id => this.membershipSource(id), () => this.publish(), true); this.media = new ChannelPostMediaSession(auth, request => this.mediaSource(request), () => this.publish(), '__public-channel-post-media'); this.comments = new PublicChannelComments(uid, auth, (request, exact) => this.commentSource(request, exact), () => this.publish()) }
   get snapshot(): PublicChannelPreviewSnapshot | null {
@@ -111,7 +113,9 @@ export class ChannelPublicPreview {
     owner.feedGeneration++; owner.stopPosts?.(); owner.stopPosts = null; this.rows.clear(); this.media.clear(); this.comments.clear();
     if (this.owner === owner && this.value) { this.value.posts = []; this.value.postStatus = status; this.value.postMessage = '' }
   }
-  pause(): void { this.clearPhotos(); const lookup = this.linkLookup; this.linkLookup = null; lookup?.abort.abort(); lookup?.reader.close(); this.membership.clear(); const owner = this.owner; if (this.value) this.owner = null; this.value = null; this.rows.clear(); this.media.clear(); this.comments.clear(); if (owner) { owner.abort.abort(); owner.stopRoot?.(); owner.stopPosts?.(); owner.reader.close() }; this.publish() }
+  // Null: not opened by this invitation, or by a server that has no such answer.
+  invitationAsks(channelId: string, code: string): boolean | null { return this.invited?.channelId === channelId && this.invited.code === code ? this.invited.asks : null }
+  pause(): void { this.invited = null; this.clearPhotos(); const lookup = this.linkLookup; this.linkLookup = null; lookup?.abort.abort(); lookup?.reader.close(); this.membership.clear(); const owner = this.owner; if (this.value) this.owner = null; this.value = null; this.rows.clear(); this.media.clear(); this.comments.clear(); if (owner) { owner.abort.abort(); owner.stopRoot?.(); owner.stopPosts?.(); owner.reader.close() }; this.publish() }
   dismiss(requestId: string): void { if (this.value?.requestId === requestId || this.linkLookup?.requestId === requestId) this.pause() }
   // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
   leaveWindow(): void { this.pause() }
@@ -131,7 +135,8 @@ export class ChannelPublicPreview {
     try {
       const answer = await this.ask(channelId, signal, request.inviteCode)
       validate()
-      if (answer && !answer.isPublic && !answer.joined) { this.beginAnswered(request.requestId, answer); return }
+      const told = (): void => { if (answer && request.inviteCode) this.invited = { channelId, code: request.inviteCode, asks: answer.requestNeeded } }
+      if (answer && !answer.isPublic && !answer.joined) { this.beginAnswered(request.requestId, answer); told(); return }
       const doc = await this.readRoot(lookup.reader, channelId, signal, validate)
       validate()
       let metadata: ReturnType<typeof linkedChannelMetadata>
@@ -141,7 +146,7 @@ export class ChannelPublicPreview {
       } catch { throw new Error(tr('채널을 찾지 못했습니다.')) }
       if (metadata.id !== channelId) throw new Error(tr('채널 링크 대상이 다릅니다.'))
       // A closed channel's post is its members' alone: its link shows the channel.
-      this.begin({ requestId: request.requestId, searchRequestId: null, channelId, linkedPostId: metadata.access === 'public' ? postId : null, version: metadata.version })
+      this.begin({ requestId: request.requestId, searchRequestId: null, channelId, linkedPostId: metadata.access === 'public' ? postId : null, version: metadata.version }); told()
     } finally { if (this.linkLookup === lookup) this.linkLookup = null; lookup.abort.abort(); lookup.reader.close() }
   }
   // previewMorseChannel's answer; a field, so a check can stand in for the server.

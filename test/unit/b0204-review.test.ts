@@ -12,7 +12,7 @@ const list = (): string => readFileSync('src/renderer/src/dialogs/dialogs-widget
 test('① the chat list focuses its search only for a ⌘F it has not answered yet', () => {
   const source = list()
   assert.match(source, /let searchFocusTaken = 0/)
-  assert.match(source, /useEffect\(\(\) => \{ if \(searchFocus > searchFocusTaken\) \{ searchFocusTaken = searchFocus; search\.current\?\.focus\(\); search\.current\?\.select\(\) \} \}, \[searchFocus\]\)/)
+  assert.match(source, /useEffect\(\(\) => \{ if \(searchFocus > searchFocusTaken\) \{ if \(selecting\) \{ setChosen\(null\); return \} searchFocusTaken = searchFocus; search\.current\?\.focus\(\); search\.current\?\.select\(\) \} \}, \[searchFocus, selecting\]\)/)
 })
 
 // ② The recent row's menu gave the focus back to the search field after any close — a click into the message field that

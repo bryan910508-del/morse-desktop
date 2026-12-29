@@ -8,7 +8,7 @@ import { showGroupInviteLinksBox } from '../boxes/group-invite-box'
 import { useGroupInviteLinks } from '../boxes/group-invite-switch'
 import { showNewMemberHistoryBox, useNewMemberHistorySwitch } from '../boxes/group-history-box'
 import { showDiscussionBansBox } from '../boxes/discussion-bans-box'
-import { takeOutQuestion, takesOut } from '../../../shared/discussion-bans'
+import { takeOutFailed, takeOutQuestion, takeOutUnknown, takeOutWord, takesOut } from '../../../shared/discussion-bans'
 import { newMemberHistoryName } from '../../../shared/group-history'
 import { cropPhoto } from '../boxes/photo-crop-box'
 import type { DialogSummary } from '../../../shared/model'
@@ -397,7 +397,7 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
     } catch (reason) { controller.toast(errorText(reason, tr('그룹에서 나가지 못했습니다.')), 'error') }
   }
   const removeMember = async (member: ParticipantSummary): Promise<void> => {
-    if (!await confirmBox({ ...takeOutQuestion(member.displayName, current.discussion), confirm: tr('내보내기'), danger: true })) return
+    if (!await confirmBox({ ...takeOutQuestion(member.displayName, current.discussion), confirm: takeOutWord(current.discussion), danger: true })) return
     // Decide-70 M4: the row goes before the answer and nothing is said when it is done; a refusal, or an answer not known,
     // brings it back.
     const back = (): void => setRemoving(previous => { const next = new Set(previous); next.delete(member.uid); return next })
@@ -405,8 +405,8 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
     try {
       const result = await trackWrite(current.discussion && dialog.channelId ? window.morse.takeOutOfDiscussion(accountUid, { channelId: dialog.channelId, uid: member.uid }) : window.morse.removeGroupMember(accountUid,
         { id: crypto.randomUUID(), chatId: dialog.id, version: dialog.version, title: dialog.title, removeUid: member.uid, displayName: member.displayName }))
-      if (result !== 'done') { back(); controller.toast(tr('내보내기 결과를 아직 확인하지 못했습니다. 잠시 후 멤버 목록을 확인해 주세요.')) }
-    } catch (reason) { back(); controller.toast(errorText(reason, tr('멤버를 내보내지 못했습니다.')), 'error') }
+      if (result !== 'done') { back(); controller.toast(takeOutUnknown(current.discussion)) }
+    } catch (reason) { back(); controller.toast(errorText(reason, takeOutFailed(current.discussion)), 'error') }
   }
   const shown = sorted.filter(member => !removing.has(member.uid))
   const removable = (member: ParticipantSummary): boolean => takesOut({ discussion: current.discussion, owner, managesPeople: dialog.managesPeople, createdBy: dialog.createdBy }, member)
@@ -434,7 +434,7 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
           .catch(reason => controller.toast(errorText(reason, tr('연락처에 추가하지 못했습니다.')), 'error'))
       } } : null,
       removable(member) ? 'separator' : null,
-      removable(member) ? { label: current.discussion ? tr('내보내기') : tr('그룹에서 내보내기'), icon: <UserMinus size={18} />, danger: true, onSelect: () => { void removeMember(member) } } : null
+      removable(member) ? { label: current.discussion ? takeOutWord(true) : tr('그룹에서 내보내기'), icon: current.discussion ? <ShieldOff size={18} /> : <UserMinus size={18} />, danger: true, onSelect: () => { void removeMember(member) } } : null
     ])
   }
   // «더보기», in the order of iOS GroupProfileView.regularGroupMoreMenuRows after the room's own words and picture. A discussion room has only what its chat has.
@@ -448,7 +448,7 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
     rightsOn && rightsRoom && current.memberRights && { label: tr('멤버 권한'), icon: <ShieldCheck size={18} />,
       onSelect: () => showMemberRightsBox(accountUid, { requestId, chatId: dialog.id, version }, current.memberRights!) },
     // #761: the people taken out of a channel's discussion room, for whoever may take people out of it.
-    Boolean(dialog.managesPeople && dialog.channelId) && { label: tr('내보낸 사람'), icon: <UserMinus size={18} />, onSelect: () => showDiscussionBansBox(accountUid, dialog.channelId!) },
+    Boolean(dialog.managesPeople && dialog.channelId) && { label: tr('차단한 사람'), icon: <ShieldOff size={18} />, onSelect: () => showDiscussionBansBox(accountUid, dialog.channelId!) },
     autoDeleteEntry(accountUid, dialog),
     // iOS GroupProfileView report (ChannelReportView .group).
     // P2 gaps-28 ★ (tdesktop window_peer_menu.cpp:1100-1106): the group's owner does not report their own group.
@@ -483,7 +483,7 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
     {memberSearchShown(members.length) && <label className="search-field info-member-search"><Search size={16} />
       <input value={memberQuery} maxLength={100} placeholder={tr('멤버 검색')} aria-label={tr('멤버 검색')} onChange={event => setMemberQuery(event.target.value)}
         onKeyDown={event => { if (event.key === 'Escape' && memberQuery) { event.preventDefault(); event.stopPropagation(); setMemberQuery('') } }} /></label>}
-    {/* Review 12-25: a press opens the profile, so the owner's «내보내기» is seen at the end of the row under the mouse (tdesktop's
+    {/* Review 12-25: a press opens the profile, so the owner's «내보내기» («차단» in a discussion) is seen at the end of the row under the mouse (tdesktop's
         «Remove», edit_participants_box.cpp rowRightActionClicked); it asks first, as in the menu. */}
     <div className="info-members" ref={memberList}>{membersMatching(shown, memberQuery).map(member => <div key={member.uid} className="member-line"><button type="button" data-uid={member.uid === channelOwner ? undefined : member.uid} className="member-row"
       disabled={member.self || (!removable(member) && member.withdrawn)}
@@ -493,7 +493,7 @@ function GroupInfo({ accountUid, dialog }: { accountUid: string; dialog: DialogS
       <span className="member-row-text"><PeerRowName name={member.displayName} official={member.withdrawn || member.uid === channelOwner ? null : marks[member.uid]} />{member.uid === channelOwner && !member.self ? null : member.withdrawn ? <small>{tr('탈퇴한 계정')}</small> : member.self ? <small>{tr('나')}</small> : <MemberStatus uid={member.uid} />}</span>
       {member.owner && <span className="member-badge">{tr('방장')}</span>}
     </button>
-      {removable(member) && <button type="button" className="member-remove" onClick={() => { void removeMember(member) }}>{tr('내보내기')}</button>}</div>)}</div>
+      {removable(member) && <button type="button" className="member-remove" onClick={() => { void removeMember(member) }}>{takeOutWord(current.discussion)}</button>}</div>)}</div>
     {/* P2 gaps-66 I1 (edit_participants_box.cpp:1512): a search with no match says so. */}
     {memberQuery.trim() && !membersMatching(shown, memberQuery).length && <p className="info-members-empty">{tr('검색 결과가 없습니다.')}</p>}
   </div>

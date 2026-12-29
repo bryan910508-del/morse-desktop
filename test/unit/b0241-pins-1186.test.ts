@@ -16,12 +16,12 @@ const dialog = (pinned: string[], cutoff: number | null = null): ReadDialog => (
   cutoff: cutoff === null ? null : { seconds: cutoff, nanoseconds: 0, id: '' }, participantNames: { me: 'me', peer: 'peer' }, accountUid: 'me' }) as unknown as ReadDialog
 
 const settle = async (): Promise<void> => { for (let turn = 0; turn < 20; turn++) await Promise.resolve() }
-function room() {
+function room(store: () => Promise<string[]> = async () => []) {
   const asked: WatchEvents[] = [], seen: string[] = [], stopped: number[] = []
   const reader = { watch: (_target: unknown, _signal: AbortSignal, events: WatchEvents) => { const at = asked.push(events) - 1; return () => { stopped.push(at) } } } as unknown as FirestoreReader
   // What the bar shows, at every drawing.
   const look = (): string => { const shown = readyPins(pins.snapshot(chatId, 3), chatId).map(item => item.preview).join(); if (seen.at(-1) !== shown) seen.push(shown); return shown }
-  const pins: PinnedMessages = new PinnedMessages(new AbortController().signal, (async () => []) as never, () => { look() })
+  const pins: PinnedMessages = new PinnedMessages(new AbortController().signal, ((command: { all?: true }) => command.all ? Promise.resolve([]) : store()) as never, () => { look() })
   const open = async (next: ReadDialog): Promise<void> => { pins.bind(next, reader); look(); await settle(); look() }
   const answer = (...rows: FirestoreDocument[]): void => { asked.at(-1)!.snapshot(new Map(rows.map(row => [row.name, row]))); asked.at(-1)!.state('ready'); look() }
   return { pins, asked, seen, stopped, look, open, answer, leave: () => pins.clear(true) }
@@ -63,4 +63,10 @@ test('left after an error, the room has its bar at the next opening; nothing is 
   await at.open(dialog(['a'])); at.answer(doc('a', 1)); at.asked.at(-1)!.state('error', new ReadFailure('network')); at.leave()
   mock.timers.tick(60_000); assert.equal(at.asked.length, 1)
   await at.open(dialog(['a'])); assert.deepEqual(at.seen, ['', 'a'])
+})
+test('#1188 this account\'s own pins are read again when the store did not answer, for as long as the room is open', async () => {
+  let fails = 2, reads = 0
+  const at = room(async () => { reads++; if (fails-- > 0) throw new Error('busy'); return ['a'] })
+  await at.open(dialog([])); assert.equal(at.asked.length, 0); mock.timers.tick(1000); await settle(); assert.equal(reads, 2); mock.timers.tick(2000); await settle(); assert.equal(reads, 3); at.answer(doc('a', 1)); assert.deepEqual(at.seen, ['', 'a'])
+  fails = 9; at.leave(); await at.open(dialog([])); assert.equal(at.look(), 'a', 'as it was left'); at.leave(); const before = reads; mock.timers.tick(60_000); await settle(); assert.equal(reads, before)
 })

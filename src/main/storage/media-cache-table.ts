@@ -14,11 +14,13 @@ import { isMediaCacheType, type MediaCacheType } from '../../shared/cache-types'
 export type MediaCacheCommand =
   | { kind: 'media-cache-read'; key: string }
   | { kind: 'media-cache-has'; key: string }
-  | { kind: 'media-cache-write'; key: string; data: Uint8Array; type?: MediaCacheType }
+  | { kind: 'media-cache-write'; key: string; data: Uint8Array; type?: MediaCacheType; room?: string }
   | { kind: 'media-cache-usage' }
   | { kind: 'media-cache-clear' }
   // B371: a streamed video's kept slices, once they are stale or the whole file is kept.
   | { kind: 'media-cache-delete'; keys: string[] }
+  // #1182: every object of these chats.
+  | { kind: 'media-cache-forget-rooms'; rooms: { room: string; before: number | null }[] }
   // #161: the person's size and time (contracts/cache-limits.md), applied at once as tdesktop's applyLimits.
   | { kind: 'media-cache-limits'; bytes: number; age: number }
   // #161 stage 2: the bytes kept of each type, and one type cleared alone (tdesktop settings_local_storage.cpp:1911-1918).
@@ -62,6 +64,9 @@ export class MediaCacheStore {
       db.exec(`CREATE TABLE IF NOT EXISTS media_files (key TEXT PRIMARY KEY, data BLOB NOT NULL, size INTEGER NOT NULL, used_at INTEGER NOT NULL)`)
       // #161 stage 2: each object's type; rows from before it are «other».
       if (!(db.pragma('table_info(media_files)') as { name: string }[]).some(column => column.name === 'type')) db.exec("ALTER TABLE media_files ADD COLUMN type TEXT NOT NULL DEFAULT 'other'")
+      // #1182: the chat it is of; rows from before it say none, and leave as any does, unused for the cache's time.
+      if (!(db.pragma('table_info(media_files)') as { name: string }[]).some(column => column.name === 'room')) db.exec('ALTER TABLE media_files ADD COLUMN room TEXT')
+      db.exec('CREATE INDEX IF NOT EXISTS media_files_room ON media_files(room) WHERE room IS NOT NULL')
       // #1211: a row's size, time and type stand after its bytes, and SQLite reaches them only through every page of them: each write added the sizes up,
       // reading the whole cache — 3 to 4 seconds a picture with 800 MB kept, in the thread that sends messages too. One index
       // answers them all; making it reads the cache once, as each write did.
@@ -92,7 +97,7 @@ export class MediaCacheStore {
         const key = validKey(command.key), data = Buffer.from(command.data)
         if (!data.length || data.length > maxMediaEntryBytes) throw new Error('Invalid media cache entry')
         db.transaction(() => {
-          db.prepare('INSERT OR REPLACE INTO media_files(key,data,size,used_at,type) VALUES(?,?,?,?,?)').run(key, data, data.length, this.now(), isMediaCacheType(command.type) ? command.type : 'other')
+          db.prepare('INSERT OR REPLACE INTO media_files(key,data,size,used_at,type,room) VALUES(?,?,?,?,?,?)').run(key, data, data.length, this.now(), isMediaCacheType(command.type) ? command.type : 'other', command.room === undefined ? null : validKey(command.room))
           this.evict(db)
         })()
         return null
@@ -118,6 +123,12 @@ export class MediaCacheStore {
         if (!Array.isArray(command.keys) || command.keys.length > 256) throw new Error('Invalid media cache keys')
         const remove = db.prepare('DELETE FROM media_files WHERE key=?')
         db.transaction(() => { for (const key of command.keys) remove.run(validKey(key)) })()
+        return null
+      }
+      case 'media-cache-forget-rooms': {
+        if (!Array.isArray(command.rooms) || command.rooms.length > 256) throw new Error('Invalid media cache rooms')
+        const remove = db.prepare('DELETE FROM media_files WHERE room=? AND used_at<=?')
+        db.transaction(() => { for (const { room, before } of command.rooms) remove.run(validKey(room), typeof before === 'number' && Number.isFinite(before) ? before : Number.MAX_SAFE_INTEGER) })()
         return null
       }
     }

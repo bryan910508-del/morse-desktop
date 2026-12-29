@@ -232,7 +232,7 @@ export class ChannelHome {
       const likes = this.likesOf(item.doc)
       return [{ channelId: item.channelId, id: post.id, text: post.text, position: post.position, mediaCount: post.mediaCount,
         image: this.images.snapshot(`${item.channelId}/${post.id}`), pages: this.pagesOf(item), revision: post.revision, media: this.mediaOf(item).map(({ path: _path, videoPath: _videoPath, ...each }) => ({ ...each, blur: '' })), likeCount: likes.status === 'ready' ? likes.count : post.likeCount, commentCount: post.commentCount,
-        liked: likes.status === 'ready' ? likes.selected : null, visibility: post.visibility, promoted: item.promoted, own: post.own }]
+        liked: likes.status === 'ready' ? likes.selected : null, visibility: post.visibility, promoted: item.promoted, own: post.own, ...(post.byChannel ? { byChannel: true as const } : {}) }]
     })
     // ChannelFeedState.feedSubscribedStrip: subscribed channels, then channels the feed shows.
     const strip = [...new Set([...items.filter(item => !item.owned).map(item => item.id), ...shown.feed.map(item => item.channelId)])]

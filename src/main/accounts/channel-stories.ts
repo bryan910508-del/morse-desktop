@@ -1,3 +1,4 @@
+import { fileOwner } from '../network/own-channels'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { documents, stringField, timestamp, type FirestoreDocument, type WireObject } from '../network/firestore-values'
@@ -281,7 +282,7 @@ export class ChannelStories {
     const caption = input.caption.trim().slice(0, maxChannelStoryCaption), storyId = randomUUID().toUpperCase()
     const video = input.kind === 'video', signal = AbortSignal.any([this.auth.signal, AbortSignal.timeout(15 * 60000)])
     const mediaPath = channelStoryPath(channelId, storyId, video ? '.mp4' : '.jpg'), thumbnailPath = channelStoryPath(channelId, storyId, '_thumb.jpg')
-    const custom = { ownerUid: this.uid, storyId }
+    const custom = { ownerUid: fileOwner(this.auth, this.uid, `channels/${channelId}`).ownerUid, storyId }
     // Review 11-21 22:2x S5: offline or a timeout while the files go up — the upload's words.
     try {
       await uploadChannelStoryFile(this.auth, mediaPath, input.media, video ? 'video/mp4' : 'image/jpeg', custom, signal)

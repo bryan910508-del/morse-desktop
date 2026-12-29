@@ -35,3 +35,15 @@ test('#590 without a code, or with one that ended, nothing is told of it', async
   assert.deepEqual(await asked(`${link}?invite=Old`), { bodies: [{ channelId: 'ch_1', inviteCode: 'Old' }], shown: ['! 채널을 찾지 못했어요.'] })
   assert.throws(() => publicChannelLinkRequest({ requestId: 'r1', url: link, inviteCode: 'a b' }))
 })
+
+test('#1215 §5: what the server said of joining by it is kept for that invitation alone, and goes with the preview', async () => {
+  const before = globalThis.fetch; let needed = true
+  globalThis.fetch = (async () => new Response(JSON.stringify({ result: { channelId: 'ch_1', title: '닫힌 채널', about: '', photoURL: '', subscriberCount: 3, isPublic: false, requestNeeded: needed, joined: false } }), { status: 200 })) as typeof fetch
+  try {
+    const preview = new ChannelPublicPreview('me', { signal: new AbortController().signal, authorize: async () => ({ idToken: 't', appCheckToken: 'a' }) } as never, () => true, () => {}, () => {})
+    await preview.openLink(publicChannelLinkRequest({ requestId: 'r1', url: `${link}?invite=Ab3dEf` }))
+    assert.deepEqual([preview.invitationAsks('ch_1', 'Ab3dEf'), preview.invitationAsks('ch_1', 'Other1'), preview.invitationAsks('ch_2', 'Ab3dEf')], [true, null, null])
+    needed = false; await preview.openLink(publicChannelLinkRequest({ requestId: 'r2', url: `${link}?invite=Ab3dEf` })); assert.equal(preview.invitationAsks('ch_1', 'Ab3dEf'), false)
+    preview.dismiss('r2'); assert.equal(preview.invitationAsks('ch_1', 'Ab3dEf'), null); await preview.close()
+  } finally { globalThis.fetch = before }
+})

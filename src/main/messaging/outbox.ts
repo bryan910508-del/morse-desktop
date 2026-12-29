@@ -21,7 +21,6 @@ import type { StoryPrivacyMoveCommand } from '../storage/story-privacy-move-tabl
 import type { StoryRemovalCommand } from '../storage/story-removal-table'
 import type { StoryCaptionSaveCommand } from '../storage/story-caption-save-table'
 import type { StoryCaptionDraftCommand } from '../storage/story-caption-drafts'
-import type { NoteRemovalCommand } from '../storage/space-note-removal-table'
 import type { NoteTextSaveCommand } from '../storage/space-note-text-save-table'
 import type { NoteEditDraftCommand } from '../storage/space-note-edit-drafts'
 import type { NoteCreationCommand } from '../storage/space-note-creation-table'
@@ -38,9 +37,11 @@ import type { DiscussionLeaveWorkCommand } from '../storage/discussion-leave-wor
 import type { ChannelJoinDecisionCommand } from '../storage/channel-join-decision-table'
 import type { ChannelAccessCommand } from '../storage/channel-access-table'
 import type { ChannelPhotoUploadCommand } from '../storage/channel-photo-upload-table'
-import type { DialogSummary, MessagePosition, SendAcknowledgement, SendWire, TextSendWire } from '../../shared/model'
+import type { DialogSummary, MessagePoll, MessagePosition, PollSendWire, SendAcknowledgement, SendWire, TextSendWire } from '../../shared/model'
+import { pollDraftWire, pollOfWire, pollRoomAllowed, type PollDraft } from '../../shared/poll-draft'
 import type { AttachmentPickMode, AttachmentDropMode } from '../../shared/uploads'
 import { AttachmentStaging, type VideoEdit } from '../media/attachment-staging'
+import { placeOf, seoulBucket, uploadBucket } from '../media/storage-place'
 import { prepareChatMedia, uploadAttachment, UploadFailure, type ChatMediaAddress, type RoomCheck } from '../network/media-upload-api'
 import type { ReadAcknowledgement } from '../../shared/read-receipts'
 import type { ReadReceiptCommand } from '../storage/read-receipt-protocol'
@@ -68,6 +69,7 @@ import type { ProfileUploadCommand } from '../storage/profile-photo-upload-table
 import { deliveryFailed, maxQueuedMessages } from '../../shared/delivery'
 import { outgoingText } from '../../shared/validation'
 import { eventOfWire, eventWire, type EventFields, type EventWire } from '../../shared/event-date'
+import { noteOfWire, noteWire, type NoteFields, type NoteWire } from '../../shared/note-message'
 import { DeliveryCommandFailure, DeliveryRepository, LocalDataKeyUnavailable } from '../storage/delivery-client'
 import { recordDeliveryStep } from '../platform/delivery-diagnostics'
 import type { DeliveryCommand, DroppedMessages, StoredIntent } from '../storage/delivery-protocol'
@@ -101,10 +103,12 @@ export function localMediaOf(row: Pick<StoredIntent, 'parts' | 'wire'>): LocalMe
 // #993: a shared post's card on a message still going is this device's own drawing; the server writes its own, and is not sent this one.
 export const sentWire = (wire: SendWire): SendWire => { if (wire.type !== 'text' || !wire.postCard) return wire; const { postCard: _card, ...sent } = wire; return sent }
 const cardOf = (row: Pick<StoredIntent, 'wire'>): { postCard?: PostCard } => row.wire.type === 'text' && row.wire.postCard ? { postCard: row.wire.postCard } : {}
+const pollOf = (row: Pick<StoredIntent, 'wire'>): { poll?: MessagePoll } => row.wire.type === 'poll' ? { poll: pollOfWire(row.wire) } : {}
 export function pendingText(row: Pick<StoredIntent, 'parts' | 'upload' | 'wire' | 'text'>): string {
   if (row.parts && row.parts.length > 1) return tr('사진 {0}장', [row.parts.length])
   // B264: a sticker is «스티커», never its upload's file name («스티커.png») — by its bytes or by reference.
   if (row.wire.type === 'sticker') return tr('스티커')
+  if (row.wire.type === 'poll') return row.wire.pollQuestion
   // B585 (A): a shared copy goes with no upload — named by its kind while it waits, not by its (empty or gs://) text.
   const wire = row.wire as unknown as { type: string; mediaUrl?: unknown; mediaKeys?: unknown; fileName?: unknown; isCircleVideo?: unknown }
   if (!row.upload && typeof wire.mediaUrl === 'string' && wire.mediaUrl.startsWith('gs://')) {
@@ -131,8 +135,10 @@ export interface AccountAuthorization extends ReadCredentials {
     // #179: a played voice or round video message, told once (content-read.ts).
     markContentRead?(chatId: string, messageId: string, signal: AbortSignal): Promise<import('./content-read').ContentReadAnswer> }
 }
+// gone (#1182): whether a refusal says that the message is not there (firestore-values.ts beforeMyLine): in a room whose boundary the server holds, one that
+// never arrived is refused and not absent.
 // heldKnown (#906): whether what the server keeps for this account alone is known now (held-messages.ts known).
-interface ReadContext { ready: boolean; dialogs: Map<string, DialogSummary>; reader: FirestoreReader | null; heldKnown?: boolean }
+interface ReadContext { ready: boolean; dialogs: Map<string, DialogSummary>; reader: FirestoreReader | null; heldKnown?: boolean; gone?(chatId: string, error: unknown): boolean }
 // B303: how long a sent message stands in for its own document in the open room.
 export const sentKeptMs = 60000
 // B88 §28: how long opening a person's chat waits for their pair document before the device's list answers.
@@ -666,6 +672,7 @@ export class OutboxPump {
   peerPhotoState<T>(command: import('../storage/peer-photo-table').PeerPhotoCommand): Promise<T> { return this.store<T>(command) }
   leftNameState<T>(command: import('../storage/left-name-table').LeftNameCommand): Promise<T> { return this.store<T>(command) }
   widerBlockState<T>(command: import('../storage/wider-block-table').WiderBlockCommand): Promise<T> { return this.store<T>(command) }
+  noteChangeState<T>(command: import('../storage/note-change-table').NoteChangeCommand): Promise<T> { return this.store<T>(command) }
   folderChangeState<T>(command: import('../storage/folder-change-table').FolderChangeCommand): Promise<T> { return this.store<T>(command) }
   hiddenPostState<T>(command: import('../storage/hidden-post-table').HiddenPostCommand): Promise<T> { return this.store<T>(command) }
   reminderState<T>(command: EventReminderCommand): Promise<T> { return this.store<T>(command) }
@@ -727,12 +734,12 @@ export class OutboxPump {
       !this.initialized ? tr('전송 기록을 불러오는 중…') : this.joinChat === chatId ? tr('토론방 참여 기록을 확인한 뒤 작성할 수 있습니다.') : !this.composeAllowed(chatId) ? this.context().dialogs.get(chatId)?.composeMessage || tr('토론방 작성 조건을 확인해 주세요.') : !this.eligible(chatId) ? tr('이 대화에는 지금 메시지를 보낼 수 없습니다.') : '',
       items: visible ? outgoingOrder(chatId, rows, [...this.sent.values()].map(entry => entry.row)).map(({ row, sent }) => sent ? {
         id: row.id, chatId, sequence: row.sequence, text: pendingText(row), replyToId: row.wire.replyToId, createdAt: row.createdAt, state: 'sent' as const, reason: '', busy: false,
-        voicePreview: row.voicePreview, forwarded: row.forwarded, storyReply: Boolean(row.wire.replyStoryId), retryable: false, ...eventOfWire(row.wire as EventWire), ...cardOf(row), ...this.mediaOf(row) } : ({ id: row.id, chatId, sequence: row.sequence, text: pendingText(row), replyToId: row.wire.replyToId, createdAt: row.createdAt,
+        voicePreview: row.voicePreview, forwarded: row.forwarded, storyReply: Boolean(row.wire.replyStoryId), retryable: false, ...eventOfWire(row.wire as EventWire), ...noteOfWire(row.wire as NoteWire, this.uid), ...cardOf(row), ...pollOf(row), ...this.mediaOf(row) } : ({ id: row.id, chatId, sequence: row.sequence, text: pendingText(row), replyToId: row.wire.replyToId, createdAt: row.createdAt,
         // An upload the connection cut off is not a failure: it resumes by itself, so it shows the clock, not the red
         // mark that waits for the person (Telegram R-52: a clock until the server has it, failed only on its refusal).
         state: shownState(row),
         reason: row.jobWaiting ? tr('전달 차례를 기다리는 중') : heldByItsForward(row, rows, id => this.stalls.stalled(id, Date.now())) ? tr('앞선 전달 메시지의 결과 확인 또는 대기 정리가 필요합니다.') : waitingUpload(row) ? (Date.now() < this.holdUntil ? suspendedNotice() : tr('연결 대기 중')) : row.state === 'uploading' ? tr('첨부 업로드 대기 중') : row.state === 'queued' ? (Date.now() < this.holdUntil ? suspendedNotice() : tr('메시지 전송 대기 중')) : deliveryReason(row.reason), busy: this.busy.has(row.id) || this.uploads.has(row.id),
-        voicePreview:row.voicePreview, forwarded: row.forwarded, storyReply: Boolean(row.wire.replyStoryId), progress: this.uploads.get(row.id)?.progress, ...eventOfWire(row.wire as EventWire), ...cardOf(row), ...this.mediaOf(row),
+        voicePreview:row.voicePreview, forwarded: row.forwarded, storyReply: Boolean(row.wire.replyStoryId), progress: this.uploads.get(row.id)?.progress, ...eventOfWire(row.wire as EventWire), ...noteOfWire(row.wire as NoteWire, this.uid), ...cardOf(row), ...pollOf(row), ...this.mediaOf(row),
         retryable: (row.state === 'upload-failed' && !waitingUpload(row) && !refusedForGood(row.reason)) || (row.state === 'failed' && retryableRejections.has(rejectionCode(row.reason))),
         ...(row.state === 'failed' && sanctionOf(row.reason) ? { sanction: sanctionOf(row.reason)!, ...(rejectionUntil(row.reason) ? { sanctionUntil: rejectionUntil(row.reason)! } : {}) } : {}) })) : [] }
   }
@@ -852,7 +859,6 @@ export class OutboxPump {
   storyHiddenChangeState<T>(command: StoryHiddenChangeCommand, validate: () => void): Promise<T> { return this.store<T>(command, validate) }
   storyPrivacyMoveState<T>(command: StoryPrivacyMoveCommand, validate: () => void): Promise<T> { return this.store<T>(command, validate) }
   storyRemovalState<T>(command: StoryRemovalCommand, validate: () => void): Promise<T> { return this.store<T>(command, validate) }
-  noteRemovalState<T>(command: NoteRemovalCommand, validate: () => void): Promise<T> { return this.store<T>(command, validate) }
   storyCaptionSaveState<T>(command: StoryCaptionSaveCommand, validate: () => void): Promise<T> { return this.store<T>(command, validate) }
   noteTextSaveState<T>(command: NoteTextSaveCommand, validate: () => void): Promise<T> { return this.store<T>(command, validate) }
   noteCreationState<T>(command: NoteCreationCommand, validate: () => void): Promise<T> { return this.store<T>(command, validate) }
@@ -924,6 +930,7 @@ export class OutboxPump {
   }
   // #1146: a channel left or deleted, or a deleted post (postId), takes the words written under it along.
   async forgetChannelDrafts(channelId: string, postId: string | null = null): Promise<void> { await this.opening; await this.store({ kind: 'channel-drafts-forget', channelId, postId }) }
+  async channelsListed(ids: string[]): Promise<void> { await this.opening; await this.store({ kind: 'channel-drafts-listed', ids }) }
   // #713 · #714: an edit's words and an inquiry room's (field-draft-table.ts).
   async fieldDraftState(command: import('../storage/field-draft-table').FieldDraftCommand): Promise<import('../../shared/field-drafts').FieldDraft | null> {
     await this.opening
@@ -992,12 +999,12 @@ export class OutboxPump {
     await this.store({ kind: 'enqueue-notice-reply', wire })
     void this.publish(); this.kick()
   }
-  async enqueue(chatId: string, rawText: string, id: string, reply: ReplyBinding | null = null, validateReply: () => void = () => {}, silent = false, event?: EventFields): Promise<void> {
+  async enqueue(chatId: string, rawText: string, id: string, reply: ReplyBinding | null = null, validateReply: () => void = () => {}, silent = false, event?: EventFields, note?: NoteFields): Promise<void> {
     if (!this.eligible(chatId)) throw new Error(tr('이 대화에는 지금 메시지를 보낼 수 없습니다.'))
     // Send menu «무음 전송»: the recipient gets no notification sound.
     const wire: TextSendWire = { id, chatId, senderId: this.uid, type: 'text', text: outgoingText(rawText), isSilent: silent, isEncrypted: false, protocolVersion: 3,
       // #963: an event's title and time beside its words. A secret chat's would lie open to the server: it carries none.
-      ...(this.context().dialogs.get(chatId)?.kind === 'secret' ? {} : eventWire(outgoingText(rawText), event)) }
+      ...(this.context().dialogs.get(chatId)?.kind === 'secret' ? {} : { ...eventWire(outgoingText(rawText), event), ...noteWire(note) }) }
     const pending = this.pending.get(chatId)
     if (pending) {
       wire.peerUid = pending.peerUid; wire.chatType = 'direct'
@@ -1019,6 +1026,23 @@ export class OutboxPump {
     if (reply) validateReply()
     await this.store({ kind: 'enqueue', wire, expectedDraft: rawText, reply })
     if (pending) await this.refreshPending()
+    void this.publish(); this.kick()
+  }
+  // #1191: a poll goes as a text does, in a group, a channel's discussion room and the saved messages alone (the server refuses it elsewhere). `validate`: the room and
+  // the reply are still the ones it was made with.
+  async enqueuePoll(chatId: string, poll: PollDraft, id: string, reply: ReplyBinding | null, validate: () => void): Promise<void> {
+    await this.opening
+    const dialog = this.context().dialogs.get(chatId)
+    if (!this.eligible(chatId) || !dialog || !pollRoomAllowed(dialog.kind, Boolean(dialog.discussion), chatId === `memo_${this.uid}`)) throw new Error(tr('이 대화에는 지금 메시지를 보낼 수 없습니다.'))
+    validate()
+    const category = outgoingCategory(dialog)
+    const wire: PollSendWire = { id, chatId, senderId: this.uid, type: 'poll', text: '', isSilent: false, isEncrypted: false, protocolVersion: 3, ...pollDraftWire(poll),
+      ...(reply ? { replyToId: reply.messageId } : {}), ...(category ? { categoryId: category } : {}) }
+    try { await this.store({ kind: 'enqueue-poll', wire, reply }, validate) }
+    catch (error) {
+      if (error instanceof DeliveryCommandFailure && error.code === 'capacity') throw new Error(tr('보내는 중인 것이 너무 많아요. 끝난 뒤 다시 시도해 주세요.'))
+      throw error
+    }
     void this.publish(); this.kick()
   }
   async detachStoryReply(pending: PendingStoryReplyDraft, validate: () => void): Promise<StoryReplyDetachReceipt> {
@@ -1716,6 +1740,13 @@ export class OutboxPump {
       this.uploads.delete(intent.id); void this.publish(); this.kick()
     })
   }
+  // #399 (contracts/399-two-buckets.md §6): whether a new file goes to the bucket in Seoul (session.ts seoulUploadOn). Asked once for a send, before any of
+  // its files has gone anywhere, and kept with them: going on, trying again and an album's other files end where they began.
+  seoulUpload: () => Promise<boolean> = async () => false
+  private async placeUpload(intent: StoredIntent): Promise<void> {
+    if (intent.parts!.some(part => part.url || part.upload.session || part.upload.bucket !== undefined) || !await this.seoulUpload().catch(() => false)) return
+    if (await this.store<boolean>({ kind: 'upload-place', id: intent.id })) for (const part of intent.parts!) part.upload.bucket = seoulBucket
+  }
   // 2-18 -13 review: the switch read waits at most 3 s, and not past a cancel — then the send goes as a token link.
   private async chatMediaAddress(signal: AbortSignal): Promise<ChatMediaAddress> {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -1737,6 +1768,7 @@ export class OutboxPump {
       // One answer for the whole send, so an album's photos are named alike; a switch that cannot be read is off. The file goes up while it is read:
       // the name is needed only once it is up.
       const address = this.chatMediaAddress(signal)
+      await this.placeUpload(intent)
       let completed = 0
       for (const part of intent.parts) {
         if (!this.active(signal) || !this.eligible(intent.chatId)) return
@@ -1756,7 +1788,7 @@ export class OutboxPump {
         await this.store({ kind: 'upload-complete', id: intent.id, index: part.index, url })
         // F2: what this device sent is here. tdesktop keeps a sent document's own file, so it is loaded in the sender's
         // bubble and opens without coming back; the account's cache keeps the bytes under the object they now are.
-        mediaCacheFor(this.auth)?.write(part.upload.path, bytes, cacheTypeOf(localMediaOf(intent)?.kind))
+        mediaCacheFor(this.auth)?.write(placeOf({ bucket: uploadBucket(part.upload.bucket), path: part.upload.path }), bytes, cacheTypeOf(localMediaOf(intent)?.kind))
         completed += part.upload.size
         bytes.fill(0); bytes = null
       }
@@ -1796,7 +1828,7 @@ export class OutboxPump {
       const rows = await reader.query(`${documents}/chats/${intent.chatId}`, {
         from: [{ collectionId: 'messages' }], where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL',
           value: { referenceValue: `${documents}/chats/${intent.chatId}/messages/${intent.id}` } } }, limit: { value: 1 }
-      }, signal)
+      }, signal).catch((error: unknown): FirestoreDocument[] => { if (this.context().gone?.(intent.chatId, error)) return []; throw error })
       if (!this.active(signal) || !this.eligible(intent.chatId)) return 'unavailable'
       // #906: not among the room's messages, it may be one the server took and keeps for this account alone.
       const held = rows[0] ? null : await readHeld(reader, this.uid, intent.chatId, intent.id, signal), doc = rows[0] ?? (held && heldMessage(held, this.uid)?.doc)

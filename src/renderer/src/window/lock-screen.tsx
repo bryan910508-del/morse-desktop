@@ -20,13 +20,13 @@ export function LockScreen() {
   const [empty, setEmpty] = useState(false)
   const wait = usePasscodeWait()
   useEffect(() => { void wait.look() }, [])
-  const input = useRef<HTMLInputElement>(null), prompting = useRef(false), cooldown = useRef(0), selectAfter = useRef(false)
+  const input = useRef<HTMLInputElement>(null), prompting = useRef(false), typed = useRef(false), cooldown = useRef(0), selectAfter = useRef(false)
   const touch = state?.systemUnlock === 'touch-id' && state.systemUnlockEnabled
   const allowed = Boolean(touch && state?.systemUnlockAllowed)
   async function systemUnlock(): Promise<void> {
     if (!allowed || prompting.current || Date.now() < cooldown.current) return
     prompting.current = true
-    try { if (!await window.morse.appLock.systemUnlock()) cooldown.current = Date.now() + 1000 }
+    try { if (await window.morse.appLock.systemUnlock() === 'no') cooldown.current = Date.now() + 1000 }
     catch { cooldown.current = Date.now() + 1000 }
     finally { prompting.current = false; input.current?.focus() }
   }
@@ -38,7 +38,8 @@ export function LockScreen() {
   useEffect(() => {
     if (!allowed) return
     if (document.hasFocus()) void systemUnlock()
-    const focus = (): void => { void systemUnlock() }
+    // #1233: whoever has begun on the passcode is not asked again each time the window comes to the front; the button still asks.
+    const focus = (): void => { if (!typed.current) void systemUnlock() }
     window.addEventListener('focus', focus)
     return () => window.removeEventListener('focus', focus)
   }, [allowed])
@@ -67,7 +68,7 @@ export function LockScreen() {
       <h1>{tr('앱 잠금 암호를 입력하세요')}</h1>
       <div className="lock-screen-field">
         <input ref={input} type="password" value={passcode} placeholder={tr('암호')} maxLength={256} aria-label={tr('암호')} autoComplete="off" aria-invalid={Boolean(error) || empty} disabled={busy}
-          onChange={event => { setPasscode(event.target.value); setEmpty(false); if (error) setError('') }} />
+          onChange={event => { typed.current = true; setPasscode(event.target.value); setEmpty(false); if (error) setError('') }} />
         {allowed && <button type="button" className="icon-button" aria-label={tr('Touch ID로 잠금 해제')} onClick={() => { void systemUnlock() }}><Fingerprint size={20} /></button>}
       </div>
       <p className="lock-screen-error" role={wait.words ? 'timer' : 'alert'}>{wait.words || error}</p>

@@ -9,7 +9,7 @@ import { test } from 'node:test'
 // #12 the in-chat search bar has the calendar — jump to a date (history_view_compose_search.cpp:701 · :1054-1061).
 test('G11-1 a vote is retracted from the message menu', () => {
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /message\.poll && message\.poll\.mine\?\.length && !message\.poll\.quiz && message\.poll\.canRevote && !message\.poll\.closed\s*\? \{ label: tr\('투표 취소'\), icon: <Undo2 size=\{18\} \/>, onSelect: \(\) => \{ void votePoll\(accountUid, message, \[\]\) \} \} : null/)
+  assert.match(widget, /message\.poll && message\.poll\.mine\?\.length && !message\.poll\.quiz && message\.poll\.canRevote && !message\.poll\.closed && !message\.alone\s*\? \{ label: tr\('투표 취소'\), icon: <Undo2 size=\{18\} \/>, onSelect: \(\) => \{ void votePoll\(accountUid, message, \[\]\) \} \} : null/)
 })
 
 test('G11-2 a document\'s name is copied from its menu', () => {

@@ -1,3 +1,4 @@
+import type { VideoCrop } from '../../shared/video-crop'
 import { app } from 'electron'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -66,7 +67,7 @@ export class MediaHelper {
     if (!data.byteLength || data.byteLength > maxInput) return Promise.resolve({ status: 'failed' })
     return this.request({ op, data: Buffer.from(data).toString('base64'), ...extra }, timeout)
   }
-  private request(payload: Record<string, string | number>, timeout: number): Promise<Record<string, unknown>> {
+  private request(payload: Record<string, string | number | number[]>, timeout: number): Promise<Record<string, unknown>> {
     const child = this.process()
     if (!child) return Promise.resolve({ status: 'unavailable' })
     const id = randomUUID()
@@ -110,8 +111,9 @@ export class MediaHelper {
   }
   // VideoRecorderView.exportMP4: the file at `input` is exported with the send quality's preset into `output`.
   // `overlay`: a PNG laid over every frame of the exported part (MorseVideoMarkupExporter).
-  async compressVideo(input: string, output: string, preset: string, maxSeconds: number, range?: { start: number; end: number }, overlay?: string): Promise<VideoExport> {
-    const reply = await this.request({ op: 'compress-video', input, output, preset, maxSeconds, ...(range ? { start: range.start, end: range.end } : {}), ...(overlay ? { overlay } : {}) }, 15 * 60 * 1000)
+  // `crop` (#1040): the part of the picture that is left, in fractions of it upright; `overlay` is then made for that part.
+  async compressVideo(input: string, output: string, preset: string, maxSeconds: number, range?: { start: number; end: number }, overlay?: string, crop?: VideoCrop): Promise<VideoExport> {
+    const reply = await this.request({ op: 'compress-video', input, output, preset, maxSeconds, ...(range ? { start: range.start, end: range.end } : {}), ...(overlay ? { overlay } : {}), ...(crop ? { crop: [crop.x, crop.y, crop.width, crop.height] } : {}) }, 15 * 60 * 1000)
     if (reply.status === 'ok' && [reply.width, reply.height, reply.duration].every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) {
       return { status: 'ok', width: reply.width as number, height: reply.height as number, duration: reply.duration as number }
     }

@@ -65,7 +65,7 @@ export function decodeChannelPost(doc: FirestoreDocument, channelId: string, sco
   // Forward out of an item that cannot go (history_view_context_menu.cpp:598, :612).
   const text = stringField(f, 'text', 100000)
   const forwardsAsCopy = channelPostCopyable(doc, channelId, text) || channelPostWords(doc, text) !== null
-  return { pinFlag: channelPostPinFlag(doc), own: stringField(f, 'authorId', 160) === uid, editableText: editablePostText(doc), edited: f.editedAt?.timestampValue !== undefined && f.editedAt.timestampValue !== null, likes, visibility: visibility as 'public' | 'subscribers', openToAll: f.openToAll?.booleanValue === true, ...(typeof f.openToAll?.booleanValue === 'boolean' ? { asked: true as const } : {}), id, revision: channelPostRevision(doc), mediaCount: media.count, media: media.items.map(({ path: _path, videoPath: _videoPath, ...item }) => item), position: timestamp(f.createdAt.timestampValue, id), text, forwardsAsCopy, hasMedia,
+  return { pinFlag: channelPostPinFlag(doc), own: stringField(f, 'authorId', 160) === uid, ...(stringField(f, 'authorId', 160) === channelId ? { byChannel: true as const } : {}), editableText: editablePostText(doc), edited: f.editedAt?.timestampValue !== undefined && f.editedAt.timestampValue !== null, likes, visibility: visibility as 'public' | 'subscribers', openToAll: f.openToAll?.booleanValue === true, ...(typeof f.openToAll?.booleanValue === 'boolean' ? { asked: true as const } : {}), id, revision: channelPostRevision(doc), mediaCount: media.count, media: media.items.map(({ path: _path, videoPath: _videoPath, ...item }) => item), position: timestamp(f.createdAt.timestampValue, id), text, forwardsAsCopy, hasMedia,
     pinned: f.isPinned?.booleanValue === true, likeCount: likes.storedCount, commentCount: counter('commentCount') }
 }
 
@@ -458,6 +458,7 @@ export class ChannelPosts {
   }
   // Decide-86b N4: the channel whose screen is open (its posts handle), or none.
   get openChannelId(): string | null { return this.value?.channelId ?? null }
+  administers(channelId: string): boolean { return this.value?.channelId === channelId && this.policy?.administrator === true }
   dismiss(requestId: string): void { if (this.value?.requestId === requestId) { this.keep(); this.clear(); this.changed() } }
   // SR14 #3: the account left the window, whose own close is refused now for an account no longer active.
   leaveWindow(): void { this.comments.leaveWindow(); this.media.leaveWindow(); if (this.value) this.dismiss(this.value.requestId) }

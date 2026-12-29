@@ -38,5 +38,5 @@ test('without the right: no «모두에게 고정», no unpinning a pin for ever
   assert.match(bar, /const hideHere = current\.forAll && !current\.forMe && !canPinAll/)
   assert.match(bar, /hidePinHere\(accountUid, chatId, current\.id\)/)
   const widget = readFileSync('src/renderer/src/history/history-widget.tsx', 'utf8')
-  assert.match(widget, /const canPinAll = canPinForAll\(dialogRef\.current, accountUid\)/)
+  assert.match(widget, /const canPinAll = !message\.alone && canPinForAll\(dialogRef\.current, accountUid\)/)
 })

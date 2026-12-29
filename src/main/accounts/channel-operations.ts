@@ -9,6 +9,7 @@ import type { PostRemovalTarget } from '../../shared/channel-post-removal'
 import type { ChannelOperationCommand, StoredChannelOperation } from '../storage/channel-operation-table'
 import { DeliveryCommandFailure } from '../storage/delivery-client'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
+import { ownChannels } from '../network/own-channels'
 import { documents, documentVersion, stringField, type FirestoreDocument } from '../network/firestore-values'
 import { channelPostRevision } from '../media/channel-post-media-document'
 import { channelPostLikeState } from './channel-post-like-state'
@@ -231,6 +232,13 @@ export class ChannelOperations {
     if (stringField(channel.fields, 'ownerId', 160) === this.uid) return undefined
     return await session.read(`${channel.name}/admins/${this.uid}`, signal) ?? undefined
   }
+  // #1178: a post that names its channel may be mine: whoever wrote it stands beside it.
+  private async known(session: ChannelOperationSession, post: FirestoreDocument | null, signal: AbortSignal): Promise<FirestoreDocument | null> {
+    const own = ownChannels(this.uid)
+    if (!post || !own.byChannel(post)) return post
+    await own.writes(post.name, false, path => session.read(path, signal))
+    return own.asMe(post)
+  }
   private async once(request: ChannelOperationRequest, session: ChannelOperationSession, signal: AbortSignal): Promise<Outcome> {
     const channelPath = `${documents}/channels/${request.channelId}`, postPath = `${channelPath}/posts/${request.postId}`
     this.stage = 'read'
@@ -248,7 +256,7 @@ export class ChannelOperations {
         try { await session.like(like, doc, signal); return 'done' } catch (error) { return judge(error) }
       }
       case 'post-text': {
-        const post = await session.read(postPath, signal)
+        const post = await this.known(session, await session.read(postPath, signal), signal)
         if (!post) return 'gone'
         const current = editablePostText(post)
         if (stringField(post.fields, 'authorId', 160) !== this.uid || current === null) return { refused: tr('본인이 쓴 글의 본문만 고칠 수 있습니다.') }
@@ -262,7 +270,7 @@ export class ChannelOperations {
         try { await session.text(edit, post, signal); return 'done' } catch (error) { return judge(error) }
       }
       case 'post-delete': {
-        const post = await session.read(postPath, signal)
+        const post = await this.known(session, await session.read(postPath, signal), signal)
         if (!post) return 'done'
         const channel = await session.read(channelPath, signal)
         if (!channel) return 'done'

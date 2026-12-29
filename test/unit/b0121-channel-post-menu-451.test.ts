@@ -132,7 +132,7 @@ test('the rows: not on the owner\'s posts, «구독 취소» only where the acco
   assert.deepEqual(channelPostMenuRows({ own: false, owned: true, subscribed: false, firstList: true }), ['report'])
   // #1090: hidden, a post still stands in its channel, so the channel's screen, the picture and the preview do not offer it.
   assert.deepEqual(channelPostMenuRows({ own: false, owned: false, subscribed: true, firstList: false }), ['unsubscribe', 'report'])
-  assert.match(readFileSync('src/renderer/src/channels/channel-home.tsx', 'utf8'), /postSafetyItems\(accountUid, channel, post, true\)/)
+  assert.match(readFileSync('src/renderer/src/channels/channel-home.tsx', 'utf8'), /postSafetyItems\(accountUid, channel, \{ id: post\.id, own \}, true\)/)
   for (const path of ['channels/channel-media-viewer.tsx', 'channels/channel-section.tsx', 'channels/channel-discovery-box.tsx']) assert.doesNotMatch(readFileSync(`src/renderer/src/${path}`, 'utf8'), /postSafetyItems\([^\n]*, true\)/)
   // The menu's word is a thing to do, not a noun.
   assert.deepEqual(['en', 'ru'].map(language => (JSON.parse(readFileSync(`src/shared/i18n/${language}.json`, 'utf8')) as Record<string, unknown>)['번역']), ['Translate', 'Перевести'])

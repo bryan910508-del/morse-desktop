@@ -19,5 +19,5 @@ test('the switch sits in chat settings; off, an emoji-only message is a text bub
   assert.match(settings, /<Toggle label=\{tr\('큰 이모지'\)\} detail=\{tr\('이모지만 쓴 메시지를 크게 보여 줍니다'\)\} checked=\{preferences\.largeEmoji\} onChange=\{value => update\(\{ largeEmoji: value \}\)\} \/>/)
   const message = readFileSync('src/renderer/src/history/message.tsx', 'utf8')
   assert.match(message, /const largeEmoji = useDesktop\(snapshot => snapshot\?\.preferences\.largeEmoji \?\? true\)/)
-  assert.match(message, /const emojiBody = plainText && !memo && largeEmoji \? emojiOnlyBody\(message\.text\) : null/)
+  assert.match(message, /const emojiBody = plainText && !memo && !note && largeEmoji \? emojiOnlyBody\(message\.text\) : null/)
 })

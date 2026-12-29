@@ -1,5 +1,6 @@
+import { fileOwner } from './own-channels'
 import type { ReadCredentials } from './firestore-rpc'
-import { storageBucket } from '../media/media-document'
+import { uploadBucket } from '../media/storage-place'
 import { object } from '../../shared/validation'
 import { maxInquiryPhotoBytes } from '../../shared/channel-inquiries'
 import { UploadRefused } from './upload-refused'
@@ -57,11 +58,11 @@ export async function uploadInquiryPhoto(auth: ReadCredentials, uid: string, pho
 // One explicit send owns the upload: an interrupted attempt goes on from the server's own offset while the app runs
 // (`place`, its queue's — inquiry-sends.ts, #465), and nothing is kept once the send is over.
 export async function uploadInquiryAttachment(auth: ReadCredentials, uid: string, photo: InquiryAttachmentUpload, signal: AbortSignal,
-  progress: (value: number) => void, validate: () => void, place: { session: string } = { session: '' }): Promise<string> {
+  progress: (value: number) => void, validate: () => void, place: { session: string; bucket?: string } = { session: '' }): Promise<string> {
   const noun = photo.noun, contentType = inquiryAttachmentTypes[photo.extension]!
   if (!photo.bytes.byteLength || photo.bytes.byteLength >= maxInquiryAttachmentBytes) throw new Error(tr('50 MB 미만의 {0}만 보낼 수 있습니다.', [noun]))
-  const path = inquiryAttachmentPath(photo.inquiryId, photo.messageId, photo.extension)
-  const objectURL = `https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o/${encodeURIComponent(path)}`
+  const path = inquiryAttachmentPath(photo.inquiryId, photo.messageId, photo.extension), owner = fileOwner(auth, uid, `channelInquiries/${photo.inquiryId}`) // #564
+  const bucket = uploadBucket(place.bucket), objectURL = `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(path)}`
   const request = async (url: string, init: { method: string; headers?: Record<string, string>; body?: string | Uint8Array }): Promise<Response> => {
     validate(); signal.throwIfAborted()
     const bounded = AbortSignal.any([signal, auth.signal, AbortSignal.timeout(65000)])
@@ -79,9 +80,9 @@ export async function uploadInquiryAttachment(auth: ReadCredentials, uid: string
     if (response.status === 404) { await response.body?.cancel(); return null }
     if (response.status !== 200) { await response.body?.cancel(); throw new Error(tr('업로드된 {0} 정보를 확인하지 못했습니다.', [noun])) }
     const raw = await json(response), custom = object(raw.metadata)
-    if (raw.bucket !== storageBucket || raw.name !== path || raw.contentType !== contentType ||
+    if (raw.bucket !== bucket || raw.name !== path || raw.contentType !== contentType ||
         Number(raw.size) !== photo.bytes.byteLength || raw.md5Hash !== photo.md5 ||
-        custom.ownerUid !== uid || custom.morseSourceSHA256 !== photo.sha256) throw new UploadRefused(tr('업로드된 {0}의 내용이나 소유 정보가 다릅니다. 다시 선택해 주세요.', [noun]))
+        custom.ownerUid !== owner.ownerUid || custom.morseSourceSHA256 !== photo.sha256) throw new UploadRefused(tr('업로드된 {0}의 내용이나 소유 정보가 다릅니다. 다시 선택해 주세요.', [noun]))
     const token = typeof raw.downloadTokens === 'string' ? raw.downloadTokens.split(',')[0]?.trim() : ''
     if (!token || token.length > 4096) throw new Error(tr('서버가 {0} URL을 제공하지 않았습니다. 접근 권한은 변경하지 않습니다.', [noun]))
     return `${objectURL}?alt=media&token=${encodeURIComponent(token)}`
@@ -99,10 +100,10 @@ export async function uploadInquiryAttachment(auth: ReadCredentials, uid: string
     else place.session = ''
   }
   if (!place.session) {
-    const start = await request(`https://firebasestorage.googleapis.com/v0/b/${storageBucket}/o?name=${encodeURIComponent(path)}`, {
+    const start = await request(`https://firebasestorage.googleapis.com/v0/b/${bucket}/o?name=${encodeURIComponent(path)}`, {
       method: 'POST', headers: { 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
         'X-Goog-Upload-Header-Content-Length': String(photo.bytes.byteLength), 'X-Goog-Upload-Header-Content-Type': contentType, 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ name: path, contentType, metadata: { ownerUid: uid, morseSourceSHA256: photo.sha256 } })
+      body: JSON.stringify({ name: path, contentType, metadata: { ...owner, morseSourceSHA256: photo.sha256 } })
     })
     const session = start.headers.get('X-Goog-Upload-URL')
     await start.body?.cancel()

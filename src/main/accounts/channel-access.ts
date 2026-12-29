@@ -1,6 +1,7 @@
 import { channelCategories, channelChatModes, channelJoinPolicies, type ChannelAccessInfo, type ChannelSetting } from '../../shared/channel-access'
 import type { FirestoreDocument, WireObject } from '../network/firestore-values'
 import { object } from '../../shared/validation'
+import { discussionSizeOf, memberCapOf } from '../../shared/member-limits'
 function enumeration<T extends string>(raw: WireObject | undefined, values: Record<T, string>, fallback: T): ChannelSetting<T> {
   if (raw === undefined) return { value: fallback, origin: 'default' }
   try {
@@ -37,5 +38,6 @@ export function editableChannelAccess(doc: FirestoreDocument): import('../../sha
     if (raw === 'public' || raw === 'private' || raw === 'invite') type = raw
   } catch { /* Invalid type disables editing. */ }
   if (!type || access.publicFlag === null || access.visibilityConflict || !access.joinPolicy.value || !access.chatMode.value || access.historyVisible.value === null || (type === 'public' && access.category === 'unknown')) return null
-  return { type, joinPolicy: access.joinPolicy.value, chatMode: access.chatMode.value, historyVisible: access.historyVisible.value, category: type !== 'public' || access.category === 'none' || access.category === 'unknown' ? null : access.category }
+  const size = discussionSizeOf(memberCapOf(doc.fields.discussionMembersMax))
+  return { type, joinPolicy: access.joinPolicy.value, chatMode: access.chatMode.value, historyVisible: access.historyVisible.value, category: type !== 'public' || access.category === 'none' || access.category === 'unknown' ? null : access.category, ...(size === null ? {} : { discussionSize: size }) }
 }

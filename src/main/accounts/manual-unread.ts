@@ -17,6 +17,8 @@ export class ManualUnread {
     private readonly changed: () => void) {}
   get snapshot(): ManualUnreadSnapshot | null { return this.latest ? { ...this.latest.value } : null }
   canChange(chatId: string): boolean { return !this.closed && !this.active && this.attempts.get(chatId)?.value.state !== 'uncertain' }
+  // #1189: as DialogPins.outcome.
+  outcome(request: { id: string; chatId: string }): ManualUnreadSnapshot['state'] | null { const attempt = this.attempts.get(request.chatId); return attempt?.request.id === request.id ? attempt.value.state : null }
   needsCheck(chatId: string): boolean { return !this.closed && !this.active && this.attempts.get(chatId)?.value.state === 'uncertain' }
   private publish(): void { if (!this.closed) this.changed() }
   pause(): void { this.active?.abort.abort() }

@@ -56,7 +56,7 @@ test('#628 a post\'s video as it was picked carries its index first; the person\
   const picture = box('avc1', Buffer.alloc(24), Buffer.from([4, 56, 7, 128]), Buffer.alloc(50), box('avcC', Buffer.from([1, 100, 0, 40, 0xff, 0xe0, 0])))
   const data = box('mdat', pieces.join('')), at = ftyp.length + 8
   const moov = box('moov', box('mvhd', u32(0, 0, 0, 1000, 11000), Buffer.alloc(80)), box('trak', box('tkhd', u32(3, 0, 0, 1, 0, 0, 0, 0, 0, 0), u32(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000), u32(1080 * 65536, 1920 * 65536)),
-    box('mdia', box('mdhd', u32(0, 0, 0, 1000, 11000, 0)), box('hdlr', u32(0, 0), 'vide', Buffer.alloc(13)), box('minf', box('stbl', box('stsd', u32(0, 1), picture), stco([at, at + 24]))))))
+    box('mdia', box('mdhd', u32(0, 0, 0, 1000, 11000, 0)), box('hdlr', u32(0, 0), 'vide', Buffer.alloc(13)), box('minf', box('stbl', box('stsd', u32(0, 1), picture), box('stsz', u32(0, 12, 2)), box('stsc', u32(0, 1, 1, 1, 1)), stco([at, at + 24]))))))
   const source = Buffer.concat([ftyp, data, moov]), folder = mkdtempSync(join(tmpdir(), 'morse-628-')), path = join(folder, 'v.mp4'), inputs = new ChannelPostVideoInputs(), owner = { key: 'a', validate: () => {} }
   try {
     writeFileSync(path, source)

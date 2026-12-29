@@ -44,6 +44,11 @@ export async function downloadMedia(credentials: ReadCredentials, resource: Medi
       // B308: given up when it stops moving (mediaIdleMs), not after two minutes for the whole file.
       const idle = idleTimeout(mediaIdleMs, () => new MediaInterrupted(tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.')))
       try { return await download(credentials, resource, AbortSignal.any([signal, credentials.signal, idle.signal]), idle.touch, check, fan, maxBytes, grants, kept) }
+      catch (error) {
+        // #1182 («앱이 알 것» 3): the server is still opening the files of a room had back: not a file that is gone, one to ask for again.
+        if (resource.settling && error instanceof MediaFailure && [401, 403, 404].includes(error.status)) throw new MediaInterrupted(tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.'), error.status)
+        throw error
+      }
       finally { idle.stop() }
     })
 }

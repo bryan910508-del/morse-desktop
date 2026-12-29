@@ -8,6 +8,9 @@ export function insertAtCaret(text: string, start: number, end: number, piece: s
   return { text: next, caret: from + piece.length }
 }
 
+// #1148: words put into a field from elsewhere go after what is written there, on a line of their own.
+export const wordsAfter = (written: string, words: string): string => written.trim() ? `${written.replace(/\s+$/, '')}\n${words}` : words
+
 // #660: the words on the clipboard beside pasted pictures, for the caption. Files copied in Finder come with their names as those words: not
 // something the person wrote (tdesktop takes no text when the clipboard holds files, and does beside a bare image, history_widget.cpp:645-648).
 export function textBesideFiles(text: string, names: readonly string[]): string {

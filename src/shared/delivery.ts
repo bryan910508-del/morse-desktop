@@ -19,6 +19,10 @@ export interface LocalOutgoing {
   media?: LocalMedia
   // #963: an event's title and time, beside its words, as its message will carry them.
   event?: import('./event-date').EventFields
+  // #1172: a note beside its words, as its message will carry it.
+  note?: import('./note-message').MessageNote
+  // #1191: a poll, as its message will carry it.
+  poll?: import('./model').MessagePoll
   // #993: a channel's post shared as a card.
   postCard?: import('./post-card').PostCard
   createdAt: number

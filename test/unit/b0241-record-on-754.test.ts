@@ -357,7 +357,7 @@ test('#754 the grant ends with the lock, the sleep, the sign-out, the switch and
     captures.endRecording(); assert.deepEqual(ended.splice(0), [target.id], `${phase}, quitting`); captures.endRecording(); assert.deepEqual(ended, [])
   }
   const index = readFileSync(`${process.cwd()}/src/main/index.ts`, 'utf8')
-  assert.match(index, /if \(screenLocked\) \{ [^\n]*voiceCaptures\.lock\(\)/); assert.match(index, /shutdown = 'closing'; voiceCaptures\.endRecording\(\)/)
+  assert.match(index, /if \(screenLocked\) \{ [^\n]*voiceCaptures\.lock\(\)/); assert.match(index, /shutdown = 'closing'; touchPrompt\.cancel\(\); voiceCaptures\.endRecording\(\)/)
   for (const event of ['suspend', 'lock-screen']) assert.match(index, new RegExp(`powerMonitor\\.on\\('${event}', \\(\\) => \\{[^}]*updateScreenProtection\\(\\)`))
   assert.match(index, /async function publish\(\): Promise<void> \{\n  if \(accountsClosing\) return\n  [^\n]*voiceCaptures\.prune\(\)/); assert.match(index, /function windowToAccount[^}]*void publish\(\)/)
 })

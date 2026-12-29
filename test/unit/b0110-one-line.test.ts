@@ -156,5 +156,5 @@ test('the messages a room follows by their ids are targets on the open stream of
   } finally { r.end() }
 })
 test('what a person opens is opened so: the notes, who saw a story, a contact, one\'s own story, an inquiry', () => {
-  for (const [file, count] of [['space-notes', 1], ['story-view-records', 2], ['contacts', 1], ['own-story-photo', 1], ['own-story-video', 1], ['own-story-audio', 1], ['channel-inquiries', 2], ['inquiry-history', 1], ['peer-profiles', 1], ['room-media', 1], ['message-search', 1]] as const) assert.equal(readFileSync(`src/main/accounts/${file}.ts`, 'utf8').match(/, (?:undefined|resume), \{ shared: true \}\)/g)?.length, count, file)
+  for (const [file, count] of [['space-notes', 2], ['story-view-records', 2], ['contacts', 1], ['own-story-photo', 1], ['own-story-video', 1], ['own-story-audio', 1], ['channel-inquiries', 2], ['inquiry-history', 1], ['peer-profiles', 1], ['room-media', 1], ['message-search', 1]] as const) assert.equal(readFileSync(`src/main/accounts/${file}.ts`, 'utf8').match(/, (?:undefined|resume), \{ shared: true \}\)/g)?.length, count, file)
 })

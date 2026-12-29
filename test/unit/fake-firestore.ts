@@ -35,6 +35,18 @@ class FakeListen extends EventEmitter {
 export class FakeFirestore {
   readonly rooms = new Map<string, FirestoreDocument>()
   readonly messages = new Map<string, FirestoreDocument[]>()
+  // users/{self}/historyClears, by room.
+  readonly clears = new Map<string, FirestoreDocument>()
+  // Any other document, by its whole name; collections (and names) that are refused.
+  readonly docs = new Map<string, FirestoreDocument>()
+  readonly denied = new Set<string>()
+  // Asked before a commit is answered: a code refuses it.
+  judge: (writes: Wire[]) => number = () => 0
+  doc(path: string, fields: Wire, at = Date.now()): FirestoreDocument {
+    const doc = { name: `${documents}/${path}`, updateTime: stampOf(at), fields } as unknown as FirestoreDocument
+    this.docs.set(doc.name, doc); return doc
+  }
+  private named(name: string): FirestoreDocument | undefined { return this.docs.get(name) ?? this.rooms.get(name.match(/\/chats\/([^/]+)$/)?.[1] ?? '') ?? this.messages.get(name.match(/\/chats\/([^/]+)\/messages\//)?.[1] ?? '')?.find(doc => doc.name === name) }
   // Every page asked for of a room's messages: a fresh or a resumed listen, or a query.
   readonly asked: Array<{ chatId: string; how: 'fresh' | 'resumed' | 'query'; limit: number; at: number }> = []
   readonly commits: Wire[] = []
@@ -49,8 +61,9 @@ export class FakeFirestore {
     return {
       listen: () => { const stream = new FakeListen(this); this.streams.add(stream); return stream },
       runQuery: (request: Wire) => this.query(request),
-      getDocument: (_request: Wire, _metadata: unknown, _options: unknown, done: (error: unknown, response?: unknown) => void) => { setTimeout(() => done({ code: 5, details: 'none' }), 50); return { cancel() {} } },
-      commit: (request: Wire, _metadata: unknown, _options: unknown, done: (error: unknown, response: unknown) => void) => { this.commits.push(request); setTimeout(() => done(null, { writeResults: [], commitTime: stampOf(Date.now()) }), 50); return { cancel() {} } },
+      getDocument: (request: Wire, _metadata: unknown, _options: unknown, done: (error: unknown, response?: unknown) => void) => { setTimeout(() => { const doc = this.docs.size ? this.named(request.name) : undefined; if (doc) done(null, doc); else done({ code: 5, details: 'none' }) }, 50); return { cancel() {} } },
+      commit: (request: Wire, _metadata: unknown, _options: unknown, done: (error: unknown, response?: unknown) => void) => { this.commits.push(request); const code = this.judge(request.writes ?? [])
+        setTimeout(() => code ? done({ code, details: 'refused' }) : done(null, { writeResults: this.docs.size ? (request.writes ?? []).map(() => ({ updateTime: stampOf(Date.now()) })) : [], commitTime: stampOf(Date.now()) }), 50); return { cancel() {} } },
       close: () => {}, getChannel: () => ({ getConnectivityState: () => 2, watchConnectivityState: () => {} })
     }
   }
@@ -81,10 +94,13 @@ export class FakeFirestore {
   // Every stream ends, as when the line was cut.
   drop(): void { for (const stream of [...this.streams]) { this.streams.delete(stream); if (!stream.cancelled) stream.emit('error', Object.assign(new Error('cut'), { code: 14, details: 'cut' })) } }
   private rowsOf(wire: Wire): FirestoreDocument[] | null {
-    if (wire.documents) return (wire.documents.documents as string[]).flatMap(name => this.messages.get(name.match(/\/chats\/([^/]+)\/messages\//)?.[1] ?? '')?.find(doc => doc.name === name) ?? [])
+    if (wire.documents) return (wire.documents.documents as string[]).flatMap(name => this.named(name) ?? [])
     const query = wire.query?.structuredQuery ?? {}, parent: string = wire.query?.parent ?? '', from = query.from?.[0]?.collectionId
-    if (from === 'chats' && parent === documents && JSON.stringify(query.where ?? '').includes('participantUids')) return [...this.rooms.values()]
-    const chat = parent.match(/\/chats\/([^/]+)$/)?.[1]
+    if (from === 'chats' && parent === documents && JSON.stringify(query.where ?? '').includes('participantUids')) return [...this.rooms.values()].filter(doc => JSON.stringify(doc.fields.participantUids).includes(`"${query.where.fieldFilter?.value?.stringValue ?? this.self}"`))
+    if (from === 'historyClears') return [...this.clears.values()]
+    const chat = parent.match(/\/chats\/([^/]+)$/)?.[1], filter = query.where?.fieldFilter
+    if (from !== 'messages' && this.docs.size) return [...this.docs.values()].filter(doc => doc.name.startsWith(`${parent}/${from}/`) && !doc.name.slice(parent.length + from.length + 2).includes('/') &&
+      (!filter || (doc.fields[filter.field.fieldPath] as Wire | undefined)?.stringValue === filter.value?.stringValue))
     return from === 'messages' && chat ? this.page(chat, query) : []
   }
   private page(chatId: string, query: Wire): FirestoreDocument[] {
@@ -105,7 +121,7 @@ export class FakeFirestore {
   async added(stream: FakeListen, wire: Wire): Promise<void> {
     const target: Target = { id: wire.targetId, wire, names: new Set(), live: false }
     stream.targets.set(target.id, target)
-    if (wire.documents?.documents.some((name: string) => this.refused.has(name.split('/').at(-1)!))) {
+    if (wire.documents?.documents.some((name: string) => this.refused.has(name.split('/').at(-1)!) || this.denied.has(name)) || this.denied.has(wire.query?.structuredQuery?.from?.[0]?.collectionId)) {
       await pause(5); stream.targets.delete(target.id); stream.emit('data', { targetChange: { targetChangeType: 'REMOVE', targetIds: [target.id], cause: { code: 7, message: 'denied' } } }); return
     }
     const chat = wire.query?.parent?.match(/\/chats\/([^/]+)$/)?.[1], messages = chat && wire.query.structuredQuery.from[0].collectionId === 'messages', resumed = Boolean(wire.resumeToken)
@@ -139,8 +155,8 @@ export class FakeFirestore {
     if (rows) {
       const names = new Set(rows.map(doc => doc.name))
       for (const name of [...target.names]) if (!names.has(name)) { target.names.delete(name); stream.emit('data', { documentRemove: { document: name, removedTargetIds: [target.id], readTime: stampOf(Date.now()) } }) }
-      const chats = target.wire.query?.structuredQuery?.from?.[0]?.collectionId === 'chats'
-      for (const doc of rows) if (chats || !target.names.has(doc.name)) this.document(stream, target, doc)
+      const chats = ['chats', 'historyClears'].includes(target.wire.query?.structuredQuery?.from?.[0]?.collectionId)
+      for (const doc of rows) if (chats || this.docs.has(doc.name) || this.rooms.has(doc.name.split('/').at(-1)!) || !target.names.has(doc.name)) this.document(stream, target, doc)
     }
     stream.emit('data', { targetChange: { targetChangeType: 'NO_CHANGE', targetIds: [], readTime: stampOf(Date.now()), resumeToken: Buffer.from(`t.${this.version}`) } })
   }

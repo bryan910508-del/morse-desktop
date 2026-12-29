@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto'
 import type Database from 'better-sqlite3-multiple-ciphers'
 import type { InquiryMessageKind } from '../../shared/channel-inquiries'
+import { uploadBucket, type UploadBucket } from '../media/storage-place'
 
 // The messages this account has sent into inquiry rooms and the server has not accepted yet: kept on the device until
 // they are, as Telegram keeps an outgoing message in its local history and sends it again under the same random_id
 // after a reconnect or a restart (Android and iOS keep theirs too). Each carries the client message id the server
 // accepts once (sendMorseInquiryMessage acceptedMessages), and, until it is uploaded, the file it sends.
-export interface InquirySendMedia { extension: 'jpg' | 'png' | 'webp' | 'gif' | 'mp4' | 'mov' | 'bin' | 'm4a'; noun: string; urlInText: boolean; size: number; sha256: string; md5: string }
+export interface InquirySendMedia { extension: 'jpg' | 'png' | 'webp' | 'gif' | 'mp4' | 'mov' | 'bin' | 'm4a'; noun: string; urlInText: boolean; size: number; sha256: string; md5: string
+  // #399: which bucket the file goes to, written once before a byte goes up.
+  bucket?: UploadBucket }
 export interface InquirySendPayload {
   // The callable's fields apart from those the send adds: inquiryId, clientMessageId, senderId and the file's URL.
   message: Record<string, unknown>
@@ -19,6 +22,7 @@ export type InquirySendCommand =
   | { kind: 'inquiry-send-list' }
   | { kind: 'inquiry-send-enqueue'; id: string; inquiryId: string; payload: InquirySendPayload; bytes?: Uint8Array; createdAt: number }
   | { kind: 'inquiry-send-media'; id: string }
+  | { kind: 'inquiry-send-place'; id: string; bucket: UploadBucket }
   | { kind: 'inquiry-send-uploaded'; id: string; url: string }
   | { kind: 'inquiry-send-state'; id: string; state: 'queued' | 'failed'; reason: string }
   | { kind: 'inquiry-send-remove'; id: string }
@@ -58,6 +62,17 @@ export function executeInquirySend(db: Database.Database, command: InquirySendCo
       const row = db.prepare('SELECT media FROM inquiry_sends WHERE id=?').get(command.id) as { media: Buffer | null } | undefined
       return row?.media ? new Uint8Array(row.media) : null
     }
+    // The first answer stays: what a send began with is where it ends, whatever the switch says later.
+    case 'inquiry-send-place': return db.transaction(() => {
+      const row = db.prepare('SELECT payload FROM inquiry_sends WHERE id=?').get(command.id) as { payload: string } | undefined
+      const payload = row ? JSON.parse(row.payload) as InquirySendPayload : null
+      if (!payload?.media) return conflict('Inquiry send media')
+      if (!payload.media.bucket) {
+        payload.media.bucket = uploadBucket(command.bucket)
+        db.prepare('UPDATE inquiry_sends SET payload=? WHERE id=?').run(JSON.stringify(payload), command.id)
+      }
+      return uploadBucket(payload.media.bucket)
+    })()
     // Once the file is stored its URL is what goes; the bytes are no longer kept.
     case 'inquiry-send-uploaded': db.prepare('UPDATE inquiry_sends SET media_url=?,media=NULL WHERE id=?').run(command.url, command.id); return null
     case 'inquiry-send-state': db.prepare('UPDATE inquiry_sends SET state=?,reason=? WHERE id=?').run(command.state, command.reason, command.id); return null

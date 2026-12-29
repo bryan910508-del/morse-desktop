@@ -65,6 +65,19 @@ export async function setMessagePollVote(auth: ReadCredentials, uid: string, cha
     totalVoters: Math.max(0, Math.trunc(Number(result.pollTotalVoters)) || 0), alreadyApplied: result.alreadyApplied === true }
 }
 
+/** 이름을 보이는 투표에서 누가 무엇을 골랐나 (#1192 11). 익명 투표는 서버가 거절한다. 이름은 없다 — 방이 아는 이름을 쓰는 쪽에서 붙인다. */
+export async function listPollVoters(auth: ReadCredentials, uid: string, chatId: string, messageId: string, signal: AbortSignal): Promise<{ voteCounts: number[]; totalVoters: number; voters: { uid: string; options: number[]; at: number | null }[] }> {
+  const failed = tr('목록을 불러오지 못했습니다.'), result = await pollCommand(auth, 'listMorsePollVoters', { chatId, messageId, expectedUid: uid }, signal, { refused: failed, uncertain: failed })
+  if (result.chatId !== chatId || result.messageId !== messageId || !Array.isArray(result.voters)) throw new MessageMutationFailure(failed)
+  const count = (value: unknown): number => Math.max(0, Math.trunc(Number(value)) || 0)
+  return { voteCounts: Array.isArray(result.pollVoteCounts) ? result.pollVoteCounts.map(count) : [], totalVoters: count(result.pollTotalVoters),
+    voters: result.voters.flatMap(raw => {
+      const voter = raw as { uid?: unknown; optionIndexes?: unknown; at?: unknown } | null
+      if (typeof voter?.uid !== 'string' || !voter.uid || !Array.isArray(voter.optionIndexes)) return []
+      return [{ uid: voter.uid, options: voter.optionIndexes.filter((index): index is number => Number.isInteger(index) && index >= 0 && index < 10), at: typeof voter.at === 'number' && voter.at > 0 ? voter.at : null }]
+    }) }
+}
+
 /** 만든 사람만 닫을 수 있다. 닫히면 결과가 고정된다. */
 export async function closeMessagePoll(auth: ReadCredentials, uid: string, chatId: string, messageId: string,
   signal: AbortSignal): Promise<void> {

@@ -2,6 +2,8 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { randomUUID } from 'node:crypto'
 import { noteCreationRequest, type NoteCreationRequest, type NoteCreationState, type PendingNoteCreation } from '../../shared/space-note-creation'
 import { backgroundPhotoId } from '../../shared/chat-background'
+import { readNoteEditDraft } from './space-note-edit-drafts'
+import { dropUnsentNoteTextSave } from './space-note-text-save-table'
 export type NoteCreationCommand = { kind: 'note-creation-read' } | { kind: 'note-creation-prepare'; request: NoteCreationRequest } | { kind: 'note-creation-state'; id: string; expected: NoteCreationState; state: NoteCreationState | 'dismissed' }
 const conflict = (): never => { throw Object.assign(new Error('Note creation or saved draft changed'), { deliveryCode: 'conflict' }) }
 export function pendingNoteCreation(db: Database.Database): PendingNoteCreation | null {
@@ -43,6 +45,13 @@ export function executeNoteCreation(db: Database.Database, command: NoteCreation
       if (command.state === 'submitted' || command.state === 'confirmed') requireDraft(db, current)
       // Only the exact acknowledged draft is consumed, in the completion transaction.
       if (command.state === 'confirmed') db.prepare("UPDATE space_note_drafts SET title='',body='',pinned=0,revision=? WHERE id=?").run(randomUUID(), current.draftId)
+      // It is no note: what was written on after it is the new note's words again, whole.
+      const on = command.state === 'rejected' ? readNoteEditDraft(db, { noteId: current.id }).draft : null
+      if (on) {
+        db.prepare('UPDATE space_note_drafts SET title=?,body=?,revision=? WHERE id=?').run(on.title, on.body, randomUUID(), current.draftId)
+        db.prepare('UPDATE space_note_edit_drafts SET payload=NULL,revision=? WHERE note_id=?').run(randomUUID(), current.id)
+        dropUnsentNoteTextSave(db, current.id)
+      }
       db.prepare('UPDATE space_note_creations SET state=?,payload=CASE WHEN ? THEN NULL ELSE payload END WHERE id=?').run(command.state, command.state === 'dismissed' ? 1 : 0, command.id)
     }
     return pendingNoteCreation(db)

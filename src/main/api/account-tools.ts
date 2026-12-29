@@ -14,7 +14,7 @@ import { boolField, childId, documents, numberField, ownMemoRoom, stringField, t
 import { callMorseFunction, MorseCallableFailure, noSuchFunction } from '../network/morse-callable'
 import { tr } from '../../shared/i18n'
 import { newMemberHistoryRefused, type NewMemberHistoryEdit, type NewMemberHistoryResult } from '../../shared/group-history'
-import { discussionBanRows, discussionBansPage, restoreFailed, type DiscussionBan, type DiscussionBansPage, type DiscussionRestore } from '../../shared/discussion-bans'
+import { discussionBanRows, discussionBansPage, restoreFailed, takeOutFailed, type DiscussionBan, type DiscussionBansPage, type DiscussionRestore } from '../../shared/discussion-bans'
 import { inquiryBanFailed, type InquiryBan, type InquiryBanEdit } from '../../shared/inquiry-bans'
 import { publicProfilePath } from '../accounts/peer-profiles'
 import { groupInviteRefusalText, readGroupInviteJoin, readGroupInviteLink, readGroupInviteLinks, readGroupInvitePreview, type GroupInviteJoin, type GroupInviteLink, type GroupInvitePreview, type GroupInviteRequest } from '../../shared/group-invite'
@@ -342,10 +342,17 @@ export class AccountToolsApi {
     if (edit.uid === this.uid) throw new Error(tr('자기 자신은 차단할 수 없습니다.'))
     try { await this.read((reader, signal) => reader.setInquiryBan(edit.channelId, edit.uid, edit.on, signal)) } catch { throw new Error(inquiryBanFailed(edit.on)) }
   }
+  // #1166: a 1:1 deleted for me only, had back: where its boundary is now (milliseconds, 0 for none); null, there is nothing left to have back. Then those kept
+  // for that, for good now. What the server did not take, or did not answer, says so in the call's own words.
+  async restoreDeletedChat(chatId: string): Promise<number | null> {
+    try { const { cutoff } = await this.call('restoreMorseChatForMe', { roomId: chatId, expectedUid: this.uid }); return typeof cutoff === 'number' && cutoff > 0 ? cutoff : 0 }
+    catch (error) { if (error instanceof MorseCallableFailure && error.reason === 'NOT_RESTORABLE') return null; throw error }
+  }
+  async forgetDeletedChats(chatIds: readonly string[]): Promise<void> { await this.call('forgetMorseDeletedChats', { roomIds: chatIds, expectedUid: this.uid }) }
   // Out of a channel's discussion room: the subscription stays. An answer that did not come is neither «done» nor a refusal; the room's own document says.
   async takeOutOfDiscussion(edit: DiscussionRestore): Promise<'done' | 'unconfirmed'> {
     try { return (await this.call('removeChannelDiscussionMember', { channelId: edit.channelId, memberUid: edit.uid })).ok === true ? 'done' : 'unconfirmed' }
-    catch (error) { if (error instanceof MorseCallableFailure && error.uncertain) return 'unconfirmed'; throw new Error(tr('멤버를 내보내지 못했습니다.')) }
+    catch (error) { if (error instanceof MorseCallableFailure && error.uncertain) return 'unconfirmed'; throw new Error(takeOutFailed(true)) }
   }
   // Asked again, one let back already is answered `restored: false`: it is what was asked for.
   async restoreDiscussionMember(edit: DiscussionRestore): Promise<void> {

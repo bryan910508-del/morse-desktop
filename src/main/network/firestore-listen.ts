@@ -20,6 +20,9 @@ export interface ListenHost {
   failure(error: unknown): ReadFailure
   observe(error: unknown): void
   where(): string
+  // #564: a document as the account reads it (own-channels.ts), and one it holds read so again.
+  document?(raw: unknown): FirestoreDocument
+  mine?(doc: FirestoreDocument): FirestoreDocument
 }
 // What the stream has asked of the server since it began: targets listened from nothing and from a resume token,
 // documents received (each one a read), and targets the server refused.
@@ -96,7 +99,7 @@ export class ListenTargets {
 
   constructor(private readonly host: ListenHost, signal: AbortSignal, private readonly options: ListenOptions = {}) {
     this.signal = host.bounded(AbortSignal.any([signal, this.local.signal]))
-    this.unregister = host.register({ hold: () => this.hold(), release: () => this.release(), later: () => {}, on: () => this.stream,
+    this.unregister = host.register({ hold: () => this.hold(), release: () => this.release(), later: () => {}, on: () => this.stream, again: () => this.reread(),
       renew: () => { if (!this.stream || this.held) return false; void this.run(true); return true } })
     this.signal.addEventListener('abort', () => this.stop(), { once: true })
   }
@@ -109,7 +112,7 @@ export class ListenTargets {
     const target: Target = { wire, events, maxDocuments, maxBytes, id: 0, sent: false, received: new Map(), sizes: new Map(), bytes: 0, current: false, dirty: true, everCurrent: false, attempt: 0 }
     if (resume) {
       target.token = resume.token; target.everCurrent = true
-      for (const [name, item] of resume.documents) { const bytes = JSON.stringify(item).length; target.received.set(name, item); target.sizes.set(name, bytes); target.bytes += bytes }
+      for (const [name, kept] of resume.documents) { const item = this.host.mine?.(kept) ?? kept, bytes = JSON.stringify(item).length; target.received.set(name, item); target.sizes.set(name, bytes); target.bytes += bytes }
     }
     this.targets.add(target)
     if (this.stream) this.send(target, true)
@@ -127,6 +130,16 @@ export class ListenTargets {
   }
 
   get size(): number { return this.targets.size }
+
+  // What is held read once more as the account reads it: it was told a moment ago which channels are its own.
+  private reread(): void {
+    for (const target of [...this.targets]) {
+      let changed = false
+      for (const [name, item] of target.received) { const mine = this.host.mine?.(item) ?? item; if (mine !== item) { target.received.set(name, mine); changed = true } }
+      if (!changed || !target.current || target.dirty) continue
+      try { target.events.snapshot(new Map(target.received)) } catch (error) { this.fail(target, error instanceof ReadFailure ? error : new ReadFailure('data')) }
+    }
+  }
 
   close(): void { this.local.abort() }
 
@@ -316,7 +329,7 @@ export class ListenTargets {
       const change = object(raw.documentChange)
       const into = this.listed(change.targetIds)
       let item: FirestoreDocument
-      try { item = document(change.document) } catch { for (const target of into) this.fail(target, new ReadFailure('data')); return }
+      try { item = (this.host.document ?? document)(change.document) } catch { for (const target of into) this.fail(target, new ReadFailure('data')); return }
       if (into.length) this.tally.documents++
       for (const target of into) this.take(target, item)
       for (const target of this.listed(change.removedTargetIds)) this.leave(target, item.name)

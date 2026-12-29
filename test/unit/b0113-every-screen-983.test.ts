@@ -13,6 +13,8 @@ test('a menu opens at its point, and above it where there is no room below, as b
   assert.deepEqual(menuPlace({ x: 300, y: 100 }, { width: 220, height: 300 }, window, true), { left: 300, top: 100 })
   assert.deepEqual(menuPlace({ x: 300, y: 700 }, { width: 220, height: 300 }, window, true), { left: 300, top: 400 })
   assert.deepEqual(menuPlace({ x: 1190, y: 100 }, { width: 220, height: 300 }, window, true), { left: 972, top: 100 })
+  // Opened by key from the button at the window's foot (#1191): all of it shows, nothing rolls.
+  assert.deepEqual(menuPlace({ x: 300, y: window.height - 3 }, { width: 220, height: 300 }, window, true), { left: 300, top: window.height - 308 })
   assert.deepEqual(menuPlace({ x: 500, y: 100, button: true }, { width: 220, height: 300 }, window, true), { left: 280, top: 100 })
 })
 test('a menu pushed to the top of the window stops under the window\'s own buttons on mac, and only there', () => {

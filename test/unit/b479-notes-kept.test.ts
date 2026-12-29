@@ -14,10 +14,11 @@ const doc = (id: string, at: number) => ({ name: name(id), updateTime: { seconds
 function harness() {
   const watches: { events: { snapshot(rows: Map<string, unknown>): void; state(state: string): void }; closed: boolean }[] = []
   const watch = FirestoreReader.prototype.watch, close = FirestoreReader.prototype.close
-  ;(FirestoreReader.prototype as unknown as { watch: unknown }).watch = function (_t: unknown, _s: AbortSignal, events: never) { watches.push({ events, closed: false }); return () => {} }
+  ;(FirestoreReader.prototype as unknown as { watch: unknown }).watch = function (target: unknown, _s: AbortSignal, events: never) { if (!JSON.stringify(target).includes('noteFolders')) watches.push({ events, closed: false }); return () => {} }
   ;(FirestoreReader.prototype as unknown as { close: unknown }).close = function () { const last = watches.at(-1); if (last) last.closed = true }
   const notes = new SpaceNotesReader('me', { signal: new AbortController().signal } as never, () => true, () => {})
-  const restore = () => { FirestoreReader.prototype.watch = watch; FirestoreReader.prototype.close = close }
+  // Closed with it: the folders are asked for a turn later (#1148), and would be asked of the real line.
+  const restore = () => { notes.pause(); FirestoreReader.prototype.watch = watch; FirestoreReader.prototype.close = close }
   return { notes, watches, restore }
 }
 

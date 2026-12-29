@@ -240,7 +240,8 @@ export class ChannelPostCreation {
       // Not there: deleted since, or never written — the server's deletion record tells them apart (A1 §3-4).
       if (!doc) return await this.deleted(reader, pending, signal, gate) ? 'retired' : 'absent'
       // The id is this device's own; a post under it by this account is the one sent, even if edited since.
-      return stringField(doc.fields, 'authorId', 160) === this.uid && stringField(doc.fields, 'channelId', 160) === pending.channelId ? 'confirmed' : 'rejected'
+      // #564: one in a channel that does not name its owner names the channel, whoever wrote it.
+      return [this.uid, pending.channelId].includes(stringField(doc.fields, 'authorId', 160)) && stringField(doc.fields, 'channelId', 160) === pending.channelId ? 'confirmed' : 'rejected'
     } catch (error) { this.failed = { stage: 'look', error }; return error instanceof ReadFailure && error.code === 'permission' ? 'rejected' : 'retry' }
     finally { reader.close() }
   }
@@ -302,10 +303,12 @@ export class ChannelPostCreation {
     this.validate(true)
     // #664: the server's leave to upload lasts 15 minutes (morse-media-authorization.js, storage.rules canUploadPost) and is one for the whole
     // post: ten videos on a home line outlast it, and the refusal closed the post. Asked for again on the way, before it ends.
-    let asked = 0
+    // #564: the answer says whose files they are to be — the channel's, in one that does not name its owner.
+    let asked = 0, owner = this.uid
     const allowed = async (): Promise<void> => {
       if (Math.abs(Date.now() - asked) < 10 * 60_000) return
-      await callMorseFunction(this.auth, 'prepareMorseChannelMediaUpload', { channelId: pending.channelId, postId: pending.id }, signal)
+      const answer = await callMorseFunction(this.auth, 'prepareMorseChannelMediaUpload', { channelId: pending.channelId, postId: pending.id }, signal)
+      owner = typeof answer.ownerUid === 'string' && answer.ownerUid ? answer.ownerUid : this.uid
       asked = Date.now()
     }
     await allowed()
@@ -322,7 +325,7 @@ export class ChannelPostCreation {
       if (!upload || upload.id !== photo.id || upload.kind !== photo.kind) throw new UploadRefused(tr('게시할 사진 기록을 확인하지 못했습니다.'))
       if (photo.uploaded) continue
       this.value.message = tr('사진 올리는 중 ({0}/{1})', [index + 1, photos.length]); this.publish(); moved(0)
-      await uploadChannelPostPhoto(this.auth, this.uid, { channelId: pending.channelId, postId: pending.id, sha256: upload.sha256, md5: upload.md5 }, photo, signal,
+      await uploadChannelPostPhoto(this.auth, owner, { channelId: pending.channelId, postId: pending.id, sha256: upload.sha256, md5: upload.md5 }, photo, signal,
         async session => { await this.store({ kind: 'post-photo-state', id: pending.id, photoId: photo.id, session }, validate) }, () => { validate(); this.validate(true) }, moved, allowed)
       await this.store({ kind: 'post-photo-state', id: pending.id, photoId: photo.id, uploaded: true }, validate)
       before += photo.bytes.byteLength

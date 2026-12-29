@@ -4,6 +4,8 @@ import './b384-dom-stub'
 import React, { createElement, type FunctionComponent } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DialogsWidget } from '../../src/renderer/src/dialogs/dialogs-widget'
+import { RecentlyDeletedScreen } from '../../src/renderer/src/dialogs/recently-deleted'
+import { NewNote } from '../../src/renderer/src/notes/new-note'
 import { NoteEditor } from '../../src/renderer/src/notes/note-editor'
 import { NotesWidget } from '../../src/renderer/src/notes/notes-widget'
 import { desktop } from '../../src/renderer/src/app/store'
@@ -47,6 +49,12 @@ test('#1183 a note goes back to the notes, alone in the window or beside them, o
     layer = {}; swipe(-12); assert.equal(ui().noteId, 'n1'); layer = null
     swipe(-12); assert.deepEqual([ui().section, ui().noteId], ['notes', null])
   }
+})
+
+test('#1183 a new note goes back to the notes, and the recently deleted chats close', () => {
+  controller.openNote('+n'); over(NewNote, { accountUid: 'me', pageId: '+n', oneColumn: true, leftmost: true })(-12); assert.deepEqual([ui().section, ui().noteId], ['notes', null])
+  controller.openArchive(); controller.openDeleted(); assert.equal(ui().deleted, true)
+  over(RecentlyDeletedScreen, { accountUid: 'me' })(-12); assert.deepEqual([ui().deleted, ui().archived], [false, true])
 })
 
 test('#1183 the archive goes back to the chats; the list of all stays', () => {

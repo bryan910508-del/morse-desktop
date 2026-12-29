@@ -2,8 +2,10 @@
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { randomUUID } from 'node:crypto'
 import type { NoteBase, NoteSaveResult, NoteTextSaveRequest } from '../../shared/space-note-text-save'
+import { unknownNoteVersion } from '../../shared/space-note-edit-drafts'
 import type { NoteTextSaveBegun, NoteTextSaveCommand } from '../storage/space-note-text-save-table'
 import { NoteTextSaveFailure } from '../network/space-note-text-save-write'
+import { NoteCreationFailure } from '../network/space-note-creation-write'
 import { postRetryDelay } from './channel-post-creation'
 
 export interface NoteSaveWay {
@@ -12,6 +14,8 @@ export interface NoteSaveWay {
   write(request: NoteTextSaveRequest, signal: AbortSignal): Promise<string>
   // The note as the server has it now; null when it is gone.
   read(noteId: string, signal: AbortSignal): Promise<NoteBase | null>
+  // A new note of the save's words, under the save's id.
+  create(request: NoteTextSaveRequest, signal: AbortSignal): Promise<void>
 }
 // How long words let go wait for their save to end, so that what the note is then is known.
 const stopMs = 5000
@@ -25,7 +29,12 @@ export class NoteTextSaves {
   private readonly jobs = new Map<string, Work>()
   private wake: ReturnType<typeof setTimeout> | null = null
   private attempt = 0
+  // Notes deleted elsewhere whose words went on in a new one: an editor still open under the old id writes there.
+  private readonly anew = new Map<string, string>()
   constructor(private readonly uid: string, private readonly store: <T>(command: NoteTextSaveCommand) => Promise<T>, private readonly way: NoteSaveWay) {}
+  at(noteId: string): string { return this.anew.get(noteId) ?? noteId }
+  // A note opened anew is itself: one put back meanwhile has nothing to do with the words that left it.
+  opened(noteId: string): void { this.anew.delete(noteId) }
   save(noteId: string): Promise<NoteSaveResult> {
     const before = this.jobs.get(noteId), stop = before && !before.stop.signal.aborted ? before.stop : new AbortController(), signal = AbortSignal.any([this.over.signal, stop.signal])
     const run = (): Promise<NoteSaveResult> => this.run(noteId, signal)
@@ -43,6 +52,8 @@ export class NoteTextSaves {
       work.stop.abort(); await ended
     }
     await this.store({ kind: 'note-text-save-stop', noteId })
+    const went = this.at(noteId)
+    if (went !== noteId) await this.stop(went)
   }
   // At the start, and when the connection is back: every save still open.
   resume(): Promise<void> { this.attempt = 0; return this.again() }
@@ -58,15 +69,19 @@ export class NoteTextSaves {
     return { outcome: 'waiting', base: null }
   }
   private async run(noteId: string, signal: AbortSignal): Promise<NoteSaveResult> {
+    const went = this.at(noteId)
+    if (went !== noteId) return { ...await this.save(went), noteId: went }
     let saved: NoteBase | null = null
     for (let round = 0; round < 3; round++) {
       if (signal.aborted) break
-      const { pending, base } = await this.store<NoteTextSaveBegun>({ kind: 'note-text-save-begin', id: randomUUID(), noteId })
+      const { pending, base, making } = await this.store<NoteTextSaveBegun>({ kind: 'note-text-save-begin', id: randomUUID(), noteId })
+      if (making) return { outcome: 'waiting', base: null } // It goes once the note is there (space-note-creation.ts `made`).
       if (!pending) return saved ? { outcome: 'saved', base: saved } : { outcome: 'unchanged', base }
       if (!this.way.online()) return this.waiting(signal)
       const known = pending.state === 'submitted', { state: _state, ...request } = pending
       if (!known) await this.store({ kind: 'note-text-save-sent', id: request.id })
       const ended = await this.settle(request, known, signal)
+      if (ended.noteId) return ended
       if (ended.outcome === 'saved') { saved = ended.base; if (!known) return ended; continue }
       if (ended.outcome !== 'unchanged') return ended
     }
@@ -78,7 +93,8 @@ export class NoteTextSaves {
     const saved = async (version: string): Promise<NoteSaveResult> => { await end('saved', version); this.attempt = 0; return { outcome: 'saved', base: { version, title: request.draft.title, body: request.draft.body } } }
     for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
       let refused = false
-      if (!known || attempt) {
+      // Words written on after a new note, whose version was not known: read first.
+      if ((!known && request.draft.baseVersion !== unknownNoteVersion) || attempt) {
         let version: string | null = null
         try { version = await this.way.write(request, signal) }
         catch (error) { if (!(error instanceof NoteTextSaveFailure)) throw error; refused = error.delivery === 'refused' }
@@ -86,12 +102,33 @@ export class NoteTextSaves {
       }
       let now: NoteBase | null
       try { now = await this.way.read(request.noteId, signal) } catch { return this.waiting(signal) }
-      if (!now) { await end('dropped'); return { outcome: 'missing', base: null } }
+      if (!now) return this.makeAnew(request, end, signal)
       if (now.title === request.draft.title && now.body === request.draft.body) return saved(now.version)
       if (now.title !== request.draft.baseTitle || now.body !== request.draft.baseBody) { await end('dropped'); return { outcome: 'changed', base: null } }
       if (now.version !== request.draft.baseVersion) { await end('moved', now.version); return { outcome: 'unchanged', base: null } }
       if (refused && attempt === 2) { await end('dropped'); return { outcome: 'failed', base: null } }
     }
     return this.waiting(signal)
+  }
+  // The note was deleted elsewhere while words of mine were on their way: they are not lost with it, and it does not come back (contracts/1148 §7-2).
+  // The new note's id is the save's, so one whose answer was lost, or that the app was closed over, is found and not made twice.
+  private async makeAnew(request: NoteTextSaveRequest, end: (result: 'dropped') => Promise<null>, signal: AbortSignal): Promise<NoteSaveResult> {
+    if (!request.draft.title.trim() && !request.draft.body.trim()) { await end('dropped'); return { outcome: 'missing', base: null } }
+    let made: NoteBase | null = null
+    try {
+      signal.throwIfAborted()
+      made = await this.way.read(request.id, signal)
+      if (!made) { await this.way.create(request, signal); made = await this.way.read(request.id, signal) }
+    } catch (error) {
+      if (error instanceof NoteCreationFailure && error.delivery === 'refused') { await end('dropped'); return { outcome: 'failed', base: null } }
+    }
+    if (!made || signal.aborted) return this.waiting(signal)
+    // From here on what is written under the old id follows the draft, which the store moves next.
+    this.anew.set(request.noteId, request.id)
+    try { await this.store({ kind: 'note-text-save-anew', id: request.id, base: made }) } catch (error) { this.anew.delete(request.noteId); throw error }
+    this.attempt = 0
+    // What was typed meanwhile, where no editor is open to send it.
+    void this.save(request.id).catch(() => {})
+    return { outcome: 'saved', base: made, noteId: request.id }
   }
 }

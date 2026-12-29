@@ -1,6 +1,7 @@
 import { inlineJpegSrc } from '../../../shared/media-metadata'
 import { showPostLikers } from './post-likers-box'
 import { postSafetyItems } from './post-menu'
+import { openWithWriter } from './post-writer'
 import { showChannelPostForwardBox } from '../boxes/channel-forward-box'
 import { PostShareButton, postShare, useSharesPosts } from './post-share'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode, Fragment } from 'react'
@@ -391,6 +392,10 @@ export function ChannelSection({ accountUid, channelId, oneColumn, leftmost }: {
       } })
   }
   function openPostMenu(state: ChannelPostsSnapshot, post: ChannelPostText, point: { x: number; y: number }): void {
+    if (state.authoring?.role !== 'administrator') { postMenu(state, post, point); return }
+    openWithWriter(accountUid, channelId, post, own => postMenu(state, own === post.own ? post : { ...post, own }, point))
+  }
+  function postMenu(state: ChannelPostsSnapshot, post: ChannelPostText, point: { x: number; y: number }): void {
     const base = postPinBase(state), owner = state.pins?.owned === true
     const sharing = channel?.status === 'ready' ? channel.publicSharing : null, share = postShare(sharesPosts, accountUid, channel, post)
     const canPin = owner && Boolean(base) && post.pinFlag === 'unpinned' && post.editableText !== null

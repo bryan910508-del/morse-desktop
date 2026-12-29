@@ -77,8 +77,9 @@ func leaveOutCaptureMetadata(_ session: AVAssetExportSession) {
 
 // Editor::VideoEditor's from/till: with `start` and `end` only that part of the picked file is exported. With an
 // `overlay` picture (iOS MorseVideoMarkupExporter), the drawing is laid over every frame of that part at the upright
-// video size through AVVideoCompositionCoreAnimationTool, the sound kept.
-func compressVideo(input: URL, output: URL, preset: String, maxSeconds: Double, start: Double? = nil, end: Double? = nil, overlay: URL? = nil) async -> [String: Any] {
+// video size through AVVideoCompositionCoreAnimationTool, the sound kept. With `crop` (#1040: in fractions of the upright
+// picture) only that part of every frame is left, and the drawing is one made for it; the preset then counts its size.
+func compressVideo(input: URL, output: URL, preset: String, maxSeconds: Double, start: Double? = nil, end: Double? = nil, overlay: URL? = nil, crop: CGRect? = nil) async -> [String: Any] {
     guard let name = videoPresets[preset] else { return ["status": "failed"] }
     let asset = AVURLAsset(url: input)
     guard let length = try? await asset.load(.duration).seconds, length.isFinite, length > 0 else { return ["status": "failed"] }
@@ -87,8 +88,8 @@ func compressVideo(input: URL, output: URL, preset: String, maxSeconds: Double, 
     guard from.isFinite, till.isFinite, till - from >= 0.5 else { return ["status": "failed"] }
     let range = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600), end: CMTime(seconds: till, preferredTimescale: 600))
     let session: AVAssetExportSession
-    if let overlay {
-        guard let (composition, videoComposition) = await markupComposition(asset: asset, range: range, overlay: overlay),
+    if overlay != nil || crop != nil {
+        guard let (composition, videoComposition) = await markupComposition(asset: asset, range: range, overlay: overlay, crop: crop),
               let made = AVAssetExportSession(asset: composition, presetName: name) else { return ["status": "failed"] }
         made.videoComposition = videoComposition
         session = made
@@ -112,15 +113,30 @@ func compressVideo(input: URL, output: URL, preset: String, maxSeconds: Double, 
     }
 }
 
+// Whole, even pixels (what the encoder takes), inside the picture.
+func cropPixels(_ part: CGRect, in whole: CGSize) -> CGRect {
+    func side(_ start: CGFloat, _ length: CGFloat, _ all: CGFloat) -> (CGFloat, CGFloat) {
+        let size = max(2, min((all / 2).rounded(.down) * 2, (length * all / 2).rounded() * 2))
+        return (max(0, min(all - size, (start * all).rounded())), size)
+    }
+    let (x, width) = side(part.minX, part.width, whole.width), (y, height) = side(part.minY, part.height, whole.height)
+    return CGRect(x: x, y: y, width: width, height: height)
+}
+
 // MorseVideoMarkupExporter.makeComposition / makeVideoComposition: the chosen part of the video and sound tracks, and
 // the drawing stretched over the upright frame above the video layer.
-func markupComposition(asset: AVURLAsset, range: CMTimeRange, overlay: URL) async -> (AVMutableComposition, AVMutableVideoComposition)? {
-    guard let source = CGImageSourceCreateWithURL(overlay as CFURL, nil), let picture = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+func markupComposition(asset: AVURLAsset, range: CMTimeRange, overlay: URL?, crop: CGRect?) async -> (AVMutableComposition, AVMutableVideoComposition)? {
+    var picture: CGImage?
+    if let overlay {
+        guard let source = CGImageSourceCreateWithURL(overlay as CFURL, nil), let read = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        picture = read
+    }
     do {
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else { return nil }
         let natural = try await videoTrack.load(.naturalSize), transform = try await videoTrack.load(.preferredTransform)
         let upright = CGRect(origin: .zero, size: natural).applying(transform)
-        let renderSize = CGSize(width: abs(upright.width).rounded(), height: abs(upright.height).rounded())
+        let whole = CGSize(width: abs(upright.width).rounded(), height: abs(upright.height).rounded())
+        let part = crop.map { cropPixels($0, in: whole) } ?? CGRect(origin: .zero, size: whole), renderSize = part.size
         guard renderSize.width >= 2, renderSize.height >= 2 else { return nil }
         let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
         let composition = AVMutableComposition()
@@ -129,23 +145,25 @@ func markupComposition(asset: AVURLAsset, range: CMTimeRange, overlay: URL) asyn
         if let audioTrack, let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
             try audio.insertTimeRange(range, of: audioTrack, at: .zero)
         }
-        let parent = CALayer(), videoLayer = CALayer(), drawingLayer = CALayer()
-        parent.frame = CGRect(origin: .zero, size: renderSize)
-        videoLayer.frame = parent.bounds
-        drawingLayer.frame = parent.bounds
-        drawingLayer.contents = picture
-        drawingLayer.contentsGravity = .resize
-        parent.addSublayer(videoLayer)
-        parent.addSublayer(drawingLayer)
         let videoComposition = AVMutableVideoComposition()
         videoComposition.renderSize = renderSize
         videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
-        videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: videoLayer, in: parent)
+        if let picture {
+            let parent = CALayer(), videoLayer = CALayer(), drawingLayer = CALayer()
+            parent.frame = CGRect(origin: .zero, size: renderSize)
+            videoLayer.frame = parent.bounds
+            drawingLayer.frame = parent.bounds
+            drawingLayer.contents = picture
+            drawingLayer.contentsGravity = .resize
+            parent.addSublayer(videoLayer)
+            parent.addSublayer(drawingLayer)
+            videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: videoLayer, in: parent)
+        }
         let instruction = AVMutableVideoCompositionInstruction()
         instruction.timeRange = CMTimeRange(start: .zero, duration: range.duration)
         let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: video)
         // A rotation stored without its offset would draw the picture outside the frame; move it back into view.
-        layer.setTransform(transform.concatenating(CGAffineTransform(translationX: -upright.minX, y: -upright.minY)), at: .zero)
+        layer.setTransform(transform.concatenating(CGAffineTransform(translationX: -upright.minX - part.minX, y: -upright.minY - part.minY)), at: .zero)
         instruction.layerInstructions = [layer]
         videoComposition.instructions = [instruction]
         return (composition, videoComposition)
@@ -329,9 +347,16 @@ struct MorseMedia {
                         guard let input = request["input"] as? String, let outputPath = request["output"] as? String, let preset = request["preset"] as? String else {
                             await output.send(["id": id, "status": "failed"]); return
                         }
+                        let parts = request["crop"] as? [Double]
+                        // A part that cannot be read is no video: what was cut off never goes.
+                        if request["crop"] != nil && parts == nil { await output.send(["id": id, "status": "failed"]); return }
+                        if let parts, parts.count != 4 || !parts.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) || parts[2] <= 0 || parts[3] <= 0 {
+                            await output.send(["id": id, "status": "failed"]); return
+                        }
+                        let crop = parts.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
                         let result = await compressVideo(input: URL(fileURLWithPath: input), output: URL(fileURLWithPath: outputPath), preset: preset, maxSeconds: request["maxSeconds"] as? Double ?? 660,
                                                          start: request["start"] as? Double, end: request["end"] as? Double,
-                                                         overlay: (request["overlay"] as? String).map { URL(fileURLWithPath: $0) })
+                                                         overlay: (request["overlay"] as? String).map { URL(fileURLWithPath: $0) }, crop: crop)
                         await output.send(result.merging(["id": id]) { current, _ in current })
                     } else if op == "crop-gif" || op == "crop-mp4" {
                         let rect = CGRect(x: request["x"] as? Double ?? 0, y: request["y"] as? Double ?? 0, width: request["size"] as? Double ?? 0, height: request["size"] as? Double ?? 0)

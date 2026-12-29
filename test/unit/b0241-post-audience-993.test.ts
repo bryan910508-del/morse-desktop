@@ -110,7 +110,7 @@ test('#993 the window asks for the switch once a channel is open, and the box be
   assert.match(read('src/main/index.ts'), /handle\('channel-post-share-on', uid => accounts\.requireActive\(identifier\(uid\)\)\.channelPostShareOn\(\)\)/)
   assert.equal(section.match(/showComposeBox\(accountUid, channelId, name, channel\?\.type, chooses\)/g)?.length, 3, 'the two buttons, and one stopped on its way (#1085)')
   assert.match(box, /latest\.current = \{ text: record\.text, visibility: postAudience\(record\.visibility, closed\) \}/)
-  assert.match(box, /tr\('«전체 공개»로 올리면, 공유받은 친구도 구독 없이 볼 수 있어요\.'\)/)
+  assert.match(box, /tr\('«전체 공개»로 올리면 구독하지 않은 사람도 볼 수 있어요\.'\)/)
   assert.match(box, /draftRevision: saved\.revision, \.\.\.\(closed \? \{ asked: true as const \} : \{\}\) \}/); assert.match(section, /post\.own && audienceEditable\(state, post\.id, sharesPosts\) \?/)
   assert.doesNotMatch(box, /모두 공개/, 'the phones\' word: «전체 공개»')
 })

@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Check, Lock, X } from 'lucide-react'
 import type { ChatMessage, MessagePoll } from '../../../shared/model'
-import { pollBars, pollMark, pollShares, pollShowsResults, pollTakesVote, quizAnswerWrong, wrongAnswerRoll, wrongAnswerRollMs } from '../../../shared/poll-results'
+import { pollBars, pollMark, pollOrder, pollShares, pollShowsResults, pollTakesVote, quizAnswerWrong, wrongAnswerRoll, wrongAnswerRollMs } from '../../../shared/poll-results'
 import { tr } from '../../../shared/i18n'
 import { votePoll } from './message-overlay'
+import { showPollResults } from './poll-results-box'
 import { effectivePowerSaving } from '../app/power-saving'
 
 // 투표 카드. 계약은 MorseIOS docs/attachment-contract-contact-poll-2026-09-24.md 다.
@@ -23,7 +24,11 @@ export function PollCard({ accountUid, message, poll }: { accountUid: string; me
   const chosen = new Set(poll.mine ?? [])
   // backlog #203: a poll takes a vote while this account has none in it — once voted, it shows the results and its options are not
   // buttons (tdesktop Poll::canVote); a vote is changed by taking it back first from the menu («투표 취소»). A closed poll takes none.
-  const votable = pollTakesVote(poll, Boolean(message.version))
+  const votable = !message.alone && pollTakesVote(poll, Boolean(message.version))
+  // #1192: until this account's answer is read the places to press are not drawn, as it may be one already answered.
+  const unread = poll.mine === null && Boolean(message.version)
+  // #1192 11, as on the iPhone (MorsePollBubble.swift showsViewVotes): who chose what, in the count's place — the button says the count itself.
+  const named = showResults && !poll.anonymous && poll.totalVoters > 0
   // Telegram sends a single answer the moment it is tapped, and lets several be chosen and sent
   // together when the poll allows it (ChatMessagePollBubbleContentNode: one tap votes, «Vote» submits).
   const [picked, setPicked] = useState<number[] | null>(null)
@@ -47,8 +52,8 @@ export function PollCard({ accountUid, message, poll }: { accountUid: string; me
       {poll.closed ? ` · ${tr('종료됨')}` : ''}
     </span>
     <ol className="poll-card-options">
-      {poll.options.map((option, index) => {
-        const bar = bars[index]
+      {pollOrder(poll.options.length, poll.shuffleOptions, accountUid, message.id, message.senderId === accountUid).map(index => {
+        const option = poll.options[index]!, bar = bars[index]
         // 퀴즈의 정답은 결과를 볼 수 있을 때만 드러낸다.
         const correct = poll.quiz && showResults && poll.correctOption === index
         const mark = showResults ? pollMark(poll, index) : null
@@ -56,7 +61,7 @@ export function PollCard({ accountUid, message, poll }: { accountUid: string; me
         const line = <>
           <span className="poll-card-option-line">
             {/* As on the phones: before an answer its place to press — round for one answer, square for several — and then its share. */}
-            {!showResults && <span className={`poll-card-choice${poll.multipleAnswers && !poll.quiz ? ' several' : ''}`} aria-hidden="true">{marked && <Check size={12} strokeWidth={3} />}</span>}
+            {!showResults && <span className={`poll-card-choice${poll.multipleAnswers && !poll.quiz ? ' several' : ''}${unread ? ' unread' : ''}`} aria-hidden="true">{marked && <Check size={12} strokeWidth={3} />}</span>}
             {showResults && <span className="poll-card-option-percent">{bar?.percent ?? 0}%</span>}
             <span className="poll-card-option-text">{option}</span>
             {showResults && (bar?.count ?? 0) > 0 && <span className="poll-card-option-votes">{bar!.count}</span>}
@@ -70,11 +75,12 @@ export function PollCard({ accountUid, message, poll }: { accountUid: string; me
         </li>
       })}
     </ol>
-    {votable && (poll.multipleAnswers && !poll.quiz) && <button type="button" className="poll-card-vote" disabled={busy || !waiting}
+    {(votable || (unread && !poll.closed)) && (poll.multipleAnswers && !poll.quiz) && <button type="button" className="poll-card-vote" disabled={busy || !waiting}
       onClick={event => { event.stopPropagation(); if (picked) send(picked) }}>{tr('투표하기')}</button>}
-    <small className="poll-card-total">
+    {named && <button type="button" className="poll-card-vote" onClick={event => { event.stopPropagation(); showPollResults(accountUid, message, poll) }}>{tr('결과 보기 ({0})', [poll.totalVoters])}</button>}
+    {!named && <small className="poll-card-total">
       {poll.totalVoters > 0 ? tr('{0}명 참여', [poll.totalVoters]) : poll.closed ? tr('아무도 투표하지 않았어요') : tr('첫 번째로 투표해 보세요')}
       {poll.anonymous && <> · <Lock size={11} />{tr('익명')}</>}
-    </small>
+    </small>}
   </div>
 }

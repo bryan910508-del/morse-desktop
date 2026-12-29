@@ -18,10 +18,12 @@ import { PersonPanel } from '../info/person-panel'
 import { ChannelSection } from '../channels/channel-section'
 import { ChannelsWidget } from '../channels/channels-widget'
 import { ChannelSidePanel } from '../channels/channel-info-panel'
+import { RecentlyDeletedScreen } from '../dialogs/recently-deleted'
 import { ChannelInquiryPanel, InquiryPeerPanel } from '../channels/channel-inquiry-panel'
 import { NotesWidget } from '../notes/notes-widget'
 import { useNotesSession } from '../notes/notes-state'
 import { NoteEditor } from '../notes/note-editor'
+import { isNewNote, NewNote } from '../notes/new-note'
 import { MainMenu } from './main-menu'
 import { LockScreen } from './lock-screen'
 import { forgetKeptViews } from '../history/kept-views'
@@ -115,7 +117,7 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
   const inquiry = useUi(state => state.inquiry)
   const right = useUi(state => state.right)
   const person = useUi(state => state.person)
-  const mainMenu = useUi(state => state.mainMenu)
+  const mainMenu = useUi(state => state.mainMenu), deleted = useUi(state => state.deleted)
   const notes = section === 'notes', channels = section === 'channels'
   // The open room became the pair's dialog under another id: show that dialog (a dialog is its peer).
   const movedTo = useDesktop(snapshot => chatId ? snapshot?.pendingDirects.find(item => item.chatId === chatId)?.supersededBy ?? null : null)
@@ -184,6 +186,7 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
         // P2 gaps-68 D13 (dialogs_widget.cpp:3013-3045 → mainwidget.cpp:1203-1209): from the chat list the archive closes first, and an
         // open chat stays — it takes the focus. One with no message field to take it (a notice, «차단 해제», a kept recording) closes.
         const inList = Boolean(document.activeElement?.closest('.dialogs'))
+        if (state.deleted && (inList || !(state.chatId || state.channelId || state.inquiry))) { controller.closeDeleted(); return true }
         if (inList && state.archived) { controller.setArchived(false); return true }
         if (inList && state.chatId && document.querySelector('textarea[data-composer]:not(:disabled)')) { controller.focusComposer(); return true }
         if (state.chatId || state.channelId) { controller.closeChat(); return true }
@@ -239,7 +242,7 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
   return <AvatarScope accountUid={accountUid} enabled surface="dialogs"><AvatarScope accountUid={accountUid} enabled surface="contacts">
     <div className={`window${oneColumn ? ' one-column' : ''}`}>
       {(showLeft || holdLeft) && <aside className={`column-left${holdLeft ? ' held' : ''}`} data-region inert={holdLeft} aria-hidden={holdLeft || undefined} style={oneColumn ? undefined : { width: left }}>
-        {notes ? <NotesWidget accountUid={accountUid} /> : channels ? <ChannelsWidget accountUid={accountUid} /> : <DialogsWidget accountUid={accountUid} />}
+        {notes ? <NotesWidget accountUid={accountUid} /> : channels ? <ChannelsWidget accountUid={accountUid} /> : deleted ? <RecentlyDeletedScreen accountUid={accountUid} /> : <DialogsWidget accountUid={accountUid} />}
         <UpdateBar />
       </aside>}
       {showLeft && showMain && <ColumnResizer width={left} grows={1} label={tr('대화 목록 너비 조절')} onWidth={width => controller.setDialogsWidth(width)} />}
@@ -247,8 +250,9 @@ function SessionWindow({ accountUid }: { accountUid: string }) {
         {chatId ? <HistoryWidget key={chatId} accountUid={accountUid} chatId={chatId} oneColumn={oneColumn} leftmost={!showLeft} />
           : inquiryMain ? <ChannelInquiryPanel key={inquiry.channelId} accountUid={accountUid} channelId={inquiry.channelId} thread={inquiry.thread} fromList={inquiry.fromList} oneColumn={oneColumn} />
           : channelId ? <ChannelSection key={channelId} accountUid={accountUid} channelId={channelId} oneColumn={oneColumn} leftmost={!showLeft} />
+            : notes && noteId && isNewNote(noteId) ? <NewNote key={noteId} accountUid={accountUid} pageId={noteId} oneColumn={oneColumn} leftmost={!showLeft} />
             : notes && noteId ? <NoteEditor key={noteId} accountUid={accountUid} noteId={noteId} oneColumn={oneColumn} leftmost={!showLeft} />
-              : <div className="empty-main"><span className="service-pill">{notes ? tr('노트를 선택해 주세요') : tr('대화를 선택해 주세요')}</span></div>}
+              : <div className="empty-main"><span className="service-pill">{notes ? tr('노트를 선택해 주세요') : deleted ? tr('되살린 대화는 채팅 목록에서 열 수 있어요') : tr('대화를 선택해 주세요')}</span></div>}
       </main>}
       {third > 0 && panel && <ColumnResizer width={third} grows={-1} label={tr('정보 칸 너비 조절')} onWidth={width => controller.setThirdWidth(width)} />}
       {/* #1195: one place for the panel, whose look alone changes as the window does — a column of its own, or over the room. In two places it was made anew

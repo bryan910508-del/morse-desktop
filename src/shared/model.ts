@@ -4,6 +4,7 @@ import { defaultChatTheme, type ChatThemeId } from './chat-themes'
 import type { MotionStrength } from './chat-motion'
 import type { StoryReplyWireFields } from './story-reply-send'
 import type { EventWire } from './event-date'
+import type { NoteWire } from './note-message'
 import type { DiscussionJoinRequest, DiscussionJoinAction, DiscussionJoinSnapshot } from './channel-discussion-join'
 import type { MemberLimits } from './member-limits'
 import type { ChannelJoinDecisionRequest, ChannelJoinDecisionAction, ChannelJoinDecisionSnapshot } from './channel-join-decisions'
@@ -16,6 +17,7 @@ import type { AuthenticationBridge, AuthenticationSnapshot } from './auth'
 import { cacheLimitsDefaults } from './cache-limits'
 import { autoDownloadSettingsDefaults } from './auto-download-defaults'
 import type { OutgoingSnapshot, PendingDirect } from './delivery'
+import type { PollWire } from './poll-draft'
 import type { PostReadMark, ReadCursor, ReadSyncState } from './read-receipts'
 import type { MessageActionRequest, MessageActionsSnapshot, ReactionSummary } from './message-actions'
 import type { AttachmentSummary, MediaReady, MediaRequest } from './media'
@@ -207,6 +209,8 @@ export interface DialogSummary {
   // notices) — as its public profile's `official` field says (written by the server; never judged by a name).
   official?: OfficialKind
   composeAccess?: boolean
+  // #1191: only those who run the channel write in this discussion room, where the server keeps every poll anonymous.
+  broadcast?: boolean
   // B113: Morse's official notice chat «Morse» (type 'system'), a 1:1 with the service account as Telegram's 777000 —
   // read-only, no last seen, no person's actions (tdesktop isServiceUser).
   service?: true
@@ -318,6 +322,8 @@ export interface MessagePoll {
   closed: boolean
   mine: number[] | null
 }
+// Who chose what in a poll that shows it (#1192 11): the newest vote first, the numbers those of the same read.
+export interface PollVoters { voteCounts: number[]; totalVoters: number; voters: { uid: string; name: string; options: number[]; at: number | null }[] }
 // unasked: its original is past the bound of those asked for, and is asked for when this answer is on screen (replyShown).
 export type ReplyPreview = { state: 'loading' | 'unavailable' | 'error'; unasked?: true } |
   { state: 'ready'; senderName: string; kind: MessageKind; text: string }
@@ -335,6 +341,8 @@ export interface ChatMessage {
   position: MessagePosition
   // #906: kept for this account alone (held-messages.ts). It is drawn as any sent message and nothing says so; it is never read, and what is done to it is done there.
   held?: true
+  // #1182: gone for everyone else, and had back by this account alone: the server takes nothing that is done to it.
+  alone?: true
   // #906: this account's own reactions to it are kept apart from the message, whose version does not move with them: their own.
   ownReactions?: string
   // The same of its words, given after the other side blocked this account.
@@ -378,10 +386,12 @@ export interface ChatMessage {
   poll?: MessagePoll
   // #963: an event's title and time, beside the words its sender wrote; event-date.ts says when they are what is shown.
   event?: import('./event-date').EventFields
+  // #1172: a note beside its words (note-message.ts); its lines are checked by anyone in the room.
+  note?: import('./note-message').MessageNote
 }
 
 // #963: an event's title and time go beside its words (event-date.ts), never outside a secret message's seal.
-export interface TextSendWire extends StoryReplyWireFields, EventWire {
+export interface TextSendWire extends StoryReplyWireFields, EventWire, NoteWire {
   id: string
   chatId: string
   senderId: string
@@ -431,7 +441,9 @@ export interface MediaSendWire extends Omit<TextSendWire, 'type'>, MediaMetadata
   stickerKind?: 'png' | 'gif' | 'mp4'
   stickerSetId?: string
 }
-export type SendWire = TextSendWire | MediaSendWire
+// #1191: a poll — its question and answers beside it, no text of its own (the server's canonical).
+export interface PollSendWire extends Omit<TextSendWire, 'type'>, PollWire { type: 'poll' }
+export type SendWire = TextSendWire | MediaSendWire | PollSendWire
 export interface OutgoingOperation {
   sequence: number
   wire: TextSendWire
@@ -554,6 +566,8 @@ export interface DesktopSnapshot {
   pendingDirects: PendingDirect[]
   // B49: the 1:1 rooms that are not rows of the list, for the chat-list search (shared/dialog-search.ts).
   unlistedDirects: import('./dialog-search').UnlistedDirect[]
+  // #1166: the 1:1s deleted for me only that can still be had back, the ones with the longest left first.
+  recentlyDeleted: import('./recently-deleted').RecentlyDeletedChat[]
   channelJoinDecisions: ChannelJoinDecisionSnapshot | null
   channelAccess: ChannelAccessEditSnapshot | null
   channelPhotoUpload: ChannelPhotoUploadSnapshot | null
@@ -578,7 +592,6 @@ export interface DesktopSnapshot {
   storyHiddenChange: import('./story-hidden-change').StoryHiddenChangeSnapshot | null
   storyPrivacyMove: import('./story-privacy-move').StoryPrivacyMoveSnapshot | null
   storyRemoval: import('./story-removal').StoryRemovalSnapshot | null
-  noteRemoval: import('./space-note-removal').NoteRemovalSnapshot | null
   storyCaptionSave: import('./story-caption-save').StoryCaptionSaveSnapshot | null
   noteCreation: import('./space-note-creation').NoteCreationSnapshot | null
   channelCreation: import('./channel-creation').ChannelCreationSnapshot | null
@@ -615,6 +628,7 @@ export type DesktopEvent =
   | { type: 'queued-late'; accountUid: string; chatId: string }
   // #1003: no more accounts can be widened today, said by the server after the box had gone (said once).
   | { type: 'wider-block-limited'; accountUid: string }
+  | { type: 'note-change-refused'; accountUid: string; change: import('./note-changes').NoteChange['kind'] }
   | { type: 'folder-change-refused'; accountUid: string; change: import('./chat-folders').FolderChange['kind'] }
   // F-forward: a chat's forward draft was set, changed or taken away (read it again with forwardDraft).
   | { type: 'forward-draft-changed'; accountUid: string; chatId: string }
@@ -694,7 +708,10 @@ export interface DesktopBridge {
   // `invite`: the code of a channel's invitation link (#494).
   joinChannel(accountUid: string, channelId: string, invite?: string): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'unconfirmed'>
   // #519: whether an invitation link asks the channel's owner first.
+  channelInviteApproval(accountUid: string): Promise<boolean>
+  makeChannelInvite(accountUid: string, request: { channelId: string; asksOwner: boolean }): Promise<string>
   channelInviteAsks(accountUid: string, channelId: string, invite: string): Promise<boolean>
+  wroteChannelPost(accountUid: string, request: { channelId: string; postId: string }): Promise<boolean>
   leaveChannel(accountUid: string, channelId: string): Promise<'done' | 'gone' | 'unconfirmed'>
   // #840: where this account stands with a channel now; null when it cannot be read.
   channelStanding(accountUid: string, channelId: string): Promise<import('./channel-membership-info').ChannelStanding | null>
@@ -720,7 +737,18 @@ export interface DesktopBridge {
   clipboardMark(): Promise<string>
   renameForumCategory(accountUid: string, chatId: string, categoryId: string, name: string): Promise<'done'>
   deleteForumCategory(accountUid: string, chatId: string, categoryId: string): Promise<'done'>
-  restoreChat(accountUid: string, chatId: string): Promise<'done'>
+  // #1166: a 1:1 deleted for me only, had back; 'gone': there was nothing left to have back.
+  restoreChat(accountUid: string, chatId: string): Promise<'done' | 'gone'>
+  discussionSizeOn(accountUid: string): Promise<boolean>
+  pollMakingOn(accountUid: string): Promise<boolean>
+  sendPoll(accountUid: string, chatId: string, poll: import('./poll-draft').PollDraft, operationId: string, reply?: ReplyBinding | null): Promise<void>
+  recentlyDeletedOn(accountUid: string): Promise<boolean>
+  recentlyDeletedBothOn(accountUid: string): Promise<boolean>
+  // #1172: whether a note goes to a chat as it looks (note_checklists).
+  noteChecklistsOn(accountUid: string): Promise<boolean>
+  // The Mac's own share menu, with words alone.
+  shareWords(words: string): Promise<void>
+  forgetDeletedChats(accountUid: string, chatIds: string[]): Promise<void>
   prepareMemoChat(accountUid: string): Promise<string>
   blockedUsers(accountUid: string): Promise<import('./account-tools').BlockedUser[]>
   // wider (#1003): the person's other accounts too; `limited` when no more can be widened today.
@@ -884,9 +912,9 @@ export interface DesktopBridge {
   saveChatBackground(accountUid: string, chatId: string, edit: ChatBackgroundEdit): Promise<ChatBackgroundRecord>
   backgroundStorage(accountUid: string): Promise<BackgroundStorageSnapshot>
   removeStoredBackground(accountUid: string, removal: BackgroundStorageRemoval): Promise<void>
-  setManualUnread(accountUid: string, request: ManualUnreadRequest): Promise<void>
+  setManualUnread(accountUid: string, request: ManualUnreadRequest): Promise<ManualUnreadSnapshot['state'] | null>
   checkManualUnread(accountUid: string, chatId: string): Promise<void>
-  setDialogPin(accountUid: string, request: DialogPinRequest): Promise<void>
+  setDialogPin(accountUid: string, request: DialogPinRequest): Promise<DialogPinSnapshot['state'] | null>
   setDialogPinOrder(accountUid: string, request: DialogPinOrderRequest): Promise<void>
   checkDialogPin(accountUid: string, chatId: string): Promise<void>
   openParticipants(accountUid: string, chatId: string, requestId: string): Promise<void>
@@ -931,6 +959,7 @@ export interface DesktopBridge {
   saveStoryCaptionDraft(accountUid: string, request: import('./story-caption-drafts').StoryCaptionDraftWrite): Promise<import('./story-caption-drafts').StoryCaptionDraftRecord>
   startNoteEditDraft(accountUid: string, target: import('./space-note-edit-drafts').NoteEditDraftStart): Promise<import('./space-note-edit-drafts').NoteEditDraftRecord>
   readNoteEditDraft(accountUid: string, target: import('./space-note-edit-drafts').NoteEditDraftTarget): Promise<import('./space-note-edit-drafts').NoteEditDraftRecord>
+  carryNewNote(accountUid: string, request: import('./space-note-edit-drafts').NoteEditDraftCarry): Promise<import('./space-note-edit-drafts').NoteEditDraftRecord>
   saveNoteEditDraft(accountUid: string, request: import('./space-note-edit-drafts').NoteEditDraftWrite): Promise<import('./space-note-edit-drafts').NoteEditDraftRecord>
   setSpaceNotePin(accountUid: string, request: import('./space-note-pin').NotePinRequest): Promise<import('./space-note-pin').NotePinResult>
   readStoryViewRecords(accountUid: string, request: import('./story-view-records').StoryViewRecordsRequest): Promise<import('./story-view-records').StoryViewRecordsResult>
@@ -946,15 +975,16 @@ export interface DesktopBridge {
   refreshStoryHiddenChange(accountUid: string): Promise<void>
   refreshStoryPrivacyMove(accountUid: string): Promise<void>
   refreshStoryRemoval(accountUid: string): Promise<void>
-  refreshNoteRemoval(accountUid: string): Promise<void>
+  showNoteTrash(accountUid: string, requestId: string, open: boolean): Promise<void>
+  readNoteText(accountUid: string, noteId: string): Promise<{ title: string; body: string } | null>
+  // Kept on this device and sent as soon as there is a line; a refusal comes as «note-change-refused».
+  changeNotes(accountUid: string, change: import('./note-changes').NoteChange): Promise<void>
   prepareStoryHiddenChange(accountUid: string, request: import('./story-hidden-change').StoryHiddenChangePrepare): Promise<void>
   prepareStoryPrivacyMove(accountUid: string, request: import('./story-privacy-move').StoryPrivacyMovePrepare): Promise<void>
   prepareStoryRemoval(accountUid: string, request: import('./story-removal').StoryRemovalPrepare): Promise<void>
-  prepareNoteRemoval(accountUid: string, request: import('./space-note-removal').NoteRemovalPrepare): Promise<void>
   storyHiddenChangeAction(accountUid: string, action: import('./story-hidden-change').StoryHiddenChangeAction): Promise<void>
   storyPrivacyMoveAction(accountUid: string, action: import('./story-privacy-move').StoryPrivacyMoveAction): Promise<void>
   storyRemovalAction(accountUid: string, action: import('./story-removal').StoryRemovalAction): Promise<void>
-  noteRemovalAction(accountUid: string, action: import('./space-note-removal').NoteRemovalAction): Promise<void>
   refreshStoryCaptionSave(accountUid: string): Promise<void>
   prepareStoryCaptionSave(accountUid: string, request: import('./story-caption-save').StoryCaptionSavePrepare): Promise<void>
   storyCaptionSaveAction(accountUid: string, action: import('./story-caption-save').StoryCaptionSaveAction): Promise<void>
@@ -1013,7 +1043,6 @@ export interface DesktopBridge {
   openNoteDraft(accountUid: string): Promise<import('./space-note-drafts').NoteDraftRecord>
   saveNoteDraft(accountUid: string, request: import('./space-note-drafts').NoteDraftWrite): Promise<import('./space-note-drafts').NoteDraftRecord>
   searchNotePage(accountUid: string, request: import('./space-note-search').NotePageSearch): Promise<import('./space-note-search').NotePageSearchResult>
-  pageSpaceNotes(accountUid: string, request: import('./space-notes').SpaceNotesPageRequest): Promise<void>
   openOwnStoryAudio(accountUid: string, request: import('./own-story-audio').OwnStoryAudioRequest): Promise<void>
   closeOwnStoryAudio(accountUid: string, selectionId: string): Promise<void>
   openOwnStoryVideo(accountUid: string, request: import('./own-story-video').OwnStoryVideoRequest): Promise<void>
@@ -1150,6 +1179,8 @@ export interface DesktopBridge {
   closeChannelCategory(accountUid: string): Promise<void>
   closeChannelDiscovery(accountUid: string, requestId: string): Promise<void>
   refreshChannelCreation(accountUid: string): Promise<void>
+  // #564: null — to be made the way before (prepareChannelCreation).
+  makeChannel(accountUid: string, request: import('./channel-creation').ChannelCreationPrepare): Promise<import('./channel-creation').MadeChannel | null>
   prepareChannelCreation(accountUid: string, request: import('./channel-creation').ChannelCreationPrepare): Promise<void>
   channelCreationAction(accountUid: string, action: import('./channel-creation').ChannelCreationAction): Promise<void>
   refreshPostCreation(accountUid: string): Promise<void>
@@ -1279,6 +1310,7 @@ export interface DesktopBridge {
   // with none (an ordinary unread entry), or keeps its screen when the room was open already (B597).
   jumpMessage(accountUid: string, chatId: string, messageId: string): Promise<HistorySnapshot | 'missing' | 'failed'>
   // readAt (#87): when each read it (ms), null when not known; absent when times are not shown (hidden by this account).
+  pollVoters(accountUid: string, chatId: string, messageId: string): Promise<PollVoters>
   messageReaders(accountUid: string, chatId: string, messageId: string): Promise<{ uid: string; name: string; readAt?: number | null }[]>
   refreshDialogs(accountUid: string): Promise<void>
   retryLinkNow(accountUid: string): Promise<void>
@@ -1337,7 +1369,7 @@ export interface DesktopBridge {
   pressAttachment(accountUid: string, chatId: string, id: string): Promise<void>
   replaceAttachmentImage(accountUid: string, chatId: string, id: string, itemId: string, bytes: Uint8Array): Promise<AttachmentDraft>
   restoreAttachmentImage(accountUid: string, chatId: string, id: string, itemId: string): Promise<AttachmentDraft>
-  editAttachmentVideo(accountUid: string, chatId: string, id: string, itemId: string, edit: { start: number; end: number; preset: import('./photo-quality').VideoSendPreset; overlay?: Uint8Array }): Promise<AttachmentDraft>
+  editAttachmentVideo(accountUid: string, chatId: string, id: string, itemId: string, edit: { start: number; end: number; preset: import('./photo-quality').VideoSendPreset; overlay?: Uint8Array; crop?: import('./video-crop').VideoCrop }): Promise<AttachmentDraft>
   cacheUsage(): Promise<number>
   // How many opened files the person had changed: put in the downloads folder's «Morse» first (#587).
   clearCache(): Promise<number>
@@ -1360,6 +1392,8 @@ export interface DesktopBridge {
   saveDraft(accountUid: string, chatId: string, text: string): Promise<void>
   // #166 G16: every draft of the account, here and on its other devices; left = those that go once connected.
   clearAllDrafts(accountUid: string): Promise<{ cleared: number; left: number }>
+  wordTargets(accountUid: string): Promise<ForwardTarget[]>
+  putWords(accountUid: string, chatId: string, text: string): Promise<void>
   giveBackComposerWords(accountUid: string, chatId: string, text: string): Promise<boolean>
   pushDraft(accountUid: string, chatId: string): Promise<void>
   takeCloudDraft(accountUid: string, chatId: string, text: string): Promise<boolean>
@@ -1416,7 +1450,7 @@ export interface DesktopBridge {
   sendPackSticker(accountUid: string, chatId: string, id: string, setId: string, itemId: string, reply: import('./reply-draft').ReplyBinding | null, silent?: boolean): Promise<void>
   closePostLikers(accountUid: string, requestId: string): Promise<void>
   reportTyping(uid: string, chatId: string, typing: boolean): Promise<void>
-  sendText(accountUid: string, chatId: string, text: string, operationId: string, reply?: ReplyBinding | null, silent?: boolean, event?: import('./event-date').EventFields): Promise<void>
+  sendText(accountUid: string, chatId: string, text: string, operationId: string, reply?: ReplyBinding | null, silent?: boolean, event?: import('./event-date').EventFields, note?: { title: string; body: string }): Promise<void>
   sendDeferred(accountUid: string, request: import('./deferred-send').DeferredSendRequest): Promise<'done'>
   scheduleForwardDraft(accountUid: string, request: import('./deferred-send').ForwardScheduleRequest): Promise<import('./deferred-send').ForwardScheduleResult>
   forwardScheduleAvailable(accountUid: string): Promise<boolean>

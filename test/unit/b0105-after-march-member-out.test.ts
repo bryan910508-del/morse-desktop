@@ -10,8 +10,8 @@ test('D70-M4 a removed member leaves the list at once, no success toast; a refus
   const panel = readFileSync('src/renderer/src/info/info-panel.tsx', 'utf8')
   const remove = panel.slice(panel.indexOf('const removeMember = async'), panel.indexOf('const removable = '))
   assert.match(remove, /setRemoving\(previous => new Set\(previous\)\.add\(member\.uid\)\)\n\s+try \{/)
-  assert.match(remove, /if \(result !== 'done'\) \{ back\(\); controller\.toast\(tr\('내보내기 결과를 아직 확인하지 못했습니다\. 잠시 후 멤버 목록을 확인해 주세요\.'\)\) \}/)
-  assert.match(remove, /catch \(reason\) \{ back\(\); controller\.toast\(errorText\(reason, tr\('멤버를 내보내지 못했습니다\.'\)\), 'error'\) \}/)
+  assert.match(remove, /if \(result !== 'done'\) \{ back\(\); controller\.toast\(takeOutUnknown\(current\.discussion\)\) \}/)
+  assert.match(remove, /catch \(reason\) \{ back\(\); controller\.toast\(errorText\(reason, takeOutFailed\(current\.discussion\)\), 'error'\) \}/)
   assert.doesNotMatch(remove, /님을 내보냈습니다/)
   // Rows still listed by the server stay hidden only while they are being removed; one gone from the list is forgotten.
   assert.match(panel, /const kept = new Set\(\[\.\.\.previous\]\.filter\(uid => memberRows\?\.some\(member => member\.uid === uid\)\)\)/)

@@ -5,13 +5,29 @@ import { macWindowOptions, windowBackgroundColor, windowGlass } from '../../src/
 
 // Review 21:2x ⑦ (reports/desktop/2026-11-19-plan-liquid-glass.md A안): on macOS the window takes the system's sidebar
 // material behind the chat list (Electron vibrancy 'sidebar', NSVisualEffectView — the official API; Electron 44 has no
-// glass API, electron/electron#50415 closed), with the title bar folded into the window (hiddenInset). «Reduce
-// transparency» (nativeTheme.prefersReducedTransparency) keeps it opaque. Windows is untouched.
-test('glass only on macOS, and never with «Reduce transparency»', () => {
-  assert.equal(windowGlass('darwin', false), true)
-  assert.equal(windowGlass('darwin', true), false)
-  assert.equal(windowGlass('win32', false), false)
-  assert.equal(windowGlass('linux', false), false)
+// glass API, electron/electron#50415 closed), with the title bar folded into the window (hiddenInset). Windows is untouched.
+// #1292 (the user, 12-29): the grey words of the list were lost on what showed through; no Mac shows it any more.
+test('nothing shows through the window, and it opens and changes theme on the theme\'s own colour', () => {
+  assert.equal(windowGlass(), false)
+  for (const [theme, dark, colour] of [['light', false, '#F5F6F8'], ['dark', true, '#191B1F'], ['black', true, '#000000']] as const)
+    assert.equal(windowBackgroundColor({ glass: windowGlass(), theme, dark }), colour)
+  const tokens = readFileSync('src/renderer/src/styles/tokens.css', 'utf8'), main = readFileSync('src/main/index.ts', 'utf8')
+  assert.deepEqual([...tokens.matchAll(/--window-bg: (#\w+);/g)].map(found => found[1]), ['#F5F6F8', '#191B1F', '#000000'])
+  assert.match(main, /function glassNow\(\): boolean \{ return windowGlass\(\) \}/)
+  assert.match(main, /function applyTheme\(\): void \{[^}]*applyWindowLook\(\)/)
+})
+
+test('the first frame is the window\'s own colour, the theme\'s, on a Mac and on Windows; the login and lock screens lie on the same', () => {
+  const css = readFileSync('src/renderer/src/styles/window.css', 'utf8'), auth = readFileSync('src/renderer/src/styles/auth.css', 'utf8')
+  const page = readFileSync('src/renderer/src/main.tsx', 'utf8'), main = readFileSync('src/main/index.ts', 'utf8')
+  // No platform is known before the first snapshot; the page is clear only then, and only while the spinner turns (a failure's words keep a ground).
+  assert.match(css, /:root:is\(:not\(\[data-platform\]\), \[data-platform="unsupported"\]\) :is\(body, \.boot:has\(> \.spinner\)\) \{ background: transparent \}/)
+  assert.match(css, /\.boot \{[^}]*background: var\(--window-bg\)/)
+  assert.match(page, /snapshot\?\.platform \?\? 'unsupported'/); assert.match(page, /root\.dataset\.platform = platform/)
+  assert.match(page, /if \(!ready\) return <div className="boot">.*<p>\{failure\}<\/p> : <span className="spinner"/)
+  // The window has the theme's colour from its making on every system: no platform is asked for it.
+  assert.match(main, /\.\.\.macWindowOptions\(process\.platform\), [^\n]*\n\s*backgroundColor: windowBackground\(\),/)
+  for (const screen of ['intro', 'lock-screen']) assert.match(auth, new RegExp(`\\n\\.${screen} \\{[^}]*background: var\\(--window-bg\\)`))
 })
 
 test('the mac window: the title bar folded in, the material following the window; nothing on Windows', () => {

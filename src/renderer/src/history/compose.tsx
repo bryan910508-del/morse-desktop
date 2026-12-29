@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fieldHeight } from './field-height'
-import { Check, File as FileIcon, Forward, Image as ImageIcon, Mic, Pencil, Reply, Send, X, Languages, Plus, BellOff, Wifi, Clock, CalendarPlus, Smile } from 'lucide-react'
+import { Check, File as FileIcon, Forward, Image as ImageIcon, Mic, Pencil, Reply, Send, X, Languages, Plus, BellOff, Wifi, Clock, CalendarPlus, ChartNoAxesColumn, Smile, NotebookPen } from 'lucide-react'
 import type { ChatMessage, DialogSummary } from '../../../shared/model'
 import type { OutgoingSnapshot } from '../../../shared/delivery'
-import type { ReplyDraftSnapshot } from '../../../shared/reply-draft'
+import type { ReplyBinding, ReplyDraftSnapshot } from '../../../shared/reply-draft'
+import { noteOfWire, noteWire } from '../../../shared/note-message'
+import { heldNote, holdNote, useHeldNote, type HeldNote } from './held-note'
 import { composeBarJumps, largePasteText } from '../../../shared/compose-reach'
 import { draftTextLimit } from '../../../shared/validation'
 import type { VoiceDraftRecord } from '../../../shared/voice-draft'
@@ -40,6 +42,8 @@ import { resetAutoTranslation } from '../app/translations'
 import { chatDeferredActions, chatDeferredItems, DeferredButton, showDeferredList, showScheduleBox } from './deferred-send'
 import type { DeferredItem } from '../../../shared/deferred-send'
 import { showEventBox } from './event-box'
+import { showRoomPollBox } from './poll-box'
+import { pollRoomAllowed } from '../../../shared/poll-draft'
 import { composeBar, dropNext, editTextChanged, type ForwardDraftView } from '../../../shared/forward-draft'
 import { confirmBox } from '../ui/layers'
 import { onlineSendOffered } from '../../../shared/forward-sheet'
@@ -326,6 +330,22 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     if (!current) return
     void window.morse.setForwardDraftDrop(accountUid, chatId, dropNext(current.drop, current.captions > 0)).catch(reason => controller.toast(errorText(reason, tr('처리하지 못했습니다. 다시 시도해 주세요.')), 'error'))
   }
+  // #1172: the note over the field, as its own message. One that could not be put in the queue stands there again.
+  async function sendNote(chosen: HeldNote, binding: ReplyBinding | null, silent: boolean): Promise<boolean> {
+    const id = crypto.randomUUID()
+    holdNote(accountUid, chatId, null)
+    onPressed?.({ id, chatId, text: chosen.words, ...noteOfWire(noteWire(chosen.note), accountUid), ...(binding ? { replyToId: binding.messageId } : {}), createdAt: Date.now() + (desktop.value?.serverClockOffset ?? 0) })
+    try {
+      await trackWrite(window.morse.sendText(accountUid, chatId, chosen.words, id, binding, silent, undefined, { title: chosen.note.title, body: chosen.note.body }))
+      onPressSettled?.(id, true)
+      return true
+    } catch (reason) {
+      onPressSettled?.(id, false)
+      if (!heldNote(accountUid, chatId)) holdNote(accountUid, chatId, chosen)
+      controller.toast(errorText(reason, tr('메시지를 보내지 못했습니다.')), 'error')
+      return false
+    }
+  }
   async function send(options: { silent?: boolean } = {}): Promise<void> {
     if (editing) {
       const next = editText.trim()
@@ -341,6 +361,16 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
       return
     }
     const raw = latest.current
+    // #1172: with words in the field as well, they go first as their own message and the note follows them.
+    const note = heldNote(accountUid, chatId)
+    if (!raw.trim() && note) {
+      if (sending.current || !outgoing.canCompose || !available.current) return
+      if (replyRef.current.selection && replyRef.current.status !== 'ready') { controller.toast(tr('답장할 메시지를 불러오는 중이에요. 잠시 후 보내거나 답장을 취소해 주세요.'), 'error'); return }
+      if (!await sendNote(note, replyRef.current.selection, options.silent === true)) return
+      if (forwardRef.current) void sendForward(options.silent === true)
+      onSent()
+      return
+    }
     // F-forward: a forward waiting in the field is sent with the text, or alone (HistoryWidget isReadyToForward).
     const forwarding = forwardRef.current
     if (!raw.trim() && forwarding) {
@@ -363,6 +393,7 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
       await trackWrite(window.morse.saveDraft(accountUid, chatId, raw))
       await trackWrite(window.morse.sendText(accountUid, chatId, raw, id, binding, options.silent === true))
       onPressSettled?.(id, true)
+      if (note && heldNote(accountUid, chatId) === note) await sendNote(note, null, options.silent === true)
       // The reply goes with the text only; the copies follow it, once the text is in the queue. Their preparation (a
       // picture to fetch) does not hold the field meanwhile.
       if (forwarding) void sendForward(options.silent === true)
@@ -383,7 +414,9 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     const raw = latest.current, forwarding = Boolean(forwardRef.current) && forwardLater
     let hasText = true
     try { outgoingText(raw) } catch { hasText = false }
-    if (!hasText && !forwarding) return
+    // #1172: a scheduled note is its words alone (the first version shows notes in plain sends only).
+    const note = !hasText && !forwarding ? heldNote(accountUid, chatId) : null
+    if (!hasText && !forwarding && !note) return
     // Self-review F1: the forward is on its way (now or queued) — not a second time.
     if (forwarding && forwardSending.current) return
     const binding = replyRef.current.selection
@@ -405,16 +438,17 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
         } finally { forwardSending.current = false }
         return
       }
-      await trackWrite(window.morse.sendDeferred(accountUid, { chatId, messageId, kind, text: raw, scheduledAt, silent, reply: binding }))
-      clearText(); done()
+      await trackWrite(window.morse.sendDeferred(accountUid, { chatId, messageId, kind, text: note ? note.words : raw, scheduledAt, silent, reply: binding }))
+      if (note) holdNote(accountUid, chatId, null); else clearText()
+      done()
     } catch (reason) { controller.toast(errorText(reason, tr('메시지를 보내지 못했어요.')), 'error') }
   }
   // Right click on send (Telegram SendMenu; iOS send options): silent, when online, scheduled.
   const openSendMenu = (point: { x: number; y: number }): void => {
-    if (editing || !loaded || !outgoing.canCompose || (!latest.current.trim() && !forwardRef.current)) return
+    if (editing || !loaded || !outgoing.canCompose || (!latest.current.trim() && !forwardRef.current && !heldNote(accountUid, chatId))) return
     // The server's queue takes the field's forward once forward_media_share is on (contract «다름 5»); before that, with
     // only a forward in the field, the menu offers the silent send alone.
-    const text = latest.current.trim().length > 0
+    const text = latest.current.trim().length > 0 || heldNote(accountUid, chatId) !== null
     const later = Boolean(dialog) && (text || (Boolean(forwardRef.current) && forwardLater))
     // Review 13:2x P2: none in Saved Messages (tdesktop Type::Reminder) — then a menu with nothing in it does not open.
     if (!silentOk && !later) return
@@ -484,12 +518,24 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
     requestAnimationFrame(() => { const target = field.current; if (target) { target.focus(); target.setSelectionRange(at, at) } })
   })
   const bar = composeBar({ editing: Boolean(editing), reply: Boolean(reply.selection), forward: Boolean(forward) })
+  const shared = useHeldNote(accountUid, chatId)
   const deferredItems = useDesktop(snapshot => snapshot?.deferredMessages?.chatId === chatId ? snapshot.deferredMessages.items : null) ?? noDeferredItems
+  // #1191 (contracts/1191-polls-on.md 3): a poll is made in a group, a channel's discussion room and the saved messages, while poll_making is on.
+  const pollRoom = Boolean(dialog && pollRoomAllowed(dialog.kind, Boolean(dialog.discussion), isSavedMessages(accountUid, chatId)))
+  const [pollMaking, setPollMaking] = useState(false)
+  useEffect(() => {
+    setPollMaking(false)
+    if (!pollRoom) return
+    let alive = true
+    void window.morse.pollMakingOn(accountUid).then(on => { if (alive) setPollMaking(on === true) }, () => {})
+    return () => { alive = false }
+  }, [accountUid, chatId, pollRoom])
   const openAttach = (point: { x: number; y: number }): void => popupMenu.open(point, [
     { label: tr('사진 또는 동영상'), icon: <ImageIcon size={18} />, onSelect: () => { void pickFiles(accountUid, chatId, 'media', () => replyRef.current.selection) } },
     { label: tr('파일'), icon: <FileIcon size={18} />, onSelect: () => { void pickFiles(accountUid, chatId, 'file', () => replyRef.current.selection) } },
     // B548: a new 1:1 not made yet offers what its first upload can carry — the event and translation wait for the chat.
     !pending && { label: tr('일정 만들기'), icon: <CalendarPlus size={18} />, onSelect: () => showEventBox(accountUid, chatId) },
+    !pending && canAttach && pollRoom && pollMaking && { label: tr('투표'), icon: <ChartNoAxesColumn size={18} />, onSelect: () => showRoomPollBox(accountUid, chatId, dialog?.broadcast === true, () => replyRef.current.selection) },
     !pending && !chatId.startsWith('memo_') && 'separator',
     // #119: the language this room is translated into (app/translate-target.ts); notes are not translated.
     !pending && !chatId.startsWith('memo_') && canTranslate && { label: tr('번역 언어: {0}', [translateTargetName(translateTo, language())]), icon: <Languages size={18} />, onSelect: () => showTranslateTargetBox(accountUid, chatId) },
@@ -544,6 +590,12 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
         </div>
         <button className="icon-button small" aria-label={tr('전달 취소')} onClick={() => { void cancelForward() }}><X size={18} /></button>
       </div>}
+    {shared && !editing && <div className="compose-bar note">
+      <NotebookPen size={20} className="compose-bar-icon" />
+      <div className="compose-bar-text"><strong className="ellipsis">{shared.note.title || tr('노트')}</strong>
+        <span className="ellipsis">{shared.note.lines.length ? tr('체크 목록 {0}개 · 상대도 체크할 수 있어요', [shared.note.lines.length]) : shared.words.slice(shared.note.title.length).trim().slice(0, 200)}</span></div>
+      <button className="icon-button small" aria-label={tr('노트 빼기')} onClick={() => holdNote(accountUid, chatId, null)}><X size={18} /></button>
+    </div>}
     {!blocked && !blockedPeer && !outgoing.canCompose && outgoing.message && loaded && <p className="compose-hint" role="status">{outgoing.message}</p>}
     {/* The hunt of 12-27: a recording under way keeps its bar — and its stop — whatever takes the field's place meanwhile (the person blocked on
         another device, writing closed here). Behind «차단 해제» it was thrown away unasked, and the field's return began another by itself. */}
@@ -585,8 +637,8 @@ export function Compose({ accountUid, chatId, dialog, pending = false, outgoing,
               disabled={!loaded} onClick={() => setEntities(value => !value)}><Smile size={22} /></button>
             {(entities || entitiesSeen) && <EntityPanel accountUid={accountUid} open={entities} place={{ kind: 'chat', chatId }} onEmoji={insertEmoji} onSticker={(item, silent) => { if (!editing && canAttach) void sendSticker(item.id, silent) }}
               onPackSticker={(setId, itemId, silent) => { if (!editing && canAttach) void sendPackSticker(setId, itemId, silent) }} focusField={() => field.current?.focus()} onClose={() => setEntities(false)} silent={silentOk} />}
-            {hasText || editing || forward || !showsRecordButton(record.availability)
-              ? <button className="compose-send" aria-label={editing ? tr('편집 저장') : tr('보내기')} disabled={!loaded || (!editing && (!outgoing.canCompose || (!hasText && !forward)))} onClick={() => { void send() }}
+            {hasText || editing || forward || shared || !showsRecordButton(record.availability)
+              ? <button className="compose-send" aria-label={editing ? tr('편집 저장') : tr('보내기')} disabled={!loaded || (!editing && (!outgoing.canCompose || (!hasText && !forward && !shared)))} onClick={() => { void send() }}
                 onContextMenu={event => { event.preventDefault(); openSendMenu(pointFor(event, event.currentTarget)) }}>{editing ? <Check size={22} /> : <Send size={20} />}</button>
               : <RecordButton choice={record} disabled={!canAttach} area={() => root.current}
                 onHold={next => { onTyped?.(); void flush().catch(() => {}); held.current = next; setRecording(record.mode) }} />}

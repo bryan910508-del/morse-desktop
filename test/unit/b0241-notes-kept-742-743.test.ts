@@ -16,7 +16,7 @@ const until = async (check: () => boolean): Promise<void> => { for (let i = 0; i
 function database(): Database.Database {
   const db = new Database(':memory:')
   const worker = read('main/storage/delivery-worker.ts')
-  for (const name of ['space_note_drafts', 'space_note_creations', 'space_note_edit_drafts', 'space_note_text_saves', 'space_note_removals']) {
+  for (const name of ['space_note_drafts', 'space_note_creations', 'space_note_edit_drafts', 'space_note_text_saves']) {
     const made = new RegExp(`CREATE TABLE IF NOT EXISTS ${name}\\s*\\([\\s\\S]*?\\)\\s*(?:STRICT|WITHOUT ROWID)?\\s*;`).exec(worker)
     assert.ok(made, name); db.exec(made[0])
   }
@@ -98,8 +98,8 @@ test('#742: what the server did not refuse is not taken as refused', async () =>
 test('#742 · #743: both go on with the connection, the lock and a press, and the window keeps the words', () => {
   const session = read('main/accounts/session.ts')
   assert.equal(session.match(/this\.noteCreation\.resume\(\); void this\.noteTextSaves\.resume\(\)/g)?.length, 3)
-  const box = read('renderer/src/notes/new-note-box.tsx')
-  assert.match(box, /keepOnOutsideClick: true/); assert.match(box, /draftFlushers\.add\(flush\)/); assert.match(box, /window\.morse\.openNoteDraft\(accountUid\)/)
+  const box = read('renderer/src/notes/new-note.tsx')
+  assert.match(box, /draftFlushers\.add\(quit\)/); assert.match(box, /window\.morse\.openNoteDraft\(accountUid\)/)
   assert.doesNotMatch(box, /runJournal/)
   const publish = read('renderer/src/app/channel-publish.ts')
   assert.match(publish, /settleInBackground\(value\?\.noteCreation\?\.pending/)

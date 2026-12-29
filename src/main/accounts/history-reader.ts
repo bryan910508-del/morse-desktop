@@ -4,17 +4,17 @@ import type { ChatMessage, HistorySnapshot, MessagePosition, ReplyPreview } from
 import { comparePosition, compareTop, positionAt, withinCutoff } from '../../shared/model'
 import { compareReadTime, FirestoreReader, type WatchReadTime, type WatchResumeToken } from '../network/firestore-rpc'
 import type { KeptHistory } from './kept-histories'
-import { decodeMessage, senderNameOf, documents, documentVersion, expiry, firstPageSize, historyReadable, historyLimit, messagesQuery, newerMessagesQuery, pageSize, positionValue, rawPosition, refusedWithoutLine, ReadFailure, unlessBeforeMyLine, type FirestoreDocument, type ReadDialog, roomMediaNames } from '../network/firestore-values'
+import { decodeMessage, senderNameOf, documents, documentVersion, expiry, firstPageSize, historyReadable, historyLimit, messagesQuery, newerMessagesQuery, pageSize, positionValue, rawPosition, refusedWithoutLine, ReadFailure, unlessBeforeMyLine, type FirestoreDocument, type ReadDialog, roomMedia } from '../network/firestore-values'
 import { messageContent } from '../../shared/message-content'
 import { serverNow } from '../network/server-clock'
 import type { MediaRequest } from '../../shared/media'
-import { mediaResources } from '../media/media-document'
 import { originalPreview, replyOriginal, ReplyContext, shownReplies } from './reply-context'
 import { ExpiredMessages } from './expired-messages'
 import { recordHistoryStep } from '../platform/history-diagnostics'
 import { RowGroups } from './row-groups'
 import { ReactionUpdates } from './reaction-updates'
 import { PollVotes } from './poll-votes'
+import { checksOver, namedNote } from '../../shared/note-message'
 import { tr } from '../../shared/i18n'
 import type { ReadCursor } from '../../shared/read-receipts'
 import { unreadCandidate } from '../../shared/unread-entry'
@@ -194,7 +194,7 @@ export class HistoryReader {
     // inside it, which is what iOS draws from the same mirrored message (MorseChatUIKitNativeChannelPostRow).
     if (!message || message.encrypted || (message.system && message.kind !== 'channelPost') || !message.readEligible) return null
     const doc = this.docOf(request.messageId)!
-    return mediaResources(doc, roomMediaNames(doc, this.dialog), message.kind, false)[request.index] ?? null
+    return roomMedia(doc, this.dialog, message.kind)[request.index] ?? null
   }
   // Not open yet, neither shown nor failed (opening-rooms.ts).
   get opening(): boolean { return !this.closed && !this.failed && this.value.status === 'loading' }
@@ -258,12 +258,13 @@ export class HistoryReader {
   showLine(): void {
     const line = this.dialog.topLine, summary = this.dialog.summary, room = this.dialog.roomTop ?? summary
     if (this.closed || this.failed || this.firstLine || this.rows.size || !historyReadable(this.dialog) || summary.kind === 'secret' ||
-      !line || !room.top || summary.unreadCount || summary.markedUnread || this.hidden(line.id)) return
+      !line || !room.top || summary.unreadCount > 1 || summary.markedUnread || this.hidden(line.id)) return
     // #294 first open D (review 18:3x · 18:5x): with no kept page, the room's last message as the list has it
     // (firestore-values roomTopLine) is drawn at once, marked stale as a kept page older than the room is (#294 (가)) —
     // the window decides nothing on it, reads nothing from it and pages nothing from it — and the stream's first
     // snapshot replaces it; its document of the same id is the same row. tdesktop draws a dialog's last message before its
-    // history comes (History::lastMessage). Only with nothing unread: then the window waits for the first unread's page.
+    // history comes (History::lastMessage). With more than one unread the window waits for the
+    // first unread's page: the last line may be far under it. One alone is that line, and stays where it is as the page comes; it is read only then.
     const doc = { name: `${documents}/chats/${summary.id}/messages/${line.id}`, updateTime: { seconds: '0', nanos: 0 },
       fields: { createdAt: { timestampValue: { seconds: String(room.top.seconds), nanos: room.top.nanoseconds } }, senderId: { stringValue: line.senderId },
         text: { stringValue: line.text }, type: { stringValue: 'text' }, status: { stringValue: 'sent' } } } as unknown as FirestoreDocument
@@ -472,7 +473,9 @@ export class HistoryReader {
         const own = message && !message.encrypted ? this.dialog.held?.reactions(message.id) ?? null : null
         const updated = message && !message.encrypted ? this.reactionUpdates.reactions(message.id, doc, this.dialog.accountUid, id => senderNameOf(this.dialog, id), own?.mine ?? null) : null
         const mine = message && updated ? { ...message, reactions: updated, ...(own ? { ownReactions: own.version } : {}) } : message, words = message && this.dialog.held?.edit?.(message.id)?.version
-        const shown = mine && (kept.has(doc) || words) ? { ...mine, ...(kept.has(doc) ? { held: true as const } : {}), ...(words ? { ownWords: words } : {}) } : mine
+        const lines = mine?.note ? this.dialog.held?.checks?.(mine.id) ?? null : null, note = mine?.note ? namedNote({ ...mine.note, ...(lines ? { checks: checksOver(mine.note.checks, lines.checks, this.dialog.accountUid) } : {}) }, id => this.dialog.participantNames[id] ?? '') : null
+        const own1 = mine && note ? { ...mine, note } : mine
+        const shown = own1 && (kept.has(doc) || words) ? { ...own1, ...(kept.has(doc) ? { held: true as const } : {}), ...(words ? { ownWords: words } : {}) } : own1
         // The poll's own answer for this account, read beside the message (poll-votes.ts).
         return shown?.poll ? { ...shown, poll: { ...shown.poll, mine: this.pollVotes.mine(shown.id) } } : shown
       }).filter((message): message is ChatMessage => message !== null && !this.hidden(message.id)).reverse()
@@ -543,7 +546,7 @@ export class HistoryReader {
   private photoPaths(doc: FirestoreDocument): string[] {
     try {
       const message = decodeMessage(doc, this.dialog)
-      return message && !message.encrypted ? photoCachePaths(mediaResources(doc, roomMediaNames(doc, this.dialog), message.kind, false)) : []
+      return message && !message.encrypted ? photoCachePaths(roomMedia(doc, this.dialog, message.kind)) : []
     } catch { return [] }
   }
   // Review 12-02 15:3x ③ (tdesktop History::clearUpTill, history.cpp:4518-4540): the photos of the rows this window holds at

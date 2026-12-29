@@ -7,6 +7,8 @@ export interface ChannelPostsRequest { requestId: string; channelId: string }
 export interface ChannelPostText {
   pinFlag: import('./channel-post-pins').ChannelPostPinFlag
   own: boolean
+  // It names its channel for its writer (#564): an admin's own is known once asked (#1178).
+  byChannel?: true
   editableText: string | null
   // The post was changed after it went out (its `editedAt`), written «수정됨» beside its time as Telegram writes «edited».
   edited: boolean

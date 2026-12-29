@@ -10,6 +10,7 @@ import { forgetRecentReactions } from '../history/recent-reactions'
 import { forgetQuickReaction } from './quick-reaction'
 import { forgetJoinApprovedLines } from '../channels/join-approved-line'
 import { forgetUnsentReplies } from '../stories/story-reply-unsent'
+import { forgetUnsentBoxes } from './unsent-boxes'
 
 // B594 덧: what this window keeps for an account on this device goes when the account leaves this Desktop for good
 // (signed out, deleted, its sign-in revoked) — the closes in which main purges the account's own stores
@@ -26,7 +27,7 @@ export function forgetAccountWindowValues(accountUid: string): void {
   forgetRoomTargets(accountUid)
   forgetPinsHiddenHere(accountUid)
   forgetVideoPositions(accountUid)
-  forgetNotesRow(accountUid); forgetAllInquiryRows(accountUid); forgetRecentReactions(accountUid); forgetQuickReaction(accountUid); forgetJoinApprovedLines(accountUid); forgetUnsentReplies(accountUid)
+  forgetNotesRow(accountUid); forgetAllInquiryRows(accountUid); forgetRecentReactions(accountUid); forgetQuickReaction(accountUid); forgetJoinApprovedLines(accountUid); forgetUnsentReplies(accountUid); forgetUnsentBoxes(accountUid)
 }
 // Asked when the window starts and on each 'accounts-forgotten' — a close while the window was not listening still counts.
 export function takeForgottenAccounts(): void {

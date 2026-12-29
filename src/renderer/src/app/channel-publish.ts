@@ -218,7 +218,7 @@ const postMessages: QueuedMessages = {
 const noteMessages: QueuedMessages = {
   waiting: tr('이전 노트 저장 결과를 확인하고 있습니다. 잠시 후 다시 시도해 주세요.'),
   rejected: tr('노트를 저장하지 못했습니다. 작성한 내용은 «새 노트»에 남아 있습니다.'),
-  busy: tr('이전 노트를 아직 저장하고 있습니다. 끝난 뒤 다시 저장해 주세요.'),
+  busy: tr('앞의 노트를 아직 저장하고 있어요. 쓴 글은 «새 노트»에 남아 있어요.'),
   queued: tr('노트를 저장하는 중입니다. 연결되면 자동으로 저장합니다.')
 }
 desktop.subscribe(() => {

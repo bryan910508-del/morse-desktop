@@ -7,6 +7,7 @@ import { tr } from '../../shared/i18n'
 import { reachability } from './reachability'
 import { held, outageRetryDelay, outageRetryMs, socketTurnedAway } from './outage-retry'
 import { systemProxy } from './system-proxy'
+import { ownChannels } from './own-channels'
 import { serverClock, serverNow } from './server-clock'
 
 export interface SessionCredentials {
@@ -386,10 +387,12 @@ export class SocketMessageTransport {
         this.stop('rejected')
       }
     })
-    socket.on('reactionUpdated', (body: unknown) => { if (active() && this.ready) this.events.reactionUpdated?.(body) })
+    // #564: a channel that does not name its owner has its own id for them here too (own-channels.ts).
+    const own = ownChannels(credentials.uid)
+    socket.on('reactionUpdated', (body: unknown) => { if (active() && this.ready) this.events.reactionUpdated?.(own.event(body)) })
     socket.on('newMessage', (body: unknown) => {
       if (!active() || !this.ready) return
-      try { this.events.message(incomingMessage(body)) }
+      try { this.events.message(incomingMessage(own.event(body))) }
       catch { this.events.needsReconciliation() }
     })
     this.transition('connecting')

@@ -17,8 +17,13 @@ export function discussionRestore(raw: unknown): DiscussionRestore {
 export function takesOut(room: { discussion: boolean; owner: boolean; managesPeople: boolean | undefined; createdBy: string | null | undefined }, member: { uid: string; self: boolean }): boolean {
   return !member.self && (room.discussion ? room.managesPeople === true && member.uid !== room.createdBy : room.owner)
 }
+// #1216 (the word the user chose 12-28): taken out of a discussion and not able to come back is «차단»; a group's member, who may be added again, is «내보내기».
+export const takeOutWord = (discussion: boolean): string => discussion ? tr('차단') : tr('내보내기')
+export const takeOutFailed = (discussion: boolean): string => discussion ? tr('사용자를 차단하지 못했습니다.') : tr('멤버를 내보내지 못했습니다.')
+export const takeOutUnknown = (discussion: boolean): string => discussion ? tr('차단했는지 아직 확인하지 못했어요. 잠시 후 멤버 목록을 확인해 주세요.')
+  : tr('내보내기 결과를 아직 확인하지 못했습니다. 잠시 후 멤버 목록을 확인해 주세요.')
 export const takeOutQuestion = (name: string, discussion: boolean): { title: string; text: string } => discussion
-  ? { title: tr('{0}님을 토론방에서 내보낼까요?', [name]), text: tr('채널 구독은 그대로이고, 다시 허용하기 전에는 토론방에 들어올 수 없어요.') }
+  ? { title: tr('{0}님을 토론방에서 차단할까요?', [name]), text: tr('채널 구독은 그대로이고, 차단을 해제하기 전에는 토론방에 들어올 수 없어요.') }
   : { title: tr('멤버 내보내기'), text: tr('{0}님을 그룹에서 내보낼까요?', [name]) }
 export const restoreFailed = (): string => tr('바꾸지 못했어요. 연결을 확인해 주세요.')
 

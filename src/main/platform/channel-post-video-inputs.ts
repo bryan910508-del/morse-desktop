@@ -66,7 +66,7 @@ export class ChannelPostVideoInputs {
     if (this.require(owner, id) !== input || bytes.length !== input.size || info.size !== input.size || info.mtimeMs !== input.mtimeMs) throw new Error(tr('영상을 다시 선택해 주세요.'))
     const shape = postVideoAsPicked(bytes)
     if (!shape) return null
-    leaveOutVideoMetadata(bytes) // #563
+    if (!leaveOutVideoMetadata(bytes)) { bytes.fill(0); return null } // #563, #1253: what cannot be told apart is made anew
     const video = indexFirst(bytes) // #628
     if (video !== bytes) bytes.fill(0)
     return { video, ...shape }

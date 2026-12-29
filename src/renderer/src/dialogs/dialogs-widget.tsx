@@ -1,6 +1,6 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { observeLiveOffset } from '../ui/live-offset'
 import { listKeyTarget } from '../../../shared/list-keys'
@@ -26,7 +26,8 @@ import { UserAvatar } from '../ui/user-avatar'
 import { Spinner } from '../ui/controls'
 import { SendingClock } from '../ui/sending-clock'
 import { confirmBox } from '../ui/layers'
-import { ChatDeleteBox, groupLeaveText, runChatDelete, showGroupLeaveChoice } from './chat-delete-box'
+import { useRecentlyDeleted } from './recently-deleted'
+import { DirectDeleteBox, groupLeaveText, runChatDelete, showGroupLeaveChoice } from './chat-delete-box'
 import { trackWrite } from '../app/drafts'
 import { readInquiryRow, readShownInquiryRow } from './inquiry-row-read'
 import { deleteInquiryRoom } from '../channels/inquiry-delete'
@@ -34,7 +35,7 @@ import { clearsHistory, showClearHistoryBox } from './clear-history-box'
 import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
 import { OfficialMark } from '../ui/official-mark'
 import { SecretLock } from '../ui/secret-lock'
-import { dialogFlags, shownUnreadCount, pinRank, pinUnsettled, reconcileDialogs, reconcilePin, reconcileUnread, setPinned, setPinOrder, setUnread, useDialogOverrides, markAllRead } from './dialog-overrides'
+import { dialogFlags, shownUnreadCount, pinRank, pinUnsettled, reconcileDialogs, reconcilePin, reconcileUnread, setPinned, setPinOrder, setUnread, useDialogOverrides, markAllRead, changeChats } from './dialog-overrides'
 import { markAllReadPlan } from '../../../shared/mark-all-read'
 import { droppedRanks, moved, usePinnedDrag, type PinnedRange } from './pinned-reorder'
 import { learnNotesPreview, notesRowState, refreshNotesPreview, setNotesPinned, setNotesPinnedAt, useNotesRowState } from './notes-row-state'
@@ -51,6 +52,11 @@ import { showsStartWays } from '../../../shared/start-ways'
 import { showInviteBox } from '../boxes/invite-box'
 import { showAddContactBox } from '../boxes/contacts-box'
 import { showProfileShareBox } from '../boxes/profile-share-box'
+import { Check, CircleCheck, Folder as FolderIcon } from 'lucide-react'
+import { between, everyChat, isEveryChat, listActions, type ListRow } from '../../../shared/list-selection'
+import { ListSelectBar, ListSelectTop, selectBarRoom } from './list-selection'
+import { archiveChats, holdsAll, manyDeleteWords, pinChatsInFolder, putChatsInFolder, removeChats } from './list-select-actions'
+import { RoundCheck } from '../ui/controls'
 import { archiveRowHeight, setArchiveCollapsed, useArchiveCollapsed } from './archive-placement'
 import { archiveLine, archiveNames, publishArchiveLine, setArchiveInMainMenu, useArchiveInMainMenu, type ArchiveNames } from './archive-placement'
 import { chatFlagMenu } from './chat-flag-menu'
@@ -101,7 +107,7 @@ function inFolder(accountUid: string, dialog: DialogSummary, folder: Folder): bo
 
 // A subscriber's inquiry room, and an owner's folder of them (which opens that channel's list). The room marks a
 // message of mine that did not go and one on its way, as iOS MorseInquiryListRowModel does; a folder is not a room.
-function InquiryDialogRow({ accountUid, inquiry, ground, style, index, onMenu }: { accountUid: string; inquiry: InquiryRow; ground: string; style: CSSProperties; index: number; onMenu(inquiry: InquiryRow, point: { x: number; y: number }): void }) {
+function InquiryDialogRow({ accountUid, inquiry, ground, style, index, onMenu, chosen, onPick }: { accountUid: string; inquiry: InquiryRow; ground: string; style: CSSProperties; index: number; onMenu(inquiry: InquiryRow, point: { x: number; y: number }): void } & Picked) {
   const sends = useInquirySendState(accountUid, inquiry.kind === 'ownerFolder' ? null : inquiry.inquiryId)
   const local = useInquiryRowState(accountUid, inquiry.id)
   // MorseChatListUIKitCells.configure: a channel of this account's is marked with the «채널» badge beside its
@@ -110,13 +116,14 @@ function InquiryDialogRow({ accountUid, inquiry, ground, style, index, onMenu }:
   // inquiries would not describe what it is showing.
   const owner = inquiry.kind === 'ownerFolder'
   // The room being read is the row that is marked, as a chat's is.
-  const active = useUi(state => state.inquiry?.channelId === inquiry.channelId && state.channelId === null)
+  const active = useUi(state => state.inquiry?.channelId === inquiry.channelId && state.channelId === null) && chosen === undefined
   // The row opens that conversation and nothing else: a channel is reached from the channels tab and
   // from a profile, so the chat list never puts one in front of the person who pressed a room.
-  return <button type="button" className={`dialog-row${ground}${active ? ' active' : ''}`} style={style} data-row={index} aria-current={active ? 'true' : undefined}
-    onClick={() => controller.openInquiryRoom(inquiry.channelId, inquiry.inquiryId)}
+  return <button type="button" className={`dialog-row${ground}${active ? ' active' : ''}${chosen ? ' chosen' : ''}`} style={style} data-row={index} aria-current={active ? 'true' : undefined} aria-pressed={chosen}
+    onClick={event => { if (!onPick(inquiry.id, event)) controller.openInquiryRoom(inquiry.channelId, inquiry.inquiryId) }}
     onContextMenu={event => { event.preventDefault(); onMenu(inquiry, pointFor(event, event.currentTarget)) }}
     onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); onMenu(inquiry, pointFor(null, event.currentTarget)) } }}>
+    {chosen !== undefined && <RoundCheck checked={chosen} />}
     <PeerAvatar id={inquiry.channelId} name={inquiry.title} image={inquiry.photo ?? null} surface="dialogs" kind="channel" />
     <span className="dialog-row-body">
       <span className="dialog-row-line">
@@ -161,17 +168,20 @@ function restOn(chatId: string): void {
 interface DialogRowProps {
   dialog: DialogSummary; active: boolean; ground?: string; style: CSSProperties; index: number; flags: ReturnType<typeof dialogFlags>; time: string; onMenu(dialog: DialogSummary, point: { x: number; y: number }): void
   onChosen?(dialog: DialogSummary): void
+  chosen?: boolean | undefined; onPick?: Picked['onPick'] | undefined
 }
+// #1189: while chats are being chosen a row has its circle (`chosen`; undefined: they are not), and a press goes to the choice first — true, it was taken.
+interface Picked { chosen: boolean | undefined; onPick(id: string, event: ReactMouseEvent): boolean }
 function sameFields(a: object, b: object): boolean {
   const keys = Object.keys(a)
   return keys.length === Object.keys(b).length && keys.every(key => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key])
 }
 export function sameDialogRow(a: DialogRowProps, b: DialogRowProps): boolean {
-  return a.dialog === b.dialog && a.active === b.active && a.ground === b.ground && a.index === b.index && a.time === b.time && a.onMenu === b.onMenu && a.onChosen === b.onChosen
+  return a.dialog === b.dialog && a.active === b.active && a.ground === b.ground && a.index === b.index && a.time === b.time && a.onMenu === b.onMenu && a.onChosen === b.onChosen && a.chosen === b.chosen && a.onPick === b.onPick
     && sameFields(a.flags, b.flags) && sameFields(a.style, b.style)
 }
 const rowTime = (dialog: DialogSummary): string => dialog.topCleared ? '' : dialogTime(positionTime(dialog.top))
-const DialogRow = memo(function DialogRow({ dialog, active, ground = '', style, index, flags, time, onMenu, onChosen }: DialogRowProps) {
+const DialogRow = memo(function DialogRow({ dialog, active, ground = '', style, index, flags, time, onMenu, onChosen, chosen, onPick }: DialogRowProps) {
   const secret = dialog.kind === 'secret', self = dialog.id.startsWith('memo_')
   const typing = useListTyping(dialog.id, dialog.kind === 'group')
   // RowPainter::Paint: an unsent draft stands in for the last message, while the row has nothing unread.
@@ -183,11 +193,12 @@ const DialogRow = memo(function DialogRow({ dialog, active, ground = '', style, 
     const me = snapshot?.activeAccountUid, peer = dialog.kind === 'direct' && me ? dialog.participantUids.find(uid => uid !== me) : undefined
     return Boolean(peer && snapshot?.presence?.[peer]?.s === 'online')
   })
-  return <button type="button" className={`dialog-row${ground}${active ? ' active' : ''}`} style={style} data-row={index} data-chat-id={dialog.id} aria-current={active ? 'true' : undefined}
-    onPointerEnter={() => { if (!secret) restOn(dialog.id) }} onPointerLeave={() => clearTimeout(resting)}
-    onClick={() => { onChosen?.(dialog); controller.openChat(dialog.id) }}
+  return <button type="button" className={`dialog-row${ground}${active ? ' active' : ''}${chosen ? ' chosen' : ''}`} style={style} data-row={index} data-chat-id={dialog.id} aria-current={active ? 'true' : undefined} aria-pressed={chosen}
+    onPointerEnter={() => { if (!secret && chosen === undefined) restOn(dialog.id) }} onPointerLeave={() => clearTimeout(resting)}
+    onClick={event => { if (onPick?.(dialog.id, event)) return; onChosen?.(dialog); controller.openChat(dialog.id) }}
     onContextMenu={event => { event.preventDefault(); onMenu(dialog, pointFor(event, event.currentTarget)) }}
     onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); onMenu(dialog, pointFor(null, event.currentTarget)) } }}>
+    {chosen !== undefined && <RoundCheck checked={chosen} />}
     <span className="dialog-row-photo"><RowStoryPhoto dialog={dialog}>{self ? <SelfAvatar accountUid={dialog.id.slice('memo_'.length)} size={46} /> : <PeerAvatar id={dialog.id} name={dialog.title} image={secret ? null : dialog.avatar} surface="dialogs" kind={secret ? 'secret' : undefined} priority={active} />}</RowStoryPhoto>{online && <i className="online-dot" aria-label={tr('온라인')} />}{!online && ttl && <i className="dialog-row-ttl" aria-label={tr('자동 삭제')}>{ttl}</i>}</span>
     <span className="dialog-row-body">
       <span className="dialog-row-line">
@@ -256,7 +267,10 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   const [recentOpen, setRecentOpen] = useState(false)
   const recentStored = useRecentSearch(accountUid)
 
-  useEffect(() => { if (searchFocus > searchFocusTaken) { searchFocusTaken = searchFocus; search.current?.focus(); search.current?.select() } }, [searchFocus])
+  // #1189: the ids of the rows chosen, empty while none is; null: the list as it always is. `anchor`: the row pressed last, where Shift begins.
+  const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null), selecting = chosen !== null, anchor = useRef<string | null>(null)
+  // The search takes the field's place back from the choice, which ends.
+  useEffect(() => { if (searchFocus > searchFocusTaken) { if (selecting) { setChosen(null); return } searchFocusTaken = searchFocus; search.current?.focus(); search.current?.select() } }, [searchFocus, selecting])
   // P2 gaps-4 #7: tdesktop's FolderNext / FolderPrevious (core/shortcuts.cpp:531-532) — the tab after or before, «전체» and the
   // built-in tabs first, then this account's folders; not past either end. In a text field the keys stay the field's
   // (⌘⇧↑/↓ choose to its start or end there).
@@ -338,9 +352,9 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   const channelRows = useMemo(() => foldOwnedDiscussions(inquiryRows, ownDiscussions(listed, accountUid, dialog => shownUnreadCount(accountUid, dialog))), [inquiryRows, listed, accountUid, overridesVersion])
   const putAway = (dialog: DialogSummary): boolean => { const channelId = ownedChannelDiscussion(dialog, accountUid); return Boolean(channelId) && rowState(ownerRowId(channelId)).archived }
   // B503 (iOS MorseNotesListPreview): the notes row's line and time are the first note, read when the list shows, when
-  // the notes screen closes, and from the notes list itself while it is open on its first page; kept on this device.
+  // the notes screen closes, and from the notes list itself while it is open; kept on this device.
   const notes = useNotesRowState(accountUid)
-  const notesPage = useDesktop(snapshot => snapshot?.activeAccountUid === accountUid && snapshot.spaceNotes?.status === 'ready' && snapshot.spaceNotes.page.number === 1 ? snapshot.spaceNotes.rows : null)
+  const notesPage = useDesktop(snapshot => snapshot?.activeAccountUid === accountUid && snapshot.spaceNotes?.status === 'ready' ? snapshot.spaceNotes.rows : null)
   useEffect(() => { if (notesPage) learnNotesPreview(accountUid, notesListPreview(notesPage)) }, [accountUid, notesPage])
   const section = useUi(state => state.section)
   // #1149: once the chats are here — the notes' first page is opened ahead by it, and the chats come first.
@@ -450,7 +464,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   // A folder's pinned list is the folder's own; elsewhere each chat's pin is written, which a secret chat or a pin not yet
   // settled cannot take.
   const inFolderPins = Boolean(custom && !archived)
-  const draggable = !query && status === 'ready' && pinned.every(row => row.kind !== 'dialog' || inFolderPins || (row.dialog.kind !== 'secret' && !pinUnsettled(accountUid, row.dialog)))
+  const draggable = !query && !selecting && status === 'ready' && pinned.every(row => row.kind !== 'dialog' || inFolderPins || (row.dialog.kind !== 'secret' && !pinUnsettled(accountUid, row.dialog)))
   function dropPinned(from: number, to: number): void {
     if (!pinnedRange) return
     const next = moved(rows.slice(pinnedRange.start, pinnedRange.end), from - pinnedRange.start, to - pinnedRange.start)
@@ -471,9 +485,98 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     void setPinOrder(accountUid, chats)
   }
   const { drag, onPointerDown, rowStyle } = usePinnedDrag({ scroll, range: pinnedRange, size: rowHeight, enabled: draggable, onDrop: dropPinned })
-  const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, observeElementOffset: observeLiveOffset, estimateSize: index => rows[index]?.kind === 'archive' ? archiveRowHeight(collapsed, rowHeight) : rowHeight, overscan: 10, paddingEnd: connectionBarRoom, scrollPaddingEnd: connectionBarRoom, getItemKey: index => rowKey(rows[index]!) })
+  const endRoom = connectionBarRoom + (selecting ? selectBarRoom : 0)
+  const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, observeElementOffset: observeLiveOffset, estimateSize: index => rows[index]?.kind === 'archive' ? archiveRowHeight(collapsed, rowHeight) : rowHeight, overscan: 10, paddingEnd: endRoom, scrollPaddingEnd: endRoom, getItemKey: index => rowKey(rows[index]!) })
   // The archive row's height changed: every row below it moves (the virtualizer keeps measured sizes until told).
   useEffect(() => { virtual.measure() }, [collapsed])
+
+  // #1189 (contracts/1189): choosing several rows. Another folder, the archive, a search, another account or the lock ends it.
+  const openFolder = custom && !archived ? custom : null
+  const locked = useDesktop(snapshot => snapshot?.appLock?.locked ?? false)
+  useEffect(() => { anchor.current = null; setChosen(null) }, [accountUid, folder, archived, Boolean(query), locked]) // eslint-disable-line react-hooks/exhaustive-deps
+  const choices = useMemo<ListRow[]>(() => !selecting ? [] : rows.flatMap((row): ListRow[] => {
+    if (row.kind === 'notes') return [{ id: 'notes', kind: 'notes', pinned: notes.pinned, unread: false, archived: false }]
+    if (row.kind === 'inquiry') { const local = rowState(row.inquiry.id); return [{ id: row.inquiry.id, kind: 'channel', pinned: local.pinned, unread: row.inquiry.unread > 0 || local.unread, archived: local.archived }] }
+    if (row.kind !== 'dialog') return []
+    const { dialog } = row
+    return [{ id: dialog.id, kind: 'chat', pinned: openFolder ? openFolder.pinnedChatIds.includes(dialog.id) : dialogFlags(accountUid, dialog).pinned, unread: shownUnreadCount(accountUid, dialog) > 0, archived: dialog.archived,
+      ...(dialog.id === savedId ? { alone: true } : {}), ...(dialog.kind === 'secret' ? { secret: true } : {}), ...(dialog.service ? { service: true } : {}),
+      ...(dialog.discussion && dialog.channelId ? { leaves: 'discussion' as const } : dialog.kind === 'group' ? { leaves: 'group' as const } : {}) }]
+  }), [selecting, rows, rowState, notes, openFolder, accountUid, savedId, overridesVersion])
+  // A chat gone from the list is no longer chosen; the last one gone — deleted here or elsewhere — ends the choice. The last one let go by hand does not.
+  useEffect(() => {
+    if (!chosen?.size || status !== 'ready') return
+    const here = new Set(choices.map(row => row.id)), left = [...chosen].filter(id => here.has(id))
+    if (left.length < chosen.size) setChosen(left.length ? new Set(left) : null)
+  }, [chosen, choices, status])
+  const actions = chosen && listActions(choices, chosen, Boolean(openFolder))
+  // Not in a search, whose rows cannot be chosen.
+  const chooseEntry = (id: string): MenuEntry => query ? null : { label: tr('선택'), icon: <CircleCheck size={18} />, onSelect: () => { anchor.current = id; setChosen(new Set([id])) } }
+  // While choosing, a press chooses or lets go, with Shift all up to it; ⌘ (Ctrl on Windows) and a press begins it.
+  function pick(id: string, event: ReactMouseEvent): boolean {
+    if (!chosen && (query || recentShown || !(desktop.value?.platform === 'macOS' ? event.metaKey : event.ctrlKey))) return false
+    const next = new Set(chosen)
+    if (chosen && event.shiftKey && anchor.current && anchor.current !== id) for (const each of between(choices, anchor.current, id)) next.add(each)
+    else if (next.delete(id)) anchor.current = null
+    else { next.add(id); anchor.current = id }
+    setChosen(next); return true
+  }
+  const pickNow = useRef(pick); pickNow.current = pick
+  const pickRow = useCallback((id: string, event: ReactMouseEvent): boolean => pickNow.current(id, event), [])
+  // Esc, the phones' «취소»: after what lies over the list, before what the window closes with it. Not for a list out of sight (one column, a chat over it).
+  useShortcut(5, command => { if (command !== 'back' || !selecting || column.current?.closest('[inert]')) return false; setChosen(null); return true })
+  // What was asked shows at once and the choice ends; the rows it could not change are chosen again, said once, if the list is still the one it was.
+  const chosenNow = useRef(chosen); chosenNow.current = chosen
+  const place = `${accountUid}\n${folder}\n${archived}\n${Boolean(query)}\n${locked}`, placeNow = useRef(place); placeNow.current = place
+  async function change(work: () => Promise<string[]>, said = false): Promise<void> {
+    setChosen(null)
+    const failed = await work()
+    if (!failed.length) return
+    if (!said) controller.toast(tr('하지 못한 대화 {0}개는 골라 두었어요. 다시 시도해 주세요.', [failed.length]), 'error')
+    if (placeNow.current === place && !chosenNow.current) { anchor.current = null; setChosen(new Set(failed)) }
+  }
+  const chatsOf = (ids: readonly string[]): DialogSummary[] => ids.flatMap(id => listed.find(dialog => dialog.id === id) ?? [])
+  const channelsOf = (ids: readonly string[]): InquiryRow[] => ids.flatMap(id => channelRows.find(row => row.id === id) ?? [])
+  function readChosen({ to, ids }: { to: 'read' | 'unread'; ids: string[] }): void {
+    const chats = chatsOf(ids), channels = channelsOf(ids), unread = to === 'unread'
+    const run = (): void => { void change(async () => {
+      for (const row of channels) setInquiryRowState(accountUid, row.id, { unread })
+      const failed = await changeChats(accountUid, 'unread', unread, chats)
+      if (!unread) for (const row of channels) if (row.unread > 0) await readShownInquiryRow(accountUid, row, inquiryRows, listed)
+      return failed
+    }) }
+    // The chat that is open is closed first, or it would be read again at once (as its row's own «읽지 않음으로 표시»).
+    const open = unread ? chats.find(dialog => dialog.id === selected) : undefined
+    if (open) void preventOrInvoke(() => { const closed = afterHistoryClosed(accountUid, open.id); controller.closeChat(); void closed.then(run) })
+    else run()
+  }
+  function pinChosen({ pins, ids }: { pins: boolean; ids: string[] }): void {
+    if (openFolder) { void change(() => pinChatsInFolder(accountUid, openFolder, ids, pins), true); return }
+    void change(() => changeChats(accountUid, 'pinned', pins, ids.map(id => id === 'notes' ? () => setNotesPinned(accountUid, pins)
+      : listed.find(dialog => dialog.id === id) ?? (() => setInquiryRowState(accountUid, id, { pinned: pins })))))
+  }
+  const folderContext = { uid: accountUid, contacts: contactsReady ? contactSet : null }
+  function folderChosen(to: ChatFolder, ids: string[], put: boolean): void { void change(() => putChatsInFolder(accountUid, to, chatsOf(ids), put, folderContext), true) }
+  function openFolderMenu(ids: string[], at: Element): void {
+    const chats = chatsOf(ids), box = at.getBoundingClientRect()
+    popupMenu.open({ x: box.left, y: box.top - 8 }, customFolders.map(item => {
+      const all = holdsAll(item, chats)
+      return { label: folderTitle(item), icon: all ? <Check size={18} /> : <FolderIcon size={18} />, onSelect: () => { if (!all) folderChosen(item, ids, true) } }
+    }), { header: <span className="list-select-folders">{tr('고른 대화 {0}개를 넣을 폴더', [chats.length])}</span> })
+  }
+  function archiveChosen({ archives, ids }: { archives: boolean; ids: string[] }): void {
+    void change(async () => {
+      for (const row of channelsOf(ids)) setInquiryRowState(accountUid, row.id, { archived: archives })
+      return archiveChats(accountUid, chatsOf(ids), archives)
+    })
+  }
+  // One chosen is deleted as from its own row, with all its choices; the choice ends when the row goes.
+  async function removeChosen(ids: string[]): Promise<void> {
+    const chats = chatsOf(ids)
+    if (chats.length === 1) { await deleteChat(chats[0]!); return }
+    const { text, confirm } = manyDeleteWords(choices.filter(row => ids.includes(row.id)))
+    if (chats.length && await confirmBox({ title: tr('대화 삭제'), text, confirm, danger: true })) await change(() => removeChats(accountUid, chats))
+  }
 
   // iOS gives an inquiry row the same swipe actions a chat row has, all kept on the device that set them
   // (ChatListView+Table.inquirySwipeContext → ChatListLocalStateStore); a desktop keeps them behind the
@@ -482,7 +585,9 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
     const local = inquiryRowState(accountUid, inquiry.id)
     const unread = inquiry.unread > 0 || local.unread
     const set = (patch: Partial<typeof local>): void => setInquiryRowState(accountUid, inquiry.id, patch)
+    if (selecting) return
     popupMenu.open(point, [
+      chooseEntry(inquiry.id),
       // B521: with unread messages, «읽음으로 표시» reads them to the newest (TA markAsRead), not only this device's mark.
       { label: unread ? tr('읽음으로 표시') : tr('읽지 않음으로 표시'), icon: unread ? <MailOpen size={18} /> : <Mail size={18} />,
         onSelect: () => { set({ unread: !unread }); if (unread && inquiry.unread > 0) void readShownInquiryRow(accountUid, inquiry, inquiryRows, listed) } },
@@ -540,8 +645,10 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   // B503: the notes row's menu, as Telegram's Saved Messages row has one (tdesktop Filler::fillContextMenuActions,
   // window_peer_menu.cpp:1906-; addTogglePin :544-): open it, pin or unpin it — never archive it (CanArchive :4674-4676).
   function openNotesMenu(point: { x: number; y: number }): void {
+    if (selecting) return
     const pinnedNow = notesRowState(accountUid).pinned
     popupMenu.open(point, [
+      chooseEntry('notes'),
       { label: tr('노트 열기'), icon: <StickyNote size={18} />, onSelect: () => controller.showNotes() },
       { label: pinnedNow ? tr('고정 해제') : tr('고정'), icon: pinnedNow ? <PinOff size={18} /> : <Pin size={18} />, onSelect: () => setNotesPinned(accountUid, !pinnedNow) }
     ])
@@ -577,12 +684,14 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   const menuNow = useRef(openMenu); menuNow.current = openMenu
   const openRowMenu = useCallback((dialog: DialogSummary, point: { x: number; y: number }): void => menuNow.current(dialog, point), [])
   function openMenu(dialog: DialogSummary, point: { x: number; y: number }): void {
+    if (selecting) return
     const flags = dialogFlags(accountUid, dialog), secret = dialog.kind === 'secret', self = dialog.id === savedId
     const unread = flags.unread > 0 || flags.marked
     // Mute, archive and «add to folder» are the header menu's too (chat-flag-menu.tsx).
     const flagItems = chatFlagMenu(accountUid, dialog, status === 'ready')
     const blockPeer = (dialog.kind === 'direct' || dialog.kind === 'secret') && contactsReady ? dialog.participantUids.find(uid => uid !== accountUid) : undefined
     popupMenu.open(point, [
+      chooseEntry(dialog.id),
       custom ? { label: custom.pinnedChatIds.includes(dialog.id) ? tr('폴더 고정 해제') : tr('폴더에 고정'), icon: custom.pinnedChatIds.includes(dialog.id) ? <PinOff size={18} /> : <Pin size={18} />, onSelect: () => { void toggleChatPinnedInFolder(accountUid, custom, dialog.id) } }
         : { label: flags.pinned ? tr('고정 해제') : tr('고정'), icon: flags.pinned ? <PinOff size={18} /> : <Pin size={18} />, disabled: secret || status !== 'ready', onSelect: () => { void setPinned(accountUid, dialog, !flags.pinned) } },
       self ? null : { label: unread ? tr('읽음으로 표시') : tr('읽지 않음으로 표시'), icon: unread ? <MailOpen size={18} /> : <Mail size={18} />, disabled: secret || status !== 'ready', onSelect: () => { if (!unread && selected === dialog.id) void preventOrInvoke(() => { const closed = afterHistoryClosed(accountUid, dialog.id); controller.closeChat(); void closed.then(() => setUnread(accountUid, dialog, true)) }); else void setUnread(accountUid, dialog, !unread) } },
@@ -640,7 +749,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       return
     }
     if (dialog.kind === 'direct') {
-      controller.showLayer(close => <ChatDeleteBox close={close} question={tr('{0}님과의 대화를 삭제할까요?', [dialog.title])} onChoose={forEveryone => { void runDelete(dialog, forEveryone) }} />)
+      controller.showLayer(close => <DirectDeleteBox accountUid={accountUid} close={close} name={dialog.title} onChoose={forEveryone => { void runDelete(dialog, forEveryone) }} />)
       return
     }
     if (!await confirmBox({ title: tr('대화 삭제'), confirm: tr('나에게만 삭제'), danger: true,
@@ -703,7 +812,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
   function keyboard(event: KeyboardEvent<HTMLDivElement>): void {
     // P2 gaps-8 ★1 (Dialogs::Widget::redirectKeyToSearch, dialogs_widget.cpp:4799-4809 · :4840-4870): a letter typed in the list goes
     // to the search field; Space stays the row's.
-    if (typesIntoComposer(event.nativeEvent, event.target as Element)) { event.preventDefault(); controller.setQuery(query + event.key); search.current?.focus(); return }
+    if (!selecting && typesIntoComposer(event.nativeEvent, event.target as Element)) { event.preventDefault(); controller.setQuery(query + event.key); search.current?.focus(); return }
     // 2-04 release review ③: the field's focus opens the list, so it is focused first and the list closed after.
     if (event.key === 'Escape' && recentShown) { event.preventDefault(); search.current?.focus(); setRecentOpen(false); return }
     const current = (event.target as HTMLElement).closest<HTMLElement>('[data-row]')
@@ -718,10 +827,11 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
 
   // #1183: out of the archive, as its arrow; the list of all has nothing to go back to.
   const column = useRef<HTMLDivElement>(null)
-  const swipe = useSwipe(column, { enabled: () => archived && !query && !recentShown, resolve: direction => direction === 'right-to-left' ? 'back' : null, finish: () => controller.setArchived(false) })
-  return <div ref={column} className="dialogs" aria-label={tr('대화 목록')} onBlur={focusLeft}>
+  const swipe = useSwipe(column, { enabled: () => selecting || (archived && !query && !recentShown), resolve: direction => direction === 'right-to-left' ? 'back' : null, finish: () => { if (selecting) setChosen(null); else controller.setArchived(false) } })
+  return <div ref={column} className={`dialogs${selecting ? ' selecting' : ''}`} aria-label={tr('대화 목록')} onBlur={focusLeft}>
     <SwipeBack frames={swipe} />
-    <div className="top-bar">
+    {chosen ? <ListSelectTop count={chosen.size} every={isEveryChat(choices, chosen)} onCancel={() => setChosen(null)}
+      onEvery={() => { anchor.current = null; setChosen(isEveryChat(choices, chosen) ? new Set() : new Set(everyChat(choices))) }} /> : <div className="top-bar">
       <button className="icon-button dialogs-menu-button" aria-label={tr('메뉴 열기')} onClick={() => controller.setMainMenu(true)}><Menu size={22} />{othersUnread !== 'none' && <i className={`dialogs-menu-unread${othersUnread === 'muted' ? ' muted' : ''}`} aria-label={tr('다른 계정에 읽지 않은 메시지')} />}</button>
       <label className="search-field">
         <Search size={17} />
@@ -739,7 +849,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
         {query && <button className="icon-button small" aria-label={tr('검색어 지우기')} onClick={() => { controller.setQuery(''); search.current?.focus() }}><X size={16} /></button>}
       </label>
       {lockEnabled && !query && <button className="icon-button" aria-label={tr('앱 잠그기')} title={tr('앱 잠그기')} onClick={() => { void window.morse.appLock.lock() }}><Lock size={20} /></button>}
-    </div>
+    </div>}
     {!query && !recentShown && !archived && <StoriesRow bar={storyBar} />}
     {!query && !recentShown && archived && <StoriesRow bar={storyBar} kind="archive" />}
     {!query && !recentShown && !archived && <div ref={foldersBar} className="dialogs-folders" role="tablist" aria-label={tr('대화 폴더')}
@@ -754,6 +864,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
       </button>)}
     </div>}
     {archived && !query && !recentShown && <div className="dialogs-subheader"><button className="icon-button small" aria-label={tr('대화 목록으로')} onClick={() => controller.setArchived(false)}><ArrowLeft size={18} /></button>{tr('보관함')}</div>}
+    {archived && !query && !recentShown && <RecentlyDeletedRow off={selecting} />}
     {/* P2 gaps-8 ★2 (dialogs_widget.cpp:1206-1210 · :1618-1631): back to the top of the list. */}
     {toTopShown && <button type="button" className="dialogs-to-top" aria-label={tr('맨 위로')} title={tr('맨 위로')} onClick={toTop}><ArrowUp size={20} /></button>}
     <div ref={scroll} className="dialogs-scroll" onKeyDown={keyboard}
@@ -774,10 +885,10 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
             const row = rows[item.index]!, style: CSSProperties = rowStyle(item.index, item.start)
             // #1152: a row pinned in the list shown, whatever it is, lies on a ground of its own.
             const pinnedHere = pinnedRange !== null && item.index >= pinnedRange.start && item.index < pinnedRange.end, ground = pinnedHere ? ' pinned' : ''
-            if (row.kind === 'dialog') return <DialogRow key={item.key} dialog={row.dialog} active={row.dialog.id === selected} ground={ground} style={style} index={item.index} flags={dialogFlags(accountUid, row.dialog)} time={rowTime(row.dialog)} onMenu={openRowMenu}
-              onChosen={query ? chosenFromSearch : undefined} />
+            if (row.kind === 'dialog') return <DialogRow key={item.key} dialog={row.dialog} active={row.dialog.id === selected && !selecting} ground={ground} style={style} index={item.index} flags={dialogFlags(accountUid, row.dialog)} time={rowTime(row.dialog)} onMenu={openRowMenu}
+              onChosen={query ? chosenFromSearch : undefined} chosen={chosen?.has(row.dialog.id)} onPick={pickRow} />
             // A subscriber row opens its room; an owner row opens that channel's inquiry list.
-            if (row.kind === 'inquiry') return <InquiryDialogRow key={item.key} accountUid={accountUid} inquiry={row.inquiry} ground={ground} style={style} index={item.index} onMenu={openInquiryMenu} />
+            if (row.kind === 'inquiry') return <InquiryDialogRow key={item.key} accountUid={accountUid} inquiry={row.inquiry} ground={ground} style={style} index={item.index} onMenu={openInquiryMenu} chosen={chosen?.has(row.inquiry.id)} onPick={pickRow} />
             if (row.kind === 'pending') return <button key={item.key} type="button" className={`dialog-row${row.pending.chatId === selected ? ' active' : ''}`} style={style} data-row={item.index} onClick={() => { if (query) bumpRecentSearch(accountUid, row.pending.chatId); controller.openChat(row.pending.chatId) }}>
               <PeerAvatar id={row.pending.chatId} name={row.pending.displayName} image={row.pending.avatar ?? null} surface="dialogs" />
               <span className="dialog-row-body">
@@ -793,9 +904,10 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
                 <span className="dialog-row-line"><span className="dialog-row-preview ellipsis">{row.person.chatId ? tr('지난 대화 · 다시 열기') : tr('연락처 · 대화 없음')}</span></span>
               </span>
             </button>
-            if (row.kind === 'notes') return <button key={item.key} type="button" className={`dialog-row${ground}`} style={style} data-row={item.index} onClick={() => controller.showNotes()}
+            if (row.kind === 'notes') return <button key={item.key} type="button" className={`dialog-row${ground}${chosen?.has('notes') ? ' chosen' : ''}`} style={style} data-row={item.index} aria-pressed={chosen?.has('notes')} onClick={event => { if (!pickRow('notes', event)) controller.showNotes() }}
               onContextMenu={event => { event.preventDefault(); openNotesMenu(pointFor(event, event.currentTarget)) }}
               onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); openNotesMenu(pointFor(null, event.currentTarget)) } }}>
+              {chosen && <RoundCheck checked={chosen.has('notes')} />}
               <span className="avatar avatar-notes" style={{ width: 46, height: 46 }}><StickyNote size={22} /></span>
               <span className="dialog-row-body">
                 <span className="dialog-row-line"><span className="dialog-row-name ellipsis">{tr('노트')}</span>{notes.at !== null && <span className="dialog-row-time">{dialogTime(notes.at)}</span>}</span>
@@ -803,7 +915,7 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
                   {notes.pinned && <Pin size={14} className="dialog-row-status" aria-label={tr('고정됨')} />}</span>
               </span>
             </button>
-            return <button key={item.key} type="button" className={`dialog-row${collapsed ? ' archive-collapsed' : ''}`} style={style} data-row={item.index} onClick={() => controller.setArchived(true)}
+            return <button key={item.key} type="button" className={`dialog-row${collapsed ? ' archive-collapsed' : ''}`} style={style} data-row={item.index} disabled={selecting} onClick={() => controller.setArchived(true)}
               onContextMenu={event => { event.preventDefault(); openArchiveMenu(pointFor(event, event.currentTarget)) }}
               onKeyDown={event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); openArchiveMenu(pointFor(null, event.currentTarget)) } }}>
               {/* gaps-3 #6: folded, the name and the unread counter only (tdesktop paintCollapsedRow, dialogs_inner_widget.cpp:1823-1839). */}
@@ -819,8 +931,20 @@ export function DialogsWidget({ accountUid }: { accountUid: string }) {
         </div>}
       {!recentShown && showsStartWays({ folder, archived, query, ready: status === 'ready', rows: rows.map(row => row.kind) }) && <StartWays accountUid={accountUid} />}
     </div>
+    {actions && <ListSelectBar actions={actions} folder={!customFolders.length ? 'none' : openFolder ? 'take' : 'put'} onRead={() => readChosen(actions.read)} onPin={() => pinChosen(actions.pin)}
+      onFolder={at => { if (openFolder) folderChosen(openFolder, actions.folder.ids, false); else openFolderMenu(actions.folder.ids, at) }}
+      onArchive={() => archiveChosen(actions.archive)} onRemove={() => { void removeChosen(actions.remove.ids) }} />}
     <ColumnConnection accountUid={accountUid} />
   </div>
+}
+
+// #1166: over the archive's list, only while there is a chat to have back.
+function RecentlyDeletedRow({ off }: { off: boolean }) {
+  const { rows } = useRecentlyDeleted()
+  return rows.length > 0 && <button type="button" className="dialog-row deleted-row" disabled={off} onClick={() => controller.openDeleted()}>
+    <span className="avatar avatar-archive" style={{ width: 46, height: 46 }}><Trash2 size={22} /></span>
+    <span className="dialog-row-name ellipsis">{tr('최근 삭제한 대화')}</span><span className="dialog-row-time">{rows.length}</span>
+  </button>
 }
 
 // Backlog #108: below a new account's notes row, the three ways to a first chat (plan 2026-11-29-empty-dialogs-ways.md;

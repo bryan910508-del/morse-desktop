@@ -714,6 +714,7 @@ export class AuthenticationController {
     const pathNote: PathNote = detail => recordConnectionStep('send-fallback', detail)
     const callable: CallablePath = (name, data, signal) => callMorseFunction({ signal: controller.signal, authorize }, name, data, signal, { timeout: 30000 })
     this.accounts.activated({ ...record.profile }, {
+      uid: record.profile.uid,
       signal: controller.signal,
       storageScope: storageScopeOf(record),
       ...(record.earlierScopes ? { earlierScopes: record.earlierScopes } : {}),

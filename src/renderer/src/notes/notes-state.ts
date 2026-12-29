@@ -38,10 +38,6 @@ export async function openNotesList(accountUid: string): Promise<string> {
   return requestId
 }
 
-export function adoptNotesRequest(accountUid: string, requestId: string): void {
-  session = { accountUid, requestId }; emit()
-}
-
 export function closeNotesList(accountUid: string): void {
   const current = session
   if (current?.accountUid !== accountUid) return
@@ -49,7 +45,7 @@ export function closeNotesList(accountUid: string): void {
   void window.morse.closeSpaceNotes(accountUid, current.requestId).catch(() => {})
 }
 
-// A change is followed by the list under a new request: the kept first page (#479), whose listen brings the change. `select` opens then, unless the
+// A change is followed by the list under a new request: the kept list (#479), whose listen brings the change. `select` opens then, unless the
 // person has gone elsewhere meanwhile.
 export async function reloadNotes(accountUid: string, select?: string): Promise<void> {
   const { section, noteId } = ui()

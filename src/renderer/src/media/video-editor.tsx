@@ -1,14 +1,17 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { Pause, Pencil, Play, Redo2, Undo2 } from 'lucide-react'
+import { Check, Crop, Pause, Pencil, Play, Redo2, Undo2 } from 'lucide-react'
 import { controller } from '../app/ui'
 import { useShortcut } from '../app/shortcuts'
 import { DiscardQuestion, sameList } from './discard-changes'
 import { letterKey } from '../../../shared/shortcuts'
 import { duration as formatDuration, errorText } from '../app/format'
 import { Spinner } from '../ui/controls'
+import { popupMenu, pointFor } from '../ui/popup-menu'
+import { dragShapedCrop, shapedCrop, type Point, type Rect } from './photo-edit-geometry'
 import type { VideoSendPreset } from '../../../shared/photo-quality'
+import type { VideoCrop } from '../../../shared/video-crop'
 import { tr } from '../../../shared/i18n'
 import { drawMarkupStroke, markupPens, MarkupPenPicker, type MarkupStroke } from './markup-pens'
 
@@ -20,11 +23,26 @@ import { drawMarkupStroke, markupPens, MarkupPenPicker, type MarkupStroke } from
 // pen width against its width) so it can be drawn again at the video's own size.
 // edited: B518 — the part, the quality or a drawing differs from the whole video at the quality it would go at, which the
 // send box marks on the video's tile.
-export interface VideoEditValue { start: number; end: number; preset: VideoSendPreset; strokes?: MarkupStroke[]; edited?: boolean }
+// crop (#1040, contracts/1040-video-crop.md; the user 12-26): what is left of the picture, in one of the phones' shapes; none is the whole of it.
+export interface VideoEditCrop { shape: string; part: VideoCrop }
+export interface VideoEditValue { start: number; end: number; preset: VideoSendPreset; strokes?: MarkupStroke[]; edited?: boolean; crop?: VideoEditCrop }
+export const cropShapes: { name: string; value: number }[] = [{ name: '1:1', value: 1 }, { name: '4:3', value: 4 / 3 }, { name: '16:9', value: 16 / 9 }, { name: '3:4', value: 3 / 4 }, { name: '9:16', value: 9 / 16 }]
+const fraction = (value: number): number => Math.max(0, Math.min(1, value))
+export const cropPart = (rect: Rect, frame: { width: number; height: number }): VideoCrop => {
+  const x = fraction(rect.x / frame.width), y = fraction(rect.y / frame.height)
+  return { x, y, width: Math.min(1 - x, rect.width / frame.width), height: Math.min(1 - y, rect.height / frame.height) }
+}
+export const cropRect = (part: VideoCrop, frame: { width: number; height: number }): Rect => ({ x: part.x * frame.width, y: part.y * frame.height, width: part.width * frame.width, height: part.height * frame.height })
+// A drawing as it lies on the part that is left (both in fractions; a pen's width counts against the picture's).
+export function strokeOnPart(stroke: MarkupStroke, part: VideoCrop): MarkupStroke {
+  return { color: stroke.color, width: stroke.width / part.width, points: stroke.points.map(point => ({ x: (point.x - part.x) / part.width, y: (point.y - part.y) / part.height })) }
+}
 const qualities: { preset: VideoSendPreset; label: string; detail: string }[] = [
   { preset: '960x540', label: tr('자동'), detail: '480p' }, { preset: '1280x720', label: tr('원본'), detail: '720p' }, { preset: 'medium', label: tr('압축'), detail: '360p' }
 ]
 const minimumLength = 0.5
+const cropCorners = ['nw', 'ne', 'sw', 'se'] as const
+type CropCorner = 'move' | typeof cropCorners[number]
 const frameCount = 8
 
 function useFrames(source: string, duration: number): string[] {
@@ -80,6 +98,8 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
   const [penWidth, setPenWidth] = useState(8)
   const [frame, setFrame] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const stroke = useRef<{ pointer: number; value: MarkupStroke } | null>(null)
+  const [crop, setCrop] = useState<VideoEditCrop | null>(initial?.crop ?? null)
+  const cropDrag = useRef<{ pointer: number; handle: CropCorner; from: Point; start: Rect; moved: boolean } | null>(null)
   // The drawing layer covers exactly the picture the video element shows.
   useLayoutEffect(() => {
     const element = video.current, box = stage.current
@@ -204,15 +224,46 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
   }
   function startDrawing(): void { video.current?.pause(); setEntry(strokes); setRedo([]); setDrawing(true) }
   function stopDrawing(keep: boolean): void { if (!keep) setStrokes(entry); setRedo([]); setDrawing(false) }
+  // #1040: the shape's largest frame in the middle; the frame is then moved, or drawn by a corner.
+  function chooseShape(shape: { name: string; value: number } | null): void {
+    if (!shape) { setCrop(null); return }
+    const element = video.current
+    if (!element?.videoWidth || !element.videoHeight) return
+    const size = { width: element.videoWidth, height: element.videoHeight }
+    setCrop({ shape: shape.name, part: cropPart(shapedCrop(size, shape.value), size) })
+  }
+  function cropDown(event: ReactPointerEvent<HTMLElement>, handle: CropCorner): void {
+    if (!crop || !frame || saving || drawing || event.button !== 0 || cropDrag.current) return
+    event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId)
+    cropDrag.current = { pointer: event.pointerId, handle, from: { x: event.clientX, y: event.clientY }, start: cropRect(crop.part, frame), moved: false }
+  }
+  function cropMove(event: ReactPointerEvent<HTMLElement>): void {
+    const current = cropDrag.current
+    if (!crop || !frame || current?.pointer !== event.pointerId) return
+    const dx = event.clientX - current.from.x, dy = event.clientY - current.from.y
+    if (!current.moved && Math.hypot(dx, dy) < 3) return
+    current.moved = true
+    setCrop({ ...crop, part: cropPart(dragShapedCrop(current.start, current.handle, dx, dy, frame, 48), frame) })
+  }
+  // A press that moved nothing is the picture's own: it plays or stops.
+  function cropUp(event: ReactPointerEvent<HTMLElement>): void {
+    const current = cropDrag.current
+    if (current?.pointer !== event.pointerId) return
+    cropDrag.current = null
+    if (!current.moved && event.type === 'pointerup') toggle()
+  }
+  const cropHandlers = (handle: CropCorner) => ({ onPointerDown: (event: ReactPointerEvent<HTMLElement>) => cropDown(event, handle), onPointerMove: cropMove, onPointerUp: cropUp, onPointerCancel: cropUp })
   // MorseVideoMarkupExporter: the drawing as a picture at the video's upright size (Chromium reports videoWidth and
   // videoHeight upright), which the Mac helper lays over every frame.
   async function overlayPicture(): Promise<Uint8Array | null> {
     const element = video.current
     if (!strokes.length || !element?.videoWidth || !element.videoHeight) return null
     const canvas = document.createElement('canvas')
-    canvas.width = element.videoWidth; canvas.height = element.videoHeight
+    // Of a cropped picture, the part of the drawing that lies on what is left.
+    const part = crop?.part ?? { x: 0, y: 0, width: 1, height: 1 }
+    canvas.width = Math.max(1, Math.round(element.videoWidth * part.width)); canvas.height = Math.max(1, Math.round(element.videoHeight * part.height))
     const context = canvas.getContext('2d')!
-    for (const item of strokes) drawMarkupStroke(context, scaled(item, canvas.width, canvas.height))
+    for (const item of strokes) drawMarkupStroke(context, scaled(strokeOnPart(item, part), canvas.width, canvas.height))
     const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
     canvas.width = canvas.height = 0
     if (!blob) throw new Error(tr('그림을 준비하지 못했습니다.'))
@@ -221,18 +272,18 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
   async function finish(): Promise<void> {
     if (!range || saving) return
     const whole = range.start <= 0.01 && range.end >= duration - 0.01
-    if (whole && preset === (initial?.preset ?? preferred) && !initial && !strokes.length) { close(); return }
+    if (whole && preset === (initial?.preset ?? preferred) && !initial && !strokes.length && !crop) { close(); return }
     video.current?.pause()
     setSaving(true); setFailure('')
     try {
       await apply({ start: Math.round(range.start * 1000) / 1000, end: Math.round(range.end * 1000) / 1000, preset, strokes,
-        edited: !whole || preset !== preferred || strokes.length > 0 }, await overlayPicture())
+        edited: !whole || preset !== preferred || strokes.length > 0 || crop !== null, ...(crop ? { crop } : {}) }, await overlayPicture())
       close()
     } catch (reason) { setFailure(errorText(reason, tr('동영상을 편집하지 못했습니다.'))); setSaving(false) }
   }
   // #927 C20: against what it opened with; a handle put back a hair away is where it was.
   const changed = Boolean(range && opened.current) && (Math.abs(range!.start - opened.current!.start) > 0.01 || Math.abs(range!.end - opened.current!.end) > 0.01 ||
-    preset !== (initial?.preset ?? preferred) || !sameList(strokes, initial?.strokes ?? []))
+    preset !== (initial?.preset ?? preferred) || !sameList(strokes, initial?.strokes ?? []) || JSON.stringify(crop) !== JSON.stringify(initial?.crop ?? null))
   function leave(): void {
     if (drawing) void question.current.leave(!sameList(strokes, entry), () => stopDrawing(false))
     else void question.current.leave(changed, close)
@@ -253,6 +304,9 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
       <video ref={video} src={source} playsInline preload="auto" />
       {frame && <canvas ref={sketch} className={`video-editor-sketch${drawing ? ' active' : ''}`} style={{ left: frame.left, top: frame.top, width: frame.width, height: frame.height }}
         onClick={event => event.stopPropagation()} onPointerDown={sketchDown} onPointerMove={sketchMove} onPointerUp={sketchUp} onPointerCancel={sketchUp} />}
+      {frame && crop && <div className={`video-editor-crop${drawing ? ' still' : ''}`} style={{ left: frame.left, top: frame.top, width: frame.width, height: frame.height }}>
+        <div className="video-editor-crop-part" style={{ left: `${crop.part.x * 100}%`, top: `${crop.part.y * 100}%`, width: `${crop.part.width * 100}%`, height: `${crop.part.height * 100}%` }} onClick={event => event.stopPropagation()} {...cropHandlers('move')}>
+          {!drawing && cropCorners.map(corner => <i key={corner} className={corner} {...cropHandlers(corner)} />)}</div></div>}
       {!duration && !failure && <Spinner size={34} />}
       {duration > 0 && !playing && !saving && !drawing && <span className="video-editor-play" aria-hidden="true"><Play size={30} /></span>}
     </div>
@@ -285,6 +339,8 @@ function VideoEditor({ source, initial, preferred, quality, close, apply }: { so
         <MarkupPenPicker pen={pen} width={penWidth} onPen={setPen} onWidth={setPenWidth} />
       </div> : <div className="photo-editor-tools">
         <button type="button" disabled={!range || saving} aria-label={tr('그리기')} title={tr('그리기')} onClick={startDrawing}><Pencil size={22} /></button>
+        <button type="button" className={crop ? 'on' : undefined} disabled={!range || !frame || saving} aria-label={crop ? `${tr('자르기')} · ${crop.shape}` : tr('자르기')} title={tr('자르기')} aria-haspopup="menu"
+          onClick={event => popupMenu.open(pointFor(event, event.currentTarget), [null, ...cropShapes].map(shape => ({ label: shape?.name ?? tr('원본'), icon: (shape?.name ?? null) === (crop?.shape ?? null) ? <Check size={18} /> : <span style={{ width: 18 }} />, onSelect: () => chooseShape(shape) })))}><Crop size={22} /></button>
         {quality && <span className="video-editor-qualities" role="radiogroup" aria-label={tr('영상 화질')}>{qualities.map(option =>
           <button key={option.preset} type="button" role="radio" aria-checked={preset === option.preset} className={preset === option.preset ? 'selected' : undefined}
             disabled={saving} onClick={() => setPreset(option.preset)}>{option.label}<small>{option.detail}</small></button>)}</span>}

@@ -3,12 +3,15 @@
 import { positionMilliseconds, type MessagePosition } from '../../../shared/model'
 import { isKey, locale, tr } from '../../../shared/i18n'
 import { ownText, ownWordsName } from '../../../shared/own-words'
+import type { NoteGroupName } from '../../../shared/space-notes-list'
 
 const clock = new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit' })
 const weekday = new Intl.DateTimeFormat(locale(), { weekday: 'short' })
 const shortDate = new Intl.DateTimeFormat(locale(), { year: '2-digit', month: 'numeric', day: 'numeric' })
 const dayThisYear = new Intl.DateTimeFormat(locale(), { month: 'long', day: 'numeric' })
 const dayOtherYear = new Intl.DateTimeFormat(locale(), { year: 'numeric', month: 'long', day: 'numeric' })
+const monthName = new Intl.DateTimeFormat(locale(), { month: 'long' })
+const yearName = new Intl.DateTimeFormat(locale(), { year: 'numeric' })
 const full = new Intl.DateTimeFormat(locale(), { dateStyle: 'full', timeStyle: 'short' })
 
 function startOfDay(time: number): number { const date = new Date(time); date.setHours(0, 0, 0, 0); return date.getTime() }
@@ -25,6 +28,11 @@ export function dialogTime(time: number | null, now = Date.now()): string {
   if (time >= today || Math.abs(now - time) < recentMs) return clock.format(time)
   if (time >= today - 6 * 86400000) return weekday.format(time)
   return shortDate.format(time)
+}
+// #1148: what a part of the notes' list is called (space-notes-list.ts).
+export function noteGroupName(name: Exclude<NoteGroupName, null>): string {
+  if (typeof name !== 'string') { const text = 'month' in name ? monthName.format(new Date(2026, name.month, 1)) : yearName.format(new Date(name.year, 6, 1)); return text.charAt(0).toLocaleUpperCase(locale()) + text.slice(1) }
+  return { pinned: tr('고정됨'), today: tr('오늘'), yesterday: tr('어제'), week: tr('지난 7일'), month: tr('지난 30일') }[name]
 }
 // Api::Authorizations::ActiveDateString (tdesktop api_authorizations.cpp): a session's last activity — today → time,
 // this calendar week → weekday, older → date.

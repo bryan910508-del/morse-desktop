@@ -51,7 +51,7 @@ test('the server\'s names', () => {
     // #818 (contracts/818-channel-new-post-push.md): channel_new_post_push ↔ channelNewPostPush (server morse-feature-switch.js).
     channel_new_post_push: 'channelNewPostPush', channel_post_share: 'channelPostShare',
     // #414 (contracts/414-edit-command.md): message_edit_command ↔ messageEditCommand (server morse-message-edit.js SWITCH_FIELD).
-    message_edit_command: 'messageEditCommand', wider_block: 'widerBlock', inquiry_block_hide: 'inquiryBlockHide',
+    message_edit_command: 'messageEditCommand', wider_block: 'widerBlock', inquiry_block_hide: 'inquiryBlockHide', recently_deleted: 'recentlyDeleted', recently_deleted_both: 'recentlyDeletedBoth', channel_identity: 'channelIdentity', note_checklists: 'noteChecklists', note_shelf: 'noteShelf', discussion_size: 'discussionSize', poll_making: 'pollMaking', seoul_media_upload: 'seoulMediaUpload',
     // #170 B · C (reports/desktop/2026-12-02-plan-170c-desktop.md §7): the name the server is asked to add beside profilePhotosFor.
     profile_photo_privacy: 'profilePhotoPrivacy',
     // #173 (contracts/message-privacy.md §4): the name the server is asked to add beside the messages rule.

@@ -1,3 +1,4 @@
+import type { VideoCrop } from '../../shared/video-crop'
 import { leaveOutToSend } from './capture-metadata'
 import { nativeImage } from 'electron'
 import { randomUUID, createHash } from 'node:crypto'
@@ -21,7 +22,8 @@ import { maxVideoSourceBytes, maxVideoUploadBytes, type VideoSendPreset } from '
 export type VideoCompression = { status: 'ok'; bytes: Buffer } | { status: 'too-long' | 'failed' | 'unavailable' }
 // Editor::VideoEditor: the part of the picked file to send and its quality, always cut again from the file itself.
 // overlay: iOS VideoMarkupEditorView's drawing as a PNG at the video's upright size, laid over the whole part.
-export interface VideoEdit { start: number; end: number; preset: VideoSendPreset; overlay?: Uint8Array }
+// crop (#1040): what is left of the picture; the drawing is then made for that part.
+export interface VideoEdit { start: number; end: number; preset: VideoSendPreset; overlay?: Uint8Array; crop?: VideoCrop }
 export type VideoCompressor = (path: string, edit?: VideoEdit) => Promise<VideoCompression>
 let videoCompressor: VideoCompressor | null = null
 export function setVideoCompressor(value: VideoCompressor | null): void { videoCompressor = value }

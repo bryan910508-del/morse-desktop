@@ -39,6 +39,8 @@ import { UnreadPill, unreadMost, unreadPillTakes, unreadPillWidth } from './unre
 import { ReactorAvatar, showReactionPeople } from './reaction-people'
 import { showStickerPackSheet } from './sticker-pack-sheet'
 import { StickerSheetPlace } from './sticker-sheet-target'
+import { noteOf } from '../../../shared/note-message'
+import { NoteBubble } from './note-bubble'
 import { emojiOnlyFontSize, emojiOnlyText, LinkCard, linkCardFor, LinkedText } from './linked-text'
 import { useFoundQuery } from './found-words'
 import { PollCard } from './attachment-cards'
@@ -612,8 +614,10 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
   // (MorseChatUIKitNativeBubbleRow: memoContentRow, gated on the room being memo_{uid}). It carries no
   // link card, as iOS leaves its linkURL nil.
   const memo = plainText && chatId.startsWith('memo_') ? decodeMemoNote(message.text) : null
-  const emojiBody = plainText && !memo && largeEmoji ? emojiOnlyBody(message.text) : null, emojiOnly = emojiBody !== null
-  const card = plainText && !memo && !emojiOnly ? linkCardFor(message.text) : null
+  // #1172: a note sent to the chat, as it looks; translated, its words are shown as any text's are.
+  const note = plainText ? noteOf(message) : null
+  const emojiBody = plainText && !memo && !note && largeEmoji ? emojiOnlyBody(message.text) : null, emojiOnly = emojiBody !== null
+  const card = plainText && !memo && !note && !emojiOnly ? linkCardFor(message.text) : null
   const shown = card?.share ? card.share.bodyText : text
   const mediaOnly = media && !text && !plainLabel
   // B310 (tdesktop Photo::needsBubble / GroupedMedia::needsBubble, history_view_photo.cpp:1205-1218,
@@ -699,6 +703,7 @@ export const MessageView = memo(function MessageView(props: MessageViewProps) {
         {/* The date sits at the bubble's end, so the room it needs belongs to the note's last line. */}
         {memo.body ? <span>{memo.body}{metaSpace}</span> : !memo.title.trim() && metaSpace}
       </div>
+        : note ? <NoteBubble accountUid={accountUid} message={message} note={note} pressable={!local && !selecting && !message.alone && Boolean(message.version) && props.onReaction !== undefined} />
         : emojiBody ? emojiBody : !shared && !local?.voicePreview && (text || plainLabel || !media) && (sized && !card?.url && !inlineMeta
           ? <div className="bubble-text selectable bubble-sized"><div>{words}{metaSpace}</div><div className="bubble-twin" aria-hidden="true">{plainLabel ? words : shown}{spaceFor(unreadMost)}</div></div>
           : <div className="bubble-text selectable">{words}{!card?.url && !inlineMeta && metaSpace}</div>)}

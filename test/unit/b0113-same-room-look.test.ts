@@ -72,7 +72,7 @@ test('a poll fills the most voted answer to the end, writes each share of the vo
 })
 
 test('before an answer a poll shows its places to press and nothing of the count beside them; square where several may be chosen', () => {
-  const one = draw(poll({ mine: null })), several = draw(poll({ mine: null, multipleAnswers: true }))
+  const one = draw(poll({ mine: [] })), several = draw(poll({ mine: [], multipleAnswers: true }))
   assert.equal(one.match(/class="poll-card-choice"/g)?.length, 3); assert.doesNotMatch(one, /option-percent|option-votes|poll-card-mark|bar-fill/)
   assert.equal(several.match(/class="poll-card-choice several"/g)?.length, 3)
 })

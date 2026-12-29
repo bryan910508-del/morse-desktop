@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { inflateSync } from 'node:zlib'
 import { stickerKind } from '../../shared/stickers'
 import { blank, boxes, noTimes, notesOf, unsay, within, type Box } from './boxes'
+import { emptyLeftOver } from './film-left-over'
 import { noPersonInMP3, noPersonInSong, noPersonInWAV } from './sound-metadata'
 
 // #563: what goes out says nothing of where a picture or a video was made, and a video neither when nor with what device
@@ -58,7 +59,7 @@ function leaveOutTracks(bytes: Buffer, movie: Box, media: Box[], out: (track: Bo
 }
 // An MP4 or MOV sent as a video: the movie's and the tracks' own notes (udta, meta: place, moment, maker, model), their times, and
 // every track that is neither its picture nor its sound: an iPhone's timed notes, a drone's subtitles that say its place.
-export function leaveOutVideoMetadata(bytes: Buffer): void {
+export function leaveOutVideoMetadata(bytes: Buffer): boolean {
   const top = boxes(bytes, 0, bytes.length), media = top.filter(box => box.type === 'mdat')
   noManifest(bytes, top)
   for (const box of top) {
@@ -75,6 +76,10 @@ export function leaveOutVideoMetadata(bytes: Buffer): void {
       }
     }
   }
+  // #1253: nor what no track points to. False where that could not be told: the film goes as far as it was cleaned.
+  let whole = false
+  if (!top.some(box => drawn(bytes, box))) alone(() => { whole = emptyLeftOver(bytes) })
+  return whole
 }
 
 // IPTC says where, when, with what, by whom and of whom, and what a program wrote of the picture: none of it is needed to show it, so all of it goes. In a
@@ -404,7 +409,7 @@ function saysPlace(bytes: Buffer, track: Box, handler: string): boolean {
   if (/gpmd|camm|djmd|dbgi|rtmd/.test(kind)) return true
   return samples(bytes, table).some(({ from, to }) => placeSaid.test(bytes.toString('latin1', from, Math.min(to, from + 65536)).replaceAll('\0', '')))
 }
-function noPlaceInMovie(bytes: Buffer): void {
+function noPlaceInMovie(bytes: Buffer, inPicture = true): void {
   const top = boxes(bytes, 0, bytes.length), media = top.filter(box => box.type === 'mdat'), movie = top.find(box => box.type === 'moov')
   for (const box of top) if (box.type === 'moov') alone(() => leaveOutTracks(bytes, box, media, (track, handler) => saysPlace(bytes, track, handler)))
   const kinds = movie ? boxes(bytes, movie.body, movie.end).filter(box => box.type === 'trak').map(track => handlerOf(bytes, track)) : []
@@ -418,6 +423,7 @@ function noPlaceInMovie(bytes: Buffer): void {
     })
   }
   noPlaceInXMP(bytes)
+  if (!top.some(box => drawn(bytes, box))) alone(() => void emptyLeftOver(bytes, inPicture)) // #1253
 }
 const noTrackTimes = (bytes: Buffer, track: Box): void => { noTimes(bytes, within(bytes, track, 'tkhd')); noTimes(bytes, within(bytes, within(bytes, track, 'mdia'), 'mdhd')) }
 // What a program wrote into a GIF stands in a block of its own, cut into pieces of 255 at most with each one's length before it. So it is read joined
@@ -463,7 +469,7 @@ export function leaveOutPlace(bytes: Buffer): void {
     noManifest(bytes, top)
     if (boxed && bytes.toString('latin1', 8, 12) === 'crx ') return noPlaceInCanonRaw(bytes, top)
     // A picture that moves (an AVIF's or a HEIC's row of them) is both.
-    if (top.some(box => box.type === 'moov')) { alone(() => noPlaceInMovie(bytes)); if (!top.some(box => drawn(bytes, box))) return }
+    if (top.some(box => box.type === 'moov')) { alone(() => noPlaceInMovie(bytes, false)); if (!top.some(box => drawn(bytes, box))) return }
     if (!boxed && !['II*\0', 'MM\0*', 'IIRO', 'IIRS', 'MMOR', 'IIU\0'].some(mark => starts(bytes, mark))) return
     // The EXIF of a boxed picture (HEIC, AVIF) lies where its item table says; its own first bytes are found without reading the table.
     if (!boxed) return isRaw(bytes) ? noPlaceInRaw(bytes) : void (alone(() => noPlaceInTIFF(bytes, 0)), noPlaceInXMP(bytes))

@@ -7,13 +7,17 @@
 // canSendPolls 는 true 로 시작해 사람 상대에서 꺼지되 봇과 «자기 자신»은 남는다). 그 선은 방을 아는
 // 쪽에서 긋는다 — pollRoomAllowed. 서버도 같은 선이다 (assertPollRoom, acceptMessage).
 //
-// 설정 다섯 개의 기본값은 공식 작성기가 열릴 때의 값이다 (ComposePollScreen.swift 1378-1393): 공개,
-// 퀴즈가 아니면 복수 선택, 재투표 허용, 섞지 않음. 방송형 채널의 토론방만 익명 고정 + 섞기 기본이고,
+// 설정 다섯 개의 처음 값: 익명 (사용자 12-28, contracts/1191 «정함»: «투표한 사람 공개» 는 꺼진 채로 시작),
+// 퀴즈가 아니면 복수 선택, 재투표 허용, 섞지 않음 (ComposePollScreen.swift 1378-1393). 방송형 채널의 토론방만 익명 고정 + 섞기 기본이고,
 // 그것은 서버가 acceptMessage 에서 굳힌다.
+
+import type { MessagePoll } from './model'
 
 export const maxPollOptions = 10
 export const minPollOptions = 2
 export const maxPollQuestionLength = 300
+// #1192 9: a question is written up to 200 in all three apps; one that comes is drawn as long as it is.
+export const maxPollQuestionWritten = 200
 export const maxPollOptionLength = 100
 
 export interface PollDraft {
@@ -28,7 +32,7 @@ export interface PollDraft {
 }
 
 export const emptyPollDraft: PollDraft = {
-  question: '', options: ['', ''], anonymous: false, multipleAnswers: true, quiz: false, correctOption: null,
+  question: '', options: ['', ''], anonymous: true, multipleAnswers: true, quiz: false, correctOption: null,
   canRevote: true, shuffleOptions: false,
 }
 
@@ -60,10 +64,18 @@ export function pollDraftProblems(draft: PollDraft): PollDraftProblem[] {
   return problems
 }
 
+// What crosses into main: exactly a poll that may be sent, else a refusal.
+export function sentPoll(raw: unknown): PollDraft {
+  const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}, on = (key: keyof PollDraft): boolean => value[key] === true
+  const poll: PollDraft = { question: typeof value.question === 'string' ? value.question : '', options: Array.isArray(value.options) ? value.options.map(option => typeof option === 'string' ? option : '') : [],
+    anonymous: value.anonymous !== false, multipleAnswers: on('multipleAnswers'), quiz: on('quiz'), correctOption: Number.isInteger(value.correctOption) ? value.correctOption as number : null, canRevote: on('canRevote'), shuffleOptions: on('shuffleOptions') }
+  if (!pollDraftReady(poll) || poll.question.trim().length > maxPollQuestionWritten) throw new Error('poll draft is not ready')
+  return poll
+}
+
 export function pollDraftReady(draft: PollDraft): boolean { return pollDraftProblems(draft).length === 0 }
 
-/** 서버로 보낼 모양. 집계는 담지 않는다 — 서버가 0에서 시작시키고 보낸 값은 버린다. */
-export function pollDraftWire(draft: PollDraft): {
+export interface PollWire {
   pollQuestion: string
   pollOptions: string[]
   pollIsAnonymous: boolean
@@ -72,7 +84,14 @@ export function pollDraftWire(draft: PollDraft): {
   pollCanRevote: boolean
   pollShuffleOptions: boolean
   pollCorrectOption?: number
-} {
+}
+/** A poll on its way, drawn as the server's copy will be: nobody has voted, and this account's own answer is not known, so nothing can be pressed. */
+export function pollOfWire(wire: PollWire): MessagePoll {
+  return { question: wire.pollQuestion, options: wire.pollOptions, anonymous: wire.pollIsAnonymous, multipleAnswers: wire.pollMultipleAnswers, quiz: wire.pollIsQuiz, correctOption: wire.pollCorrectOption ?? null,
+    canRevote: wire.pollCanRevote, shuffleOptions: wire.pollShuffleOptions, voteCounts: wire.pollOptions.map(() => 0), totalVoters: 0, closed: false, mine: null }
+}
+/** 서버로 보낼 모양. 집계는 담지 않는다 — 서버가 0에서 시작시키고 보낸 값은 버린다. */
+export function pollDraftWire(draft: PollDraft): PollWire {
   if (!pollDraftReady(draft)) throw new Error('poll draft is not ready')
   const options = draft.options.map(option => option.trim()).filter(Boolean)
   return {
@@ -85,6 +104,23 @@ export function pollDraftWire(draft: PollDraft): {
     pollShuffleOptions: draft.shuffleOptions,
     ...(draft.quiz && draft.correctOption !== null ? { pollCorrectOption: draft.correctOption } : {}),
   }
+}
+
+// #1191: the rows of the box that makes a poll. Each keeps its id, so the right answer and the caret stay with their row.
+export interface PollOptionRow { id: string; text: string }
+export type PollSettings = Pick<PollDraft, 'anonymous' | 'multipleAnswers' | 'quiz' | 'canRevote' | 'shuffleOptions'>
+/** A filled last row brings an empty one while there is room; two empty ones at the end become one (the phones' normalizeOptions). Never fewer than two. */
+export function grownOptions(rows: readonly PollOptionRow[]): PollOptionRow[] {
+  const next = [...rows]
+  while (next.length > minPollOptions && !next[next.length - 1]!.text && !next[next.length - 2]!.text) next.pop()
+  while (next.length < minPollOptions || (next.length < maxPollOptions && next[next.length - 1]!.text.trim())) next.push({ id: crypto.randomUUID(), text: '' })
+  return next
+}
+/** What the rows say: the filled ones, in their order. A quiz has one answer, and its vote is not changed once the right one was seen (#1192 13). */
+export function writtenPoll(question: string, rows: readonly PollOptionRow[], correct: string | null, settings: PollSettings): PollDraft {
+  const filled = rows.filter(row => row.text.trim()), answer = filled.findIndex(row => row.id === correct)
+  return { question: question.trim(), options: filled.map(row => row.text.trim()), anonymous: settings.anonymous, multipleAnswers: settings.multipleAnswers && !settings.quiz, quiz: settings.quiz,
+    correctOption: settings.quiz && answer >= 0 ? answer : null, canRevote: settings.canRevote && !settings.quiz, shuffleOptions: settings.shuffleOptions }
 }
 
 /** 선택지 칸을 더할 수 있는가. 적힌 것이 아니라 칸 수로 센다. */

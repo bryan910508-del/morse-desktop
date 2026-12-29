@@ -30,6 +30,15 @@ import { peerSearchKey } from './peer-keys'
 import { pickStep } from './contacts-box'
 import { ShareComment } from './share-comment'
 
+// Saved Messages is offered before its room exists, as Telegram's list always holds it; the room
+// the server makes on first use is made here, the way the notes screen makes it before opening.
+export async function savedChatReady(accountUid: string): Promise<void> {
+  const savedId = savedChatId(accountUid), there = (): true | null => desktop.value?.dialogs.some(dialog => dialog.id === savedId) ? true : null
+  if (there()) return
+  await window.morse.prepareMemoChat(accountUid)
+  await waitFor(there, 15000, tr('저장한 메시지를 준비하는 데 시간이 걸리고 있습니다. 잠시 후 다시 시도해 주세요.'))
+}
+
 // Where the messages come from: a chat, or an open inquiry room, which the queue names by its client id.
 export type ShareOrigin = { kind: 'chat' } | { kind: 'inquiry'; inquiryId: string }
 const sourceChatId = (message: ChatMessage, origin: ShareOrigin): string => origin.kind === 'inquiry' ? `sub_inq_${origin.inquiryId}` : message.chatId
@@ -224,15 +233,7 @@ function ShareBox({ accountUid, items, written, close }: { accountUid: string; i
     finally { setBusy(false) }
   }
   // The chats go through the delivery queue, as every forward into a chat does.
-  // Saved Messages is offered before its room exists, as Telegram's list always holds it; the room
-  // the server makes on first use is made here, the way the notes screen makes it before opening.
-  async function savedReady(): Promise<void> {
-    if (selected.includes(savedId) && !desktop.value?.dialogs.some(dialog => dialog.id === savedId)) {
-      await window.morse.prepareMemoChat(accountUid)
-      await waitFor(() => desktop.value?.dialogs.some(dialog => dialog.id === savedId) ? true : null, 15000,
-        tr('저장한 메시지를 준비하는 데 시간이 걸리고 있습니다. 잠시 후 다시 시도해 주세요.'))
-    }
-  }
+  async function savedReady(): Promise<void> { if (selected.includes(savedId)) await savedChatReady(accountUid) }
   async function forwardToChats(silent: boolean): Promise<void> {
     await savedReady()
     setSentNow(true)

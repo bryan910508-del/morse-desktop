@@ -90,5 +90,5 @@ test('the list: the row with the pins while pinned, among the chats by its note 
   assert.doesNotMatch(menu, /보관/, 'never archived')
   assert.match(widget, /onContextMenu=\{event => \{ event\.preventDefault\(\); openNotesMenu\(pointFor\(event, event\.currentTarget\)\) \}\}/)
   assert.match(widget, /useEffect\(\(\) => \{ if \(section !== 'notes' && chatsShown\) refreshNotesPreview\(accountUid\) \}, \[accountUid, section, chatsShown\]\)/, 'read when the list shows and when the notes screen closes')
-  assert.match(widget, /snapshot\.spaceNotes\.page\.number === 1 \? snapshot\.spaceNotes\.rows : null/)
+  assert.match(widget, /spaceNotes\?\.status === 'ready' \? snapshot\.spaceNotes\.rows : null/)
 })

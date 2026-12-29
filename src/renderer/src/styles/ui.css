@@ -36,7 +36,7 @@
 .stacked-buttons .box-buttons { flex-direction: column; flex-wrap: nowrap; align-items: stretch }
 .box-text { margin: 2px 0 6px; font-size: var(--t-body); line-height: 1.55; color: var(--text-medium); white-space: pre-wrap; user-select: text }
 .box-note { margin: 0; font-size: var(--t-caption); line-height: 1.5; color: var(--text-weak); white-space: pre-line }
-.box:not(.settings-list-box) :is(.field, .event-field) + .box-note { margin-top: 8px }
+.box:not(.settings-list-box) :is(.field, .event-field, .settings-radio) + .box-note { margin-top: 8px }
 /* P2 gaps-22 ★9: a link under a box's choices (tdesktop st::boxLinkButton). */
 .box-link { align-self: flex-start; margin-top: 10px; padding: 0; border: 0; background: none; font: inherit; font-size: var(--t-body); color: var(--accent); cursor: pointer }
 .box-link:hover { text-decoration: underline }

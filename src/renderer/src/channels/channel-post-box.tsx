@@ -24,6 +24,7 @@ import { Spinner } from '../ui/controls'
 import { Box } from '../ui/layers'
 import { popupMenu, pointFor } from '../ui/popup-menu'
 import { emojiPlace, postMediaLayout } from './post-box-layout'
+import { pieceMoved, usePieceOrder } from './piece-order'
 import { PostVideoMark, showPostMediaStep, type PostMediaItem, type PostMediaSource, type PostMediaState } from './channel-post-media-step'
 import { makePostVideo, originalPostVideo, postVideoFrame, postVideoStart, postVideoWindow, probePostVideo, type MadePostVideo } from './channel-post-video'
 import { tr } from '../../../shared/i18n'
@@ -87,6 +88,7 @@ function ChannelPostBox({ accountUid, channelId, name, type, closed, close }: { 
       subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
       remove: id => setPhotos(photosRef.current.filter(item => item.id !== id)),
       add: () => addRef.current(),
+      move: (id, target) => movePhoto(id, target),
       windowStart: (id, start) => windowRef.current.move(id, start),
       useWindow: id => windowRef.current.use(id),
       set: next => { state = { ...state, ...next }; for (const listener of listeners) listener() },
@@ -101,6 +103,11 @@ function ChannelPostBox({ accountUid, channelId, name, type, closed, close }: { 
     }
     photosRef.current = next; setPhotoState(next)
     media.set({ items: next.map(stepItem) })
+  }
+  // #609: another order for them, and for nothing on its way or still being read.
+  function movePhoto(id: string, target: string): void {
+    const next = pickingRef.current || onItsWay.current ? null : pieceMoved(photosRef.current, id, target)
+    if (next) setPhotos(next)
   }
   function updateVideo(id: string, change: (item: ComposeVideo) => ComposeVideo): void {
     setPhotos(photosRef.current.map(item => item.id === id && item.kind === 'video' ? change(item) : item))
@@ -295,6 +302,7 @@ function ChannelPostBox({ accountUid, channelId, name, type, closed, close }: { 
   }
   const subscribers = visibility === 'subscribers', stillMaking = photos.some(item => item.kind === 'video' && !item.made), full = photos.length >= maxPostPhotos
   const layout = postMediaLayout(photos), uncut = photos.findIndex(item => item.kind === 'video' && !!item.window && !item.window.chosen)
+  const mosaic = useRef<HTMLDivElement>(null), mosaicScroll = useRef<HTMLDivElement>(null), order = usePieceOrder(mosaic, mosaicScroll, loaded && !sending && !picking && photos.length > 1, movePhoto)
   const setAudience = (next: PostDraftVisibility): void => { if (next !== latest.current.visibility) change({ ...latest.current, visibility: next }) }
   return <div className="post-box-area" onDragOver={event => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDropping(true) }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false) }}
@@ -316,13 +324,13 @@ function ChannelPostBox({ accountUid, channelId, name, type, closed, close }: { 
         <button type="button" className="button flat" title={stillMaking ? tr('영상을 준비하는 중입니다') : undefined} disabled={!loaded || sending || picking || stillMaking || (!text.trim() && !photos.length)}
           onClick={() => { void send() }}>{sending ? <Spinner size={14} /> : null}{going === null ? tr('게시') : `${going}%`}</button>
       </>}>
-      {photos.length > 0 && <div className={`post-box-media${photos.length === 1 ? ' one' : ''}`} style={{ '--ratio': layout.ratio } as CSSProperties}><div className="post-box-mosaic">
-        {photos.map((photo, index) => { const tile = layout.tiles[index]!
-          return <div key={photo.id} className="post-box-tile" style={{ left: `${tile.left}%`, top: `${tile.top}%`, width: `${tile.width}%`, height: `${tile.height}%` }}>
-            <button type="button" className="channel-compose-photo-open" aria-label={tr('게시물 사진 {0}', [index + 1])} disabled={sending} onClick={() => openMediaStep(index)}>
+      {photos.length > 0 && <div ref={mosaicScroll} className={`post-box-media${photos.length === 1 ? ' one' : ''}`} style={{ '--ratio': layout.ratio } as CSSProperties}><div ref={mosaic} className={`post-box-mosaic${order.className}`} {...order.list}>
+        {photos.map((photo, index) => { const tile = layout.tiles[index]!, piece = order.piece(photo.id)
+          return <div key={photo.id} {...piece} className={`post-box-tile${piece.className}`} style={{ left: `${tile.left}%`, top: `${tile.top}%`, width: `${tile.width}%`, height: `${tile.height}%`, ...piece.style }}>
+            <button type="button" className="channel-compose-photo-open" aria-label={tr('게시물 사진 {0}', [index + 1])} disabled={sending} onClick={() => openMediaStep(index)} aria-keyshortcuts={photos.length > 1 ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}>
               {photo.url ? <img src={photo.url} alt="" /> : <span className="channel-compose-making" />}
               {photo.kind === 'video' && <PostVideoMark progress={photo.made ? null : photo.progress} cut={!!photo.window && !photo.window.chosen} />}</button>
-            <span className="post-box-tools">
+            <span className="post-box-tools" data-piece-tools>
               {photo.kind === 'image' && <button type="button" aria-label={tr('사진 편집')} title={tr('사진 편집')} disabled={sending || picking} onClick={() => editPhoto(photo)}><Pencil size={15} /></button>}
               <button type="button" aria-label={photo.kind === 'video' ? tr('영상 빼기') : tr('사진 빼기')} disabled={sending} onClick={() => setPhotos(photosRef.current.filter(item => item.id !== photo.id))}><X size={16} /></button>
             </span>
@@ -342,7 +350,7 @@ function ChannelPostBox({ accountUid, channelId, name, type, closed, close }: { 
             { label: tr('전체 공개'), icon: <Globe size={18} />, onSelect: () => setAudience(closed ? 'open' : 'public') },
             { label: tr('구독자만'), icon: <Lock size={18} />, onSelect: () => setAudience('subscribers') }])}>
           {subscribers ? <Lock size={15} /> : <Globe size={15} />}{subscribers ? tr('구독자만') : tr('전체 공개')}<ChevronDown size={14} /></button>
-        <span>{closed ? tr('«전체 공개»로 올리면, 공유받은 친구도 구독 없이 볼 수 있어요.') : subscribers ? tr('구독자만 볼 수 있어요') : type === undefined || type === 'public' ? tr('누구나 볼 수 있어요') : tr('이 채널을 볼 수 있는 사람은 모두 볼 수 있어요')}</span>
+        <span>{closed ? tr('«전체 공개»로 올리면 구독하지 않은 사람도 볼 수 있어요.') : subscribers ? tr('구독자만 볼 수 있어요') : type === undefined || type === 'public' ? tr('누구나 볼 수 있어요') : tr('이 채널을 볼 수 있는 사람은 모두 볼 수 있어요')}</span>
       </div>
     </Box>
     {emojis && <div className="post-box-emoji" style={emojis}><EmojiPanel inBox onEmoji={insertText} onClose={() => setEmojis(null)} focusField={() => field.current?.focus({ preventScroll: true })} /></div>}

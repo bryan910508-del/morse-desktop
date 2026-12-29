@@ -13,6 +13,7 @@ import { desktop, useDesktop } from '../app/store'
 import { copyText } from '../app/clipboard'
 import { channelContentProtected } from '../../../shared/copy-protection'
 import { postSafetyItems } from './post-menu'
+import { openWithWriter } from './post-writer'
 import { controller, useUi } from '../app/ui'
 import { onScaleChange } from '../app/screen-scale'
 import { useLineBack } from '../app/line-back'
@@ -93,10 +94,10 @@ function PostCard({ accountUid, post, channel, shares }: { accountUid: string; p
   const copyProtected = channel.listed && channelContentProtected(desktop.value?.channels?.items.find(item => item.id === post.channelId)?.type)
   const share = postShare(shares, accountUid, useDesktop(state => shares ? state?.channels?.items.find(item => item.id === post.channelId) ?? null : null), post)
   const menuRows = Boolean(text && !copyProtected) || !post.own || (channel.listed && !channel.owned)
-  const menu = (point: { x: number; y: number }): void => { if (menuRows) popupMenu.open(point, [
+  const menu = (point: { x: number; y: number }): void => { if (menuRows) openWithWriter(accountUid, post.channelId, post, own => popupMenu.open(point, [
     text && !copyProtected ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
-    ...postSafetyItems(accountUid, channel, post, true)
-  ]) }
+    ...postSafetyItems(accountUid, channel, { id: post.id, own }, true)
+  ])) }
   return <article className="channel-home-post" data-copy-protected={copyProtected || undefined} data-channel-id={post.channelId} data-post-id={post.id}
     onContextMenu={event => { event.preventDefault(); menu(pointFor(event)) }}>
     <div className="channel-home-post-top">

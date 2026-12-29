@@ -2,10 +2,9 @@ import type { ChatMessage, MessagePosition } from '../../shared/model'
 import { comparePosition } from '../../shared/model'
 import type { MediaRequest } from '../../shared/media'
 import { stripAskWithin, stripAskWithinMessages, stripIdsLimit, type RoomMediaEnds, type RoomMediaSnapshot, type StripSide } from '../../shared/media-strip'
-import { mediaResources } from '../media/media-document'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { readMessage, watchMessages } from './held-messages'
-import { decodeMessage, senderNameOf, documents, historyReadable, mediaPageSize, messagesQuery, newerMessagesQuery, pageSize, rawPosition, ReadFailure, refusedWithoutLine, roomMediaNames, roomMediaQuery, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { decodeMessage, senderNameOf, documents, historyReadable, mediaPageSize, messagesQuery, newerMessagesQuery, pageSize, rawPosition, ReadFailure, refusedWithoutLine, roomMedia, roomMediaQuery, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import { tr } from '../../shared/i18n'
 
 // #387 (contracts/desktop-0121-gallery-387.md): the room's photos and videos past what the window holds, for the photo viewer —
@@ -135,7 +134,7 @@ export class RoomMedia {
   mediaResource(request: MediaRequest) {
     const doc = this.closed || !this.shown ? undefined : this.docOf(request.messageId), message = doc ? this.match(doc) : null
     if (!doc || !message || message.version !== request.version) return null
-    return mediaResources(doc, roomMediaNames(doc, this.dialog), message.kind, false)[request.index] ?? null
+    return roomMedia(doc, this.dialog, message.kind)[request.index] ?? null
   }
   // Review 12-19 08:2x ②: «전달» on a photo read past the window. What was read may be long ago and is followed only while the viewer is
   // open, so the message is read once more: gone or changed since, it is not forwarded (false), as one of the history is not.
@@ -161,7 +160,7 @@ export class RoomMedia {
   }
   forwardResource(request: MediaRequest) {
     const message = this.forwardable(request.messageId, request.version), doc = this.kept?.doc
-    return message && doc ? mediaResources(doc, roomMediaNames(doc, this.dialog), message.kind, false)[request.index] ?? null : null
+    return message && doc ? roomMedia(doc, this.dialog, message.kind)[request.index] ?? null : null
   }
   close(): void { this.pause(); this.release(); this.closed = true; this.rows.clear() }
 }

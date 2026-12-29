@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { SendWire } from '../../shared/model'
 import { tr } from '../../shared/i18n'
+import { noteFields, noteWire } from '../../shared/note-message'
 import { bannedNotice, rejectionCode, rejectionUntil, restrictedNotice } from '../../shared/sanctions'
 
 // The Railway server's canonical() (morse-message-authority.js) in its exact field order: the payloadDigest it
@@ -55,6 +56,8 @@ export function textDigest(wire: SendWire): string {
     canonical.pollTotalVoters = 0
     canonical.pollIsClosed = false
   } else delete canonical.pollQuestion
+  // #1172: a note beside its text, where the server puts it (morse-message-authority.js canonical, noteOf).
+  if (type === 'text' && canonical.isEncrypted !== true) Object.assign(canonical, noteWire(noteFields(source.noteTitle, source.noteBody, source.noteLines)))
   if (source.isCircleVideo === true) canonical.isCircleVideo = true
   // B253: kept by the server's canonical only when true, after isCircleVideo (placement to confirm with the server).
   if (source.isForwarded === true) {

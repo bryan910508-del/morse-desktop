@@ -65,11 +65,10 @@ import { ownStoryVideoRequest } from '../shared/own-story-video'
 import { ownStoryPhotoRequest } from '../shared/own-story-photo'
 import { ownStoriesRequest, ownStorySelection } from '../shared/own-stories'
 import { notePageSearch } from '../shared/space-note-search'
-import { spaceNotesPageRequest } from '../shared/space-notes'
-import { noteRemovalPrepare, noteRemovalAction } from '../shared/space-note-removal'
+import { noteChange } from '../shared/note-changes'
 import { noteEditRebaseRequest } from '../shared/space-note-edit-rebase'
 import { noteEditComparisonRequest } from '../shared/space-note-edit-comparison'
-import { noteEditDraftStart, noteEditDraftTarget, noteEditDraftWrite } from '../shared/space-note-edit-drafts'
+import { noteEditDraftCarry, noteEditDraftStart, noteEditDraftTarget, noteEditDraftWrite } from '../shared/space-note-edit-drafts'
 import { notePinRequest } from '../shared/space-note-pin'
 import { noteCreationPrepare, noteCreationAction } from '../shared/space-note-creation'
 import { noteDraftTarget, noteDraftWrite } from '../shared/space-note-drafts'
@@ -128,11 +127,12 @@ import { groupPhotoRequest, groupPhotoClear } from '../shared/group-photo'
 import { visibleDialogPhotos } from '../shared/dialog-avatars'
 import { channelPostsRequest } from '../shared/channel-posts'
 import { groupAnnouncementEdit } from '../shared/group-announcement'
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences, utilityProcess } from 'electron'
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, ShareMenu, shell, systemPreferences, utilityProcess } from 'electron'
 import { memberRightsEdit } from '../shared/group-member-rights'
 import { newMemberHistoryEdit } from '../shared/group-history'
 import { discussionBansRequest, discussionRestore } from '../shared/discussion-bans'
 import { inquiryBanEdit } from '../shared/inquiry-bans'
+import { forgetChatsRequest } from '../shared/recently-deleted'
 import { mkdir, readFile, rm, stat as fileStat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { release } from 'node:os'
@@ -150,6 +150,8 @@ import { LocalPreviews, localPreviewRoute } from './platform/local-previews'
 import { noteWindowInput, recordLostTap, recordTapStep } from './platform/tap-diagnostics'
 import { noteGestureInput, noteScrollPhase, recordSwipe } from './platform/swipe-diagnostics'
 import { scrollPhasesHeard, startScrollPhases } from './platform/scroll-phases'
+import { TouchPrompt } from './platform/touch-prompt'
+import { touchWindow } from './platform/touch-window'
 import { AccountRegistry } from './accounts/registry'
 import { ForgottenAccounts, fileStore } from './accounts/forgotten-accounts'
 import { AuthenticationDomain } from './auth/domain'
@@ -162,7 +164,7 @@ import { AuthenticationFailure } from './auth/contracts'
 import { generateBackupCode } from './auth/backup-code'
 import { productionAuthentication } from './auth/production'
 import type { DialogSummary, DesktopEvent, DesktopSnapshot, Preferences, ShownBackupCode } from '../shared/model'
-import { draftText, historyPosition, identifier, noWarningExtensionsMax, preferencePatch } from '../shared/validation'
+import { draftText, historyPosition, identifier, noWarningExtensionsMax, object, preferencePatch } from '../shared/validation'
 import { launcherWouldWarn, rememberedKind } from './media/file-types'
 import { actionRequest } from '../shared/message-actions'
 import { forwardComment, forwardDrop, forwardRequest, forwardSource, maxForwardTargets } from '../shared/forward'
@@ -220,6 +222,7 @@ import { schemeLinkTarget } from '../shared/text-links'
 import { localKeyUnreadableDetail } from '../shared/secure-store-hint'
 import { setVideoCompressor } from './media/attachment-staging'
 import { maxVideoSourceSeconds, videoSendPreset } from '../shared/photo-quality'
+import { videoCrop } from '../shared/video-crop'
 import { maxChannelStoryCaption } from '../shared/channel-stories'
 import { clearProfilePhotoCache } from './accounts/profile-photo'
 import { userpicRoute } from './accounts/userpic-cache'
@@ -229,6 +232,8 @@ import { attachmentLater, deferredKind, deferredSendRequest, forwardScheduleRequ
 import { forwardSheetScheduleRequest } from '../shared/forward-sheet'
 import { eventReminderRequest } from '../shared/chat-event'
 import { sentEvent } from '../shared/event-date'
+import { sentNote } from '../shared/note-message'
+import { sentPoll } from '../shared/poll-draft'
 import { normalizeBackupCode, type AccountAuthState } from '../shared/auth'
 import { accountBadgeState } from '../shared/app-badge'
 import { macWindowOptions, windowBackgroundColor, windowGlass } from './window-look'
@@ -327,6 +332,7 @@ const accounts = new AccountRegistry(uid => {
   queuedLate: chatId => emit({ type: 'queued-late', accountUid: uid, chatId }),
   widerBlockLimited: () => emit({ type: 'wider-block-limited', accountUid: uid }),
   folderChangeRefused: change => emit({ type: 'folder-change-refused', accountUid: uid, change }),
+  noteChangeRefused: change => emit({ type: 'note-change-refused', accountUid: uid, change }),
   storyBar: result => { if (!screenLocked) emit({ type: 'story-bar-changed', accountUid: uid, result }) },
   storyViewRecords: result => { if (!screenLocked) emit({ type: 'story-view-records-changed', accountUid: uid, result }) },
   ownProfile: profile => authentication?.profileSeen(uid, profile),
@@ -384,6 +390,7 @@ async function replaceLocalData(): Promise<void> {
   await localKey!.reset()
 }
 let touchIdAvailable = false
+const touchPrompt = new TouchPrompt(touchWindow, reason => systemPreferences.promptTouchID(reason))
 let autoLockTimer: ReturnType<typeof setTimeout> | null = null
 let shouldLockAt = 0
 // B348: the Windows taskbar overlay goes on the main window; the window draws its picture (draw-app-badge → app-badge-drawn).
@@ -473,7 +480,7 @@ if (process.platform === 'darwin') setVideoCompressor(async (path, edit) => {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const preset = edit?.preset ?? videoSendPreset(preferences.videoSendQuality, compressUploads || preferences.compressMediaUploads)
     if (edit?.overlay) await writeFile(drawing, edit.overlay, { mode: 0o600 })
-    const result = await mediaHelper.compressVideo(path, output, preset, maxVideoSourceSeconds, edit ? { start: edit.start, end: edit.end } : undefined, edit?.overlay ? drawing : undefined)
+    const result = await mediaHelper.compressVideo(path, output, preset, maxVideoSourceSeconds, edit ? { start: edit.start, end: edit.end } : undefined, edit?.overlay ? drawing : undefined, edit?.crop)
     return result.status === 'ok' ? { status: 'ok', bytes: await readFile(output) } : { status: result.status }
   } catch { return { status: 'failed' } }
   finally {
@@ -518,12 +525,12 @@ function trustedURL(value: string): boolean {
     return url.protocol === 'morse:' && url.hostname === 'app' && url.pathname === '/index.html'
   } catch { return false }
 }
-function glassNow(): boolean { return windowGlass(process.platform, nativeTheme.prefersReducedTransparency) }
+function glassNow(): boolean { return windowGlass() }
 function windowBackground(): string {
   // P2 gaps-45 T1: following the system, the window's colour is the night theme last chosen («블랙» black).
   return windowBackgroundColor({ glass: glassNow(), theme: shownTheme(settings.preferences.theme, settings.preferences.nightTheme, nativeTheme.shouldUseDarkColors), dark: nativeTheme.shouldUseDarkColors })
 }
-// The material and the window's colour follow «Reduce transparency» and the theme as they change (plan A, mac only).
+// The window's colour follows the theme as it changes; no material behind it (#1292).
 function applyWindowLook(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
   if (process.platform === 'darwin') mainWindow.setVibrancy(glassNow() ? 'sidebar' : null)
@@ -595,6 +602,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     postCards: screenLocked ? null : active?.postCards.snapshot ?? null,
     contactSearch: appLocked ? null : active?.contactDiscovery.snapshot ?? null, pendingDirects: appLocked || !active ? [] : active.pendingDirects().map(item => ({ ...item, displayName: active.dialogAvatars.peerName(item.chatId) || item.displayName, avatar: active.dialogAvatars.snapshot(item.chatId), official: active.dialogAvatars.peerOfficial(item.chatId) ?? undefined })), participants: appLocked ? null : active?.participants ?? null,
     unlistedDirects: appLocked || !active ? [] : active.unlistedDirects(),
+    recentlyDeleted: appLocked || !active ? [] : active.recentlyDeleted(),
     channelJoinDecisions: screenLocked ? null : active?.channelJoinDecisions.snapshot ?? null,
     channelAccess: screenLocked ? null : active?.channelAccess.snapshot ?? null,
     channelPhotoUpload: screenLocked ? null : active?.channelPhotoUpload.snapshot ?? null,
@@ -617,7 +625,6 @@ async function snapshot(): Promise<DesktopSnapshot> {
     storyHiddenChange: screenLocked ? null : active?.storyHiddenChange.snapshot ?? null,
     storyPrivacyMove: screenLocked ? null : active?.storyPrivacyMove.snapshot ?? null,
     storyRemoval: screenLocked ? null : active?.storyRemoval.snapshot ?? null,
-    noteRemoval: screenLocked ? null : active?.noteRemoval.snapshot ?? null,
     storyCaptionSave: screenLocked ? null : active?.storyCaptionSave.snapshot ?? null,
     noteCreation: screenLocked ? null : active?.noteCreation.snapshot ?? null,
     channelCreation: screenLocked ? null : active?.channelCreation.snapshot ?? null,
@@ -794,13 +801,29 @@ function registerIPC(): void {
   handle('member-limits', uid => accounts.requireActive(identifier(uid)).memberLimits())
   handle('join-channel', (uid, channelId, invite) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    const session = accounts.requireActive(identifier(uid)), channel = identifier(channelId)
+    const session = accounts.requireActive(identifier(uid)), channel = identifier(channelId), code = channelInviteCode(invite)
     // #993: a shared post's card says so before the listen brings it.
-    return session.channelMembershipApi.join(channel, channelInviteCode(invite)).then(result => { if (result !== 'unconfirmed') session.postCards.answered(channel, result === 'pending' ? 'requested' : 'subscriber'); return result })
+    return session.channelMembershipApi.join(channel, code, code === undefined ? null : session.channelPublicPreview.invitationAsks(channel, code)).then(result => { if (result !== 'unconfirmed') session.postCards.answered(channel, result === 'pending' ? 'requested' : 'subscriber'); return result })
   })
   handle('channel-invite-asks', async (uid, channelId, invite) => {
-    const code = channelInviteCode(invite)
-    return !screenLocked && code !== undefined && await accounts.requireActive(identifier(uid)).channelMembershipApi.asksApproval(identifier(channelId), code)
+    const code = channelInviteCode(invite), channel = identifier(channelId)
+    if (screenLocked || code === undefined) return false
+    const session = accounts.requireActive(identifier(uid))
+    return session.channelMembershipApi.asksApproval(channel, code, session.channelPublicPreview.invitationAsks(channel, code))
+  })
+  // #1214: a private channel's invitation, for its owner. The channel is looked at as it is here, not as the window says.
+  handle('channel-invite-approval', uid => screenLocked ? false : accounts.requireActive(identifier(uid)).channelMembershipApi.offersApproval())
+  handle('make-channel-invite', (uid, raw) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    const request = object(raw), channelId = identifier(request.channelId)
+    if (typeof request.asksOwner !== 'boolean') throw new Error(tr('초대 링크를 만들지 못했습니다.'))
+    const session = accounts.requireActive(identifier(uid))
+    if (!session.channels.invitable(channelId)) throw new Error(tr('초대 링크를 만들지 못했습니다.'))
+    return session.channelMembershipApi.makeInvite(channelId, request.asksOwner)
+  })
+  handle('wrote-channel-post', (uid, raw) => {
+    const request = object(raw)
+    return accounts.requireActive(identifier(uid)).wroteChannelPost(identifier(request.channelId), identifier(request.postId))
   })
   handle('leave-channel', (uid, channelId) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -841,6 +864,8 @@ function registerIPC(): void {
     if (!Object.keys(patch).length || Object.entries(patch).some(([key, value]) => (key !== 'favorite' && key !== 'archived') || typeof value !== 'boolean')) throw new Error(tr('설정을 다시 선택해 주세요.'))
     return accounts.requireActive(identifier(uid)).setContactFlags(identifier(peer), patch as { favorite?: boolean; archived?: boolean })
   })
+  // #1192 11: who chose what in a poll that shows it (session.pollVoters).
+  handle('poll-voters', (uid, chatId, messageId) => accounts.requireActive(identifier(uid)).pollVoters(identifier(chatId), identifier(messageId)))
   // gaps-4 #14: who has read one's own group message (session.messageReaders — the room already followed).
   handle('message-readers', (uid, chatId, messageId) => accounts.requireActive(identifier(uid)).messageReaders(identifier(chatId), identifier(messageId)))
   handle('set-chat-flags', (uid, chatId, raw) => {
@@ -1354,6 +1379,21 @@ function registerIPC(): void {
     return accounts.requireActive(identifier(uid)).accountTools.discussionBans(discussionBansRequest(channelId))
   })
   // #626: a channel's owner blocks a person from the channel alone; who is blocked, and letting one write again.
+  // #1166: whether deleted 1:1s are kept to be had back, and those kept, for good now.
+  handle('share-words', words => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    const text = draftText(words)
+    if (process.platform === 'darwin' && text.trim() && mainWindow && !mainWindow.isDestroyed()) new ShareMenu({ texts: [text] }).popup({ window: mainWindow })
+  })
+  handle('note-checklists-on', uid => accounts.requireActive(identifier(uid)).noteChecklistsOn())
+  handle('discussion-size-on', uid => accounts.requireActive(identifier(uid)).discussionSizeOn())
+  handle('poll-making-on', uid => accounts.requireActive(identifier(uid)).pollMakingOn())
+  handle('recently-deleted-on', uid => accounts.requireActive(identifier(uid)).recentlyDeletedOn())
+  handle('recently-deleted-both-on', uid => accounts.requireActive(identifier(uid)).recentlyDeletedBothOn())
+  handle('forget-deleted-chats', (uid, raw) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).forgetDeletedChats(forgetChatsRequest(raw))
+  })
   handle('inquiry-block-on', uid => accounts.requireActive(identifier(uid)).inquiryBlockOn())
   handle('inquiry-bans', (uid, channelId) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -1637,7 +1677,8 @@ function registerIPC(): void {
   handle('cancel-forward', (uid, id) => accounts.requireActive(identifier(uid)).cancelForward(identifier(id)))
   handle('set-dialog-pin', (uid, request) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 고정을 변경해 주세요.'))
-    return accounts.requireActive(identifier(uid)).dialogPins.set(dialogPinRequest(request))
+    const pins = accounts.requireActive(identifier(uid)).dialogPins, asked = dialogPinRequest(request)
+    return pins.set(asked).then(() => pins.outcome(asked))
   })
   handle('set-dialog-pin-order', (uid, request) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 고정을 변경해 주세요.'))
@@ -1649,7 +1690,8 @@ function registerIPC(): void {
   })
   handle('set-manual-unread', (uid, request) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 읽음 표시를 변경해 주세요.'))
-    return accounts.requireActive(identifier(uid)).manualUnread.set(manualUnreadRequest(request))
+    const marks = accounts.requireActive(identifier(uid)).manualUnread, asked = manualUnreadRequest(request)
+    return marks.set(asked).then(() => marks.outcome(asked))
   })
   handle('check-manual-unread', (uid, chatId) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제한 뒤 읽음 상태를 확인해 주세요.'))
@@ -1687,6 +1729,7 @@ function registerIPC(): void {
       throw new Error(tr('이 암호로는 로컬 데이터가 열리지 않아요. 암호를 바꾼 적이 있으면 바꾸기 전 암호를 넣어 보세요. 그래도 안 되면 로그아웃한 뒤 다시 로그인해 주세요.'))
     }
     if (result === 'correct') {
+      touchPrompt.cancel()
       // A passcode set before the data was encrypted wraps the key the first time it is entered (Domain::setPasscode).
       if (!key.protectedByPasscode) await key.protect(passcode).catch(() => {})
       // B193: the accounts start before the unlocked screen is drawn, so its first frame already says «connecting».
@@ -1696,11 +1739,19 @@ function registerIPC(): void {
   })
   handle('app-lock-system-unlock', async () => {
     const lock = requireAppLock()
-    if (!lock.locked || !touchIdAvailable || !lock.systemUnlockAllowed) return false
-    try { await systemPreferences.promptTouchID(tr('잠금 해제')) } catch { return false }
-    if (lock.locked) { lock.unlockBySystem(); updateScreenProtection(); checkAutoLock() }
-    return true
+    if (!lock.locked || !touchIdAvailable || !lock.systemUnlockAllowed) return 'no'
+    const result = await touchPrompt.ask(tr('잠금 해제'))
+    if (result === 'yes' && lock.locked) { lock.unlockBySystem(); updateScreenProtection(); checkAutoLock() }
+    return result
   })
+  // #1166: asked again by a screen while the app is open; nothing of the lock changes.
+  handle('app-lock-system-check', async () => {
+    const lock = requireAppLock()
+    if (lock.locked || !lock.enabled || !touchIdAvailable || !lock.systemUnlockAllowed) return false
+    return await touchPrompt.ask(tr('잠금 해제')) === 'yes' && !lock.locked
+  })
+  // The lock screen's own window is not that screen's to take.
+  handle('app-lock-system-check-end', () => { if (!requireAppLock().locked) touchPrompt.cancel() })
   handle('app-lock-lock', () => { lockApp() })
   handle('app-lock-check', raw => {
     const lock = requireAppLock()
@@ -1741,6 +1792,7 @@ function registerIPC(): void {
   handle('app-lock-sign-out', async () => {
     const lock = requireAppLock()
     if (!lock.enabled) throw new Error(tr('앱 잠금이 꺼져 있습니다.'))
+    touchPrompt.cancel()
     await authentication.signOutAll()
     // #579: no code is left to be shown to whoever signed out here without the passcode.
     await credentialVault.dropShown(() => true).catch(() => {})
@@ -1808,17 +1860,14 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).storyRemoval.action(storyRemovalAction(raw))
   })
-  handle('refresh-note-removal', uid => {
+  handle('change-notes', (uid, raw) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    return accounts.requireActive(identifier(uid)).noteRemoval.refresh()
+    return accounts.requireActive(identifier(uid)).changeNotes(noteChange(raw))
   })
-  handle('prepare-note-removal', (uid, raw) => {
+  handle('show-note-trash', (uid, requestId, open) => { if (!screenLocked) accounts.requireActive(identifier(uid)).spaceNotes.showTrash(identifier(requestId), open === true) })
+  handle('read-note-text', (uid, noteId) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    return accounts.requireActive(identifier(uid)).noteRemoval.prepare(noteRemovalPrepare(raw))
-  })
-  handle('note-removal-action', (uid, raw) => {
-    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    return accounts.requireActive(identifier(uid)).noteRemoval.action(noteRemovalAction(raw))
+    return accounts.requireActive(identifier(uid)).spaceNotes.noteText(identifier(noteId))
   })
   handle('refresh-story-caption-save', uid => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -2059,10 +2108,6 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).spaceNotes.search(notePageSearch(raw))
   })
-  handle('page-space-notes', (uid, raw) => {
-    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
-    accounts.requireActive(identifier(uid)).spaceNotes.page(spaceNotesPageRequest(raw))
-  })
   handle('open-own-story-audio', (uid, raw) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).ownStories.loadAudio(ownStoryAudioRequest(raw))
@@ -2208,6 +2253,7 @@ function registerIPC(): void {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).readNoteEditDraft(noteEditDraftTarget(raw))
   })
+  handle('carry-new-note', (uid, raw) => noteAccount(uid).carryNewNote(noteEditDraftCarry(raw)), true)
   handle('save-note-edit-draft', (uid, raw) => noteAccount(uid).saveNoteEditDraft(noteEditDraftWrite(raw)), true)
   handle('set-space-note-pin', (uid, raw) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -2729,6 +2775,10 @@ function registerIPC(): void {
   handle('refresh-channel-creation', uid => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).channelCreation.refresh()
+  })
+  handle('make-channel', (uid, raw) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).channelCreation.make(channelCreationPrepare(raw))
   })
   handle('prepare-channel-creation', (uid, raw) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -3454,11 +3504,11 @@ function registerIPC(): void {
   handle('edit-attachment-video', (uid, chatId, id, itemId, raw) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
-    const start = value.start, end = value.end, preset = value.preset, overlay = value.overlay
+    const start = value.start, end = value.end, preset = value.preset, overlay = value.overlay, crop = value.crop === undefined ? undefined : videoCrop(value.crop)
     const png = overlay instanceof Uint8Array && overlay.byteLength > 8 && overlay.byteLength < 10 * 1024 * 1024 && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, index) => overlay[index] === byte)
     if (typeof start !== 'number' || typeof end !== 'number' || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 0.5 || end > maxVideoSourceSeconds
-      || (preset !== '960x540' && preset !== '1280x720' && preset !== 'medium') || (overlay !== undefined && !png)) throw new Error(tr('동영상 편집 내용을 확인해 주세요.'))
-    return accounts.requireActive(identifier(uid)).editAttachmentVideo(identifier(chatId), identifier(id), identifier(itemId), { start, end, preset, ...(png ? { overlay: overlay as Uint8Array } : {}) })
+      || (preset !== '960x540' && preset !== '1280x720' && preset !== 'medium') || (overlay !== undefined && !png) || crop === null) throw new Error(tr('동영상 편집 내용을 확인해 주세요.'))
+    return accounts.requireActive(identifier(uid)).editAttachmentVideo(identifier(chatId), identifier(id), identifier(itemId), { start, end, preset, ...(png ? { overlay: overlay as Uint8Array } : {}), ...(crop ? { crop } : {}) })
   })
   handle('press-attachment', (uid, chatId, id) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
@@ -3569,6 +3619,11 @@ function registerIPC(): void {
   // 1-07 release review ④: the words a photo box took go back to the chat's draft of their own account, which may no longer be
   // the active one (the box closed by an account change, composer-text.ts giveBack).
   handle('give-back-composer-words', (uid, chatId, text) => accounts.get(identifier(uid))?.giveBackComposerWords(identifier(chatId), draftText(text)) ?? false, true)
+  handle('word-targets', uid => accounts.requireActive(identifier(uid)).wordTargets())
+  handle('put-words', (uid, chatId, text) => {
+    if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
+    return accounts.requireActive(identifier(uid)).putWords(identifier(chatId), draftText(text))
+  })
   handle('pin-message', (uid, raw) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).pinMessage(pinMessageRequest(raw))
@@ -3673,7 +3728,8 @@ function registerIPC(): void {
     desktopShell.overlayFailed(key, name)
   })
   handle('complete-close', (id, success) => { if (pendingClose?.id === identifier(id)) pendingClose.finish(success === true) }, true)
-  handle('send-text', (uid, chatId, text, id, reply, silent, event) => accounts.requireActive(identifier(uid)).sendText(identifier(chatId), draftText(text), identifier(id), replyBinding(reply), silent === true, sentEvent(event)))
+  handle('send-text', (uid, chatId, text, id, reply, silent, event, note) => accounts.requireActive(identifier(uid)).sendText(identifier(chatId), draftText(text), identifier(id), replyBinding(reply), silent === true, sentEvent(event), sentNote(note)))
+  handle('send-poll', (uid, chatId, poll, id, reply) => accounts.requireActive(identifier(uid)).sendPoll(identifier(chatId), sentPoll(poll), identifier(id), replyBinding(reply)))
   handle('schedule-event-reminder', (uid, raw) => {
     if (screenLocked) throw new Error(tr('화면 잠금을 해제해 주세요.'))
     return accounts.requireActive(identifier(uid)).scheduleEventReminder(eventReminderRequest(raw))
@@ -3886,7 +3942,8 @@ function cancelAutoLock(): void {
 // Core::Application::lockByPasscode
 function lockApp(): void {
   if (!appLock?.enabled || appLock.locked) return
-  appLock.lock(); cancelAutoLock(); updateScreenProtection()
+  // #1233: a window asked for while the app was open does not stand over the lock screen, which asks for itself.
+  touchPrompt.cancel(); appLock.lock(); cancelAutoLock(); updateScreenProtection()
 }
 // Core::Application::checkAutoLock: lock after the chosen time without system input, or when the
 // timer fires more than three seconds late (kAutoLockTimeoutLateMs, e.g. the computer slept).
@@ -4462,7 +4519,7 @@ else {
     if (shutdown === 'done') return
     event.preventDefault()
     if (shutdown === 'closing') return
-    shutdown = 'closing'; voiceCaptures.endRecording(); contextMenus.close(); updateDesktopShell()
+    shutdown = 'closing'; touchPrompt.cancel(); voiceCaptures.endRecording(); contextMenus.close(); updateDesktopShell()
     for (const session of accounts.all) { session.contacts.cancelDeleteForQuit(); session.notificationPreferencesChanged() }
     void (async () => {
       if (!await flushRendererDrafts()) {

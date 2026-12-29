@@ -2,6 +2,8 @@ import { tr } from './i18n'
 // boxes/auto_lock_box.cpp kOptions; the custom time entry is not offered on Morse Desktop.
 export const autoLockChoices = [60, 300, 3600, 18000] as const
 export type PasscodeResult = 'correct' | 'wrong' | 'flood' | 'empty'
+// #1233: 'taken' — the window was taken away because what it was asked for was over; it is no failed try.
+export type SystemUnlockResult = 'yes' | 'no' | 'taken'
 export interface AppLockSnapshot {
   enabled: boolean
   locked: boolean
@@ -12,7 +14,11 @@ export interface AppLockSnapshot {
 }
 export interface AppLockBridge {
   unlock(passcode: string): Promise<PasscodeResult>
-  systemUnlock(): Promise<boolean>
+  systemUnlock(): Promise<SystemUnlockResult>
+  // #1166: Touch ID for a screen that asks again while the app is open.
+  systemCheck(): Promise<boolean>
+  // #1233: takes that screen's window away with it.
+  endSystemCheck(): Promise<void>
   lock(): Promise<void>
   check(passcode: string): Promise<PasscodeResult>
   // #865: how long no passcode is taken yet, ms; 0 for none.

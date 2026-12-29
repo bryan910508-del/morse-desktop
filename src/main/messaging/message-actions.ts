@@ -4,12 +4,14 @@ import type { MessageActionRequest, MessageActionsSnapshot } from '../../shared/
 import { messageContent } from '../../shared/message-content'
 import { DeliveryCommandFailure } from '../storage/delivery-client'
 import type { MessageActionCommand, MessageActionStore, StoredMessageAction } from '../storage/message-action-protocol'
-import { boolField, decodeMessage, withOwnWords, historyReadable, documentVersion, documents, mapField, stringField, unlessBeforeMyLine, ReadFailure, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { boolField, decodeMessage, withOwnWords, historyReadable, documentVersion, documents, mapField, messageNote, stringField, unlessBeforeMyLine, ReadFailure, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { FloodWaited, MessageMutationFailure, NotEmitted } from '../network/contracts'
 import { editMessageText } from '../network/message-edit-api'
 import { selectionDigest, setMessageReaction } from '../network/message-reaction-api'
 import { setMessagePollVote } from '../network/attachment-api'
+import { setNoteChecks } from '../network/note-checks-api'
+import { checksStand, noteOf } from '../../shared/note-message'
 import { heldMessage, readHeld, readHeldEdit, requestsOf } from '../accounts/held-messages'
 import type { AccountAuthorization } from './outbox'
 import { recordRetry } from '../platform/connection-diagnostics'
@@ -27,10 +29,11 @@ const changedReason = (): string => tr('메시지가 변경되었습니다. 최�
 interface Context { ready: boolean; reader: FirestoreReader | null; dialogs: Map<string, ReadDialog> }
 export function canApplyAction(request: Pick<MessageActionRequest, 'kind'>, message: ChatMessage, dialog: ReadDialog): boolean {
   if (!message.version || message.encrypted || message.system || !message.serverConfirmed || (!historyReadable(dialog) || dialog.summary.kind === 'secret')) return false
-  if (request.kind === 'edit') return message.kind === 'text' && message.senderId === dialog.accountUid && !forwardedCopy(message)
+  if (request.kind === 'edit') return message.kind === 'text' && message.senderId === dialog.accountUid && !message.note && !forwardedCopy(message)
   // A vote goes into a poll that is still open. Telegram lets anyone in the room vote, the sender too
   // (TelegramMediaPoll: only `isClosed` closes it), and the server draws the same line.
   if (request.kind === 'poll-vote') return message.kind === 'poll' && Boolean(message.poll) && !message.poll!.closed
+  if (request.kind === 'note-checks') return Boolean(noteOf(message)?.lines.length)
   // Saved Messages holds one copy, on the server, so deleting a note there deletes it — firestore.rules
   // says so for this room by name («1:1/메모 채팅 멤버라면 모든 메시지 삭제 가능»:
   // `isOneOnOneChatParticipant(chatId)` is true of a room whose only participant is me). Refusing it
@@ -52,7 +55,9 @@ export function canApplyAction(request: Pick<MessageActionRequest, 'kind'>, mess
 // The wait starts again from a second after each reconnection — pause() clears it — as MTProto resends what it holds
 // as soon as the connection is back.
 export function reactionRetryDelay(attempt: number): number { return Math.min(60000, 1000 * 2 ** (attempt - 1)) }
-const resendable = (action: Pick<StoredMessageAction, 'kind'>): boolean => action.kind === 'reaction' || action.kind === 'poll-vote'
+const resendable = (action: Pick<StoredMessageAction, 'kind'>): boolean => action.kind === 'reaction' || action.kind === 'poll-vote' || action.kind === 'note-checks'
+// These do not need the message to have stood still: others vote and check lines meanwhile.
+const overAny = (action: Pick<StoredMessageAction, 'kind'>): boolean => action.kind === 'poll-vote' || action.kind === 'note-checks'
 
 export class MessageActions {
   private closed = false
@@ -225,6 +230,11 @@ export class MessageActions {
       }
       return 'unknown'
     }
+    if (action.kind === 'note-checks') {
+      const note = messageNote(doc.fields).note
+      if (note && !checksStand(note.checks, action.checks!)) return 'unknown'
+      await this.store({ kind: 'action-finish', id: action.id }); return 'done'
+    }
     const dialog = this.context().dialogs.get(action.chatId), message = dialog ? decodeMessage(doc, dialog) : null
     if (action.kind === 'edit' && documentVersion(doc) !== action.version && stringField(doc.fields, 'text', 100000) === action.text && boolField(doc.fields, 'isEdited')) {
       await this.store({ kind: 'action-finish', id: action.id }); return 'done'
@@ -279,7 +289,7 @@ export class MessageActions {
         // vote with «메시지가 변경되었습니다» whenever someone else answered first, which in a busy poll
         // is most of the time.
         // The others need only that it still is what the person saw (#456); the write is made on the version read here.
-        if (!dialog || (action.kind !== 'poll-vote' && !unchanged(action, doc, message, dialog)) || !canApplyAction(action, message, dialog)) throw new MessageMutationFailure(changedReason(), true)
+        if (!dialog || (!overAny(action) && !unchanged(action, doc, message, dialog)) || !canApplyAction(action, message, dialog)) throw new MessageMutationFailure(changedReason(), true)
         if (action.kind === 'delete' && !held && await this.exact(action, signal, 'revokedForAll')) throw new MessageMutationFailure(tr('이미 삭제 기록이 있는 메시지입니다. 대화를 새로 불러와 주세요.'), true)
         if (!this.active(signal)) return
         if (command) {
@@ -304,6 +314,7 @@ export class MessageActions {
         else if (action.kind === 'delete' && held) await reader.deleteHeld(action.chatId, action.messageId, signal)
         else if (action.kind === 'delete') await reader.deleteMessage(doc, action.chatId, action.messageId, this.uid, signal)
         else if (action.kind === 'poll-vote') await setMessagePollVote(this.auth, this.uid, action.chatId, action.messageId, action.options!, action.id, signal)
+        else if (action.kind === 'note-checks') await setNoteChecks(this.auth, this.uid, action.chatId, action.messageId, action.checks!, signal)
         else await setMessageReaction(this.auth, this.uid, action, signal)
         if (!this.active(signal)) return
         this.retries.delete(action.id); this.reread.delete(action.id)

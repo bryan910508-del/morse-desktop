@@ -39,15 +39,10 @@ test('drawing a note keeps its text character for character', () => {
   }
 })
 
-test('the note editor reads until clicked, then edits with the caret where the click fell; the textarea value is the note', () => {
-  const editor = readFileSync('src/renderer/src/notes/note-editor.tsx', 'utf8')
-  const view = readFileSync('src/renderer/src/notes/note-read-view.tsx', 'utf8')
-  assert.match(editor, /\{editing \|\| !body\n\s+\? <textarea ref=\{field\} className="note-editor-text" value=\{body\}/)
-  assert.match(editor, /onFocus=\{\(\) => \{ setEditing\(true\); begin\(\) \}\} onBlur=\{\(\) => \{ if \(document\.hasFocus\(\)\) setEditing\(false\) \}\}/)
-  // Notes format (review 12-03 15:3x): the read view's boxes too.
-  assert.match(editor, /<NoteReadView ref=\{reading\} accountUid=\{accountUid\} text=\{body\} onEdit=\{startEditing\} onToggle=\{toggleCheck\} \/>/)
-  assert.match(editor, /textarea\.setSelectionRange\(start\.offset, start\.offset\)/)
-  assert.match(view, /if \(\(event\.target as Element\)\.closest\?\.\('a\.note-link'\)\) return/)
-  assert.match(view, /event\.preventDefault\(\); event\.stopPropagation\(\); void openLink\(accountUid, part\.link!(?:, undefined, event\.metaKey \|\| event\.ctrlKey)?\)/)
-  assert.match(view, /if \(window\.getSelection\(\)\?\.isCollapsed === false\) return/)
+test('a note is written where it is read: a link opens while it is only read, or with ⌘ held, and is words like others while it is written in', () => {
+  const editor = readFileSync('src/renderer/src/notes/note-editor.tsx', 'utf8'), field = readFileSync('src/renderer/src/notes/note-field.tsx', 'utf8'), view = readFileSync('src/renderer/src/notes/note-read-view.tsx', 'utf8')
+  const paper = readFileSync('src/renderer/src/notes/note-paper.tsx', 'utf8'); assert.match(editor, /: notePaper\(\{/); assert.match(paper, /<NoteField ref=\{field\} accountUid=\{accountUid\} text=\{body\}/); assert.doesNotMatch(editor, /<textarea|NoteReadView/)
+  assert.ok(field.includes('event.button === 0 && (!editor.hasFocus || event.metaKey || event.ctrlKey) ? link(event.target) : null'))
+  assert.ok(field.includes('void openLink(latest.current.accountUid, target, undefined, event.metaKey || event.ctrlKey)'))
+  assert.match(view, /event\.preventDefault\(\); event\.stopPropagation\(\); void openLink\(accountUid, part\.link!, undefined, event\.metaKey \|\| event\.ctrlKey\)/)
 })

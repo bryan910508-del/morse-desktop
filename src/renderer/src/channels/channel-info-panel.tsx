@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Camera, Copy, FileText, Hash, Image as ImageIcon, Link, LogOut, MessageCircle, Pencil, Shield, ShieldOff, SlidersHorizontal, Trash2, UserPlus, Users, X, Inbox, MessageSquare, Flag, QrCode } from 'lucide-react'
 import type { RightPanel } from '../app/ui'
 import { channelIntroductionLimit } from '../../../shared/channel-introduction'
-import { channelShareURL } from '../../../shared/channel-share'
+import { channelInvitable, channelShareURL } from '../../../shared/channel-share'
 import { normalizeChannelTag } from '../../../shared/channel-tags'
 import { desktop, useDesktop } from '../app/store'
 import { controller, ui } from '../app/ui'
@@ -27,6 +27,7 @@ import { showPhotoViewer } from '../ui/photo-viewer'
 import { Spinner } from '../ui/controls'
 import { confirmBox } from '../ui/layers'
 import { showChannelAccessBox } from './channel-access-box'
+import { showChannelInviteBox } from './channel-invite-box'
 import { ChannelCommentsPanel } from './channel-comments-panel'
 import { showChannelMembersBox } from './channel-members-box'
 import { channelSubtitle } from './channel-section'
@@ -208,6 +209,7 @@ function ChannelInfoPanel({ accountUid, channelId }: { accountUid: string; chann
             // P2 gaps-12 #9 (info_profile_actions.cpp:1841-1854): the link's QR code beside its copy.
             { label: tr('링크 복사'), icon: <Copy size={18} />, onSelect: copyLink },
             { label: tr('QR 코드'), icon: <QrCode size={18} />, onSelect: () => showLinkQrBox(ready.name, link, ready.avatar?.status === 'ready' ? ready.avatar.url : null) }]) }} />}
+          {channelInvitable(ready) && <ActionRow icon={<Link size={20} />} label={tr('초대 링크 만들기')} onClick={() => showChannelInviteBox(accountUid, { id: channelId, name: ready.name, photo: ready.avatar?.status === 'ready' ? ready.avatar.url : null, asks: ready.access?.joinPolicy.value === 'approval' })} />}
           {link && <ActionRow icon={<Copy size={20} />} label={tr('공유 문구 복사')} onClick={copyShareText} />}
           {ready.tags && ready.tags.length > 0 && <InfoRow icon={<Hash size={20} />} value={ready.tags.map(tag => `#${tag}`).join(' ')} label={tr('태그')} />}
           {ready.postCount !== null && <InfoRow icon={<MessageCircle size={20} />} value={tr('{0}개', [ready.postCount.toLocaleString(locale())])} label={tr('게시물')} />}

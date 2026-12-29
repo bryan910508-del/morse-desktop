@@ -46,6 +46,10 @@
 .dialog-row.pinned { background: color-mix(in srgb, var(--text) 5%, transparent) }
 .dialog-row.pinned:not(.active) { --text-weak: var(--text-weak-pinned) }
 .dialog-row.pinned:hover { background: color-mix(in srgb, var(--text) 10%, transparent) }
+/* #1189: a chosen row, pinned or not; its circle stands before the photo. */
+.dialog-row.chosen, .dialog-row.pinned.chosen { background: color-mix(in srgb, var(--accent) 16%, transparent) }
+.dialog-row.chosen:hover, .dialog-row.pinned.chosen:hover { background: color-mix(in srgb, var(--accent) 24%, transparent) }
+.dialogs.selecting .dialog-row:disabled { opacity: .5 }
 .dialog-row.active, .dialog-row.active:hover { background: var(--accent); color: #fff }
 /* gaps-3 #6: the archive folded thin — tdesktop's collapsed row of dialogsImportantBarHeight (37px), name and counter only. */
 .dialog-row.archive-collapsed { height: 37px; gap: 10px; color: var(--text-medium); font-size: var(--t-caption) }
@@ -140,3 +144,33 @@
 .dialogs-menu-button { position: relative }
 .dialogs-menu-unread { position: absolute; top: 6px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--window-bg) }
 .dialogs-menu-unread.muted { background: var(--text-disabled) }
+/* #1166: the recently deleted chats — rows of the list standing one under another, and the passcode asked for before them. */
+.deleted-bar strong { font-size: var(--t-body); font-weight: 600 }
+.deleted-row { position: static; flex: none; width: 100% }
+.deleted-row:hover { background: var(--card-pressed) }
+.deleted-row:disabled { opacity: .6 }
+.deleted-row-text { flex: 1; min-width: 0; display: grid; gap: 2px; text-align: left }
+.deleted-row-own { display: flex; align-items: center; min-width: 0 }
+.deleted-row-how { font-size: var(--t-caption); line-height: 1.4; color: var(--text-weak) }
+.deleted-note { margin: 0; padding: 4px var(--dialog-pad-x) 8px; font-size: var(--t-caption); line-height: 1.4; color: var(--text-weak) }
+.deleted-gate { display: grid; justify-items: center; gap: 8px; width: min(320px, 100%); margin: 0 auto; padding: 48px 24px; text-align: center }
+.deleted-gate strong { font-size: var(--t-body) }
+.deleted-gate > p:not(.lock-screen-error) { margin: 0 0 8px; font-size: var(--t-caption); line-height: 1.4; color: var(--text-weak) }
+
+/* #1189: the line over the list while chats are chosen, and the bar under it — as wide as the list, over its last rows. */
+.dialogs .list-select-top { justify-content: space-between; padding: 0 6px }
+.list-select-top strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: var(--t-body) }
+.list-select-top .button { flex: none; padding: 0 10px }
+.list-select-bar {
+  position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 3; display: flex; height: 64px; padding: 0 4px; border-radius: 20px;
+  background: var(--card-pressed); color: var(--text); box-shadow: var(--shadow-floating); animation: dialogs-connection-in .18s ease-out
+}
+.list-select-button { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 12px; border-radius: 14px; container-type: inline-size }
+.list-select-button:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 8%, transparent) }
+.list-select-button.danger { color: var(--danger) }
+.list-select-button:disabled { color: var(--text-disabled); cursor: default }
+/* A word that does not fit is drawn smaller (list-selection.tsx widestWord), two words stand under each other. */
+.list-select-button span { max-width: calc(100% - 4px); overflow: hidden; text-overflow: ellipsis; text-align: center; line-height: 1.15; font-size: clamp(7px, calc(90cqw / var(--word)), 11.5px); font-weight: 600 }
+.list-select-folders { font-size: var(--t-caption); font-weight: 600; color: var(--text-weak) }
+.dialogs.selecting .dialogs-connection { bottom: 84px }
+.dialogs.selecting .dialogs-to-top { bottom: 88px }

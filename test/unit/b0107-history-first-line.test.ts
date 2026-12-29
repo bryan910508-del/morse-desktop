@@ -66,8 +66,10 @@ test('a room with nothing unread draws the list\'s last line at once, stale; the
   assert.equal(room.history.keep(), null, 'never kept before a snapshot with a token')
 })
 
-test('nothing drawn early with an unread message, a marked-unread room, or the line deleted for me', () => {
-  const unread = opened(decodeDialog(chat({ unreadCounts: { mapValue: { fields: { me: { integerValue: '1' } } } } }), 'me'))
+test('one unread message is the last line and is drawn; nothing is with two, in a marked-unread room, or with the line deleted for me', () => {
+  const unread = opened(decodeDialog(chat({ unreadCounts: { mapValue: { fields: { me: { integerValue: '2' } } } } }), 'me'))
+  const one = opened(decodeDialog(chat({ unreadCounts: { mapValue: { fields: { me: { integerValue: '1' } } } } }), 'me'))
+  assert.deepEqual([one.published.length, one.published[0]?.messages.length, one.published[0]?.keptStale], [1, 1, true], 'stale: nothing is read from it')
   assert.equal(unread.published.length, 0, 'the window waits for the page around the first unread')
   const marked = decodeDialog(chat(), 'me'); marked.summary.markedUnread = true
   assert.equal(opened(marked).published.length, 0)

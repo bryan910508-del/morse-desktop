@@ -97,7 +97,6 @@ test('EYES-10 what did not go says what to do next', () => {
   const outcome = read('app/channel-outcome.ts')
   for (const words of ['채널을 구독하지 못했어요. 연결을 확인하고 다시 시도해 주세요.', '구독을 취소하지 못했습니다. 잠시 후 다시 시도해 주세요.', '채널을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.', '문의를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.'])
     assert.ok(outcome.includes(`failed(tr('${words}'))`), words)
-  for (const file of ['notes/note-actions.tsx', 'notes/note-editor.tsx']) assert.match(read(file), /not: tr\('노트를 삭제하지 못했어요\. 잠시 후 다시 시도해 주세요\.'\)/, file)
 })
 
 test('EYES-11 several chats are chosen from a button that is seen, as on the phones («선택»): it stands where «전달» would, which one press never needs', () => {
@@ -114,7 +113,7 @@ test('EYES-12 Esc while answering takes the reply off first, the words typed kep
 test('EYES-13 a press on a member opens the profile now, so the owner\'s «내보내기» stands at the end of the row the mouse is on; it asks first', () => {
   const panel = read('info/info-panel.tsx'), css = read('styles/info.css')
   assert.match(panel, /<div key=\{member\.uid\} className="member-line">/)
-  assert.match(panel, /<\/button>\s*\{removable\(member\) && <button type="button" className="member-remove" onClick=\{\(\) => \{ void removeMember\(member\) \}\}>\{tr\('내보내기'\)\}<\/button>\}<\/div>\)\}<\/div>/, 'a button beside the row\'s, not in it')
+  assert.match(panel, /<\/button>\s*\{removable\(member\) && <button type="button" className="member-remove" onClick=\{\(\) => \{ void removeMember\(member\) \}\}>\{takeOutWord\(current\.discussion\)\}<\/button>\}<\/div>\)\}<\/div>/, 'a button beside the row\'s, not in it')
   assert.match(css, /\.member-remove \{[^}]*position: absolute;[^}]*opacity: 0/)
   assert.match(css, /\.member-line:hover \.member-remove, \.member-remove:focus-visible \{ opacity: 1/)
   assert.match(css, /\.member-line:has\(\.member-remove\):hover \.member-row \{ padding-right: /, 'the name does not run under it')
@@ -263,7 +262,7 @@ test('EYES-31 «문제 보고» is a box of settings rows and keeps their edge: 
 })
 
 test('EYES-32 a hint under a field keeps its distance from it', () => {
-  assert.match(read('styles/ui.css'), /^\.box:not\(\.settings-list-box\) :is\(\.field, \.event-field\) \+ \.box-note \{ margin-top: 8px \}/m)
+  assert.match(read('styles/ui.css'), /^\.box:not\(\.settings-list-box\) :is\(\.field, \.event-field, \.settings-radio\) \+ \.box-note \{ margin-top: 8px \}/m)
 })
 
 test('EYES-33 no box puts settings rows, which bring their own edge, inside another one: «신고», «자동 잠금», «자동 회원 탈퇴» and «빠른 반응» stood 22 px further in than their words', () => {

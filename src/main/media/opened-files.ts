@@ -1,7 +1,7 @@
 import { fileWords } from '../platform/foreign-error'
 import { ownText } from '../../shared/own-words'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import type { FileState, MediaRequest } from '../../shared/media'
@@ -13,7 +13,8 @@ import { writeOnce } from './shared-downloads'
 import { MediaFailure } from './download-media'
 import { downloadToEnd } from './download-to-end'
 import { keptBytes } from './ranged-video'
-import { mediaCacheFor } from '../accounts/media-cache'
+import { type ForgottenRoom, MediaCache, mediaCacheFor } from '../accounts/media-cache'
+import { roomOfPlace } from './storage-place'
 import { tr } from '../../shared/i18n'
 import { markDownloaded } from '../platform/zone-mark'
 
@@ -38,7 +39,8 @@ export interface OpenedFileSystem {
 // #587: beside each file written out, how it was then. A file that is no longer so was changed by the person (Word saves into
 // this folder), and is theirs: tdesktop leaves every opened file in the downloads folder, which no clean-up touches.
 const stampName = '.morse-written.json'
-interface Stamp { name: string; size: number; at: number }
+const keptUnknownMs = 30 * 24 * 60 * 60 * 1000
+interface Stamp { name: string; size: number; at: number; room?: string }
 
 export class OpenedFiles {
   private readonly loading = new Map<string, Loading>()
@@ -128,7 +130,7 @@ export class OpenedFiles {
       loading.loaded = loaded; loading.total = total
       tell({ state: 'loading', loaded, total })
     }, automatic?.maxBytes).then(bytes => { bytes.fill(0); tell({ state: 'ready' }) }, error => {
-      if (automatic && !loading.abort.signal.aborted) this.failed.add(path)
+      if (automatic && !loading.abort.signal.aborted && !resource.settling) this.failed.add(path)
       tell(loading.abort.signal.aborted || automatic ? { state: 'remote' }
         : { state: 'remote', error: error instanceof MediaFailure ? error.message : fileWords(error) ?? tr('첨부를 불러오지 못했습니다. 다시 시도해 주세요.') })
     }).finally(() => { if (this.loading.get(path) === loading) this.loading.delete(path); automatic?.done() })
@@ -184,7 +186,8 @@ export class OpenedFiles {
 
   private async write(resource: MediaResource): Promise<string> {
     const existing = await this.written(resource)
-    if (existing) return existing
+    // Opened again: forgetOld counts from now.
+    if (existing) { const now = new Date(); await utimes(this.place(resource).folder, now, now).catch(() => {}); return existing }
     const signal = this.credentials.signal
     let bytes = await this.bytes(resource, signal, () => {})
     try {
@@ -202,8 +205,8 @@ export class OpenedFiles {
       temporary = null
       // B377: the plain copy the system opens is marked as from the Internet, so Windows and Office protect it.
       await markDownloaded(file)
-      const written = await stat(file)
-      await writeFile(join(folder, stampName), JSON.stringify({ name: safeFileName(resource.summary.name), size: written.size, at: written.mtimeMs } satisfies Stamp), { mode: 0o600 }).catch(() => {})
+      const written = await stat(file), room = roomOfPlace(resource.path!)
+      await writeFile(join(folder, stampName), JSON.stringify({ name: safeFileName(resource.summary.name), size: written.size, at: written.mtimeMs, ...(room ? { room: MediaCache.room(room) } : {}) } satisfies Stamp), { mode: 0o600 }).catch(() => {})
       return file
     } catch (error) {
       throw error instanceof MediaFailure ? error : new MediaFailure(tr('파일을 저장하지 못했습니다. 저장 위치와 여유 공간을 확인해 주세요.'))
@@ -219,10 +222,29 @@ export class OpenedFiles {
     for (const loading of this.loading.values()) loading.abort.abort()
     return this.empty()
   }
-  private async empty(): Promise<number> {
+  // #1182: a chat's history went: so do its files written out to be opened. One the person changed is theirs, as in «캐시 지우기».
+  async forgetRooms(rooms: readonly ForgottenRoom[]): Promise<void> {
+    const gone = new Map(rooms.map(({ chatId, before }) => [MediaCache.room(chatId), before ?? Infinity]))
+    await this.empty(async folder => {
+      try { const { room, at } = JSON.parse(await readFile(join(folder, stampName), 'utf8')) as Stamp; return at <= (gone.get(room ?? '') ?? -1) } catch { return false }
+    })
+  }
+  // Once a run (review 12-28 11:24 ③): one whose chat is not known — a forward's copy, or written out before a file said its chat — cannot go with its history,
+  // so it goes a month after it was last opened. One the person changed stays where it is.
+  async forgetOld(now = Date.now()): Promise<void> {
+    await this.empty(async folder => {
+      try {
+        if (now - (await stat(folder)).mtimeMs < keptUnknownMs) return false
+        const stamp = await readFile(join(folder, stampName), 'utf8').then(text => JSON.parse(text) as Stamp, () => null)
+        return !stamp?.room && !(await this.changedIn(folder)).length
+      } catch { return false }
+    })
+  }
+  private async empty(only?: (folder: string) => Promise<boolean>): Promise<number> {
     let kept = 0, left = false
     for (const entry of await readdir(this.directory).catch(() => [] as string[])) {
       const folder = join(this.directory, entry)
+      if (only && !await only(folder)) { left = true; continue }
       let stays = false
       for (const file of await this.changedIn(folder)) { if (await this.keep(file).catch(() => false)) kept++; else stays = true }
       // Nowhere to put it: it is not thrown away.

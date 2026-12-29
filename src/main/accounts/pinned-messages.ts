@@ -39,8 +39,12 @@ export class PinnedMessages {
     const left = this.left.get(dialog.summary.id)
     const owner: Owner = { dialog, reader, bookmarks: left?.bookmarks ?? [], here: left?.here ?? [], signature: '', docs: left?.docs ?? new Map(), loaded: false, stop: () => {} }
     this.owner = owner
-    void this.read(owner).catch(() => {})
+    this.readSoon(owner, 0)
     this.watch(owner)
+  }
+  // #1188: a store that did not answer kept the pins of this account's own out of the bar until the room was opened again.
+  private readSoon(owner: Owner, tries: number): void {
+    void this.read(owner).catch(() => { setTimeout(() => { if (this.owner === owner && !this.signal.aborted) this.readSoon(owner, tries + 1) }, retryDelay(tries)).unref?.() })
   }
   private async read(owner: Owner): Promise<void> {
     const chatId = owner.dialog.summary.id
@@ -151,6 +155,20 @@ export class PinnedMessages {
     if (!owner || owner.dialog.summary.id !== chatId) throw new Error(tr('대화를 다시 선택해 주세요.'))
     await this.store({ kind: 'bookmark-set', chatId, messageId, on, all: true })
     await this.read(owner)
+  }
+  // #1182 (contracts/1182, 12-28 11:32): a chat had back for this account alone has its pins again, as ones made while the other side is blocked — on each
+  // device once for a restore, so one taken down since stays down. Not kept (the store did not answer): the next word of the server's asks again.
+  private readonly restored = new Set<string>()
+  putBack(rooms: Iterable<[string, { restored?: string; sees?: { pins?: string[] } }]>): void {
+    for (const [chatId, { restored, sees }] of rooms) {
+      const key = `${chatId} ${restored}`
+      if (!restored || !sees?.pins?.length || this.restored.has(key)) continue
+      this.restored.add(key)
+      void this.store<boolean>({ kind: 'bookmarks-restored', chatId, restored, messageIds: sees.pins }).then(put => {
+        const owner = this.owner
+        if (put && owner?.dialog.summary.id === chatId) this.readSoon(owner, 0)
+      }).catch(() => { this.restored.delete(key) })
+    }
   }
   forAllHere(chatId: string, messageId: string): boolean { return this.owner?.dialog.summary.id === chatId && this.owner.here.includes(messageId) }
   expectForAll(chatId: string, messageId: string, pinned: boolean): void {

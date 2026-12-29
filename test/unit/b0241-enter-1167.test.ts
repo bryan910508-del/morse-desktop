@@ -61,6 +61,14 @@ test('㉡ a room pressed while its page is on its way shows its last line meanwh
   })
 })
 
+test('㉡ so does one with a single unread message, right at the start; with more the room waits for the first of them', async () => {
+  const server = new FakeFirestore(me, quick); rooms(server, 2, { r0: 1, r1: 3 })
+  await with_(server, async account => {
+    await later(60); const seen = told(account, 'r0'), page = await account.session.history('r0'); assert.deepEqual([page.messages.length, page.keptStale], [1, true])
+    await later(900); neverEmpty([page.messages.length, ...seen], 'one unread'); assert.ok(seen.at(-1)! > 1); assert.notEqual(account.shown.get('r0')!.keptStale, true)
+  })
+})
+
 test('㉢ the pinned bar says its message at once: the one the page holds, and the one it had when the room was left', async () => {
   const server = new FakeFirestore(me, quick); rooms(server, 2, {}, 60)
   const pin = (id: string) => server.room('r0', 'peer', { read: start + 1e9, fields: { ...plain, pinnedForAllMessageIds: { arrayValue: { values: [{ stringValue: id }] } } } })

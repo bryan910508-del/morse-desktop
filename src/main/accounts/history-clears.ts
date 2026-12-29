@@ -112,6 +112,23 @@ export class HistoryClears {
     await this.reload(); this.kick()
   }
   waits(kind: HistoryClearRequest['kind'], targetId: string): boolean { return this.rows.some(row => row.request.kind === kind && row.request.targetId === targetId) }
+  // Whether what waits has been read from this device yet.
+  get known(): boolean { return this.loaded }
+  // #1166: what waits for this room goes now, and this waits until the server has it: had it back before that, the room would be deleted once more.
+  // False: it did not go. A store that cannot be read has nothing in it that could go later either.
+  async through(kind: HistoryClearRequest['kind'], targetId: string): Promise<boolean> {
+    if (!this.loaded) await this.load().catch(() => {})
+    const rows = this.rows.filter(row => row.request.kind === kind && row.request.targetId === targetId)
+    if (!rows.length) return true
+    if (!this.active(this.generation.signal)) return false
+    const answers = rows.map(({ request: { id } }) => new Promise<boolean>(resolve => {
+      const before = this.waiting.get(id)
+      this.retries.delete(id)
+      this.waiting.set(id, { resolve: value => { before?.resolve(value); resolve(value === 'done') }, reject: error => { before?.reject(error); resolve(true) } })
+    }))
+    this.kick()
+    return (await Promise.all(answers)).every(Boolean)
+  }
   stayed(targetId: string): boolean { return this.left.has(targetId) }
   // Written in again before its deletion went: the room is wanted, so what still waits for it does not go any more.
   async withdraw(kind: HistoryClearRequest['kind'], targetId: string): Promise<void> {

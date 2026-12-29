@@ -6,7 +6,8 @@ import { tr } from './i18n'
 // was removed, who left and who owns it now. As Telegram's, the line carries people, not words — its actor and targets —
 // and each app draws it in its own language at the moment it is shown (tdesktop HistoryItem prepareChatAddUserText /
 // prepareChatDeleteUser, history/history_item.cpp:6148-6207·:6288-6310).
-export type MemberServiceKind = 'memberAdded' | 'memberRemoved' | 'memberLeft' | 'groupOwnerChanged'
+export type MemberServiceKind = 'memberAdded' | 'memberRemoved' | 'memberLeft' | 'groupOwnerChanged' | 'chatRestored'
+// Those of a group; «chatRestored» (#1182) is a 1:1's.
 export const memberServiceKinds: ReadonlySet<string> = new Set<MemberServiceKind>(['memberAdded', 'memberRemoved', 'memberLeft', 'groupOwnerChanged'])
 export interface MemberServiceEvent {
   kind: MemberServiceKind
@@ -34,5 +35,6 @@ export function memberServiceText(event: MemberServiceEvent, current: (uid: stri
     case 'memberLeft': return tr('{0}님이 나갔어요', [name(event.actorUid)])
     // Telegram's basic groups have no owner to hand over; Morse's own line.
     case 'groupOwnerChanged': return tr('{0}님이 이제 방장이에요', [targets])
+    case 'chatRestored': return tr('{0}님이 대화를 되살렸어요', [name(event.actorUid)])
   }
 }

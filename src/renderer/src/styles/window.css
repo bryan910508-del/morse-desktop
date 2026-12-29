@@ -4,6 +4,9 @@
 .boot img { width: 72px; height: 72px; border-radius: 18px }
 .boot h1 { margin: 0; font-size: var(--t-headline); color: var(--text) }
 .boot p { margin: 0; font-size: var(--t-caption) }
+/* #1292: until the first snapshot names the theme (main.tsx useAppearance: no platform yet), the page paints nothing and the window's own colour,
+   the theme's (main window-look.ts), is what is seen: a dark window opened on some 60 ms of the light one's ground. Words keep a ground of theirs. */
+:root:is(:not([data-platform]), [data-platform="unsupported"]) :is(body, .boot:has(> .spinner)) { background: transparent }
 
 .window { display: flex; width: 100%; height: 100%; overflow: hidden; background: var(--window-bg) }
 .column-left { position: relative; flex: none; min-width: 0; height: 100%; display: flex; flex-direction: column; background: var(--card) }

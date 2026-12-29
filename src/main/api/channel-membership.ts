@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto'
+import { channelInviteLetters, channelInviteURL } from '../../shared/channel-share'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { boolField, documents, numberField, stringField, timestamp } from '../network/firestore-values'
 import { callChannelMembership, ChannelMembershipFailure } from '../network/channel-membership-api'
@@ -12,7 +14,7 @@ export class ChannelMembershipApi {
   private closed = false
 
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: () => void,
-    private readonly reader: () => Pick<FirestoreReader, 'getDocument' | 'close'> = () => new FirestoreReader(auth)) {}
+    private readonly reader: () => Pick<FirestoreReader, 'getDocument' | 'createChannelInvite' | 'close'> = () => new FirestoreReader(auth)) {}
 
   private start(): void {
     if (this.closed) throw new Error(tr('계정이 변경되었습니다.'))
@@ -52,21 +54,45 @@ export class ChannelMembershipApi {
       return { asks, state: !boolField(doc.fields, 'isActive') || (until !== undefined && timestamp(until, '').seconds * 1000 <= Date.now()) || (!asks && uses > 0 && numberField(doc.fields, 'usedCount') >= uses) ? 'over' : 'open' }
     } finally { reader.close() }
   }
-  // #519: whether this link's button says «구독 요청» (tdesktop: chatInvite's request_needed). What the server's preview answers as
-  // requestNeeded is this field of the same document (morse-channel-preview.js:76). The switch off, or anything unread: no.
-  async asksApproval(channelId: string, code: string): Promise<boolean> {
+  // #519: whether this link's button says «구독 요청» (tdesktop: chatInvite's request_needed). `told` is the server's requestNeeded for it: a link
+  // made before the channel's way changed follows the channel, which its own document does not say (#1215 §5). Without that answer the
+  // document is read. The switch off, or anything unread: no.
+  async asksApproval(channelId: string, code: string, told: boolean | null = null): Promise<boolean> {
     this.start()
     const reader = this.reader()
     try {
-      const [config, access, invitation] = await Promise.all([
-        reader.getDocument(`${documents}/app_config/channel_invite_approval`, this.auth.signal).catch(() => null),
-        reader.getDocument(`${documents}/${featureAccessPath(this.uid)}`, this.auth.signal).catch(() => null), this.invitation(channelId, code)])
-      return featureOn('channel_invite_approval', config, access) && invitation.asks
+      const [on, invitation] = await Promise.all([this.approvalOn(reader), told === null ? this.invitation(channelId, code) : { asks: told }])
+      return on && invitation.asks
     } catch { return false }
     finally { reader.close() }
   }
+  // The switch itself not read throws: «not known» is not «off» (#1215).
+  private async approvalOn(reader: Pick<FirestoreReader, 'getDocument'>): Promise<boolean> {
+    const [config, access] = await Promise.all([
+      reader.getDocument(`${documents}/app_config/channel_invite_approval`, this.auth.signal),
+      reader.getDocument(`${documents}/${featureAccessPath(this.uid)}`, this.auth.signal).catch(() => null)])
+    return featureOn('channel_invite_approval', config, access)
+  }
+  // #1214: whether the owner of a private channel may have a link ask first (iOS MorseChannelInviteApproval.isOffered).
+  async offersApproval(): Promise<boolean> {
+    this.start()
+    const reader = this.reader()
+    try { return await this.approvalOn(reader) } catch { throw new Error(tr('초대 링크를 만들지 못했습니다.')) } finally { reader.close() }
+  }
+  // A new link each time, as on the phones. It is given out only once the server has it: whoever it is sent to presses it at once. One that
+  // is to ask, while asking is not on (any more), is not made: it would let people in without the owner.
+  async makeInvite(channelId: string, asksOwner: boolean): Promise<string> {
+    this.start()
+    const code = Array.from({ length: 6 }, () => channelInviteLetters[randomInt(channelInviteLetters.length)]).join(''), reader = this.reader()
+    try {
+      if (asksOwner && !await this.approvalOn(reader)) throw new Error('approval off')
+      this.start(); await reader.createChannelInvite(this.uid, channelId, code, asksOwner, this.auth.signal)
+      return channelInviteURL(channelId, code)
+    } catch { throw new Error(tr('초대 링크를 만들지 못했습니다.')) }
+    finally { reader.close() }
+  }
 
-  async join(channelId: string, inviteCode?: string): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'unconfirmed'> {
+  async join(channelId: string, inviteCode?: string, told: boolean | null = null): Promise<'joined' | 'joined-discussion-full' | 'pending' | 'unconfirmed'> {
     this.start()
     const gone = (): Error => new Error(tr('초대 링크를 열지 못했습니다. 링크를 다시 확인해 주세요.'))
     let invitation: { state: 'open' | 'over' | 'other'; asks: boolean } | null = null
@@ -87,7 +113,7 @@ export class ChannelMembershipApi {
       const state = await this.observe(channelId)
       // With an invitation that lets one in at once, a request seen waiting is one sent before it: whether this join went in is not
       // known. One that asks the owner makes just such a request (#519).
-      return state === 'joined' || (state === 'pending' && (!inviteCode || invitation?.asks)) ? state : 'unconfirmed'
+      return state === 'joined' || (state === 'pending' && (!inviteCode || (told ?? invitation?.asks))) ? state : 'unconfirmed'
     }
   }
 

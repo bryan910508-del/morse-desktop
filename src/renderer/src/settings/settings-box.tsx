@@ -5,7 +5,7 @@ import { autoDownloadSourceLabel, autoDownloadKindLabel, autoDownloadKinds, auto
 import { changeBackupCode, deleteAccount, showBlockedUsersBox, showPrivacyRuleBox, showSessionsBox, usePrivacyRuleText, showMessagePrivacyBox, useMessagePrivacyText } from './security-boxes'
 import { TwoStepEntry } from './two-step-box'
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowLeft, AtSign, Forward, Bell, Camera, ChevronRight, FileText, FolderOpen, HardDrive, Image as ImageIcon, Info, LogOut, Megaphone, MessageSquare, Palette, Shield, Star, Trash2, User, X, Clock3, KeyRound, ShieldOff, Timer, Lock, BatteryLow, Download, Lightbulb, CircleHelp, ShieldCheck, Users, QrCode as QrCodeIcon, Crown, CircleCheck, Globe, History, ImagePlus, Keyboard, MonitorSmartphone, RefreshCw, Heart, UsersRound } from 'lucide-react'
+import { ArrowLeft, AtSign, Forward, Bell, Camera, ChevronRight, FileText, FolderOpen, HardDrive, Image as ImageIcon, Info, LogOut, Megaphone, MessageSquare, Palette, Shield, Star, Trash2, User, X, Clock3, KeyRound, ShieldOff, Timer, Lock, BatteryLow, Download, Lightbulb, CircleHelp, ShieldCheck, Users, QrCode as QrCodeIcon, Crown, CircleCheck, Globe, History, ImagePlus, Keyboard, MonitorSmartphone, RefreshCw, Heart, UsersRound, RotateCcw } from 'lucide-react'
 import { cacheDaySteps, cacheSizeLabel, cacheSizeSteps, cacheTimeUnit } from '../../../shared/cache-limits'
 import { downloadAsk } from '../../../shared/download-path'
 import { chooseQuickReaction, chosenQuickReaction, useQuickReaction } from '../app/quick-reaction'
@@ -51,6 +51,7 @@ import { Box, confirmBox, informBox } from '../ui/layers'
 import { autoDeleteMonthOptions, blockedRowDetail, type DataExport } from '../../../shared/account-tools'
 import { serverDoes } from '../../../shared/server-parts'
 import { useBlockedUids } from '../app/blocked-users'
+import { useRecentlyDeleted, useRecentlyDeletedOn } from '../dialogs/recently-deleted'
 import { usePowerSaving, type PowerSavingOption } from '../app/power-saving'
 import { openPolicy, showGuideBox, showSupportBox } from './support-boxes'
 import { showProfileShareBox } from '../boxes/profile-share-box'
@@ -395,6 +396,8 @@ function DataPage({ accountUid, preferences, onPage }: { accountUid: string; pre
   }
   useEffect(() => { void window.morse.cacheUsage().then(value => setCache(Number.isFinite(value) ? value : null)).catch(() => setCache(null)) }, [clearing, cacheRead])
   const { active } = usePowerSaving(), mac = desktop.value?.platform === 'macOS'
+  // #1166: here also for one who does not use the archive, and with nothing deleted yet.
+  const deletedKept = useRecentlyDeletedOn(accountUid), deleted = useRecentlyDeleted().rows.length
   async function clear(): Promise<void> {
     if (clearing || !await confirmBox({ title: tr('캐시 정리'), text: tr('{0}의 캐시를 정리해요.\n메시지는 삭제되지 않으며, 필요할 때 다시 다운로드돼요.', [bytes(cache ?? 0)]) + '\n' + cacheOfAll(), confirm: tr('정리') })) return
     setClearing(true)
@@ -408,6 +411,7 @@ function DataPage({ accountUid, preferences, onPage }: { accountUid: string; pre
     <Entry icon={<Trash2 size={20} />} label={clearing ? tr('정리 중...') : tr('캐시 정리')} detail={cache === null ? '' : bytes(cache)} onClick={() => showCacheTypesBox(() => { void clear() }, () => setCacheRead(read => read + 1))} />
     <DownloadPathRows preferences={preferences} />
     <Entry icon={<HardDrive size={20} />} label={tr('이 기기에 보관한 파일')} detail={tr('대화 배경, 연락처 사진, 보내지 않은 음성')} onClick={() => onPage('storage')} />
+    {(deletedKept || deleted > 0) && <Entry icon={<RotateCcw size={20} />} label={tr('최근 삭제한 대화')} detail={deleted ? tr('대화 {0}개', [deleted]) : ''} onClick={() => controller.openDeleted()} />}
     <Entry icon={<FileText size={20} />} label={clearingDrafts ? tr('지우는 중...') : tr('쓰다 만 글 모두 지우기')} detail={tr('모든 대화의 보내지 않은 글')} chevron={false} onClick={() => { void clearDrafts() }} />
     {/* #161 (contracts/cache-limits.md): tdesktop's «Manage local storage» bars (settings_local_storage.cpp setupLimits
         :2047-2091) — the cache's size, and how long it keeps what is not used; a change applies at once. */}

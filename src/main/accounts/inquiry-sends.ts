@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { InquiryMessageKind, InquirySendItem } from '../../shared/channel-inquiries'
 import type { ReadCredentials } from '../network/firestore-rpc'
+import { seoulBucket, storageBucket, type UploadBucket } from '../media/storage-place'
 import { callableWaitMs, callMorseFunction, MorseCallableFailure, transientAnswers } from '../network/morse-callable'
 import { uploadInquiryAttachment } from '../network/inquiry-photo-upload-api'
 import { UploadRefused } from '../network/upload-refused'
@@ -47,7 +48,7 @@ export class InquirySends {
   private readonly uploading = new Map<string, { inquiryId: string; abort: AbortController; task: Promise<void> }>()
   private readonly cancelled = new Set<string>()
   // Where each file's upload is on the server, while the app runs: a cut goes on from there.
-  private readonly places = new Map<string, { session: string }>()
+  private readonly places = new Map<string, { session: string; bucket?: string }>()
   private rows: StoredInquirySend[] = []
   private retries = new Map<string, { attempt: number; at: number }>()
   private recent = new Map<string, { item: InquirySendItem; until: number }>()
@@ -60,7 +61,7 @@ export class InquirySends {
     // Sending, over the network; a test gives its own.
     private readonly network: {
       send: (payload: Record<string, unknown>, signal: AbortSignal, validate: () => void) => Promise<unknown>
-      upload: (upload: { inquiryId: string; messageId: string; bytes: Uint8Array; extension: InquirySendMedia['extension']; noun: string; sha256: string; md5: string }, signal: AbortSignal, validate: () => void, place: { session: string }) => Promise<string>
+      upload: (upload: { inquiryId: string; messageId: string; bytes: Uint8Array; extension: InquirySendMedia['extension']; noun: string; sha256: string; md5: string }, signal: AbortSignal, validate: () => void, place: { session: string; bucket?: string }) => Promise<string>
     } = {
       send: (payload, signal, validate) => callMorseFunction(auth, 'sendMorseInquiryMessage', payload, signal, { validate }),
       upload: (upload, signal, validate, place) => uploadInquiryAttachment(auth, uid, upload, AbortSignal.any([signal, AbortSignal.timeout(600000)]), () => {}, validate, place)
@@ -70,6 +71,8 @@ export class InquirySends {
   sendingMedia: SendingMedia | null = null
   // Review 11-22 22:5x: the account's send suspension (session.ts), to tell a suspension from the other refusals.
   suspension: SendSuspension | null = null
+  // #399: whether a new file goes to the bucket in Seoul (session.ts seoulUploadOn).
+  seoulUpload: () => Promise<boolean> = async () => false
   items(): InquirySendItem[] {
     const now = Date.now()
     for (const [id, entry] of this.recent) if (entry.until <= now || this.rows.some(row => row.id === id)) this.recent.delete(id)
@@ -283,7 +286,11 @@ export class InquirySends {
       if (signal.aborted) return
       if (!bytes || bytes.byteLength !== media.size) throw new UploadRefused(tr('보낼 파일을 찾지 못했습니다. 삭제한 뒤 다시 보내 주세요.'))
       let url: string, place = this.places.get(row.id)
-      if (!place) { place = { session: '' }; this.places.set(row.id, place) }
+      if (!place) {
+        const bucket = media.bucket ?? await this.store<UploadBucket>({ kind: 'inquiry-send-place', id: row.id, bucket: await this.seoulUpload().catch(() => false) ? seoulBucket : storageBucket })
+        if (signal.aborted) { bytes.fill(0); return }
+        place = { session: '', bucket }; this.places.set(row.id, place)
+      }
       try { url = await this.network.upload({ inquiryId: row.inquiryId, messageId: row.id, bytes, extension: media.extension, noun: media.noun, sha256: media.sha256, md5: media.md5 }, signal, validate, place) }
       finally { bytes.fill(0) }
       if (signal.aborted) return

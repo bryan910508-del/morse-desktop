@@ -11,17 +11,16 @@ const read = (path: string): string => { try { return readFileSync(path, 'utf8')
 
 test('N-1 a note row opens a menu on right-click with pin and delete', () => {
   const widget = read('src/renderer/src/notes/notes-widget.tsx')
-  assert.match(widget, /className=\{`note-row\$\{row\.pinned === true \? ' pinned' : ''\}\$\{selected === row\.id \? ' active' : ''\}`\} onClick=\{\(\) => controller\.openNote\(row\.id\)\}\s*onContextMenu=\{event => \{ event\.preventDefault\(\); noteRowMenu\(accountUid, requestId, row, pointFor\(event, event\.currentTarget\)\) \}\}/)
+  assert.match(widget, /className=\{`note-row\$\{selected === row\.id \? ' active' : ''\}`\} onClick=\{\(\) => controller\.openNote\(row\.id\)\}\s*onContextMenu=\{event => \{ event\.preventDefault\(\); noteRowMenu\(accountUid, requestId, row, pointFor\(event, event\.currentTarget\)\) \}\}/)
   const actions = read('src/renderer/src/notes/note-actions.tsx')
   assert.match(actions, /export function noteRowMenu\(/)
   assert.match(actions, /label: row\.pinned \? tr\('고정 해제'\) : tr\('고정'\)/)
   assert.match(actions, /label: tr\('노트 삭제'\)/)
 })
 
-test('N-2 the open note goes through its editor; another note\'s device draft is cleared before it is deleted', () => {
-  const actions = read('src/renderer/src/notes/note-actions.tsx'), editor = read('src/renderer/src/notes/note-editor.tsx')
+test('N-2 the open note is pinned by its editor, and is deleted once its editor has written its last words down', () => {
+  const actions = read('src/renderer/src/notes/note-actions.tsx'), editor = read('src/renderer/src/notes/note-editor.tsx'), changes = read('src/renderer/src/notes/note-changes.ts')
   assert.match(actions, /const open = openNoteActions\.get\(row\.id\)/)
-  assert.match(actions, /await window\.morse\.readNoteEditDraft\(accountUid, \{ noteId: row\.id \}\)/)
-  assert.match(actions, /saveNoteEditDraft\(accountUid, \{ noteId: row\.id, expected: record\.revision, revision: crypto\.randomUUID\(\), draft: null \}\)/)
-  assert.match(editor, /const actions = \{ togglePin: \(\) => togglePinRef\.current\(\), remove: \(\) => removeRef\.current\(\) \}\n\s+openNoteActions\.set\(noteId, actions\)/)
+  assert.match(changes, /back\.push\(await editor\.letGo\(\)\)/)
+  assert.match(editor, /const actions = \{ togglePin: \(\) => togglePinRef\.current\(\), letGo: \(\) => letGoRef\.current\(\), words: [^\n]+ \}\n\s+openNoteActions\.set\(noteId, actions\)/)
 })

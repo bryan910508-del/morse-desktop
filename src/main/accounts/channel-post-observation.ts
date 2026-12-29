@@ -16,8 +16,8 @@ export function observePostCreation(request: PostCreationRequest, doc: Firestore
   if (!doc) return { outcome: 'absent', observedAt }
   const f = doc.fields
   const matching = doc.name === `${documents}/channels/${request.channelId}/posts/${request.id}` &&
-    Object.entries({ id: request.id, channelId: request.channelId, authorId: request.authorId, text: request.text, visibility: request.visibility === 'open' ? 'public' : request.visibility, aspectRatio: '4:5' }).every(([key, value]) => f[key]?.stringValue === value) &&
-    mediaMatches(f, request)
+    Object.entries({ id: request.id, channelId: request.channelId, text: request.text, visibility: request.visibility === 'open' ? 'public' : request.visibility, aspectRatio: '4:5' }).every(([key, value]) => f[key]?.stringValue === value) &&
+    [request.authorId, request.channelId].includes(String(f.authorId?.stringValue)) && mediaMatches(f, request) // #564: or the channel itself
   let dated = false
   try { if (f.createdAt?.timestampValue && doc.updateTime) { timestamp(f.createdAt.timestampValue, ''); timestamp(doc.updateTime, ''); dated = true } } catch { /* Current malformed timestamps do not confirm the prepared post. */ }
   // Engagement and pin flags can legitimately change after posting and are not historical ACK evidence.

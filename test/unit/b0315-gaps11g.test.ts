@@ -14,17 +14,17 @@ const poll = (over: Record<string, unknown> = {}) => ({ question: 'q', options: 
 test('G11G-1 a poll takes a vote only while this account has none in it, it is open, and the message is sent', () => {
   const takesVote = (results as unknown as Record<string, unknown>).pollTakesVote as ((poll: unknown, sent: boolean) => boolean) | undefined
   assert.equal(typeof takesVote, 'function', 'poll-results.ts pollTakesVote')
-  assert.equal(takesVote!(poll(), true), true)
+  assert.equal(takesVote!(poll({ mine: null }), true), false, '#1192: not before this account\'s own answer is read')
   assert.equal(takesVote!(poll({ mine: [] }), true), true, 'a vote taken back: it takes one again')
   assert.equal(takesVote!(poll({ mine: [1] }), true), false, 'voted: results only, even where changing is allowed')
   assert.equal(takesVote!(poll({ mine: [0, 2], multipleAnswers: true }), true), false, 'several chosen: the same')
-  assert.equal(takesVote!(poll({ closed: true }), true), false, 'closed')
-  assert.equal(takesVote!(poll(), false), false, 'not sent yet')
+  assert.equal(takesVote!(poll({ mine: [], closed: true }), true), false, 'closed')
+  assert.equal(takesVote!(poll({ mine: [] }), false), false, 'not sent yet')
 })
 
 test('G11G-2 the poll card asks pollTakesVote, so a tap on another option no longer changes a vote', () => {
   const card = readFileSync('src/renderer/src/history/attachment-cards.tsx', 'utf8')
-  assert.match(card, /const votable = pollTakesVote\(poll, Boolean\(message\.version\)\)/)
+  assert.match(card, /const votable = !message\.alone && pollTakesVote\(poll, Boolean\(message\.version\)\)/)
   assert.doesNotMatch(card, /poll\.canRevote \|\| !\(poll\.mine \?\? \[\]\)\.length/)
   assert.doesNotMatch(card, /new Set\(current \?\? poll\.mine \?\? \[\]\)/, 'a choice starts from nothing: there is no vote to start from')
 })

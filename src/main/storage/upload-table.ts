@@ -13,7 +13,7 @@ import { requireReply } from './reply-draft-table'
 import { maxAlbumPhotos } from '../../shared/uploads'
 import { maxQueuedMessages } from '../../shared/delivery'
 import { writtenQueued } from './queued-counts'
-import { storageBucket } from '../media/media-document'
+import { seoulBucket, uploadBucket } from '../media/storage-place'
 import { textDigest, forwardSourceValid } from '../messaging/text-identity'
 import { storageNow } from './storage-clock'
 
@@ -29,10 +29,11 @@ export function listUploadParts(db: Database.Database, id: string): UploadPart[]
 }
 // The sent object's own address: its gs:// name (review 11-30 21:0x E, #10) or, as before, its download-token link.
 export function validateUploadReference(raw: string, upload: UploadDescriptor): void {
-  if (raw.startsWith('gs://')) { if (raw !== `gs://${storageBucket}/${upload.path}`) throw new Error('Invalid uploaded reference'); return }
+  const bucket = uploadBucket(upload.bucket)
+  if (raw.startsWith('gs://')) { if (raw !== `gs://${bucket}/${upload.path}`) throw new Error('Invalid uploaded reference'); return }
   const url = new URL(raw)
   if (url.protocol !== 'https:' || url.host !== 'firebasestorage.googleapis.com' || url.username || url.password || url.hash ||
-      url.pathname !== `/v0/b/${storageBucket}/o/${encodeURIComponent(upload.path)}` || url.searchParams.get('alt') !== 'media' || !url.searchParams.get('token')) throw new Error('Invalid uploaded reference')
+      url.pathname !== `/v0/b/${bucket}/o/${encodeURIComponent(upload.path)}` || url.searchParams.get('alt') !== 'media' || !url.searchParams.get('token')) throw new Error('Invalid uploaded reference')
 }
 const queuedReceipt = (raw: QueuedSend): QueuedSend => {
   if ((raw.kind !== 'scheduled' && raw.kind !== 'online') || (raw.scheduledAt !== null && !Number.isSafeInteger(raw.scheduledAt)) || typeof raw.recipientId !== 'string') throw new Error('Invalid attachment request')
@@ -104,7 +105,7 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
       const extension = wire.type==='voice'?'m4a':({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp',
         'video/mp4': 'mp4', 'video/quicktime': 'mov', 'application/octet-stream': 'bin' } as Record<string, string>)[upload.contentType]
       const root = wire.type === 'image' || (wire.type === 'sticker' && upload.contentType.startsWith('image/')) ? 'chat_media' : wire.type === 'video' || wire.type === 'sticker' ? 'chat_videos' : 'chat_files'
-      if (upload.id !== wire.id || upload.chatId !== wire.chatId || upload.kind !== wire.type || upload.session !== null ||
+      if (upload.id !== wire.id || upload.chatId !== wire.chatId || upload.kind !== wire.type || upload.session !== null || upload.bucket !== undefined ||
           !extension || !((wire.type === 'file' || wire.type==='voice') ? upload.contentType === 'application/octet-stream' : wire.type === 'sticker' ? ['image/png', 'image/gif', 'video/mp4'].includes(upload.contentType) : upload.contentType.startsWith(`${wire.type}/`)) ||
           upload.path !== `${root}/${wire.chatId}/${wire.id}${parts.length > 1 ? `_${index}` : ''}.${extension}` ||
           bytes.length !== upload.size || bytes.length >= 50 * 1024 * 1024 || ((wire.type === 'image' || wire.type === 'sticker') && bytes.length >= 10 * 1024 * 1024) ||
@@ -171,6 +172,13 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
         .run(JSON.stringify(wire), textDigest(wire), JSON.stringify(parts[0]!.upload), command.id)
       return null
     }
+    if (command.kind === 'upload-place') {
+      const seoul = parts.every(part => part.upload.bucket === seoulBucket)
+      if (seoul || parts.some(part => part.url || part.upload.session || part.upload.bucket !== undefined)) return seoul
+      const write = db.prepare('UPDATE upload_parts SET descriptor=? WHERE intent_id=? AND part_index=?')
+      for (const part of parts) write.run(JSON.stringify({ ...part.upload, bucket: seoulBucket }), command.id, part.index)
+      return true
+    }
     if (!Number.isSafeInteger(command.index) || command.index < 0 || command.index >= parts.length) throw new Error('Invalid upload index')
     const part = parts[command.index]!, upload = part.upload
     if (command.kind === 'upload-source') {
@@ -181,7 +189,7 @@ export function executeUpload(db: Database.Database, uid: string, command: Uploa
     if (command.kind === 'upload-session') {
       const url = new URL(command.session)
       if (part.url || url.protocol !== 'https:' || url.hostname !== 'firebasestorage.googleapis.com' || url.port || url.username || url.password || url.hash ||
-          url.pathname !== `/v0/b/${storageBucket}/o` || !url.searchParams.get('upload_id') ||
+          url.pathname !== `/v0/b/${uploadBucket(upload.bucket)}/o` || !url.searchParams.get('upload_id') ||
           (url.searchParams.has('name') && url.searchParams.get('name') !== upload.path)) throw new Error('Invalid upload session')
       upload.session = command.session
       db.prepare('UPDATE upload_parts SET descriptor=? WHERE intent_id=? AND part_index=?').run(JSON.stringify(upload), command.id, command.index)

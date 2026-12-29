@@ -20,7 +20,8 @@ function clip({ width = 1080, height = 1920, turned = false, seconds = 11, shown
   const size = Buffer.alloc(4); size.writeUInt16BE(coded[0], 0); size.writeUInt16BE(coded[1], 2)
   const picture = box(codec, Buffer.alloc(24), size, Buffer.alloc(50), box('avcC', Buffer.from([1, profile, 0, level, 0xff, 0xe0, 0])))
   const track = (kind: string, id: number, entry: Buffer, w = 0, h = 0) => box('trak', box('tkhd', u32(3, 0x11223344, 0x11223344, id, 0, 0, 0, 0, 0, 0), matrix, u32(w * 65536, h * 65536)),
-    box('mdia', box('mdhd', u32(0, 0, 0, 1000, seconds * 1000, 0)), box('hdlr', u32(0, 0), kind, Buffer.alloc(13)), box('minf', box('stbl', box('stsd', u32(0, 1), entry)))))
+    box('mdia', box('mdhd', u32(0, 0, 0, 1000, seconds * 1000, 0)), box('hdlr', u32(0, 0), kind, Buffer.alloc(13)), box('minf', box('stbl', box('stsd', u32(0, 1), entry), // The seven bytes are the picture's own; the other tracks hold none.
+      ...(kind === 'vide' ? [box('stsz', u32(0, 7, 1)), box('stsc', u32(0, 1, 1, 1, 1)), box('stco', u32(0, 1, 28))] : [box('stsz', u32(0, 0, 0)), box('stsc', u32(0, 0)), box('stco', u32(0, 0))])))))
   return Buffer.concat([box('ftyp', brand, u32(0), brand), box('mdat', 'SAMPLES'), box('moov', box('mvhd', u32(0, 0, 0, 1000, shown * 1000), Buffer.alloc(80)), track('vide', 1, picture, width, height),
     ...(sound ? [track('soun', 2, box(sound, Buffer.alloc(28)))] : []), ...(other ? [track(other, 3, box('text', Buffer.alloc(8)))] : []), box('udta', box('loci', '+12.3456+065.4321/')))])
 }

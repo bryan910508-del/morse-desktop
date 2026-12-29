@@ -16,7 +16,7 @@ export async function writeNoteCreation(client: CommitClient, auth: Metadata, ui
   if (request.ownerId !== uid) throw new NoteCreationFailure('refused')
   if (signal.aborted) throw new NoteCreationFailure('not-sent')
   // Keep the existing own spaceNotes fields; local request/draft metadata never goes on wire.
-  const fields: WireObject = { title: { stringValue: request.title }, body: { stringValue: request.body }, isPinned: { booleanValue: request.pinned } }
+  const fields: WireObject = { title: { stringValue: request.title }, body: { stringValue: request.body }, isPinned: { booleanValue: request.pinned }, ...(request.folderId ? { folderId: { stringValue: request.folderId } } : {}) }
   await new Promise<void>((resolve, reject) => {
     let settled = false
     const finish = (error?: NoteCreationFailure): void => { if (settled) return; settled = true; signal.removeEventListener('abort', cancel); if (error) reject(error); else resolve() }

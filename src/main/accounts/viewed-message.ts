@@ -1,8 +1,8 @@
 import type { MediaRequest } from '../../shared/media'
-import { mediaResources, type MediaResource } from '../media/media-document'
+import type { MediaResource } from '../media/media-document'
 import type { FirestoreReader } from '../network/firestore-rpc'
 import { readMessage, watchMessages } from './held-messages'
-import { decodeMessage, documents, historyReadable, roomMediaNames, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
+import { decodeMessage, documents, historyReadable, roomMedia, type FirestoreDocument, type ReadDialog } from '../network/firestore-values'
 
 // #508: the message a media viewer shows, held by the viewer itself. A picture or video opened from the shared media list was
 // known only to that list, so a list that closed (its panel moved to another column as the window took the full screen, another
@@ -47,7 +47,7 @@ export class ViewedMessage {
     if (!dialog || !historyReadable(dialog)) return null
     const message = decodeMessage(this.held.doc, dialog)
     if (!message || message.encrypted || message.system || !message.readEligible) return null
-    return mediaResources(this.held.doc, roomMediaNames(this.held.doc, dialog), message.kind, false)[request.index] ?? null
+    return roomMedia(this.held.doc, dialog, message.kind)[request.index] ?? null
   }
   clear(): void { const watching = this.watching; this.watching = null; this.held = null; watching?.abort() }
 }

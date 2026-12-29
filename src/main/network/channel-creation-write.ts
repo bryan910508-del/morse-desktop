@@ -11,7 +11,7 @@ export async function writeChannelCreation(client: CommitClient, auth: Metadata,
   const request = channelCreationRequest(input)
   if (signal.aborted || request.ownerId !== uid) throw new ChannelCreationFailure(false)
   // Existing iOS defaults: public creation remains locked. Discussion identity is server-owned.
-  const fields: WireObject = Object.fromEntries(Object.entries({ id: request.id, name: request.name, description: request.description, ownerId: uid, photoURL: '', coverURL: '', type: 'private', joinPolicy: 'open', chatMode: 'broadcast' }).map(([key, value]) => [key, { stringValue: value }]))
+  const fields: WireObject = Object.fromEntries(Object.entries({ id: request.id, name: request.name, description: request.description, ownerId: uid, photoURL: '', coverURL: '', type: 'private', joinPolicy: request.joinPolicy ?? 'open', chatMode: 'broadcast' }).map(([key, value]) => [key, { stringValue: value }]))
   fields.ownerInfo = { mapValue: { fields: Object.fromEntries(Object.entries(request.ownerInfo).map(([key, value]) => [key, { stringValue: value }])) } }
   fields.isPublic = { booleanValue: false }; fields.discussionHistoryVisible = { booleanValue: true }
   fields.subscriberCount = { integerValue: '0' }; fields.postCount = { integerValue: '0' }

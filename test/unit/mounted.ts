@@ -10,7 +10,8 @@ const wrote = (node: unknown): string => typeof node === 'string' || typeof node
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!
 
 export interface Mounted { readonly all: Drawn[]; readonly text: string; find(words: string): Drawn; press(words: string): void; redraw(): void; batch(run: () => void): void; end(): void }
-export function mounted(element: unknown): Mounted {
+// `memo`: useMemo and useCallback keep what they made while what it stands on is the same, for a component whose effects stand on those.
+export function mounted(element: unknown, memo = false): Mounted {
   if (!drawn(element)) throw new Error('nothing to draw')
   const component = element.type as (props: unknown) => unknown, props = element.props
   const slots: { value?: unknown; deps?: unknown[]; end?: (() => void) | void }[] = []
@@ -18,11 +19,12 @@ export function mounted(element: unknown): Mounted {
   const slot = () => slots[at] ? slots[at++]! : (slots.push({}), slots[at++]!)
   const same = (one?: unknown[], two?: unknown[]): boolean => Boolean(one && two && one.length === two.length && one.every((each, index) => Object.is(each, two[index])))
   const effect = (run: () => (() => void) | void, deps?: unknown[]): void => { const mine = slot(); if (!same(deps, mine.deps)) { mine.deps = deps; waiting.push(() => { mine.end?.(); mine.end = run() }) } }
+  const kept = (make: () => unknown, deps?: unknown[]): unknown => { const mine = slot(); if (!same(deps, mine.deps)) { mine.deps = deps; mine.value = make() } return mine.value }
   const hooks = {
     useState: (init: unknown) => { const mine = slot(); if (!('value' in mine)) mine.value = typeof init === 'function' ? (init as () => unknown)() : init
       return [mine.value, (next: unknown) => { const value = typeof next === 'function' ? (next as (old: unknown) => unknown)(mine.value) : next; if (!Object.is(value, mine.value)) { mine.value = value; render() } }] },
     useRef: (value: unknown) => { const mine = slot(); if (!('value' in mine)) mine.value = { current: value }; return mine.value }, useEffect: effect, useLayoutEffect: effect,
-    useMemo: (make: () => unknown) => make(), useCallback: (call: unknown) => call, useSyncExternalStore: (subscribe: (changed: () => void) => () => void, get: () => unknown) => { const mine = slot() as { value?: unknown; deps?: unknown[]; end?: (() => void) | void; get?: () => unknown }
+    useMemo: (make: () => unknown, deps?: unknown[]) => memo ? kept(make, deps) : make(), useCallback: (call: unknown, deps?: unknown[]) => memo ? kept(() => call, deps) : call, useSyncExternalStore: (subscribe: (changed: () => void) => () => void, get: () => unknown) => { const mine = slot() as { value?: unknown; deps?: unknown[]; end?: (() => void) | void; get?: () => unknown }
       // Drawn again only when what is read of the store is another, as React does.
       mine.get = get; if (!mine.deps) { mine.deps = []; waiting.push(() => { mine.end = subscribe(() => { if (!Object.is(mine.get!(), mine.value)) render() }) }) } return mine.value = get() }, useContext: (context: { _currentValue?: unknown }) => context._currentValue
   }

@@ -1,7 +1,7 @@
 // Portions of this file follow Telegram Desktop (https://github.com/telegramdesktop/tdesktop, 7.2.8, 272f6f5c),
 // Copyright (c) 2014-2026 The Telegram Desktop Authors. Licensed under GPL-3.0-or-later; see LEGAL.
 import { linkedChannelMetadata, publicChannelMetadata, shareableChannelMetadata } from './channel-discovery-values'
-import { channelShareText, channelShareURL, type ChannelShareRequest } from '../../shared/channel-share'
+import { channelInvitable, channelShareText, channelShareURL, type ChannelShareRequest } from '../../shared/channel-share'
 import { channelDiscussionReference } from './channel-discussion-reference'
 import type { ChannelDiscussionNavigation } from '../../shared/channel-discussion-navigation'
 import { ChannelAdminAppointmentEditor } from './channel-admin-appointment'
@@ -108,7 +108,9 @@ export class ChannelsSession {
   private batchKey = ''
   private status: ChannelsSnapshot['status'] = 'idle'
   private message = ''
-  constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly changed: () => void) {
+  // listed: the channels this account subscribes to, each time the whole list says other than it did (#1146). Not its own: one that is moved, or whose
+  // place answers late, is given without for a moment (own-channels.ts watchOwnList).
+  constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly changed: () => void, private readonly listed: (ids: string[]) => void = () => {}) {
     this.photoClear = new ChannelPhotoClearEditor(uid, auth, (request, exact) => this.photoClearSource(request, exact))
     this.nameEditor = new ChannelNameEditor(uid, auth, (request, exact) => this.nameSource(request, exact))
     this.tagsEditor = new ChannelTagsEditor(auth, (request, exact) => this.tagsSource(request, exact))
@@ -192,6 +194,11 @@ export class ChannelsSession {
     this.shareLink(request)
     const name = publicChannelMetadata(this.postSource(request.channelId).doc).name
     return channelShareText(name, request.channelId, request.post?.id)
+  }
+  // #1214: whether this account may make an invitation to the channel, by its document as last read.
+  invitable(channelId: string): boolean {
+    const doc = this.currentDocument(channelId)
+    try { return doc !== null && channelInvitable(decodeChannelSummary(doc, this.uid, false)) } catch { return false }
   }
   // #993: whether the last list read has the channel as this account's own, whatever is on screen now.
   owns(channelId: string): boolean { return this.rows.owned.has(`${documents}/channels/${channelId}`) }
@@ -422,7 +429,7 @@ export class ChannelsSession {
             this.ready[kind] = false; this.rows[kind].clear(); this.clearBatches(); this.status = 'error'
             this.message = rows.size > limit ? tr('채널 목록이 지원 범위(구독 500개·소유 50개)를 넘었습니다. 일부 목록으로 표시하지 않습니다.') : tr('채널 목록 데이터를 확인하지 못했습니다.')
           }
-          this.publish()
+          this.publish(); this.tellListed()
         },
         // Telegram keeps the list it has while it reconnects: the rows stay, and the next consistent snapshot
         // replaces them. Only a watch that was never current, or one the server refuses, empties the list.
@@ -435,6 +442,12 @@ export class ChannelsSession {
       }, limit + 1, 8 * 1024 * 1024, undefined, { shared: true })
     }
     this.publish()
+  }
+  private listedKey: string | null = null
+  private tellListed(): void {
+    if (this.status !== 'ready' || !this.ready.subscriptions || !this.ready.owned) return
+    const ids = [...this.rows.subscriptions.keys()].map(name => name.slice(name.lastIndexOf('/') + 1)).sort(), key = JSON.stringify(ids)
+    if (key !== this.listedKey) { this.listedKey = key; this.listed(ids) }
   }
   private reconcile(reader: FirestoreReader, active: () => boolean): void {
     const ids = [...this.rows.subscriptions.keys()].map(name => childId(name, `${documents}/users/${this.uid}/subscriptions`))

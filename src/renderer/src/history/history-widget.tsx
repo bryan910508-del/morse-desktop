@@ -143,7 +143,7 @@ const unreadHoldMs = 15000
 
 // B113: nothing in the official notice chat changes from here — no reaction, edit or delete for everyone (the server's).
 function canMutate(message: ChatMessage, dialog: DialogSummary | null): boolean {
-  return Boolean(dialog && dialog.kind !== 'secret' && !dialog.service && message.version && !message.encrypted && !message.system && message.serverConfirmed &&
+  return Boolean(dialog && dialog.kind !== 'secret' && !dialog.service && message.version && !message.encrypted && !message.system && !message.alone && message.serverConfirmed &&
     (dialog.historyAccess === undefined || dialog.historyAccess === 'ready'))
 }
 // «Delete for everyone» (A1 §3-6, Telegram's supergroup rule, telegram-refs R-1/R-2): in a channel's discussion room
@@ -676,7 +676,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     const left = leftEdit.current
     if (!left) return
     const next = leftEditStep(left, { editing: Boolean(editing), typed: typedHere.current, onScreen: history.messages.find(item => item.id === left.messageId),
-      canChange: message => canMutate(message, dialog), ownText: message => message.senderId === accountUid && message.kind === 'text' && !forwardedCopy(message) })
+      canChange: message => canMutate(message, dialog), ownText: message => message.senderId === accountUid && message.kind === 'text' && !message.note && !forwardedCopy(message) })
     if (next.step === 'wait') return
     leftEdit.current = null
     if (next.step === 'drop') void window.morse.saveFieldDraft(accountUid, 'edit', chatId, null).catch(() => {})
@@ -1197,7 +1197,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
     const deletable = Boolean(message.version)
     const removable = deletable && canDelete(messageDeletion(message, owner, accountUid))
     // #100: who pins for everyone here (shared/pin-permission.ts); a pin for everyone is left to them.
-    const canPinAll = canPinForAll(dialogRef.current, accountUid)
+    const canPinAll = !message.alone && canPinForAll(dialogRef.current, accountUid)
     const ownPin = pinnedRef.current?.items.find(entry => entry.id === message.id)
     // Message menu «번역»: text in another language, one's own too (B356); chosen again, the original returns.
     // B-menu-now: the menu opens at once with what is known (translations.ts, sticker-favourite.ts) — nothing is waited for.
@@ -1222,7 +1222,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
         onSelect: () => controller.showLayer(close => <ReadersBox accountUid={accountUid} chatId={chatId} messageId={message.id} people={!owner?.discussion} close={close} />) } : null
       const rows: MessageMenuRows<MenuEntry> = {
         reply: canReply(message) && outgoingRef.current.canCompose ? { label: tr('답장'), icon: <Reply size={18} />, onSelect: () => { void selectReply(message) } } : null,
-        edit: mutable && own && message.kind === 'text' && !forwardedCopy(message) ? { label: tr('편집'), icon: <Pencil size={18} />, onSelect: () => { setEditing(message) } } : null,
+        edit: mutable && own && message.kind === 'text' && !message.note && !forwardedCopy(message) ? { label: tr('편집'), icon: <Pencil size={18} />, onSelect: () => { setEditing(message) } } : null,
         copyChosen,
         copy: copyMessage,
         translate,
@@ -1247,10 +1247,10 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
         copyImage: savable?.kind === 'image' && !copyProtected ? { label: tr('이미지 복사'), icon: <Copy size={18} />, onSelect: () => { void copyAttachmentImage(accountUid, chatId, message, savable.index) } } : null,
         // P2 gaps-11 #1 (history_view_context_menu.cpp:2397-2403 sendVotes(itemId, {})): a vote given is taken back — not a quiz,
         // revote allowed, the poll open; the server takes an empty vote as the retraction.
-        takeBackVote: message.poll && message.poll.mine?.length && !message.poll.quiz && message.poll.canRevote && !message.poll.closed
+        takeBackVote: message.poll && message.poll.mine?.length && !message.poll.quiz && message.poll.canRevote && !message.poll.closed && !message.alone
           ? { label: tr('투표 취소'), icon: <Undo2 size={18} />, onSelect: () => { void votePoll(accountUid, message, []) } } : null,
         // P2 gaps-11 #3 (canStopPoll = canBeEdited && isRegular, history_item.cpp:3407-3443): one's own poll, not a forwarded copy, still open.
-        closePoll: message.poll && own && !message.poll.closed && message.serverConfirmed && message.version && !forwardedCopy(message)
+        closePoll: message.poll && own && !message.poll.closed && !message.alone && message.serverConfirmed && message.version && !forwardedCopy(message)
           ? { label: message.poll.quiz ? tr('퀴즈 종료') : tr('투표 종료'), icon: <CircleStop size={18} />, danger: true, onSelect: () => { void stopPoll(message) } } : null,
         forward: !choosing && canForwardMessage(message, copyProtected) ? { label: tr('전달'), icon: <Forward size={18} />, onSelect: () => showShareBox(accountUid, [message]) } : null,
         select: message.version && !message.system ? { label: tr('선택'), icon: <Check size={18} />, onSelect: () => setSelection(list => choosing ? toggleSelection(list, message.id) : [message.id]) } : null,
@@ -1600,7 +1600,7 @@ export function HistoryWidget({ accountUid, chatId, oneColumn, leftmost }: { acc
         // P2 gaps-58 E1 (history_widget.cpp:9276-9293 · history.cpp:3871-3874): off the latest, or with a message still going, ↑ only scrolls.
         const tail = [...entries].reverse().find(entry => entry.kind === 'message' || entry.kind === 'local')
         if (history.newerAvailable || (tail?.kind === 'local' && !deliveryFailed(tail.item.state))) { scroll.current?.scrollBy({ top: -historyKeyStep }); return }
-        const last = [...entries].reverse().find(entry => entry.kind === 'message' && entry.own && entry.message.kind === 'text' && !forwardedCopy(entry.message) && canMutate(entry.message, dialog))
+        const last = [...entries].reverse().find(entry => entry.kind === 'message' && entry.own && entry.message.kind === 'text' && !entry.message.note && !forwardedCopy(entry.message) && canMutate(entry.message, dialog))
         if (last?.kind === 'message') setEditing(last.message)
       }}
       onSent={() => { const cut = cutEntryJump(); sentRelease.current?.(); bottom.current = true; if (cut || current.current.newerAvailable) void jumpLatest(cut) }}

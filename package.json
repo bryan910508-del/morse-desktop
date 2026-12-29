@@ -1,6 +1,6 @@
 {
   "name": "morse-messenger-desktop",
-  "version": "0.241.65",
+  "version": "0.241.66",
   "description": "Morse Messenger for macOS and Windows",
   "author": "Morse",
   "private": true,
@@ -21,6 +21,10 @@
     "release:win": "node scripts/require-windows.cjs && npm run build && electron-builder --config electron-builder.release.cjs --win --publish never"
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.5",
     "@grpc/grpc-js": "1.14.4",
     "@grpc/proto-loader": "0.8.1",
     "@tanstack/react-virtual": "3.14.12",

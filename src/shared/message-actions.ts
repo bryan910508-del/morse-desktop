@@ -2,8 +2,9 @@ import { identifier, object, outgoingText } from './validation'
 import { tr } from './i18n'
 import { maxPollOptions } from './poll-draft'
 import { maxMessageContent } from './message-content'
+import { noteCheckSelection } from './note-message'
 
-export type MessageActionKind = 'edit' | 'delete' | 'reaction' | 'poll-vote'
+export type MessageActionKind = 'edit' | 'delete' | 'reaction' | 'poll-vote' | 'note-checks'
 // users: who reacted (Telegram's WhoReacted, iOS MorseReactionPeer), up to 50, the viewer first.
 // channel: this person speaks here as a channel (an inquiry room's operator, to the one who asked) — its name, picture and page.
 export interface ReactionPerson { uid: string; name: string; channel?: { id: string; photo: string | null } }
@@ -17,6 +18,8 @@ export interface MessageActionRequest {
   reactions?: string[]
   // Which options this account is choosing. An empty list takes the vote back, as the server reads it.
   options?: number[]
+  // #1172: lines of a note and whether each is to be done.
+  checks?: Record<string, boolean>
   // #456: the content of the message as the person saw it (message-content.ts); the queue keeps its digest.
   seen?: string
 }
@@ -40,11 +43,12 @@ export function pollVoteSelection(raw: unknown): number[] {
 }
 export function actionRequest(raw: unknown): MessageActionRequest {
   const value = object(raw)
-  if (!['edit', 'delete', 'reaction', 'poll-vote'].includes(String(value.kind)) || typeof value.version !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(value.version)) throw new Error(tr('메시지를 다시 선택해 주세요.'))
+  if (!['edit', 'delete', 'reaction', 'poll-vote', 'note-checks'].includes(String(value.kind)) || typeof value.version !== 'string' || !/^\d{1,12}:\d{1,9}$/.test(value.version)) throw new Error(tr('메시지를 다시 선택해 주세요.'))
   if (value.seen !== undefined && (typeof value.seen !== 'string' || value.seen.length > maxMessageContent)) throw new Error(tr('메시지를 다시 선택해 주세요.'))
   return { id: identifier(value.id), messageId: identifier(value.messageId), version: value.version, kind: value.kind as MessageActionKind,
     ...(value.kind === 'edit' ? { text: outgoingText(value.text) } : {}),
     ...(value.kind === 'reaction' ? { reactions: reactionSelection(value.reactions) } : {}),
     ...(value.kind === 'poll-vote' ? { options: pollVoteSelection(value.options) } : {}),
+    ...(value.kind === 'note-checks' ? { checks: noteCheckSelection(value.checks) } : {}),
     ...(value.seen !== undefined ? { seen: value.seen as string } : {}) }
 }

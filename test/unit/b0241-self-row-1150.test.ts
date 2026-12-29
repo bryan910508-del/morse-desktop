@@ -58,7 +58,7 @@ test('#1151 this account stands first among the contacts, not in the archived on
 test('#1152 a row pinned in the list shown lies on the text\'s colour at 5 %; the open chat stays the accent, a dragged row is not seen through', () => {
   const css = read('styles/dialogs.css'), list = read('dialogs/dialogs-widget.tsx')
   assert.match(css, /\.dialog-row\.pinned \{ background: color-mix\(in srgb, var\(--text\) 5%, transparent\) \}/)
-  assert.match(read('styles/notes.css'), /\.note-row\.pinned \{ background: color-mix\(in srgb, var\(--text\) 5%, transparent\) \}[^]*\.note-row\.active, \.note-row\.active:hover \{/)
+  assert.match(read('styles/notes.css'), /\.note-group-rows \{[^}]*background: color-mix\(in srgb, var\(--text\) 5%, transparent\); --text-weak: var\(--text-weak-pinned\) \}[^]*\.note-row\.active, \.note-row\.active:hover \{/)
   assert.ok(css.indexOf('.dialog-row.pinned:hover') < css.indexOf('.dialog-row.active, .dialog-row.active:hover'), 'the open chat wins')
   assert.match(css, /\.dialogs-virtual\.reordering \.dialog-row\.pinned \{ background: color-mix\(in srgb, var\(--text\) 5%, var\(--card\)\) \}/)
   assert.match(list, /const pinnedHere = pinnedRange !== null && item\.index >= pinnedRange\.start && item\.index < pinnedRange\.end/)
@@ -74,7 +74,7 @@ test('emptied it goes from every device, asked once: nobody else is there to cho
 test('the grey words on a pinned row (#1152) and «나» on its ground (#1150) read at 4.5 or more in every theme', () => {
   const tokens = read('styles/tokens.css')
   assert.match(tokens, /--text-weak-pinned: color-mix\(in srgb, var\(--text\) 10%, var\(--text-weak\)\)/)
-  for (const sheet of ['dialogs', 'notes']) assert.match(read(`styles/${sheet}.css`), /-row\.pinned:not\(\.active\) \{ --text-weak: var\(--text-weak-pinned\) \}/)
+  assert.match(read('styles/dialogs.css'), /-row\.pinned:not\(\.active\) \{ --text-weak: var\(--text-weak-pinned\) \}/)
   assert.match(tokens, /--accent: #007AFF;\n\s*--accent-soft: rgb\(0 122 255 \/ \.12\)/); assert.match(read('styles/dialogs.css'), /\n\.self-badge \{[^}]*color: var\(--self-ink\)/)
   // Over the room too, where the bar's grey status rule is the stronger one.
   assert.match(read('styles/dialogs.css'), /:is\(\.top-bar-name, \.peer-row-name\) > \.self-badge \{[^}]*color: var\(--self-ink\)/)

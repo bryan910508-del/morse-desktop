@@ -1,10 +1,13 @@
 import { observeChannelCreation } from './channel-creation-observation'
 import { documents } from '../network/firestore-values'
 import type { ChannelCreationObservation } from '../../shared/channel-creation'
-import { channelCreationRequest, type ChannelCreationAction, type ChannelCreationOwner, type ChannelCreationPrepare, type ChannelCreationRequest, type ChannelCreationSnapshot, type PendingChannelCreation } from '../../shared/channel-creation'
+import { channelCreationRequest, type ChannelCreationAction, type ChannelCreationOwner, type ChannelCreationPrepare, type ChannelCreationRequest, type ChannelCreationSnapshot, type MadeChannel, type PendingChannelCreation } from '../../shared/channel-creation'
 import type { ChannelCreationCommand } from '../storage/channel-creation-table'
 import { FirestoreReader, type ReadCredentials } from '../network/firestore-rpc'
 import { ChannelCreationFailure } from '../network/channel-creation-write'
+import { callMorseFunction, MorseCallableFailure, noSuchFunction, transientAnswers } from '../network/morse-callable'
+import { ownChannels } from '../network/own-channels'
+import { identifier } from '../../shared/validation'
 import { tr } from '../../shared/i18n'
 export class ChannelCreation {
   private closed = false
@@ -17,11 +20,12 @@ export class ChannelCreation {
   private observationTimer: ReturnType<typeof setTimeout> | null = null
   constructor(private readonly uid: string, private readonly auth: ReadCredentials, private readonly allowed: (network: boolean) => void,
     private readonly owner: () => ChannelCreationOwner,
-    private readonly store: <T>(command: ChannelCreationCommand, validate: () => void) => Promise<T>, private readonly changed: () => void) {}
+    private readonly store: <T>(command: ChannelCreationCommand, validate: () => void) => Promise<T>, private readonly changed: () => void,
+    private readonly commanded: () => Promise<boolean> = async () => false, private readonly call: typeof callMorseFunction = callMorseFunction) {}
   private validate(network = false): void { if (this.closed) throw new Error(tr('계정이 변경되었습니다.')); this.auth.signal.throwIfAborted(); this.allowed(network) }
   private source(request: ChannelCreationRequest): void {
     this.validate(true)
-    const current = channelCreationRequest({ id: request.id, name: request.name, description: request.description, ...this.owner() })
+    const current = channelCreationRequest({ id: request.id, name: request.name, description: request.description, ...(request.joinPolicy ? { joinPolicy: request.joinPolicy } : {}), ...this.owner() })
     if (JSON.stringify(current) !== JSON.stringify(channelCreationRequest(request))) throw new ChannelCreationFailure(false)
   }
   get snapshot(): ChannelCreationSnapshot {
@@ -56,6 +60,51 @@ export class ChannelCreation {
       const pending = await this.store<PendingChannelCreation | null>({ kind: 'channel-creation-read' }, validate)
       validate(); this.pending = pending; this.status = 'ready'
     })
+  }
+  // #564: one command makes the channel. Null: it is made the way before (the switch is off, or the server has no such command). A press the server did not
+  // answer keeps its record, also over a restart, and the next goes under the same request id whatever was written meanwhile: never two channels for one.
+  // Telegram's channels.createChannel answers with the channel itself, too.
+  async make(input: ChannelCreationPrepare): Promise<MadeChannel | null> {
+    this.validate(true)
+    if (this.job) await this.job.catch(() => {})
+    if (this.status !== 'ready') await this.refresh()
+    const waiting = this.pending?.command && this.pending.state === 'submitted' ? this.pending : null
+    if (!waiting && ((this.pending && !this.pending.command) || !await this.commanded())) return null
+    let made: MadeChannel | null = null, refusal: Error | null = null
+    await this.run(async signal => {
+      const validate = (): void => { signal.throwIfAborted(); this.validate() }
+      const state = async (expected: PendingChannelCreation['state'], next: PendingChannelCreation['state'] | 'dismissed'): Promise<void> => {
+        this.pending = await this.store<PendingChannelCreation | null>({ kind: 'channel-creation-state', id: this.pending!.id, expected, state: next }, validate)
+      }
+      // One that never left, or whose end was told, is nothing to wait for.
+      if (!waiting && this.pending) await state(this.pending.state, 'dismissed')
+      if (!waiting) {
+        const request = channelCreationRequest({ ...input, ...this.owner(), command: true })
+        this.pending = await this.store<PendingChannelCreation>({ kind: 'channel-creation-prepare', request }, validate)
+        await state('prepared', 'submitted')
+      }
+      const requestId = this.pending!.id
+      try {
+        const answer = await this.call(this.auth, 'createMorseChannel', { requestId, name: input.name, description: input.description, type: 'private', joinPolicy: input.joinPolicy ?? 'open', chatMode: 'broadcast' },
+          signal, { validate: () => { validate(); this.validate(true) }, timeout: 30000 })
+        const channelId = identifier(answer.channelId), room = identifier(answer.discussionChatId), ownerId = identifier(answer.ownerId)
+        if (ownerId !== channelId && ownerId !== this.uid) throw new MorseCallableFailure('unknown', 'UNKNOWN')
+        ownChannels(this.uid).made(channelId, room, ownerId === channelId)
+        made = { channelId, earlier: answer.created === false && Boolean(waiting) && (waiting!.name !== input.name || waiting!.description !== input.description || waiting!.joinPolicy !== input.joinPolicy) }
+      } catch (error) {
+        const none = noSuchFunction(error) || (error instanceof MorseCallableFailure && error.status === 'UNIMPLEMENTED')
+        if (none) { await state('submitted', 'dismissed'); return }
+        // Refused for good: that request has made nothing. Anything else leaves it open.
+        if (error instanceof MorseCallableFailure && error.delivery === 'answered' && !transientAnswers.has(error.status)) {
+          await state('submitted', 'dismissed'); refusal = new Error(tr('서버가 받지 않아 채널을 만들지 못했어요. 이름을 확인해 주세요.')); return
+        }
+        refusal = new Error(tr('지금은 할 수 없어요. 연결을 확인하고 잠시 후 다시 시도해 주세요.')); return
+      }
+      // The channel is there, whatever becomes of the record: the same request again would be answered with it.
+      await state('submitted', 'confirmed').then(() => state('confirmed', 'dismissed')).catch(() => {})
+    })
+    if (refusal) throw refusal as Error
+    return made
   }
   prepare(input: ChannelCreationPrepare): Promise<void> {
     if (this.status !== 'ready' || this.pending) throw new Error(tr('이전 채널 생성 기록을 먼저 확인해 주세요.'))

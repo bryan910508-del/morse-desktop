@@ -245,7 +245,7 @@ export function showSendFilesBox(accountUid: string, chatId: string, draft: Atta
     editImage: async (itemId, bytes) => addressOf(await window.morse.replaceAttachmentImage(accountUid, chatId, draft.id, itemId, bytes), itemId),
     restoreImage: async itemId => addressOf(await window.morse.restoreAttachmentImage(accountUid, chatId, draft.id, itemId), itemId),
     editVideo: async (itemId, value, overlay) =>
-      addressOf(await window.morse.editAttachmentVideo(accountUid, chatId, draft.id, itemId, { start: value.start, end: value.end, preset: value.preset, ...(overlay ? { overlay } : {}) }), itemId)
+      addressOf(await window.morse.editAttachmentVideo(accountUid, chatId, draft.id, itemId, { start: value.start, end: value.end, preset: value.preset, ...(overlay ? { overlay } : {}), ...(value.crop ? { crop: value.crop.part } : {}) }), itemId)
   })
 }
 function addressOf(next: AttachmentDraft, itemId: string): string {

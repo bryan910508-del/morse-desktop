@@ -40,7 +40,7 @@ export function splitAtCutoff(docs: Iterable<FirestoreDocument>, cutoff: Message
 const sizes: readonly PhotoSizeName[] = ['m', 'x']
 export function photoCachePaths(resources: readonly MediaResource[]): string[] {
   return resources.flatMap(resource => {
-    if (resource.summary.kind !== 'image' || !resource.path || resource.shared) return []
+    if (resource.summary.kind !== 'image' || !resource.path || (resource.shared && !resource.ownRoom)) return []
     const path = resource.path
     return [path, ...sizes.flatMap(size => photoSizePath(path, size) ?? [])]
   })

@@ -96,7 +96,7 @@ test('the box keeps the code only for its own join, and an invitation joins past
   assert.match(box, /if \(result === 'pending'\) \{ setInvite\(null\); /, 'an invitation that asked for approval waits as any request')
   assert.match(box, /function openRow[^}]*setInvite\(null\)/, 'a channel found by search is not joined by the last link')
   const main = readFileSync('src/main/index.ts', 'utf8')
-  assert.match(main, /channel = identifier\(channelId\)\n[^\n]*\n\s+return session\.channelMembershipApi\.join\(channel, channelInviteCode\(invite\)\)/)
+  assert.match(main, /channel = identifier\(channelId\), code = channelInviteCode\(invite\)\n[^\n]*\n\s+return session\.channelMembershipApi\.join\(channel, code, code === undefined \? null : session\.channelPublicPreview\.invitationAsks\(channel, code\)\)/)
   assert.match(readFileSync('src/preload/index.ts', 'utf8'), /joinChannel: \(uid, channelId, invite\) => ipcRenderer\.invoke\('morse:join-channel', uid, channelId, invite\)/)
   assert.equal(typeof (share as Record<string, unknown>).channelInviteCode, 'function')
 })

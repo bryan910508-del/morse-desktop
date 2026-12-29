@@ -5,6 +5,7 @@ import { versionNewer, type DialogSummary } from '../../../shared/model'
 import type { DialogPinSnapshot } from '../../../shared/dialog-pins'
 import type { ManualUnreadSnapshot } from '../../../shared/manual-unread'
 import { effectiveUnreadCount } from '../../../shared/manual-unread'
+import { desktop } from '../app/store'
 import { controller } from '../app/ui'
 import { errorText } from '../app/format'
 import { tr } from '../../../shared/i18n'
@@ -85,6 +86,36 @@ export async function markAllRead(accountUid: string, dialogs: DialogSummary[]):
   return true
 }
 
+// #1189: the chosen chats pinned or let go, read or marked, one request after another (main takes one at a time) and all shown at once. In the order given: a
+// later pin stands higher. A row this device keeps itself (a channel's, the notes) is a function, called when its turn comes, so that it keeps its place
+// among them. What the server refused goes back and is answered; none of them says so by itself.
+const together = new Set<string>()
+export async function changeChats(accountUid: string, key: 'pinned' | 'unread', value: boolean, items: readonly (DialogSummary | (() => unknown))[]): Promise<string[]> {
+  const now = Date.now() / 1000, failed: string[] = [], unknown: string[] = []
+  const asked = items.map((item, index) => {
+    if (typeof item === 'function') return item
+    const id = crypto.randomUUID(), at = keyOf(accountUid, item.id)
+    together.add(id); overrides.set(at, { ...overrides.get(at), [key]: { value, id, version: copy(key, item), at: now + index / 1000 } })
+    return { id, at, given: item }
+  })
+  touch()
+  for (const item of asked) {
+    if (typeof item === 'function') { await item(); continue }
+    // As the chat is at its turn: it may have had a message since.
+    const { id, at, given } = item, dialog = desktop.value?.dialogs?.find(each => each.id === given.id) ?? given, current = overrides.get(at)
+    if (current?.[key]?.id === id) overrides.set(at, { ...current, [key]: { ...current[key], version: copy(key, dialog) } })
+    const request = { id, chatId: dialog.id, version: copy(key, dialog) }
+    const state = await (key === 'pinned' ? window.morse.setDialogPin(accountUid, { ...request, pinned: value }) : window.morse.setManualUnread(accountUid, { ...request, markedUnread: value })).catch(() => 'rejected' as const)
+    if (state === 'rejected') { clear(at, key, id); failed.push(dialog.id) }
+    else if (state === 'uncertain') unknown.push(dialog.id)
+    else answered(at, key, id)
+  }
+  // One whose answer was lost is asked about after the others: main reads nothing while it writes.
+  for (const chatId of unknown) await (key === 'pinned' ? window.morse.checkDialogPin(accountUid, chatId) : window.morse.checkManualUnread(accountUid, chatId)).catch(() => {})
+  for (const item of asked) if (typeof item !== 'function') { if (unknown.includes(item.given.id)) clear(item.at, key, item.id); together.delete(item.id) }
+  return failed
+}
+
 // B502: a dropped order shows at once, the way a pin does: each chat stands at the rank it was given until a pin copy
 // newer than the one the order was made on has come after the answer (or the chat is no longer pinned there).
 interface Order { rank: number; id: string; version: string; answered?: boolean }
@@ -133,7 +164,7 @@ export function reconcileDialogs(accountUid: string, dialogs: readonly DialogSum
 
 export function reconcilePin(accountUid: string, state: DialogPinSnapshot | null): void {
   const at = state ? keyOf(accountUid, state.chatId) : '', flag = state && overrides.get(at)?.pinned
-  if (!state || !flag || flag.id !== state.id) return
+  if (!state || !flag || flag.id !== state.id || together.has(state.id)) return
   if (state.state === 'rejected') { clear(at, 'pinned', state.id); controller.toast(state.message || tr('고정 상태를 바꾸지 못했습니다.'), 'error') }
   else if (state.state === 'observed') clear(at, 'pinned', state.id)
   else if (state.state === 'saved') answered(at, 'pinned', state.id)
@@ -145,7 +176,7 @@ export function reconcilePin(accountUid: string, state: DialogPinSnapshot | null
 
 export function reconcileUnread(accountUid: string, state: ManualUnreadSnapshot | null): void {
   const at = state ? keyOf(accountUid, state.chatId) : '', flag = state && overrides.get(at)?.unread
-  if (!state || !flag || flag.id !== state.id) return
+  if (!state || !flag || flag.id !== state.id || together.has(state.id)) return
   if (state.state === 'rejected') { clear(at, 'unread', state.id); controller.toast(state.message || tr('읽음 표시를 바꾸지 못했습니다.'), 'error') }
   else if (state.state === 'observed') clear(at, 'unread', state.id)
   else if (state.state === 'saved') answered(at, 'unread', state.id)

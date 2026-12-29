@@ -17,22 +17,16 @@ function reader(): SpaceNotesReader {
 const pin = (notes: SpaceNotesReader, noteId: string, at = version) => (notes as unknown as { pinSource(request: object, exact: boolean): { name: string } }).pinSource({ id: 'p', requestId: 'list', noteId, version: at, pinned: false, desired: true }, true)
 const target = (noteId: string, at = version, requestId = 'list') => ({ noteId, requestId, version: at })
 
-test('a note of the list that is not open can be deleted and pinned from its row', () => {
+test('a note of the list that is not open can be pinned from its row', () => {
   const notes = reader()
-  assert.deepEqual(notes.removalSource(target('other')), { title: 'other', body: 'text' }); assert.deepEqual(notes.removalSource(target('open')), { title: 'open', body: 'text' })
   assert.equal(pin(notes, 'other').name, 'other'); assert.equal(pin(notes, 'open').name, 'open')
 })
 
 test('not at another version, from another list, or a note the list does not hold', () => {
   const notes = reader()
-  for (const wrong of [target('other', '2:0'), target('other', version, 'before'), target('gone')]) assert.throws(() => notes.removalSource(wrong))
   assert.throws(() => pin(notes, 'other', '2:0')); assert.throws(() => pin(notes, 'gone'))
 })
 
 test('an edit begins only from the note that is open', () => {
   const notes = reader(); assert.equal(notes.editDraftSource(target('open')).body, 'text'); assert.throws(() => notes.editDraftSource(target('other')))
-})
-
-test('the delete reads its words by the list, not by the editor', () => {
-  assert.match(readFileSync('src/main/accounts/session.ts', 'utf8'), /\}, target => this\.spaceNotes\.removalSource\(target\), \(command, validate\) => this\.delivery\.noteRemovalState/)
 })

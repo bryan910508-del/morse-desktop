@@ -31,8 +31,9 @@ import { filmLeft, filmStood } from './feed-film'
 import { pausePlayback } from '../history/playback-bar'
 import { usePowerSaving } from '../app/power-saving'
 import { copyText } from '../app/clipboard'
-import { popupMenu, pointFor } from '../ui/popup-menu'
+import { popupMenu, pointFor, type MenuEntry } from '../ui/popup-menu'
 import { postSafetyItems } from './post-menu'
+import { openWithWriter } from './post-writer'
 import { PostShareButton, postShare, useSharesPosts } from './post-share'
 import { foldingPress, PostWords } from './post-words'
 import { channelSound, channelVideoStops, stopAfterRemoval, videoStep, WheelSteps, type VideoStop } from './channel-video-steps'
@@ -40,7 +41,7 @@ import { useControlsRest } from '../media/viewer-idle'
 
 // A channel feed the user reads as a member, or the read-only public preview.
 export type ChannelSurface = 'channel' | 'public-preview'
-export interface MediaPost { id: string; revision: string; own?: boolean; text: string; position: MessagePosition; media: ChannelPostMediaItem[]
+export interface MediaPost { id: string; revision: string; own?: boolean; byChannel?: boolean; text: string; position: MessagePosition; media: ChannelPostMediaItem[]
   // #621: of the feed, each post is its own channel's.
   from?: { id: string; name: string; listed: boolean } }
 
@@ -50,7 +51,7 @@ export function feedMediaPosts(home: Pick<ChannelHomeSnapshot, 'posts' | 'channe
   const names = new Map(home.channels.map(channel => [channel.id, channel]))
   const posts: MediaPost[] = home.posts.flatMap(post => {
     const channel = names.get(post.channelId)
-    return channel ? [{ id: post.id, revision: post.revision, own: post.own, text: post.text, position: post.position, from: { id: channel.id, name: channel.name, listed: channel.listed },
+    return channel ? [{ id: post.id, revision: post.revision, own: post.own, byChannel: post.byChannel, text: post.text, position: post.position, from: { id: channel.id, name: channel.name, listed: channel.listed },
       media: post.media.map((item, place) => { const picture = (post.pages ? post.pages[place] : place ? null : post.image) ?? null; return { ...item, blur: picture?.blur ?? '', picture } }) }] : []
   })
   if (!shown || posts.some(post => post.id === shown.id)) return posts
@@ -213,9 +214,9 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
     return false
   })
   // #451 §2: the post's «•••» here too, for a picture with no words as well.
-  const menuRows = [
+  const menuRows = (own: boolean): MenuEntry[] => [
     post.text && !copyProtected ? { label: tr('텍스트 복사'), icon: <Copy size={18} />, onSelect: () => { const copied = copyText(post.text); controller.toast(copied ? tr('텍스트를 복사했습니다.') : tr('텍스트를 복사하지 못했습니다.'), copied ? 'default' : 'error') } } : null,
-    ...postSafetyItems(accountUid, { id: channelId, name: title }, post)
+    ...postSafetyItems(accountUid, { id: channelId, name: title }, { id: post.id, own })
   ].filter(row => row !== null)
   const url = media?.status === 'ready' && media.url && !failed ? media.url : null
   // #466: tdesktop has one viewer for a chat's and a channel's photo: ⌘/Ctrl+C copies it, or the frame the video is on.
@@ -265,7 +266,7 @@ function ChannelMediaViewer({ accountUid, channelId: openedChannel, requestId, p
     onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
     <header className="media-viewer-top">
       <div className="media-viewer-meta">{items.length > 1 ? <span>{position + 1} / {items.length}</span> : null}</div>
-      {menuRows.length > 0 && <button className="media-viewer-button" aria-label={tr('더 보기', [], 'menu')} title={tr('더 보기', [], 'menu')} aria-haspopup="menu" onClick={event => popupMenu.open(pointFor(event, event.currentTarget), menuRows)}><MoreHorizontal size={22} /></button>}
+      {menuRows(post.own === true).length > 0 && <button className="media-viewer-button" aria-label={tr('더 보기', [], 'menu')} title={tr('더 보기', [], 'menu')} aria-haspopup="menu" onClick={event => { const point = pointFor(event, event.currentTarget); openWithWriter(accountUid, channelId, post, own => popupMenu.open(point, menuRows(own))) }}><MoreHorizontal size={22} /></button>}
       {viewerWindow.toggleFullScreen && <ViewerFullScreenButton fullScreen={viewerWindow.fullScreen} onToggle={viewerWindow.toggleFullScreen} />}
       <button className="media-viewer-button" aria-label={tr('닫기')} onClick={close}><X size={22} /></button>
     </header>
